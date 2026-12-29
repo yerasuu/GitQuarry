@@ -67,21 +67,16 @@ Examples:
         /// The username (default: the token's owner)
         username: Option<String>,
     },
-    /// Create a user, with no password (instance admins, token with admin:write)
+    /// Create a user, with no way to sign in yet (instance admins, token with admin:write)
     #[command(after_help = "\
-The user signs in with the key given here, or an admin sets a password on
-/_users.
+Nobody can sign in to the account until an admin gives it a password, a key
+or an email on /_users: no token can do that.
 
 Examples:
-  gq user create carol --email carol@example.com --pubkey \"$(cat carol.pub)\"
+  gq user create carol
   gq user create ops --admin --dry-run --json")]
     Create {
         username: String,
-        #[arg(long)]
-        email: Option<String>,
-        /// One OpenSSH public key line
-        #[arg(long, value_name = "KEY")]
-        pubkey: Option<String>,
         /// Make the user an instance admin
         #[arg(long)]
         admin: bool,
@@ -178,17 +173,9 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
             let body = client.get(client.url(&["users", &uid])?).await?;
             ctx.out.show(&body, describe);
         }
-        Command::Create {
-            username,
-            email,
-            pubkey,
-            admin,
-            write,
-        } => {
+        Command::Create { username, admin, write } => {
             let mut fields = Map::new();
             fields.insert("username".into(), json!(username));
-            insert(&mut fields, "email", email.map(Value::from));
-            insert(&mut fields, "pubkey", pubkey.map(Value::from));
             if admin {
                 fields.insert("is_admin".into(), json!(true));
             }

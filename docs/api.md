@@ -228,7 +228,7 @@ Users and groups, by uid, with the web UI's rules (`/_users`, `/_groups`):
 | Request | What it does |
 | --- | --- |
 | `GET /_api/v1/users?username=` | Look a user up (`account:read`); without `username`, every user, for an admin with `admin:read` |
-| `POST /_api/v1/users` `{username, email, is_admin, pubkey}` | Create a user, with no password (admin, `admin:write`) |
+| `POST /_api/v1/users` `{username, is_admin}` | Create a user, whom nobody can sign in as until an admin adds a password, a key or an email on `/_users` (admin, `admin:write`). A token can't give any of them: `email` or `pubkey` here is `403 forbidden` |
 | `GET`, `PATCH`, `DELETE /_api/v1/users/{user_uid}` | One user; your own preferences (`text_size`, `theme`, `density`, `locale`, `favorites_public`; `account:write`); `is_admin` and `storage_quota_bytes` (admin, `admin:write`); delete (admin, `admin:write`) |
 | `GET /_api/v1/groups?name=` | The groups you belong to and their subgroups (`account:read`), every group for an admin (`admin:read`); `name` looks one up by path |
 | `POST /_api/v1/groups` `{name, parent, description}` | A subgroup of a group you own ([`groups:write`](#managing-groups)), or a top-level group (admin, `admin:write`); you become its owner |

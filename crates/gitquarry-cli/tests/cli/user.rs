@@ -9,28 +9,12 @@ async fn an_admin_creates_edits_and_deletes_a_user() {
         .await;
 
     let dry = server
-        .gq_as(
-            &admin,
-            &[
-                "user",
-                "create",
-                "carol",
-                "--email",
-                "carol@example.com",
-                "--dry-run",
-                "--json",
-            ],
-        )
+        .gq_as(&admin, &["user", "create", "carol", "--dry-run", "--json"])
         .await;
-    assert_eq!(dry.ok().json()["account"]["email"], "carol@example.com");
+    assert_eq!(dry.ok().json()["username"], "carol");
     server.gq_as(&admin, &["user", "view", "carol"]).await.exits(4);
 
-    let created = server
-        .gq_as(
-            &admin,
-            &["user", "create", "carol", "--email", "carol@example.com", "--json"],
-        )
-        .await;
+    let created = server.gq_as(&admin, &["user", "create", "carol", "--json"]).await;
     let uid = created.ok().json()["uid"].as_str().unwrap().to_string();
     server.gq_as(&admin, &["user", "create", "carol"]).await.exits(5);
 
@@ -77,7 +61,6 @@ async fn an_admin_creates_edits_and_deletes_a_user() {
 
     let human = server.gq_as(&admin, &["user", "view", "carol"]).await;
     assert!(human.ok().stdout.contains(&uid), "{}", human.stdout);
-    assert!(human.stdout.contains("carol@example.com"), "{}", human.stdout);
 
     server.gq_as(&admin, &["user", "delete", "carol"]).await.exits(2);
     server

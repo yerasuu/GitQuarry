@@ -32,7 +32,7 @@ gq auth status
 | `gq token renew [UID] [--days N]` / `revoke [UID] [--yes]` | Push a token's expiry to N days from now (default 90), or revoke it (asks first); this token unless a uid is given. Another token is never renewed past this one's expiry, nor can it renew itself past that date afterwards |
 | `gq token list [--user NAME]` / `view UID` | Your tokens (`account:read`), or a user's for an admin (`admin:read`) |
 | `gq user list [--username NAME]` / `view [NAME]` / `edit [NAME]` | Look users up; your own preferences (`--theme`, `--text-size`, `--density`, `--locale`); an admin's `--admin`, `--storage-quota BYTES\|none` |
-| `gq user create NAME` / `delete NAME [--yes]` | Create or delete a user (admin, `admin:write`) |
+| `gq user create NAME` / `delete NAME [--yes]` | Create or delete a user (admin, `admin:write`). Nobody can sign in to a new one until an admin adds a password, a key or an email on `/_users` |
 | `gq group list` / `view` / `create [--parent PATH]` / `edit` / `delete [--yes]` | Groups, by path; `account:read` to read them, `groups:write` to create a subgroup or edit one of yours (see [Managing groups](api.md#managing-groups)), `admin:write` for the rest |
 | `gq group member add` / `edit` / `remove GROUP USER [--role ROLE]` | A group's members (its owners, with `groups:write`; `account:write` doesn't do it) |
 | `gq mr list` / `view` / `diff` / `create` / `comment` / `review` / `edit` / `close` / `reopen` / `ready` / `draft` / `merge` | Merge requests, by number; `merge` needs a token with `repo:merge` or `repo:admin`, not just `repo:write` |

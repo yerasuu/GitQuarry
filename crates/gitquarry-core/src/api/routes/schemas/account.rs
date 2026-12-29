@@ -48,9 +48,7 @@ pub(super) fn account() -> Vec<(&'static str, Value)> {
                 &["username"],
                 json!({
                     "username": text(),
-                    "email": text(),
                     "is_admin": { "type": "boolean", "default": false },
-                    "pubkey": { "type": "string", "description": "One OpenSSH public key line." },
                 }),
             ),
         ),

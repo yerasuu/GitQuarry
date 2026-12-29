@@ -415,7 +415,7 @@ async fn an_admin_creates_and_deletes_users_but_never_themselves() {
     let root = env.user("root", true).await;
     let admin = env.token(&root, &[ApiScope::AdminWrite]).await;
     let pretender = env.token(&alice, &[ApiScope::AccountWrite, ApiScope::AdminWrite]).await;
-    let carol = json!({ "username": "carol", "email": "carol@example.com" });
+    let carol = json!({ "username": "carol" });
 
     refused(
         &env.call(Method::POST, "/_api/v1/users", &pretender, Some(carol.clone()))
@@ -427,7 +427,7 @@ async fn an_admin_creates_and_deletes_users_but_never_themselves() {
         .call(Method::POST, "/_api/v1/users?dry_run=true", &admin, Some(carol.clone()))
         .await);
     assert_eq!(dry["uid"], Value::Null);
-    assert_eq!(dry["account"]["email"], "carol@example.com");
+    assert_eq!(dry["username"], "carol");
     assert!(env.stored("carol").await.is_none());
 
     let page = env
@@ -459,8 +459,7 @@ async fn an_admin_creates_and_deletes_users_but_never_themselves() {
     );
     for bad in [
         json!({ "username": "a/b" }),
-        json!({ "username": "dave", "email": "not an email" }),
-        json!({ "username": "dave", "pubkey": "ssh-ed25519 nope" }),
+        json!({ "username": "dave", "password": "s3cret" }),
     ] {
         refused(
             &env.call(Method::POST, "/_api/v1/users", &admin, Some(bad)).await,
@@ -562,40 +561,39 @@ async fn a_username_that_a_repo_has_is_refused_naming_the_repo() {
     }
 }
 
+/// Either would let whoever holds a leaked token into an account that outlives
+/// the token (CWE-306).
 #[tokio::test]
-async fn a_dry_run_refuses_a_primary_email_or_a_key_already_in_use() {
-    const KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK787z0ABFAXS4w2j6x8H+c/+hhOEFYZwauXxV9nstMy bob@laptop";
+async fn a_token_creates_no_account_somebody_can_sign_in_to() {
     let dir = tempfile::tempdir().unwrap();
     let env = Env::new(dir.path());
     let root = env.user("root", true).await;
     let admin = env.token(&root, &[ApiScope::AdminWrite]).await;
-    let bob = json!({ "username": "bob", "email": "bob@example.com", "pubkey": KEY });
-    let page = env.call(Method::POST, "/_api/v1/users", &admin, Some(bob)).await;
-    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
 
-    for carol in [
-        json!({ "username": "carol", "email": "bob@example.com" }),
-        json!({ "username": "carol", "pubkey": KEY }),
+    for mut body in [
+        json!({ "pubkey": gitquarry_test_support::HYBRID_PUBKEY }),
+        json!({ "email": "eve@example.com" }),
+        json!({ "email": "" }),
+        json!({ "pubkey": 1, "email": ["eve@example.com"] }),
     ] {
+        body["username"] = json!("eve");
         for uri in ["/_api/v1/users?dry_run=true", "/_api/v1/users"] {
-            let page = env.call(Method::POST, uri, &admin, Some(carol.clone())).await;
-            refused(&page, StatusCode::CONFLICT, "already_exists");
+            let page = env.call(Method::POST, uri, &admin, Some(body.clone())).await;
+            refused(&page, StatusCode::FORBIDDEN, "forbidden");
+            assert!(
+                json(&page)["hint"].as_str().unwrap().contains("/_users"),
+                "{}",
+                page.body
+            );
         }
+        assert!(env.stored("eve").await.is_none());
     }
-    assert!(env.stored("carol").await.is_none());
-}
 
-#[tokio::test]
-async fn a_user_is_created_with_a_post_quantum_hybrid_key() {
-    let dir = tempfile::tempdir().unwrap();
-    let env = Env::new(dir.path());
-    let root = env.user("root", true).await;
-    let admin = env.token(&root, &[ApiScope::AdminWrite]).await;
-    let bob = json!({ "username": "bob", "pubkey": gitquarry_test_support::HYBRID_PUBKEY });
-    let page = env.call(Method::POST, "/_api/v1/users", &admin, Some(bob)).await;
+    let plain = json!({ "username": "eve" });
+    let page = env.call(Method::POST, "/_api/v1/users", &admin, Some(plain)).await;
     assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
-    let stored = env.stored("bob").await.unwrap().pubkeys;
-    assert_eq!(stored, [gitquarry_test_support::HYBRID_PUBKEY.trim()]);
+    let eve = env.stored("eve").await.unwrap();
+    assert!(eve.pubkeys.is_empty() && eve.email.is_none() && eve.password_hash.is_none());
 }
 
 #[tokio::test]

@@ -42,8 +42,9 @@ pub(super) fn user_routes() -> Vec<Route> {
                 Op::post("create_user", account::create_user, Answer::json("User").created())
                     .doc(
                         "Create a user",
-                        "For an instance admin with `admin:write`, as `/_users` adds one. The account has no \
-                         password: it signs in with `pubkey`, or an admin sets one on `/_users`.",
+                        "For an instance admin with `admin:write`, as `/_users` adds one. Nobody can \
+                         sign in to the account until an admin gives it a password, a key or an email on \
+                         `/_users`: a token can't, and `email` or `pubkey` here is `forbidden`.",
                     )
                     .needs(Scope(AdminWrite))
                     .body(Body::Json("UserCreate")),

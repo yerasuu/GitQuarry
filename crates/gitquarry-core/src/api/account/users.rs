@@ -21,7 +21,6 @@ use crate::auth::username_lookups::Lookup;
 use crate::storage::Cas;
 use crate::storage::settings;
 use crate::storage::uid::Uid;
-use crate::validate;
 use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, Uri, header};
@@ -29,6 +28,7 @@ use axum::response::{IntoResponse, Response};
 use gitquarry_i18n::Locale;
 use gitquarry_wire::PartialListing;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::sync::Arc;
 
 /// A user's own fields, after the [`Resource`] envelope.
@@ -364,24 +364,26 @@ async fn record_update(ctx: &AppContext, principal: &ApiPrincipal, body: &Update
 #[serde(deny_unknown_fields)]
 struct CreateBody {
     username: String,
-    email: Option<String>,
     /// `false` when absent.
     is_admin: Option<bool>,
-    /// One OpenSSH public key line.
-    pubkey: Option<String>,
+    /// Refused, like `pubkey`: whoever controls either one signs in to the
+    /// account, which outlives the token that made it. Named here so the
+    /// refusal can say why.
+    email: Option<Value>,
+    pubkey: Option<Value>,
 }
 
 fn taken() -> ApiError {
     ApiError::new(
         ErrorCode::AlreadyExists,
-        "that username, email or key is already taken by a user, a group or a repo",
+        "that username is already taken by a user, a group or a repo",
     )
-    .with_hint("pick another username, or leave the email or key out")
+    .with_hint("pick another username")
 }
 
 /// `POST /_api/v1/users`: a new account, as `/_users` adds one, for an
-/// instance admin with `admin:write`. It has no password: the user signs in
-/// with the key given here, or an admin sets one on `/_users`.
+/// instance admin with `admin:write`. Nobody can sign in to it until an admin
+/// gives it a password, a key or an email outside the API.
 pub(in crate::api) async fn create_user(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
@@ -399,25 +401,13 @@ pub(in crate::api) async fn create_user(
         .run(ctx, principal, |mode, body| async move {
             let body: CreateBody = parse(&body)?;
             access::validate_username(&body.username).map_err(|e| invalid(format!("`username`: {e}")))?;
-            let email = body
-                .email
-                .as_deref()
-                .map(validate::validate_secondary_email)
-                .transpose()
-                .map_err(|e| invalid(format!("`email`: {e}")))?;
-            let pubkey = body.pubkey.as_deref().map(str::trim);
-            if let Some(key) = pubkey {
-                access::key_fingerprint(key).map_err(|e| invalid(format!("`pubkey`: {e}")))?;
+            if body.email.is_some() || body.pubkey.is_some() {
+                return Err(forbidden(
+                    "a token can't give an account an email or an ssh key",
+                    "leave `email` and `pubkey` out; an admin adds them on /_users or with `gitquarry user`",
+                ));
             }
             let backend = ctx.backend();
-            if let Some(email) = &email
-                && access::resolve_by_secondary_email(backend.as_ref(), &ctx.cipher, email)
-                    .await
-                    .map_err(|e| ApiError::internal(&e))?
-                    .is_some()
-            {
-                return Err(taken());
-            }
             let is_admin = body.is_admin.unwrap_or(false);
             if mode == Mode::DryRun {
                 let reserved = access::namespace_reserved(backend.as_ref(), &ctx.cipher, &body.username)
@@ -429,28 +419,8 @@ pub(in crate::api) async fn create_user(
                 if reserved || repo.is_some() {
                     return Err(taken());
                 }
-                // The real create finds these as conflicts of its transaction.
-                if let Some(email) = &email
-                    && access::resolve_by_email(backend.as_ref(), &ctx.cipher, email)
-                        .await
-                        .map_err(|e| ApiError::internal(&e))?
-                        .is_some()
-                {
-                    return Err(taken());
-                }
-                if let Some(key) = pubkey {
-                    let fingerprint = access::key_fingerprint(key).map_err(|e| ApiError::internal(&e))?;
-                    if access::resolve_by_fingerprint(backend.as_ref(), &ctx.cipher, &fingerprint)
-                        .await
-                        .map_err(|e| ApiError::internal(&e))?
-                        .is_some()
-                    {
-                        return Err(taken());
-                    }
-                }
                 let preview = User {
                     username: body.username.clone(),
-                    email,
                     is_admin,
                     ..User::default()
                 };
@@ -458,8 +428,8 @@ pub(in crate::api) async fn create_user(
             }
             let new_user = NewUser {
                 username: &body.username,
-                email,
-                pubkey,
+                email: None,
+                pubkey: None,
                 password_plain: None,
                 is_admin,
                 repos_field: "",
