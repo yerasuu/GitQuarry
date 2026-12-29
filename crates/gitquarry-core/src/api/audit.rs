@@ -1,7 +1,8 @@
 //! What a token did through `/_api/v1`, for the token itself (kb #433).
 //!
 //! Every write the API records goes through [`record`]: once in the
-//! instance-wide trail as the owner's, which the admin page reads, and once
+//! instance-wide trail as the owner's, with the token's uid as
+//! `by=token:UID`, which the admin page reads, and once
 //! in the token's own trail (`storage::token_audit`), which [`list`] reads.
 //! The token's copy holds no address, user agent, detail or other principal,
 //! and a repo by uid only, so each read decides again, from the token's
@@ -12,7 +13,7 @@ use super::cursor::{self, Page, PageRequest};
 use super::error::{ApiError, ErrorCode};
 use crate::app::AppContext;
 use crate::auth::access;
-use crate::auth::domain::pat;
+use crate::auth::domain::pat::{self, Edited, EditedBy};
 use crate::auth::entities::Permission;
 use crate::storage::token_audit::{self, TokenEvent};
 use crate::storage::uid::Uid;
@@ -54,6 +55,36 @@ pub(super) async fn record_account(
     record_event(ctx, principal, action, None, target, detail).await;
 }
 
+/// A `pat.edit`, whose detail already says which token made it.
+pub(super) async fn record_token_edit(ctx: &AppContext, principal: &ApiPrincipal, edited: &Edited) {
+    const ACTION: &str = "pat.edit";
+    let detail = edited.audit_detail(EditedBy::Token(&principal.token().uid));
+    let (actor, target) = (principal.user().username.as_str(), edited.after.uid.as_str());
+    audit::record(ctx.backend().as_ref(), &ctx.cipher, actor, ACTION, target, Some(detail)).await;
+    record_in_token_trail(ctx, principal, ACTION, None).await;
+}
+
+/// The instance-wide entry alone, for a write that leaves the token no trail of
+/// its own, or that adds to it by itself.
+pub(super) async fn record_in_instance_trail(
+    ctx: &AppContext,
+    principal: &ApiPrincipal,
+    action: &str,
+    target: &str,
+    detail: Option<String>,
+) {
+    let detail = audit::by_token(&principal.token().uid, detail);
+    audit::record(
+        ctx.backend().as_ref(),
+        &ctx.cipher,
+        &principal.user().username,
+        action,
+        target,
+        Some(detail),
+    )
+    .await;
+}
+
 async fn record_event(
     ctx: &AppContext,
     principal: &ApiPrincipal,
@@ -62,16 +93,7 @@ async fn record_event(
     target: &str,
     detail: Option<String>,
 ) {
-    let backend = ctx.backend();
-    audit::record(
-        backend.as_ref(),
-        &ctx.cipher,
-        &principal.user().username,
-        action,
-        target,
-        detail,
-    )
-    .await;
+    record_in_instance_trail(ctx, principal, action, target, detail).await;
     record_in_token_trail(ctx, principal, action, repo_uid).await;
 }
 

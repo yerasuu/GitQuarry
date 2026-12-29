@@ -3,13 +3,12 @@
 //! authenticated the request and nothing else, need no particular scope,
 //! and never touch its scopes, repos or paths.
 
+use super::audit;
 use super::auth::ApiPrincipal;
 use super::error::{ApiError, ErrorCode};
 use super::write::{Mode, WriteRequest, parse};
 use crate::app::AppContext;
 use crate::auth::domain::pat::{self, Renewal, RenewalError};
-use crate::storage::audit;
-use crate::storage::token_audit::{self, TokenEvent};
 use crate::storage::uid::Uid;
 use axum::Json;
 use axum::extract::State;
@@ -97,21 +96,8 @@ pub(super) async fn renew(
                     .map_err(|e| ApiError::internal(&e))?
                 {
                     Renewal::Renewed { previous, expires_at } => {
-                        audit::record(
-                            ctx.backend().as_ref(),
-                            &ctx.cipher,
-                            &principal.user().username,
-                            "pat.renew",
-                            token.uid.as_str(),
-                            Some(format!("token={} expires_at={expires_at}", token.uid)),
-                        )
-                        .await;
-                        let event = TokenEvent {
-                            action: "pat.renew".to_string(),
-                            request_id: principal.request_id().map(str::to_string),
-                            ..Default::default()
-                        };
-                        token_audit::record(ctx.backend().as_ref(), &ctx.cipher, &token.uid, event).await;
+                        let detail = Some(format!("token={} expires_at={expires_at}", token.uid));
+                        audit::record_account(ctx, principal, "pat.renew", token.uid.as_str(), detail).await;
                         (previous, expires_at)
                     }
                     Renewal::Refused(refused) => return Err(renewal_refused(refused)),
@@ -171,15 +157,8 @@ pub(super) async fn revoke(
             if mode == Mode::Apply {
                 let revoked = pat::revoke(ctx, &principal.user().uid, token.uid.as_str(), false).await;
                 let kept = kept_after_revoke(revoked)?;
-                audit::record(
-                    ctx.backend().as_ref(),
-                    &ctx.cipher,
-                    &principal.user().username,
-                    "pat.revoke",
-                    token.uid.as_str(),
-                    Some(format!("token={}", token.uid)),
-                )
-                .await;
+                let detail = Some(format!("token={}", token.uid));
+                audit::record_in_instance_trail(ctx, principal, "pat.revoke", token.uid.as_str(), detail).await;
                 if let Some(kept) = kept {
                     return Err(kept);
                 }

@@ -15,7 +15,7 @@ use crate::api::write::{Mode, WriteRequest, parse};
 use crate::app::AppContext;
 use crate::auth::access;
 use crate::auth::domain::pat::{
-    self, Edit, EditError, EditOutcome, Edited, EditedBy, Lifetime, Renewal, RenewalError, TokenRefusal, Widening,
+    self, Edit, EditError, EditOutcome, Edited, Lifetime, Renewal, RenewalError, TokenRefusal, Widening,
 };
 use crate::auth::entities::{ApiGrant, ApiScope, Permission, PersonalAccessToken};
 use crate::auth::token_permissions::{Level, Permissions, Subject};
@@ -238,15 +238,7 @@ pub(in crate::api) async fn revoke_token(
                 if token.uid == principal.token().uid {
                     // The trail `record_account` writes to went with the
                     // token, so only the instance-wide one is left.
-                    crate::storage::audit::record(
-                        ctx.backend().as_ref(),
-                        &ctx.cipher,
-                        &principal.user().username,
-                        "pat.revoke",
-                        token.uid.as_str(),
-                        detail,
-                    )
-                    .await;
+                    audit::record_in_instance_trail(ctx, principal, "pat.revoke", token.uid.as_str(), detail).await;
                 } else {
                     audit::record_account(ctx, principal, "pat.revoke", token.uid.as_str(), detail).await;
                 }
@@ -537,8 +529,7 @@ pub(in crate::api) async fn edit_token(
                         .map_err(|e| ApiError::internal(&e))?;
                     let edited = landed(outcome)?;
                     if edited.is_change() {
-                        let detail = Some(edited.audit_detail(EditedBy::Token(&principal.token().uid)));
-                        audit::record_account(ctx, principal, "pat.edit", token.uid.as_str(), detail).await;
+                        audit::record_token_edit(ctx, principal, &edited).await;
                     }
                     edited
                 }

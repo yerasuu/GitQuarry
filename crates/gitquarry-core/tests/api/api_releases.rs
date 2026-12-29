@@ -673,7 +673,9 @@ async fn an_uploaded_asset_downloads_byte_for_byte() {
         assert!(
             entries.iter().any(|e| e.action == action
                 && e.target == "alice/proj@v1.0"
-                && e.detail.as_deref() == Some("notes.txt")),
+                && e.detail
+                    .as_deref()
+                    .is_some_and(|detail| detail.starts_with("by=token:") && detail.ends_with(" notes.txt"))),
             "{action} missing"
         );
     }

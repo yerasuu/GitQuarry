@@ -77,8 +77,8 @@ use gitquarry_core::client_url;
 use gitquarry_core::storage::entities::OwnerRef;
 use gitquarry_core::validate::validate_package_namespace;
 use gitquarry_wire::artifacts::{
-    CALLER_HEADER, NAMESPACE_HEADER, NO_SUCH_PACKAGE, NO_SUCH_PACKAGE_HINT, NPM_REGISTRY_URL_HEADER, NamespaceOwner,
-    OWNER_HEADER,
+    CALLER_HEADER, CALLER_TOKEN_HEADER, NAMESPACE_HEADER, NO_SUCH_PACKAGE, NO_SUCH_PACKAGE_HINT,
+    NPM_REGISTRY_URL_HEADER, NamespaceOwner, OWNER_HEADER,
 };
 use gitquarry_wire::ipc::SignedRequestBuilderExt;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
@@ -509,6 +509,11 @@ pub(crate) async fn proxy(axum::extract::State(ctx): State_, req: Request) -> Re
         return ApiError::new(ErrorCode::InvalidParameter, "the caller can't be named in a header").into_response();
     };
     headers.insert(CALLER_HEADER, caller);
+    if let Credential::Token(principal) = &credential
+        && let Ok(token) = HeaderValue::from_str(principal.token().uid.as_str())
+    {
+        headers.insert(CALLER_TOKEN_HEADER, token);
+    }
     headers.insert(OWNER_HEADER, owner);
     headers.insert(NAMESPACE_HEADER, namespace);
     if url.is_npm {

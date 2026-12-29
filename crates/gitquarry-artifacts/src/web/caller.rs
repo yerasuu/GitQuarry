@@ -6,8 +6,10 @@ use crate::error::Refused;
 use crate::state::ArtifactsState;
 use crate::validate::validate_owner_uid;
 use axum::http::HeaderMap;
+use gitquarry_wire::Uid;
 use gitquarry_wire::artifacts::{
-    CALLER_HEADER, NAMESPACE_HEADER, NamespaceOwner, NamespacePermissionRequest, OWNER_HEADER, PermissionLevel,
+    CALLER_HEADER, CALLER_TOKEN_HEADER, NAMESPACE_HEADER, NamespaceOwner, NamespacePermissionRequest, OWNER_HEADER,
+    PermissionLevel,
 };
 
 /// Downloading needs read access to the namespace, as cloning its repos does.
@@ -21,6 +23,8 @@ const DELETE: PermissionLevel = PermissionLevel::Maintainer;
 
 pub(crate) struct Caller {
     username: Option<String>,
+    /// [`CALLER_TOKEN_HEADER`], only for the audit trail.
+    pub(crate) token: Option<Uid>,
     /// The namespace the request addresses: the one a new package is
     /// published under, and the one an existing package must belong to.
     pub(crate) owner: NamespaceOwner,
@@ -61,6 +65,10 @@ impl Caller {
                     .to_string(),
             ),
         };
+        let token = headers
+            .get(CALLER_TOKEN_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .map(|uid| Uid::from(uid.to_string()));
         let namespace = headers
             .get(NAMESPACE_HEADER)
             .and_then(|v| v.to_str().ok())
@@ -68,6 +76,7 @@ impl Caller {
             .map(str::to_string);
         Ok(Caller {
             username,
+            token,
             owner,
             namespace,
         })

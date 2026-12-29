@@ -454,10 +454,9 @@ async fn an_unconfined_token_forks_adds_and_publishes_with_the_flip_audited() {
         .iter()
         .find(|entry| entry.action == "repo.set_conf")
         .and_then(|entry| entry.detail.as_deref());
-    assert_eq!(
-        detail,
-        Some("visibility=private->public archived=false is_template=false description_changed=false")
-    );
+    let changed = "visibility=private->public archived=false is_template=false description_changed=false";
+    let expected = format!("by=token:{} {changed}", token.uid);
+    assert_eq!(detail, Some(expected.as_str()));
 }
 
 #[tokio::test]

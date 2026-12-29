@@ -228,7 +228,13 @@ async fn a_package_removal_is_in_the_instance_s_audit_trail() {
     let one = ["1.0.0".to_string()];
     let many: Vec<_> = (0..60).map(|i| format!("2.0.{i}")).collect();
     let gone = "0".repeat(32);
+    let token = "a".repeat(32);
+    let mut by_token = report("carol", alice.uid.as_str(), &one, true, true);
+    by_token["token"] = json!(token);
+    let mut bad_token = by_token.clone();
+    bad_token["token"] = json!("a by=token:b");
     for body in [
+        by_token,
         report("alice", alice.uid.as_str(), &one, false, true),
         report("bob", &gone, &many, true, true),
         report("bob", &gone, &one, false, false),
@@ -239,6 +245,7 @@ async fn a_package_removal_is_in_the_instance_s_audit_trail() {
         report("a/b", alice.uid.as_str(), &one, false, true),
         report("alice", "../x", &one, false, true),
         json!({ "username": "alice" }),
+        bad_token,
     ] {
         assert_eq!(server.post("package-removal", &bad).await.0, StatusCode::BAD_REQUEST);
     }
@@ -257,6 +264,10 @@ async fn a_package_removal_is_in_the_instance_s_audit_trail() {
         recorded("alice", "package.delete_version", "alice/npm/@alice/pad"),
         "1.0.0"
     );
+    assert_eq!(
+        recorded("carol", "package.delete", "alice/npm/@alice/pad"),
+        format!("by=token:{token} 1.0.0")
+    );
     let missing_owner = format!("user:{gone}/npm/@alice/pad");
     let detail = recorded("bob", "package.delete", &missing_owner);
     assert!(
@@ -267,7 +278,7 @@ async fn a_package_removal_is_in_the_instance_s_audit_trail() {
         recorded("bob", "package.delete_version", &missing_owner),
         "1.0.0 (the delete then failed)"
     );
-    assert_eq!(entries.iter().filter(|e| e.action.starts_with("package.")).count(), 3);
+    assert_eq!(entries.iter().filter(|e| e.action.starts_with("package.")).count(), 4);
 }
 
 /// A publish or a delete is allowed by this answer alone.

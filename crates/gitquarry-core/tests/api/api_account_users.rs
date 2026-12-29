@@ -89,14 +89,15 @@ impl Env {
         .1
     }
 
-    /// The federation tokens of `carol` that the trail says `alice` revoked, sorted.
+    /// The federation tokens of `carol` that the trail says `alice` revoked with
+    /// one of her tokens, sorted.
     async fn audited_revocations(&self) -> Vec<String> {
         let entries = audit::list_recent(&self.ctx.backend(), &self.ctx.cipher).await.unwrap();
         let mut revoked: Vec<_> = entries
             .into_iter()
             .filter(|e| e.action == "federation_token.revoke" && e.actor == "alice")
             .map(|e| {
-                assert_eq!(e.detail.as_deref(), Some("owner=carol"));
+                assert_eq!(without_token(e.detail.as_deref()), "owner=carol");
                 e.target
             })
             .collect();
@@ -146,6 +147,13 @@ fn ok(page: &Page) -> Value {
 fn refused(page: &Page, status: StatusCode, code: &str) {
     assert_eq!(page.status, status, "{}", page.body);
     assert_eq!(json(page)["code"], code, "{}", page.body);
+}
+
+/// `detail` after the uid of the token that made the write, which has to be there.
+#[track_caller]
+fn without_token(detail: Option<&str>) -> &str {
+    let detail = detail.and_then(|detail| detail.strip_prefix("by=token:"));
+    detail.and_then(|detail| detail.get(33..)).expect("no token named")
 }
 
 fn user_uri(user: &User) -> String {
@@ -880,7 +888,15 @@ async fn trail_of_refused_changes(ctx: AppContext) -> Vec<String> {
     let mut trail: Vec<_> = entries
         .into_iter()
         .filter(|e| e.action.starts_with("federation_token."))
-        .map(|e| format!("{} {} {} {}", e.actor, e.action, e.target, e.detail.unwrap_or_default()))
+        .map(|e| {
+            format!(
+                "{} {} {} {}",
+                e.actor,
+                e.action,
+                e.target,
+                without_token(e.detail.as_deref())
+            )
+        })
         .collect();
     trail.sort();
     trail
@@ -957,4 +973,65 @@ async fn a_token_does_not_reach_a_users_repos_by_recreating_them() {
     let (config, _etag) = secret.remote.get_repo_config().await.unwrap();
     assert_eq!(config.full_name, "carol/secret");
     assert!(config.deleted_at.is_none());
+}
+
+/// A write with a stolen token must not read as its owner's own (#1419, CWE-778).
+#[tokio::test]
+async fn the_audit_trail_names_the_token_behind_each_write_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path());
+    let root = env.user("root", true).await;
+    let bob = env.user("bob", false).await;
+    let scopes = [ApiScope::AdminWrite, ApiScope::AccountWrite];
+    let admin = env.token(&root, &scopes).await;
+    let other = env.token(&root, &[ApiScope::AccountRead]).await;
+    let uid_of = async |secret: &str| {
+        let me = ok(&env.call(Method::GET, "/_api/v1/whoami", secret, None).await);
+        me["token"]["uid"].as_str().unwrap().to_string()
+    };
+    let (by, other) = (format!("by=token:{}", uid_of(&admin).await), uid_of(&other).await);
+
+    let other_uri = format!("/_api/v1/tokens/{other}");
+    for (method, uri, body) in [
+        (Method::POST, "/_api/v1/users", Some(json!({ "username": "carol" }))),
+        (
+            Method::PATCH,
+            &user_uri(&bob),
+            Some(json!({ "storage_quota_bytes": 1 })),
+        ),
+        (Method::PATCH, &user_uri(&root), Some(json!({ "theme": "dark" }))),
+        (Method::DELETE, &user_uri(&bob), None),
+        (Method::POST, "/_api/v1/groups", Some(json!({ "name": "acme" }))),
+        (Method::PATCH, &other_uri, Some(json!({ "label": "by=token:forged" }))),
+        (Method::DELETE, &other_uri, None),
+        (Method::POST, "/_api/v1/tokens/self/renew", Some(json!({ "days": 5 }))),
+        (Method::DELETE, "/_api/v1/tokens/self", None),
+    ] {
+        ok(&env.call(method, uri, &admin, body).await);
+    }
+
+    let mut entries = audit::list_recent(&env.ctx.backend(), &env.ctx.cipher).await.unwrap();
+    entries.sort_by(|a, b| a.action.cmp(&b.action));
+    let actions: Vec<&str> = entries.iter().map(|e| e.action.as_str()).collect();
+    assert_eq!(
+        actions,
+        [
+            "group.add_group",
+            "pat.edit",
+            "pat.renew",
+            "pat.revoke",
+            "pat.revoke",
+            "user.add_user",
+            "user.delete_user",
+            "user.set_preferences",
+            "user.set_storage_quota",
+        ]
+    );
+    for entry in &entries {
+        assert_eq!(entry.actor, "root");
+        let detail = entry.detail.as_deref().unwrap_or_default();
+        assert_eq!(detail.matches(&by).count(), 1, "{entry:?}");
+        // What a client wrote comes after it.
+        assert_eq!(detail.find("by=token:"), detail.find(&by), "{entry:?}");
+    }
 }

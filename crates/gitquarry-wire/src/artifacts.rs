@@ -17,6 +17,11 @@ use std::str::FromStr;
 /// contract.
 pub const CALLER_HEADER: &str = "x-gitquarry-caller";
 
+/// Uid of the API token the caller authenticated with, absent for a session.
+/// Artifacts only hands it back in [`PackageRemovalReport::token`]. Same trust
+/// rule as [`CALLER_HEADER`].
+pub const CALLER_TOKEN_HEADER: &str = "x-gitquarry-caller-token";
+
 /// The namespace the request's URL addresses, resolved by core's proxy to
 /// a [`NamespaceOwner`] and sent in its [`fmt::Display`] form
 /// (`user:<uid>`, `group:<uid>`). Same trust rule as [`CALLER_HEADER`].
@@ -140,6 +145,9 @@ pub struct PackageRemoval {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PackageRemovalReport {
     pub username: String,
+    /// [`CALLER_TOKEN_HEADER`] of the request that asked for the delete.
+    #[serde(default)]
+    pub token: Option<Uid>,
     pub owner: NamespaceOwner,
     pub removal: PackageRemoval,
     /// `false` when the delete failed after removing what `removal` lists.

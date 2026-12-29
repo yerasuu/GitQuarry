@@ -17,6 +17,8 @@
 //!   are trusted only on a request that came from core.
 //! - [`gitquarry_wire::artifacts::CALLER_HEADER`]: the username core
 //!   authenticated, or no header for an anonymous client.
+//! - [`gitquarry_wire::artifacts::CALLER_TOKEN_HEADER`]: the uid of the API
+//!   token they used, for the audit trail; no header for a session.
 //! - [`gitquarry_wire::artifacts::OWNER_HEADER`]: the namespace the public
 //!   URL addresses (`/_packages/<namespace>/...`), resolved by core to
 //!   `user:<uid>` or `group:<uid>`. An unknown namespace is core's 404 to

@@ -66,6 +66,7 @@ pub(crate) async fn run(
         if !removal.versions.is_empty() || removal.package_removed {
             let report = PackageRemovalReport {
                 username,
+                token: caller.token,
                 owner: caller.owner,
                 removal: removal.clone(),
                 complete: outcome.is_ok(),

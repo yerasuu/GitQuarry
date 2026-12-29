@@ -26,7 +26,8 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::response::{IntoResponse, Response};
 use gitquarry_wire::artifacts::{
-    CALLER_HEADER, NO_SUCH_PACKAGE, NO_SUCH_PACKAGE_HINT, NamespaceOwner, OWNER_HEADER, PackageRemoval,
+    CALLER_HEADER, CALLER_TOKEN_HEADER, NO_SUCH_PACKAGE, NO_SUCH_PACKAGE_HINT, NamespaceOwner, OWNER_HEADER,
+    PackageRemoval,
 };
 use gitquarry_wire::ipc::SignedRequestBuilderExt;
 use reqwest::{StatusCode, Url};
@@ -204,6 +205,7 @@ async fn call(
         .delete(url.clone())
         .timeout(TIMEOUT)
         .header(CALLER_HEADER, &principal.user().username)
+        .header(CALLER_TOKEN_HEADER, principal.token().uid.as_str())
         .header(OWNER_HEADER, owner.to_string())
         .signed(&link.internal_token)
         .send()

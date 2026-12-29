@@ -151,6 +151,7 @@ async fn a_delete_reaches_artifacts_once_as_the_token_s_owner_and_is_in_its_trai
     assert_eq!(uri, "/_internal/packages/npm/pad/versions/1.0.0");
     assert_eq!(headers["x-internal-token"], "secret");
     assert_eq!(headers["x-gitquarry-caller"], "alice");
+    assert_eq!(headers["x-gitquarry-caller-token"], uid.as_str());
     assert_eq!(headers["x-gitquarry-owner"], format!("user:{}", env.alice.uid).as_str());
 
     env.answers(StatusCode::OK, removal(&["1.1.0"], true, Some(5)));

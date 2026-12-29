@@ -154,6 +154,11 @@ async fn handler_package_removal(State(ctx): State<Arc<AppContext>>, body: Bytes
     if let Err(e) = validate::validate_owner_uid(uid.as_str()) {
         return json_error(StatusCode::BAD_REQUEST, &e.to_string());
     }
+    if let Some(token) = &report.token
+        && let Err(e) = validate::validate_owner_uid(token.as_str())
+    {
+        return json_error(StatusCode::BAD_REQUEST, &e.to_string());
+    }
     let (backend, cipher) = (ctx.backend(), &ctx.cipher);
     let name = match &report.owner {
         NamespaceOwner::User(uid) => access::resolve_user_uid(backend.as_ref(), cipher, uid)
@@ -179,6 +184,9 @@ async fn handler_package_removal(State(ctx): State<Arc<AppContext>>, body: Bytes
     }
     if !report.complete {
         detail.push_str(" (the delete then failed)");
+    }
+    if let Some(token) = &report.token {
+        detail = audit::by_token(token, Some(detail));
     }
     let target = format!("{namespace}/{}/{}", removal.format, removal.name);
     let action = removal_action(removal);

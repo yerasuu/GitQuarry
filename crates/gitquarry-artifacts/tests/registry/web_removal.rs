@@ -14,8 +14,8 @@ use gitquarry_artifacts::storage::quota;
 use gitquarry_artifacts::web::router;
 use gitquarry_test_support::fake_s3::FakeS3;
 use gitquarry_wire::artifacts::{
-    CALLER_HEADER, NAMESPACE_HEADER, NPM_REGISTRY_URL_HEADER, NamespaceOwner, NamespacePermissionRequest, OWNER_HEADER,
-    PackageRemovalReport, PermissionLevel,
+    CALLER_HEADER, CALLER_TOKEN_HEADER, NAMESPACE_HEADER, NPM_REGISTRY_URL_HEADER, NamespaceOwner,
+    NamespacePermissionRequest, OWNER_HEADER, PackageRemovalReport, PermissionLevel,
 };
 use gitquarry_wire::ipc::{AcceptedTokens, INTERNAL_TOKEN_HEADER};
 use gitquarry_wire::{Uid, WIRE_PROTOCOL_VERSION, WIRE_VERSION_HEADER};
@@ -119,7 +119,9 @@ impl Env {
             .header(NAMESPACE_HEADER, "acme")
             .header(NPM_REGISTRY_URL_HEADER, "https://git.example/_packages/acme/npm/");
         if let Some(user) = user {
-            request = request.header(CALLER_HEADER, user);
+            request = request
+                .header(CALLER_HEADER, user)
+                .header(CALLER_TOKEN_HEADER, format!("token-of-{user}"));
         }
         let request = request.body(Body::from(body)).unwrap();
         let response = self.app.clone().oneshot(request).await.unwrap();
@@ -224,6 +226,7 @@ async fn npm_unpublish_of_one_version_deletes_it_and_moves_latest() {
         panic!("one delete, one report")
     };
     assert_eq!((report.username.as_str(), &report.owner), ("max", &acme()));
+    assert_eq!(report.token.as_ref().map(Uid::as_str), Some("token-of-max"));
     assert!(report.complete);
     assert_eq!(report.removal.versions, ["2.0.0"]);
     assert_eq!(report.removal.freed_bytes, Some(before - env.used().await));

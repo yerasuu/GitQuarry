@@ -244,8 +244,10 @@ admin with `admin:read`. A group answer has `name` (its path),
 highest over its chain) and its `members`, by username. A group you can't see is the same
 `not_found` as a missing one. A change that would leave a group with no
 owner is `last_owner`; an admin can't revoke their own admin flag or delete
-their own account here. Every write is in the audit log and the token's
-own trail.
+their own account here.
+
+Every write through the API is in the audit log under the token's owner, with
+`by=token:UID` naming the token that made it, and in the token's own trail.
 
 Packages of the registry, on an instance with `[artifacts]`:
 

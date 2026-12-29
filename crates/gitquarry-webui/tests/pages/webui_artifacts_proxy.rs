@@ -337,6 +337,7 @@ async fn a_logged_in_session_reads_with_the_user_s_own_identity() {
     let got = received(&mut rx);
     assert_eq!(got.uri, "/_packages/npm/left-pad/-/left-pad-1.0.0.tgz");
     assert_eq!(got.only("x-gitquarry-caller"), Some("alice"));
+    assert!(got.headers.get("x-gitquarry-caller-token").is_none());
     assert!(got.headers.get("cookie").is_none());
 }
 
@@ -354,6 +355,7 @@ async fn client_forged_identity_and_internal_headers_are_stripped() {
         .header(header::AUTHORIZATION, bearer(&secret))
         .header(header::COOKIE, "web-session=sealed-abc")
         .header("x-gitquarry-caller", "mallory")
+        .header("x-gitquarry-caller-token", "forged")
         .header("x-gitquarry-owner", "group:forged")
         .header("x-gitquarry-namespace", "bob")
         .header("x-gitquarry-npm-registry-url", "https://evil.example/npm")
@@ -372,6 +374,12 @@ async fn client_forged_identity_and_internal_headers_are_stripped() {
     assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
 
     let got = received(&mut rx);
+    let backend = ctx.backend();
+    let held = gitquarry_core::auth::access::resolve_by_secret(backend.as_ref(), &ctx.cipher, &secret).await;
+    assert_eq!(
+        got.only("x-gitquarry-caller-token"),
+        Some(held.unwrap().unwrap().uid.as_str())
+    );
     assert_eq!(got.only("x-internal-token"), Some(INTERNAL_TOKEN));
     assert_eq!(
         got.only("x-gitquarry-wire-version"),

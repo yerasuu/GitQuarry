@@ -8,6 +8,7 @@
 //! create-only semantics (`expected_etag: None`) already assume exactly
 //! that shape.
 
+use super::uid::Uid;
 use super::{Backend, Cas, get_json, list_all_keys};
 use crate::crypto::Cipher;
 use anyhow::{Result, bail};
@@ -62,6 +63,16 @@ pub struct AuditEntry {
     pub target: String,
     #[serde(default)]
     pub detail: Option<String>,
+}
+
+/// The `detail` of an entry for what `token` did in its owner's name, which the
+/// entry's `actor` alone would tell as the owner's own doing. The token goes
+/// first, because `detail` may quote what a client wrote, a `by=` included.
+pub(crate) fn by_token(token: &Uid, detail: Option<String>) -> String {
+    match detail {
+        Some(detail) => format!("by=token:{token} {detail}"),
+        None => format!("by=token:{token}"),
+    }
 }
 
 /// `"YYYY-MM"` for the month `secs` (Unix seconds) falls in — the first key
