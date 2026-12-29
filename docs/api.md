@@ -222,7 +222,7 @@ request field can name another one.
 | --- | --- |
 | `GET /_api/v1/repos/{uid}/tracker` | Whether the tracker answers, and the token's `permission` and `can` (`read`, `write`) there (`tracker:read`) |
 | `GET`, `POST /_api/v1/repos/{uid}/issues` | List issues (`?q=`, `?status=`), file one `{title, body, priority, kind}` |
-| `GET`, `PATCH /_api/v1/repos/{uid}/issues/{number}` | One issue; edit its title, body, labels, assignees, milestone, priority, kind |
+| `GET`, `PATCH /_api/v1/repos/{uid}/issues/{number}` | One issue; edit its title, body, labels, assignees, milestone, priority, kind (a kind whose level doesn't fit between the parent's and the children's is refused) |
 | `POST /_api/v1/repos/{uid}/issues/{number}/{close,reopen}` | Close or reopen it |
 | `GET`, `POST /_api/v1/repos/{uid}/issues/{number}/comments` | List its comments, oldest first, with `unreadable` (see the lists below); comment `{body}` |
 | `PATCH`, `DELETE /_api/v1/repos/{uid}/issues/{number}/comments/{comment_id}` | Edit your own comment `{body}`; delete yours, or anyone's |

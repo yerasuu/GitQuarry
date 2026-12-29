@@ -236,7 +236,7 @@ pub(super) async fn edit_issue(
     if mode == Mode::DryRun {
         issue.labels = split(&labels_csv);
         issue.assignees = split(&assignees_csv);
-        check_edit(ctx, gate, &issue, &stored).await?;
+        check_edit(ctx, gate, &issue, &stored, earlier).await?;
         earlier.keep(&issue);
         return Ok(Json(gate.issue(headers, issue)).into_response());
     }

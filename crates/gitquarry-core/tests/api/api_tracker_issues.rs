@@ -482,6 +482,52 @@ async fn a_dry_run_checks_the_names_an_issue_is_given_as_the_write_does() {
     }
 }
 
+/// The levels of the default kinds hold for an edit through the API as for one
+/// in the web, and a dry run foresees the refusal, word for word.
+#[tokio::test]
+async fn a_kind_that_does_not_fit_the_hierarchy_is_refused_by_the_write_and_its_dry_run() {
+    let fx = fixture(true).await;
+    let alice = fx.token("alice", &[ApiScope::TrackerWrite]).await;
+    let mut numbers = Vec::new();
+    for kind in ["feature", "task", "subtask"] {
+        let page = fx.post("/issues", &alice, json!({ "title": kind, "kind": kind })).await;
+        assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+        numbers.push(json(&page)["number"].as_u64().unwrap());
+    }
+    let link = fx.ctx.tracker.as_ref().unwrap();
+    for pair in numbers.windows(2) {
+        let edit = gitquarry_wire::tracker::EditIssueRelationsRequest {
+            actor: "alice".to_string(),
+            parent: Some(pair[0]),
+            blocks: Vec::new(),
+            blocked_by: Vec::new(),
+            estimate: None,
+            is_moderator: true,
+        };
+        let written = gitquarry_core::tracker_client::edit_issue_relations(link, &fx.repo, pair[1], &edit)
+            .await
+            .unwrap();
+        assert!(written);
+    }
+
+    let path = format!("/issues/{}", numbers[1]);
+    for (kind, status) in [
+        ("epic", StatusCode::BAD_REQUEST),
+        ("feature", StatusCode::BAD_REQUEST),
+        ("subtask", StatusCode::BAD_REQUEST),
+        ("bug", StatusCode::OK),
+    ] {
+        let input = json!({ "kind": kind });
+        let dry = fx
+            .patch(&format!("{path}?dry_run=true"), &alice, input.clone(), None)
+            .await;
+        let written = fx.patch(&path, &alice, input, None).await;
+        assert_eq!(written.status, status, "{kind}: {}", written.body);
+        assert_eq!(dry.status, status, "{kind}: {}", dry.body);
+        assert_eq!(json(&dry)["error"], json(&written)["error"], "{kind}");
+    }
+}
+
 /// What an issue already holds is no reason to refuse editing the rest of it.
 #[tokio::test]
 async fn a_dry_run_keeps_what_the_repo_has_since_dropped_as_the_write_does() {

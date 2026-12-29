@@ -3,13 +3,16 @@
 //! Mirrors `gitquarry-tracker`'s `domain::issue`: the same checks, in its
 //! order and with its messages, so that a dry run says what the write would.
 
+use super::Previewed;
 use crate::api::error::{ApiError, ErrorCode};
 use crate::api::tracker::{Gate, tracker_error};
 use crate::app::AppContext;
 use crate::storage::entities::RepoConfig;
 use crate::tracker_client;
 use gitquarry_i18n::{Locale, shared};
-use gitquarry_wire::tracker::{IssueSummary, MAX_ISSUE_ASSIGNEES, MAX_ISSUE_LABELS, MilestoneStatus};
+use gitquarry_wire::tracker::{
+    IssueRefDto, IssueSummary, MAX_ISSUE_ASSIGNEES, MAX_ISSUE_LABELS, MilestoneStatus, kind_nests_under,
+};
 
 fn refused(message: String) -> ApiError {
     ApiError::new(ErrorCode::InvalidParameter, message)
@@ -57,19 +60,73 @@ pub(super) async fn check_choices(
     Ok(())
 }
 
+/// Refuses a new kind of `issue` whose level doesn't fit under its parent's or
+/// over one of its children's, with the kinds that `earlier` leaves them. The
+/// tracker lists the first 100 children only, so one after those is refused by
+/// the write alone.
+///
+/// # Errors
+///
+/// `invalid_parameter` for such a kind; a failed read of the repo's config or
+/// of the issue's relations.
+async fn check_levels(
+    gate: &Gate<'_>,
+    issue: &IssueSummary,
+    current: &IssueSummary,
+    earlier: &Previewed,
+) -> Result<(), ApiError> {
+    if issue.kind.is_none() || issue.kind == current.kind {
+        return Ok(());
+    }
+    let relations = tracker_client::issue_relations(gate.link, &gate.target.resolved.uid, issue.number)
+        .await
+        .map_err(|e| tracker_error(&e))?
+        .unwrap_or_default();
+    let config = config(gate).await?;
+    let kinds = config.effective_issue_kinds();
+    let placed = |other: &IssueRefDto| {
+        let kind = earlier
+            .0
+            .get(&other.number)
+            .map_or(&other.kind, |previewed| &previewed.kind);
+        (other.number, kind.clone())
+    };
+    let own = || (issue.number, issue.kind.clone());
+    let parent = relations
+        .ancestors
+        .last()
+        .filter(|parent| issue.parent == Some(parent.number))
+        .map(|parent| (own(), placed(parent)));
+    let children = relations.children.issues.iter().map(|child| (placed(child), own()));
+    for ((child, child_kind), (parent, parent_kind)) in parent.into_iter().chain(children) {
+        if !kind_nests_under(&kinds, child_kind.as_deref(), parent_kind.as_deref()) {
+            return Err(refused(shared::tracker::kind_level_refused(
+                Locale::En,
+                child,
+                &child_kind.unwrap_or_default(),
+                parent,
+                &parent_kind.unwrap_or_default(),
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Refuses what the tracker would of an edit that takes `current` to
 /// `issue`: a label, assignee, milestone, priority or kind the repo doesn't
-/// have, or too many of them.
+/// have, too many of them, or a kind that doesn't fit the issue's place in the
+/// hierarchy once the operations in `earlier` are done.
 ///
 /// # Errors
 ///
 /// `invalid_parameter` for the first one found; a failed read of the repo's
-/// config, an account or the milestone.
+/// config, an account, the milestone or the issue's relations.
 pub(super) async fn check_edit(
     ctx: &AppContext,
     gate: &Gate<'_>,
     issue: &IssueSummary,
     current: &IssueSummary,
+    earlier: &Previewed,
 ) -> Result<(), ApiError> {
     if issue.labels.len() > MAX_ISSUE_LABELS {
         return Err(refused(format!("too many labels (max {MAX_ISSUE_LABELS})")));
@@ -111,5 +168,6 @@ pub(super) async fn check_edit(
             milestone.number,
         )));
     }
-    check_choices(gate, issue, current).await
+    check_choices(gate, issue, current).await?;
+    check_levels(gate, issue, current, earlier).await
 }

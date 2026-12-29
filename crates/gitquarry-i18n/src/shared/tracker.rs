@@ -73,6 +73,14 @@ msg!(
 );
 
 msg!(
+    /// Of the same dry run: `gitquarry-tracker` has its own copy.
+    kind_level_refused(child: u64, child_kind: &str, parent: u64, parent_kind: &str) {
+        Locale::Es => "#{child} (tipo \"{child_kind}\") no puede colgar de #{parent} (tipo \"{parent_kind}\"): el tipo de una tarea hija debe tener un nivel mas profundo que el de su padre",
+        Locale::En => "#{child} (kind \"{child_kind}\") can't sit under #{parent} (kind \"{parent_kind}\"): a child's kind needs a deeper level than its parent's",
+    }
+);
+
+msg!(
     milestone_closed_to_merge_requests(number: u64) {
         Locale::Es => "el milestone #{number} esta cerrado: reabrelo para asignarle merge requests",
         Locale::En => "milestone #{number} is closed: reopen it to assign merge requests to it",

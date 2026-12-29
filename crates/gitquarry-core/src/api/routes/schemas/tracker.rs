@@ -65,7 +65,12 @@ pub(super) fn tracker() -> Vec<(&'static str, Value)> {
             "assignees": { "type": "array", "items": text(), "description": "Usernames; the whole list, `[]` clears it." },
             "milestone": { "type": ["integer", "null"], "minimum": 1, "description": "`null` takes the issue off its milestone." },
             "priority": choice("priority"),
-            "kind": choice("kind"),
+            "kind": {
+                "type": ["string", "null"],
+                "minLength": 1,
+                "maxLength": 64,
+                "description": "One of the repo's kind ids; `null` clears it. One whose level isn't deeper than the parent's, or isn't above every child's, is refused.",
+            },
         }),
     );
     let comment = input(

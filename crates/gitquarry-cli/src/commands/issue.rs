@@ -104,7 +104,7 @@ Examples:
         /// One of the repo's priorities, or none
         #[arg(long)]
         priority: Option<String>,
-        /// One of the repo's issue kinds, or none
+        /// One of the repo's issue kinds, or none; its level must fit between the parent's and the children's
         #[arg(long)]
         kind: Option<String>,
         #[command(flatten)]
