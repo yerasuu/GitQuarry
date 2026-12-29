@@ -3,8 +3,7 @@
 
 use crate::webui::PreEscaped;
 use crate::webui::repo_link;
-use crate::webui::repo_settings::RepoConfForm;
-use crate::webui::repo_settings::checkbox;
+use crate::webui::repo_settings::{FormChrome, RepoConfForm, checkbox};
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::publish_mirrors as t;
 use gitquarry_mirror_external::publish::{
@@ -159,9 +158,9 @@ pub(super) fn render_form(
     repo_name: &str,
     existing: Option<(&PublishMirror, &str)>,
     retry: Option<&RepoConfForm>,
-    csrf: &str,
-    locale: Locale,
+    forms: FormChrome<'_>,
 ) -> Html {
+    let FormChrome { csrf, confirm, locale } = forms;
     let action_url = repo_link(repo_name, "settings", "").to_string();
     // One form per mirror on the page, plus the empty one.
     let id_prefix = existing.map_or("new", |(mirror, _)| mirror.id.as_str());
@@ -269,6 +268,7 @@ pub(super) fn render_form(
                     }
                 }
             }
+            (confirm.field(locale))
             p { button type="submit" { (if existing.is_some() { t::save_button(locale) } else { t::add_button(locale) }) } }
         }
     }

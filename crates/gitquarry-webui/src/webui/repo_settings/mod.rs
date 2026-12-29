@@ -61,7 +61,7 @@ mod topics;
 mod webhooks;
 mod workflow;
 
-use super::{AppError, Flash, repo_link};
+use super::{AppError, Flash, repo_link, url_encode};
 use crate::auth::web::reauth;
 pub(crate) use authority::{hidden_by_deletion, require_repo_authority};
 use gitquarry_core::auth::entities::{Permission, User};
@@ -85,9 +85,21 @@ pub(crate) use section::{mirrors_on_replica, render_settings_section};
 pub(crate) use submit::handler_repo_conf_post;
 pub(crate) use webhooks::{DeliveryLog, fetch_delivery_log};
 
-/// The page of the permission grid, to come back to from the provider.
-pub(crate) fn permissions_url(repo: &str) -> String {
-    repo_link(repo, "settings_permissions", "").to_string()
+/// The page of `section`, to come back to from the provider: with `log`, the
+/// deliveries it lists. `section` may be whatever a `?view=` said.
+pub(crate) fn section_url(repo: &str, section: &str, log: Option<&DeliveryLog>) -> String {
+    match log {
+        Some(log) => log.url(repo),
+        None => repo_link(repo, &url_encode(section), "").to_string(),
+    }
+}
+
+/// What every sub-form that asks who is there needs beside its own data.
+#[derive(Clone, Copy)]
+pub(crate) struct FormChrome<'a> {
+    pub(crate) csrf: &'a str,
+    pub(crate) confirm: &'a reauth::Control,
+    pub(crate) locale: gitquarry_i18n::Locale,
 }
 
 /// The control sits inside its `label`, so `.field`'s full-width rule for
@@ -100,6 +112,16 @@ fn checkbox(name: &str, checked: bool, text: &str) -> Html {
                 " " (text)
             }
         }
+    }
+}
+
+/// The remote a refused mirror form shows again: the one typed, or `stored` if
+/// that may hold a credential before an `@`, which no response carries back.
+fn typed_remote<'a>(form: &'a RepoConfForm, stored: &'a str) -> &'a str {
+    if form.remote_url.contains('@') {
+        stored
+    } else {
+        &form.remote_url
     }
 }
 
@@ -164,7 +186,8 @@ pub(crate) struct RepoConfForm {
     /// `*` default, if any, same as any other repo they haven't listed).
     #[serde(default)]
     perm: String,
-    /// Only read by `set_perm`: what `reauth::confirm_access_change` checks.
+    /// What `reauth::confirm_access_change` checks, for the actions that give
+    /// somebody access or send the repo's contents somewhere.
     #[serde(default)]
     reauth: String,
     /// A branch name (no `refs/heads/` prefix) — only read by
@@ -507,7 +530,7 @@ pub(crate) struct PageChrome<'a> {
     /// The secret an `add_webhook` or `rotate_webhook_secret` just
     /// generated, shown in that one response only and never again.
     pub(crate) webhook_secret: Option<&'a webhooks::ShownSecret>,
-    /// How the permission grid asks who is there.
+    /// How the forms that need it ask who is there.
     pub(crate) confirm: &'a reauth::Control,
     /// `Some(&form)` only when the just-submitted action was rejected or
     /// hit a CAS conflict — lets whichever single sub-form actually failed

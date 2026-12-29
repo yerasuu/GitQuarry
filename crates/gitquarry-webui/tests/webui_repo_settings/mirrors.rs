@@ -10,6 +10,7 @@ use gitquarry_mirror_external::access::{
     self, ExternalMirror, ExternalMirrorProvider, ExternalPrLink, RefSyncStatus, SyncDirection,
 };
 use gitquarry_mirror_external::notice::{Listed, SyncNotice};
+use gitquarry_test_support::PASSWORD;
 
 fn sample_mirror() -> ExternalMirror {
     ExternalMirror {
@@ -80,7 +81,14 @@ async fn both_mirror_pages_say_that_a_backups_replica_does_not_sync_on_its_own()
     assert_eq!(pages().await, [true, true, false]);
     // The page that answers a form keeps saying it.
     let refused = gq
-        .save(&root, &[("conf_action", "add_mirror"), ("remote_url", "nope")])
+        .save(
+            &root,
+            &[
+                ("conf_action", "add_mirror"),
+                ("reauth", PASSWORD),
+                ("remote_url", "nope"),
+            ],
+        )
         .await;
     assert!(refused.body.contains("flash-err"), "{}", refused.body);
     assert!(refused.body.contains(replica_mark::KEY), "{}", refused.body);
@@ -94,6 +102,7 @@ async fn edit_token(gq: &Instance, root: &Session, id: &str, etag: &str, token: 
         root,
         &[
             ("conf_action", "edit_mirror"),
+            ("reauth", PASSWORD),
             ("mirror_id", id),
             ("mirror_etag", etag),
             ("remote_url", "https://github.com/acme/demo.git"),
@@ -117,6 +126,7 @@ async fn a_saved_token_never_comes_back_in_any_response() {
             &root,
             &[
                 ("conf_action", "add_mirror"),
+                ("reauth", PASSWORD),
                 ("remote_url", "https://github.com/acme/demo.git"),
                 ("token", SENTINEL),
                 ("label", "backup"),
@@ -185,6 +195,7 @@ async fn a_url_carrying_a_credential_is_refused_without_echoing_it() {
                 &root,
                 &[
                     ("conf_action", "add_mirror"),
+                    ("reauth", PASSWORD),
                     ("remote_url", remote_url),
                     ("token", "ghp_other"),
                     ("label", "backup"),
@@ -260,6 +271,7 @@ async fn an_edit_that_keeps_the_token_shows_none() {
             &root,
             &[
                 ("conf_action", "edit_mirror"),
+                ("reauth", PASSWORD),
                 ("mirror_id", &mirror.id),
                 ("mirror_etag", &etag),
                 ("remote_url", "https://github.com/acme/demo.git"),
@@ -443,6 +455,7 @@ async fn edit_url(gq: &Instance, root: &Session, id: &str, remote_url: &str, tok
         root,
         &[
             ("conf_action", "edit_mirror"),
+            ("reauth", PASSWORD),
             ("mirror_id", id),
             ("mirror_etag", &etag),
             ("remote_url", remote_url),
@@ -617,10 +630,44 @@ async fn saving_and_syncing_a_mirror_answer_in_the_viewers_language() {
         assert!(page.body.contains(updated), "{locale}: {}", page.body);
 
         store(&gq, &local).await;
-        let sync = [("conf_action", "sync_mirror_now"), ("mirror_id", mirror.id.as_str())];
+        let sync = [
+            ("conf_action", "sync_mirror_now"),
+            ("reauth", PASSWORD),
+            ("mirror_id", mirror.id.as_str()),
+        ];
         let page = gq.save(&root, &sync).await;
         assert!(page.body.contains(synced), "{locale}: {}", page.body);
     }
+}
+
+#[tokio::test]
+async fn an_unconfirmed_sync_sends_nothing() {
+    let gq = Instance::new().await;
+    let forge = tempfile::tempdir().unwrap();
+    gitquarry_test_support::git(forge.path(), &["init", "-q", "--bare"]).await;
+    let work = gitquarry_test_support::Work::new().await;
+    work.commit(&[("f.txt", "private")], "base").await;
+    work.push(&gq.resolved().await, "refs/heads/main").await;
+    let mirror = seed(&gq, sample_mirror()).await;
+    let local = ExternalMirror {
+        remote_url: forge.path().to_string_lossy().to_string(),
+        ..mirror
+    };
+    store(&gq, &local).await;
+    let alice = gq.login("alice").await;
+    let sync = [("conf_action", "sync_mirror_now"), ("mirror_id", local.id.as_str())];
+    let sent = async || gitquarry_test_support::git(forge.path(), &["for-each-ref"]).await;
+
+    let page = gq.save(&alice, &sync).await;
+    assert!(page.body.contains("flash-err"), "{}", page.body);
+    // As the row's form is sent, which shows the refusal in place.
+    let page = gq.save_async(&alice, &sync).await;
+    assert_eq!(page.status, StatusCode::BAD_REQUEST, "{}", page.body);
+    assert_eq!(sent().await, "");
+
+    gq.save_async(&alice, &[&sync[..], &[("reauth", PASSWORD)]].concat())
+        .await;
+    assert!(sent().await.contains("refs/heads/main"));
 }
 
 #[tokio::test]
@@ -686,7 +733,11 @@ async fn an_archived_repo_offers_no_sync_and_refuses_one() {
     assert!(!html.contains(r#"value="sync_mirror_now""#), "{html}");
     assert!(html.contains(r#"value="delete_mirror""#), "{html}");
     let root = gq.login("root").await;
-    let sync = [("conf_action", "sync_mirror_now"), ("mirror_id", mirror.id.as_str())];
+    let sync = [
+        ("conf_action", "sync_mirror_now"),
+        ("reauth", PASSWORD),
+        ("mirror_id", mirror.id.as_str()),
+    ];
     let refused = gq.save(&root, &sync).await;
 
     assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);

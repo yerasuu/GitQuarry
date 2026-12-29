@@ -243,6 +243,81 @@ async fn a_repo_permission_changes_only_once_confirmed() {
     assert_eq!(env.user("other").await.repos.get(&repo), Some(&Permission::Developer));
 }
 
+/// Every kind of account, over the same gate: what each action does once
+/// confirmed is in `webui_repo_settings`.
+#[tokio::test]
+async fn no_kind_of_account_opens_a_repo_unconfirmed() {
+    let env = admins().await;
+    let _ = gitquarry_core::domain::repo::create(&env.ctx, "acme/site", None, None, None, Visibility::Private)
+        .await
+        .unwrap()
+        .unwrap();
+    let repo = async || env.ctx.resolve_repo("acme/site").await.unwrap().unwrap();
+    let hook = [
+        ("conf_action", "add_webhook"),
+        ("webhook_url", "https://93.184.216.34/hook"),
+        ("webhook_push", "1"),
+    ];
+    let remote = ("remote_url", "https://github.com/mallory/site.git");
+    let mirror = [("conf_action", "add_mirror"), remote, ("token", "ghp_typed")];
+    let publish = [("conf_action", "add_publish_mirror"), remote];
+    let public = [("visibility", "public")];
+    let to_pass = [
+        ("conf_action", "move_repo"),
+        ("new_namespace", "pass"),
+        ("new_local_name", "site"),
+        ("confirm_name", "acme/site"),
+    ];
+    for name in ["pass", "code", "key", "oidc", "nothing"] {
+        let session = env.session(name, None).await;
+        for fields in [&hook[..], &mirror, &publish, &public, &to_pass] {
+            let html = submit(&env, &session, "/acme/site", fields, "").await;
+            assert!(html.contains("flash-err"), "{name} {fields:?}: {html}");
+        }
+        let repo = repo().await;
+        let hooks = gitquarry_core::domain::webhook::list(&env.ctx, &repo.uid)
+            .await
+            .unwrap();
+        assert!(hooks.is_empty(), "{name}");
+        let backend = env.ctx.backend();
+        for kind in ["mirrors", "publish-mirrors"] {
+            let prefix = format!("repos/{}/{kind}/", repo.uid);
+            let keys = gitquarry_core::storage::list_all_keys(backend.as_ref(), &prefix)
+                .await
+                .unwrap();
+            assert!(keys.is_empty(), "{name}: {keys:?}");
+        }
+        let (config, _etag) = repo.remote.get_repo_config().await.unwrap();
+        assert_eq!(config.visibility, Visibility::Private, "{name}");
+    }
+
+    // Each page is the one to come back to from the provider.
+    let oidc = env.session("oidc", None).await;
+    for view in [
+        "settings",
+        "settings_mirrors",
+        "settings_publish",
+        "settings_webhooks",
+        "settings_move",
+    ] {
+        let url = format!("/acme/site?view={view}");
+        let start = sign_in_link(&oidc.get(&env.app, &url).await.body);
+        let back = env.round_trip(Some(&oidc), &start, &email("oidc"), None).await;
+        assert_eq!(back.location(), url);
+    }
+    let recent = json!({ "how": "oidc", "at": unix_secs() });
+    let oidc = env.session("oidc", Some(recent)).await;
+    submit(&env, &oidc, "/acme/site", &hook, "").await;
+    let uid = repo().await.uid;
+    assert_eq!(
+        gitquarry_core::domain::webhook::list(&env.ctx, &uid)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
 /// Whoever picks the provider picks who it says is signing in.
 #[tokio::test]
 async fn the_provider_changes_only_once_confirmed() {

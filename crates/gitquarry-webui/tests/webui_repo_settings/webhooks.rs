@@ -12,6 +12,7 @@ use gitquarry_core::storage::audit::AuditEntry;
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::webhooks::{Webhook, WebhookEvent};
 use gitquarry_i18n::Locale;
+use gitquarry_test_support::PASSWORD;
 
 /// An IP literal, so saving it checks the address without a DNS lookup.
 const URL: &str = "https://93.184.216.34/hooks/in?token=query-marker-366";
@@ -20,6 +21,7 @@ const OWN_SECRET: &str = "own-secret-marker-366-abcdefghij";
 fn create_fields(url: &str) -> Vec<(&str, &str)> {
     vec![
         ("conf_action", "add_webhook"),
+        ("reauth", PASSWORD),
         ("webhook_url", url),
         ("webhook_push", "1"),
     ]
@@ -161,7 +163,11 @@ async fn refusals_explain_themselves_and_store_nothing() {
         (create_fields("ftp://93.184.216.34/"), "must start with https://"),
         (create_fields("https://127.0.0.1/"), "a loopback address"),
         (
-            vec![("conf_action", "add_webhook"), ("webhook_url", URL)],
+            vec![
+                ("conf_action", "add_webhook"),
+                ("reauth", PASSWORD),
+                ("webhook_url", URL),
+            ],
             "at least one event",
         ),
         (
@@ -193,6 +199,7 @@ async fn edit_rotate_and_delete_are_audited_by_host() {
             &alice,
             &[
                 ("conf_action", "edit_webhook"),
+                ("reauth", PASSWORD),
                 ("webhook_id", id),
                 ("webhook_url", "https://93.184.216.35/other"),
                 ("webhook_issue", "1"),
@@ -212,7 +219,14 @@ async fn edit_rotate_and_delete_are_audited_by_host() {
     assert_eq!(stored_secret(&gq, &after).await, first);
 
     let rotated = gq
-        .save(&alice, &[("conf_action", "rotate_webhook_secret"), ("webhook_id", id)])
+        .save(
+            &alice,
+            &[
+                ("conf_action", "rotate_webhook_secret"),
+                ("reauth", PASSWORD),
+                ("webhook_id", id),
+            ],
+        )
         .await;
     assert!(no_store(&rotated));
     let second = shown_secrets(&rotated.body);
@@ -283,7 +297,11 @@ async fn owner_and_maintainer_manage_webhooks_nobody_else() {
         );
         for fields in [
             create_fields(URL),
-            vec![("conf_action", "rotate_webhook_secret"), ("webhook_id", id.as_str())],
+            vec![
+                ("conf_action", "rotate_webhook_secret"),
+                ("reauth", PASSWORD),
+                ("webhook_id", id.as_str()),
+            ],
             vec![("conf_action", "delete_webhook"), ("webhook_id", id.as_str())],
         ] {
             let page = gq.save(&session, &fields).await;
@@ -358,6 +376,7 @@ async fn the_form_subscribes_to_merge_request_comments_and_reviews() {
             &alice,
             &[
                 ("conf_action", "add_webhook"),
+                ("reauth", PASSWORD),
                 ("webhook_url", URL),
                 ("webhook_merge_request_comment", "1"),
                 ("webhook_merge_request_review", "1"),
@@ -389,6 +408,7 @@ async fn the_form_subscribes_to_new_commits_on_merge_requests_on_their_own() {
             &alice,
             &[
                 ("conf_action", "add_webhook"),
+                ("reauth", PASSWORD),
                 ("webhook_url", URL),
                 ("webhook_merge_request_updated", "1"),
             ],
@@ -444,7 +464,11 @@ async fn a_change_is_audited_when_an_archived_secret_stays_in_the_bucket() {
         ("delete_webhook", "webhook.delete", &removed),
         ("rotate_webhook_secret", "webhook.rotate_secret", &rotated),
     ] {
-        let fields = [("conf_action", action), ("webhook_id", hook.id.as_str())];
+        let fields = [
+            ("conf_action", action),
+            ("reauth", PASSWORD),
+            ("webhook_id", hook.id.as_str()),
+        ];
         let page = gq.save(&alice, &fields).await;
 
         let entries = audited(&gq).await;

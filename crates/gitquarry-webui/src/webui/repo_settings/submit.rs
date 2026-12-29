@@ -4,7 +4,7 @@ use super::authority::{hidden_by_deletion, needs_owner_tier, require_repo_author
 use super::move_repo::MoveTargets;
 use super::required_reviewers::fetch_reviewers_without_grant;
 use super::section::{mirrors_on_replica, render_settings_section, section_for_action};
-use super::{FlashOutcome, Namespaces, PageChrome, RepoConfForm, RepoState, permissions_url};
+use super::{FlashOutcome, FormChrome, Namespaces, PageChrome, RepoConfForm, RepoState, section_url};
 use crate::auth::web::{login, reauth};
 use crate::webui::guards::{Tier, guarded};
 use crate::webui::repo_link;
@@ -140,10 +140,12 @@ pub(crate) async fn handler_repo_conf_post(
             .await;
             return Ok(Redirect::to(&repo_link(&name, "settings", "").to_string()).into_response());
         }
-        "move_repo" => match super::move_repo::move_repo(&ctx, me.as_ref(), &resolved, &name, &form, locale).await? {
-            Err(msg) => FlashOutcome::Invalid(msg),
-            Ok(new_name) => return Ok(Redirect::to(&format!("/{}", url_encode(&new_name))).into_response()),
-        },
+        "move_repo" => {
+            match super::move_repo::move_repo(&ctx, &headers, me.as_ref(), &resolved, &name, &form, locale).await? {
+                Err(msg) => FlashOutcome::Invalid(msg),
+                Ok(new_name) => return Ok(Redirect::to(&format!("/{}", url_encode(&new_name))).into_response()),
+            }
+        }
         "set_perm" => {
             super::permissions::save_perm(&ctx, &headers, &resolved, &name, &form, me.as_ref(), locale).await?
         }
@@ -182,7 +184,7 @@ pub(crate) async fn handler_repo_conf_post(
             super::lfs_limit::save_lfs_max_blob_size(&ctx, &resolved, &name, &form, actor, locale).await?
         }
         "add_mirror" | "edit_mirror" | "sync_mirror_now" => {
-            super::mirrors::save_mirror(&ctx, &resolved, &name, &form, actor, locale).await?
+            super::mirrors::save_mirror(&ctx, &headers, &resolved, &name, &form, actor, locale).await?
         }
         "delete_mirror" => {
             let (outcome, confirm) =
@@ -202,7 +204,8 @@ pub(crate) async fn handler_repo_conf_post(
             outcome
         }
         "preview_mirror_force" | "apply_mirror_force" | "restore_mirror_force" => {
-            let (outcome, force) = super::mirror_force::save_force(&ctx, &resolved, &form, actor, locale).await?;
+            let (outcome, force) =
+                super::mirror_force::save_force(&ctx, &headers, &resolved, &form, actor, locale).await?;
             shown_force = force;
             outcome
         }
@@ -212,17 +215,19 @@ pub(crate) async fn handler_repo_conf_post(
         | "preview_publish_mirror"
         | "publish_mirror_now" => {
             let (outcome, preview) =
-                super::publish_mirrors::save_publish_mirror(&ctx, &resolved, &name, &form, actor, locale).await?;
+                super::publish_mirrors::save_publish_mirror(&ctx, &headers, &resolved, &name, &form, actor, locale)
+                    .await?;
             shown_preview = preview;
             outcome
         }
         "add_webhook" | "edit_webhook" | "rotate_webhook_secret" | "delete_webhook" => {
-            let (outcome, secret) = super::webhooks::save_webhook(&ctx, &resolved, &name, &form, actor, locale).await?;
+            let (outcome, secret) =
+                super::webhooks::save_webhook(&ctx, &headers, &resolved, &name, &form, actor, locale).await?;
             shown_secret = secret;
             outcome
         }
-        "redeliver_webhook" => super::webhooks::redeliver(&ctx, &resolved, &name, &form, actor, locale).await,
-        _ => super::general::save_conf(&ctx, &resolved, &name, &form, actor, locale).await?,
+        "redeliver_webhook" => super::webhooks::redeliver(&ctx, &headers, &resolved, &name, &form, actor, locale).await,
+        _ => super::general::save_conf(&ctx, &headers, &resolved, &name, &form, actor, locale).await?,
     };
     let is_async = headers.contains_key(crate::webui::ASYNC_HEADER);
     let cas_conflict_msg = gitquarry_i18n::shared::cas_conflict(locale);
@@ -283,7 +288,8 @@ pub(crate) async fn handler_repo_conf_post(
     } else {
         None
     };
-    let confirm = reauth::Control::for_access_change(&ctx, &headers, permissions_url(&name)).await;
+    let page = section_url(&name, section_for_action(&form.action), delivery_log.as_ref());
+    let confirm = reauth::Control::for_access_change(&ctx, &headers, page).await;
     // Async (`data-async-target="#mirrors-section"`, see `crate::webui::ASYNC_HEADER`'s
     // own doc comment): `sync_mirror_now`/`delete_mirror` only ever change
     // this one section, and everything `render_mirrors_section` needs is
@@ -303,8 +309,12 @@ pub(crate) async fn handler_repo_conf_post(
                     release_links: &release_links,
                 },
                 shown_delete.as_ref(),
-                &csrf_field(&headers),
-                locale,
+                None,
+                FormChrome {
+                    csrf: &csrf_field(&headers),
+                    confirm: &confirm,
+                    locale,
+                },
             )
             .into_string(),
         )

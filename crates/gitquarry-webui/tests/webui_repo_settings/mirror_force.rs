@@ -8,7 +8,7 @@ use axum::http::StatusCode;
 use gitquarry_core::auth::entities::Permission;
 use gitquarry_mirror_external::access::{self, ExternalMirror, RefSyncStatus};
 use gitquarry_mirror_external::force::{AUDIT_REF_FORCE, list_forced};
-use gitquarry_test_support::{Work, git};
+use gitquarry_test_support::{PASSWORD, Work, git};
 use std::path::{Path, PathBuf};
 
 const SENTINEL: &str = "ghp_SENTINEL_FORCE_TOKEN_296";
@@ -133,6 +133,7 @@ impl Diverged {
     ) -> Vec<(&'a str, &'a str)> {
         let mut fields = vec![
             ("conf_action", action),
+            ("reauth", PASSWORD),
             ("mirror_id", self.mirror_id.as_str()),
             ("force_ref", MAIN),
             ("force_direction", direction),
@@ -300,7 +301,11 @@ async fn an_automatic_resolution_is_listed_with_its_level() {
     let page =
         d.gq.save(
             &alice,
-            &[("conf_action", "sync_mirror_now"), ("mirror_id", d.mirror_id.as_str())],
+            &[
+                ("conf_action", "sync_mirror_now"),
+                ("reauth", PASSWORD),
+                ("mirror_id", d.mirror_id.as_str()),
+            ],
         )
         .await;
 
@@ -324,6 +329,29 @@ async fn confirming_the_other_way_overwrites_this_repo() {
     assert!(page.body.contains("refs/heads/main forced"), "{}", page.body);
     assert_eq!(d.local_main().await, Some(d.remote.clone()));
     assert_eq!(d.remote_main().await, d.remote);
+}
+
+#[tokio::test]
+async fn an_unconfirmed_force_changes_nothing_and_asks_again() {
+    let d = diverged().await;
+    let alice = d.gq.login("alice").await;
+    for attempt in ["", "not the password"] {
+        let mut fields = d.confirmed("local_wins");
+        fields.retain(|(name, _)| *name != "reauth");
+        fields.push(("reauth", attempt));
+        let page = d.gq.save(&alice, &fields).await;
+        assert!(page.body.contains("flash-err"), "{}", page.body);
+        assert_eq!((d.remote_main().await, d.local_main().await), d.unchanged_both());
+        assert_eq!(d.records().await, 0);
+        for kept in [
+            r#"value="apply_mirror_force""#,
+            r#"name="force_confirm_ref" autocomplete="off" required value="refs/heads/main""#,
+            r#"name="force_confirm_head" value="1" checked"#,
+        ] {
+            assert!(page.body.contains(kept), "{kept}: {}", page.body);
+        }
+        assert!(!page.body.contains("not the password"), "{}", page.body);
+    }
 }
 
 #[tokio::test]

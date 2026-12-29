@@ -5,6 +5,7 @@ mod close_issues;
 mod danger_zone;
 mod default_branch;
 mod general;
+mod identity;
 mod issue_fields;
 mod labels;
 mod lfs_limit;

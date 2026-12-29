@@ -9,7 +9,7 @@ use gitquarry_core::auth::entities::Permission;
 use gitquarry_mirror_external::publish::log::PublishLog;
 use gitquarry_mirror_external::publish::{self, FilterConfig, FilterMode, MirrorToken, PublishMirror, Publisher};
 use gitquarry_test_support::undeletable::Undeletable;
-use gitquarry_test_support::{Work, git};
+use gitquarry_test_support::{PASSWORD, Work, git};
 use std::sync::Arc;
 
 async fn seed(gq: &Instance) -> PublishMirror {
@@ -52,6 +52,7 @@ async fn the_owner_adds_one_and_a_maintainer_cannot() {
     gq.user_with_perm("maint", Permission::Maintainer).await;
     let fields = [
         ("conf_action", "add_publish_mirror"),
+        ("reauth", PASSWORD),
         ("label", "public"),
         ("remote_url", "https://github.com/acme/public.git"),
         ("publish_mode", "allowlist"),
@@ -88,6 +89,7 @@ async fn a_ref_pattern_aimed_at_merge_requests_is_refused_with_a_flash() {
             &root,
             &[
                 ("conf_action", "add_publish_mirror"),
+                ("reauth", PASSWORD),
                 ("remote_url", "https://github.com/acme/public.git"),
                 ("publish_branches", "refs/merge-requests/*"),
             ],
@@ -221,7 +223,11 @@ async fn publish_now_surfaces_the_error_to_the_click_and_logs_the_run() {
     let page = gq
         .save(
             &alice,
-            &[("conf_action", "publish_mirror_now"), ("publish_mirror_id", &mirror.id)],
+            &[
+                ("conf_action", "publish_mirror_now"),
+                ("reauth", PASSWORD),
+                ("publish_mirror_id", &mirror.id),
+            ],
         )
         .await;
 
@@ -243,12 +249,32 @@ async fn publish_now_surfaces_the_error_to_the_click_and_logs_the_run() {
 }
 
 #[tokio::test]
+async fn an_unconfirmed_publish_now_runs_nothing() {
+    let gq = Instance::new().await;
+    let mirror = seed_on_a_host_since_disallowed(&gq).await;
+    let alice = gq.login("alice").await;
+    let fields = [
+        ("conf_action", "publish_mirror_now"),
+        ("publish_mirror_id", mirror.id.as_str()),
+    ];
+
+    let page = gq.save(&alice, &fields).await;
+
+    assert!(page.body.contains("flash-err"), "{}", page.body);
+    let log = publish::log::get(&gq.ctx, &gq.resolved().await.uid, &mirror.id)
+        .await
+        .unwrap();
+    assert!(log.runs.is_empty(), "{}", page.body);
+}
+
+#[tokio::test]
 async fn only_the_owner_can_publish_now_and_only_with_the_csrf_token() {
     let gq = Instance::new().await;
     let mirror = seed_on_a_host_since_disallowed(&gq).await;
     gq.user_with_perm("maint", Permission::Maintainer).await;
     let fields = [
         ("conf_action", "publish_mirror_now"),
+        ("reauth", PASSWORD),
         ("publish_mirror_id", mirror.id.as_str()),
     ];
 
@@ -281,6 +307,7 @@ async fn an_edit_with_a_blank_token_keeps_the_stored_one() {
             &alice,
             &[
                 ("conf_action", "edit_publish_mirror"),
+                ("reauth", PASSWORD),
                 ("publish_mirror_id", &mirror.id),
                 ("publish_mirror_etag", &etag),
                 ("label", "renamed"),
@@ -312,6 +339,7 @@ async fn a_rejected_add_comes_back_with_what_was_typed_but_not_the_token() {
             &root,
             &[
                 ("conf_action", "add_publish_mirror"),
+                ("reauth", PASSWORD),
                 ("label", "typed-label"),
                 ("remote_url", "https://github.com/acme/typed.git"),
                 ("token", "typed-secret-token"),
@@ -350,6 +378,7 @@ async fn a_rejected_edit_comes_back_typed_and_never_shows_the_stored_token() {
             &alice,
             &[
                 ("conf_action", "edit_publish_mirror"),
+                ("reauth", PASSWORD),
                 ("publish_mirror_id", &mirror.id),
                 ("publish_mirror_etag", &etag),
                 ("label", "half-typed"),
@@ -529,6 +558,7 @@ async fn published_history_mirror(gq: &Instance, public: &std::path::Path) -> Pu
 fn history_edit<'a>(mirror: &'a PublishMirror, etag: &'a str, exclude: &'a str) -> Vec<(&'a str, &'a str)> {
     vec![
         ("conf_action", "edit_publish_mirror"),
+        ("reauth", PASSWORD),
         ("publish_mirror_id", &mirror.id),
         ("publish_mirror_etag", etag),
         ("label", "public"),
@@ -639,6 +669,7 @@ async fn a_move_to_another_host_with_a_blank_token_is_refused() {
                 &alice,
                 &[
                     ("conf_action", "edit_publish_mirror"),
+                    ("reauth", PASSWORD),
                     ("publish_mirror_id", &mirror.id),
                     ("publish_mirror_etag", &etag),
                     ("label", "public"),
@@ -712,7 +743,10 @@ async fn a_run_log_the_bucket_kept_is_listed_and_can_be_deleted_again() {
     assert!(err.to_string().contains("run log is still in the bucket"), "{err:#}");
 
     let alice = gq.login("alice").await;
-    let html = gq.save(&alice, &[("conf_action", "add_publish_mirror")]).await.body;
+    let html = gq
+        .save(&alice, &[("conf_action", "add_publish_mirror"), ("reauth", PASSWORD)])
+        .await
+        .body;
     assert!(
         html.contains(&format!("run log of the deleted mirror {}", mirror.id)),
         "{html}"
@@ -747,7 +781,10 @@ async fn archived_copies_the_bucket_kept_are_listed_and_can_be_purged_again() {
     publish::delete(&refusing, &uid, &mirror.id).await.unwrap_err();
 
     let alice = gq.login("alice").await;
-    let html = gq.save(&alice, &[("conf_action", "add_publish_mirror")]).await.body;
+    let html = gq
+        .save(&alice, &[("conf_action", "add_publish_mirror"), ("reauth", PASSWORD)])
+        .await
+        .body;
     let notice = format!("copies of the deleted mirror {}", mirror.id);
     assert!(html.contains(&notice), "{html}");
 
@@ -905,7 +942,11 @@ async fn an_archived_repo_offers_no_publish_and_refuses_one() {
     let page = gq.get(&settings_url("settings_publish"), Some(&root)).await;
     assert!(!page.body.contains(r#"value="publish_mirror_now""#), "{}", page.body);
     assert!(page.body.contains(r#"value="preview_publish_mirror""#), "{}", page.body);
-    let publish_now = [("conf_action", "publish_mirror_now"), ("publish_mirror_id", &mirror.id)];
+    let publish_now = [
+        ("conf_action", "publish_mirror_now"),
+        ("reauth", PASSWORD),
+        ("publish_mirror_id", &mirror.id),
+    ];
     let refused = gq.save(&root, &publish_now).await;
 
     assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);

@@ -2,9 +2,11 @@
 //! fields, minus `owner` (always re-derived from the repo's namespace, see
 //! [`save_conf`]'s doc comment).
 
-use super::{FlashOutcome, RepoConfForm};
+use super::{FlashOutcome, FormChrome, RepoConfForm};
+use crate::auth::web::reauth;
 use crate::webui::PreEscaped;
-use crate::webui::{AppError, Flash, render_flash, repo_link};
+use crate::webui::{AppError, repo_link};
+use axum::http::HeaderMap;
 use gitquarry_core::domain;
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::entities::{RepoConfig, Visibility};
@@ -24,8 +26,11 @@ use maud::{Html, html};
 /// [`super::move_repo::move_repo`], which already keeps `owner` and the
 /// namespace in lockstep. Recomputing it here on every save also self-heals
 /// any repo a stale build of this form already mismatched.
+///
+/// Changing the visibility takes confirming who does it; the rest doesn't.
 pub(super) async fn save_conf(
     ctx: &gitquarry_core::app::AppContext,
+    headers: &HeaderMap,
     resolved: &gitquarry_core::app::ResolvedRepo,
     name: &str,
     form: &RepoConfForm,
@@ -45,6 +50,14 @@ pub(super) async fn save_conf(
         Ok(description) => description,
         Err(e) => return Ok(FlashOutcome::Invalid(e.to_string())),
     };
+    // Written over this same read, so a visibility changed since isn't put back
+    // unconfirmed.
+    let (current, etag) = resolved.remote.get_repo_config().await?;
+    if visibility != current.visibility
+        && let Err(message) = reauth::confirm_access_change(ctx, headers, &form.reauth, locale).await
+    {
+        return Ok(FlashOutcome::Invalid(message));
+    }
     let patch = domain::repo::ConfPatch {
         description,
         owner: new_owner,
@@ -52,7 +65,8 @@ pub(super) async fn save_conf(
         archived,
         is_template,
     };
-    Ok(match domain::repo::set_conf(ctx, resolved, patch).await? {
+    let saved = domain::repo::set_conf_over(ctx, resolved, current, etag.as_deref(), patch).await?;
+    Ok(match saved {
         (Cas::Ok, detail) => {
             if let Some(detail) = detail {
                 gitquarry_core::storage::audit::record(
@@ -71,19 +85,15 @@ pub(super) async fn save_conf(
     })
 }
 
-pub fn render_repo_conf_form(
+pub(super) fn render_repo_conf_form(
     repo_name: &str,
     config: &RepoConfig,
     current_owner: &str,
-    csrf: &str,
-    message: Option<Flash>,
     retry: Option<&RepoConfForm>,
-    locale: gitquarry_i18n::Locale,
+    forms: FormChrome<'_>,
 ) -> Html {
     use gitquarry_i18n::web::repo_settings as t;
-    // `retry` only ever shows up on a CAS conflict here (there's no other
-    // way this specific form gets rejected) — falls back to `config` on a
-    // plain load, same as before.
+    let FormChrome { csrf, confirm, locale } = forms;
     let description = retry.map_or(config.description.as_deref().unwrap_or(""), |f| f.description.as_str());
     let visibility = retry.map_or(config.visibility, |f| match f.visibility.as_str() {
         "limited" => Visibility::Limited,
@@ -99,7 +109,6 @@ pub fn render_repo_conf_form(
         p class="muted" {
             (t::repo_conf_prose_prefix(locale)) code { (repo_name) "/.conf/config.json" } (t::repo_conf_prose_suffix(locale))
         }
-        (PreEscaped(render_flash(message, locale)))
         form method="post" action=(repo_link(repo_name, "settings", "").to_string()) data-async data-async-target="#repo-settings-body" data-async-extra-target="#title-bar" data-confirm=(t::save_general_confirm(locale)) {
             (PreEscaped(csrf))
             div class="field" {
@@ -133,6 +142,8 @@ pub fn render_repo_conf_form(
                     " " (t::is_template_checkbox_hint(locale))
                 }
             }
+            (confirm.field(locale))
+            p class="hint" { (t::visibility_confirm_hint(locale)) }
             p { button type="submit" { (t::save_button(locale)) } }
         }
         }

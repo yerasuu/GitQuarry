@@ -7,9 +7,11 @@
 mod form;
 mod report;
 
-use super::{FlashOutcome, RepoConfForm};
+use super::{FlashOutcome, FormChrome, RepoConfForm};
+use crate::auth::web::reauth;
 use crate::webui::PreEscaped;
 use crate::webui::{AppError, non_empty, repo_link, settings_section};
+use axum::http::HeaderMap;
 use form::{mirror_from_form, render_form};
 use gitquarry_core::app::AppContext;
 use gitquarry_core::storage::Cas;
@@ -68,8 +70,11 @@ pub(crate) struct ShownPreview {
 
 /// Dispatches `add_publish_mirror`/`edit_publish_mirror`/
 /// `delete_publish_mirror`/`preview_publish_mirror`/`publish_mirror_now`.
+/// Whoever does it confirms who they are, except to delete or preview one,
+/// which send nothing out.
 pub(super) async fn save_publish_mirror(
     ctx: &gitquarry_core::app::AppContext,
+    headers: &HeaderMap,
     resolved: &gitquarry_core::app::ResolvedRepo,
     name: &str,
     form: &RepoConfForm,
@@ -93,6 +98,9 @@ pub(super) async fn save_publish_mirror(
                 Ok(mirror) => mirror,
                 Err(msg) => return Ok((FlashOutcome::Invalid(msg), None)),
             };
+            if let Err(message) = reauth::confirm_access_change(ctx, headers, &form.reauth, locale).await {
+                return Ok((FlashOutcome::Invalid(message), None));
+            }
             match publish::create(ctx, &resolved.uid, mirror).await {
                 Ok(created) => {
                     audit("publish_mirror.add", created.display_name()).await;
@@ -113,6 +121,9 @@ pub(super) async fn save_publish_mirror(
                 Ok(mirror) => mirror,
                 Err(msg) => return Ok((FlashOutcome::Invalid(msg), None)),
             };
+            if let Err(message) = reauth::confirm_access_change(ctx, headers, &form.reauth, locale).await {
+                return Ok((FlashOutcome::Invalid(message), None));
+            }
             // The etag the browser loaded the form with, so an edit that
             // landed in between is a conflict rather than silently lost.
             let bumped = mirror.filter_epoch != existing_epoch;
@@ -164,6 +175,9 @@ pub(super) async fn save_publish_mirror(
                 return Err(AppError::not_found(anyhow::anyhow!("no such publish mirror")));
             };
             gitquarry_core::domain::release::require_unarchived(resolved, locale).await?;
+            if let Err(message) = reauth::confirm_access_change(ctx, headers, &form.reauth, locale).await {
+                return Ok((FlashOutcome::Invalid(message), None));
+            }
             // Inline, like the external mirrors' "sync now": the click asked
             // for this run, so it waits for it and hears how it ended. The
             // error is already redacted and capped by the run.
@@ -207,9 +221,9 @@ pub(super) fn render_publish_mirrors_section(
     archived: bool,
     shown: Option<&ShownPreview>,
     retry: Option<&RepoConfForm>,
-    csrf: &str,
-    locale: Locale,
+    forms: FormChrome<'_>,
 ) -> Html {
+    let FormChrome { csrf, confirm, locale } = forms;
     let action_url = repo_link(repo_name, "settings", "").to_string();
     settings_section(
         &t::heading(locale),
@@ -279,6 +293,7 @@ pub(super) fn render_publish_mirrors_section(
                                         (PreEscaped(csrf))
                                         input type="hidden" name="conf_action" value="publish_mirror_now";
                                         input type="hidden" name="publish_mirror_id" value=(mirror.id);
+                                        (confirm.inline(locale))
                                         button type="submit" { (t::publish_button(locale)) }
                                     }
                                     " "
@@ -306,13 +321,12 @@ pub(super) fn render_publish_mirrors_section(
                     repo_name,
                     Some((mirror, etag.as_str())),
                     retry.filter(|f| f.action == "edit_publish_mirror" && f.publish_mirror_id == mirror.id),
-                    csrf,
-                    locale,
+                    forms,
                 ))
                 hr;
             }
             h4 { (t::add_heading(locale)) }
-            (render_form(repo_name, None, retry.filter(|f| f.action == "add_publish_mirror"), csrf, locale))
+            (render_form(repo_name, None, retry.filter(|f| f.action == "add_publish_mirror"), forms))
         },
     )
 }

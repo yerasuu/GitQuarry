@@ -1,8 +1,10 @@
 //! Relocating a repo to a new namespace/name.
 
-use super::RepoConfForm;
+use super::{FormChrome, RepoConfForm};
+use crate::auth::web::reauth;
 use crate::webui::PreEscaped;
 use crate::webui::{AppError, repo_link};
+use axum::http::HeaderMap;
 use gitquarry_core::auth::entities::User;
 use gitquarry_core::domain;
 use gitquarry_core::domain::repo_batch::{self, BatchAction, ItemOutcome};
@@ -44,8 +46,11 @@ use maud::{Html, html};
 /// With `drop_grants`, the permissions users were given on the repo are then
 /// removed as `gitquarry repos move --drop-grants` removes them, and only
 /// from a repo whose move succeeded.
+///
+/// Whoever does it confirms who they are, also to rename it in its namespace.
 pub(super) async fn move_repo(
     ctx: &gitquarry_core::app::AppContext,
+    headers: &HeaderMap,
     me: Option<&User>,
     resolved: &gitquarry_core::app::ResolvedRepo,
     name: &str,
@@ -113,6 +118,9 @@ pub(super) async fn move_repo(
             .map_err(anyhow::Error::new)?;
     }
 
+    if let Err(message) = reauth::confirm_access_change(ctx, headers, &form.reauth, locale).await {
+        return Ok(Err(message));
+    }
     let renamed = domain::repo::rename(
         ctx,
         resolved,
@@ -250,14 +258,14 @@ fn namespace_options(targets: &MoveTargets, selected: Option<&str>) -> Html {
 /// Same order of risk as `danger_zone::render_delete_repo_form` (every
 /// existing clone URL for the old path stops working), same confirmation-
 /// by-typing-the-name friction.
-pub fn render_move_repo_form(
+pub(super) fn render_move_repo_form(
     repo_name: &str,
     targets: &MoveTargets,
-    csrf: &str,
     retry: Option<&RepoConfForm>,
-    locale: gitquarry_i18n::Locale,
+    forms: FormChrome<'_>,
 ) -> Html {
     use gitquarry_i18n::web::repo_settings as t;
+    let FormChrome { csrf, confirm, locale } = forms;
     let new_namespace = retry.map(|f| f.new_namespace.as_str());
     let new_local_name = retry.map_or("", |f| f.new_local_name.as_str());
     let confirm_name = retry.map_or("", |f| f.confirm_name.as_str());
@@ -291,6 +299,7 @@ pub fn render_move_repo_form(
                 label { (t::confirm_label(locale)) }
                 input name="confirm_name" value=(confirm_name) required size="40" placeholder=(repo_name);
             }
+            (confirm.field(locale))
             p { button type="submit" { (t::move_button(locale)) } }
         }
         }

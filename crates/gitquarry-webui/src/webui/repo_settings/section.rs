@@ -1,6 +1,6 @@
 //! The settings tab: its sidebar and the section `?view=` picks.
 
-use super::{Namespaces, PageChrome, RepoState};
+use super::{FormChrome, Namespaces, PageChrome, RepoState};
 use crate::webui::PreEscaped;
 use crate::webui::render_flash;
 use crate::webui::repo_link;
@@ -205,6 +205,7 @@ pub(crate) fn render_settings_section(
         retry,
         locale,
     } = chrome;
+    let forms = FormChrome { csrf, confirm, locale };
     // Scopes `retry` (only ever the one action that just failed, if any)
     // down to the single sub-form it actually belongs to — every other
     // sub-form gets `None` and falls back to its own stored value, same as
@@ -306,7 +307,7 @@ pub(crate) fn render_settings_section(
         ),
         "settings_mirrors" => html! {
             @if let Some(shown) = mirror_force {
-                (super::mirror_force::render_panel(repo_name, shown, csrf, locale))
+                (super::mirror_force::render_panel(repo_name, shown, retry_for("apply_mirror_force"), forms))
             }
             @if let Some(shown) = mirror_diff {
                 (super::mirror_diff::render_panel(repo_name, shown, config.archived, csrf, locale))
@@ -323,8 +324,8 @@ pub(crate) fn render_settings_section(
                     release_links,
                 },
                 mirror_delete,
-                csrf,
-                locale,
+                retry,
+                forms,
             ))
             (super::release_trash::render_release_trash(repo_name, release_trash, config.archived, csrf, locale))
         },
@@ -334,8 +335,7 @@ pub(crate) fn render_settings_section(
             config.archived,
             publish_preview,
             retry,
-            csrf,
-            locale,
+            forms,
         ),
         "settings_webhooks" => super::webhooks::render_webhooks_section(
             repo_name,
@@ -343,11 +343,10 @@ pub(crate) fn render_settings_section(
             webhook_deliveries,
             webhook_secret,
             retry,
-            csrf,
-            locale,
+            forms,
         ),
         "settings_move" => {
-            super::move_repo::render_move_repo_form(repo_name, move_targets, csrf, retry_for("move_repo"), locale)
+            super::move_repo::render_move_repo_form(repo_name, move_targets, retry_for("move_repo"), forms)
         }
         "settings_danger_zone" => super::danger_zone::render_delete_repo_form(
             repo_name,
@@ -361,7 +360,7 @@ pub(crate) fn render_settings_section(
         // `?view=` value — same "unknown view, show the first tab" fallback
         // every other repo view already has via `handler_repo`'s own
         // `view.get("view").map_or("about", ...)`.
-        _ => super::general::render_repo_conf_form(repo_name, config, current_owner, csrf, None, retry_for(""), locale),
+        _ => super::general::render_repo_conf_form(repo_name, config, current_owner, retry_for(""), forms),
     };
     html! {
       div id="repo-settings-body" {

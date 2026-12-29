@@ -5,6 +5,7 @@
 use crate::support::*;
 use axum::http::StatusCode;
 use gitquarry_core::auth::entities::Permission;
+use gitquarry_test_support::PASSWORD;
 
 /// Regression: 13 sections wrapped badly (or forced `table.tabs`'s own
 /// horizontal scroll) in the old horizontal `project_subnav` row — the
@@ -213,12 +214,14 @@ async fn a_maintainer_cannot_take_owner_tier_actions() {
         &[("conf_action", "delete_repo"), ("confirm_name", REPO)],
         &[
             ("conf_action", "move_repo"),
+            ("reauth", PASSWORD),
             ("new_namespace", "bob"),
             ("new_local_name", "proj"),
             ("confirm_name", REPO),
         ],
         &[
             ("conf_action", "add_mirror"),
+            ("reauth", PASSWORD),
             ("remote_url", "https://github.com/acme/demo.git"),
             ("token", "ghp_secret"),
         ],

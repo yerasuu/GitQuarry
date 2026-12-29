@@ -11,9 +11,11 @@ mod deliveries;
 pub(super) use deliveries::redeliver;
 pub(crate) use deliveries::{DeliveryLog, fetch_delivery_log};
 
-use super::{FlashOutcome, RepoConfForm};
+use super::{FlashOutcome, FormChrome, RepoConfForm};
+use crate::auth::web::reauth;
 use crate::webui::PreEscaped;
 use crate::webui::{AppError, copy_button, repo_link, settings_section};
+use axum::http::HeaderMap;
 use gitquarry_core::domain::webhook::{self, Issued, NewWebhook, SecretChoice, WebhookChanges, WebhookError};
 use gitquarry_core::webhooks::delivery::DISABLED_REASON;
 use gitquarry_core::webhooks::{
@@ -37,8 +39,11 @@ fn shown(issued: Issued) -> Option<ShownSecret> {
     issued.generated_secret.map(|secret| ShownSecret { id, secret })
 }
 
+/// Whoever does it confirms who they are, except to delete one: a webhook sends
+/// out what happens in the repo for as long as it is there.
 pub(super) async fn save_webhook(
     ctx: &gitquarry_core::app::AppContext,
+    headers: &HeaderMap,
     resolved: &gitquarry_core::app::ResolvedRepo,
     name: &str,
     form: &RepoConfForm,
@@ -46,6 +51,11 @@ pub(super) async fn save_webhook(
     locale: Locale,
 ) -> Result<(FlashOutcome, Option<ShownSecret>), AppError> {
     let uid = &resolved.uid;
+    if form.action != "delete_webhook"
+        && let Err(message) = reauth::confirm_access_change(ctx, headers, &form.reauth, locale).await
+    {
+        return Ok((FlashOutcome::Invalid(message), None));
+    }
     if form.action == "add_webhook" {
         let new = NewWebhook {
             url: form.webhook_url.trim(),
@@ -233,11 +243,11 @@ pub(super) fn render_webhooks_section(
     log: Option<&DeliveryLog>,
     shown_secret: Option<&ShownSecret>,
     retry: Option<&RepoConfForm>,
-    csrf: &str,
-    locale: Locale,
+    forms: FormChrome<'_>,
 ) -> Html {
+    let FormChrome { csrf, confirm, locale } = forms;
     if let Some((log, hook)) = log.and_then(|log| Some((log, hooks.iter().find(|h| h.id == log.webhook_id)?))) {
-        return deliveries::render(repo_name, hook, log, csrf, locale);
+        return deliveries::render(repo_name, hook, log, forms);
     }
     let action = repo_link(repo_name, "settings", "").to_string();
     let retry_add = retry.filter(|f| f.action == "add_webhook");
@@ -273,6 +283,7 @@ pub(super) fn render_webhooks_section(
                                 (PreEscaped(csrf))
                                 input type="hidden" name="conf_action" value="rotate_webhook_secret";
                                 input type="hidden" name="webhook_id" value=(hook.id);
+                                (confirm.inline(locale))
                                 button type="submit" { (t::rotate_button(locale)) }
                             }
                             form method="post" action=(&action) class="inline-form" data-async data-async-target="#repo-settings-body" data-confirm=(t::delete_confirm(locale, hook.host())) {
@@ -285,7 +296,7 @@ pub(super) fn render_webhooks_section(
                     }
                     tr {
                         td colspan="6" {
-                            (render_edit_form(&action, hook, retry.filter(|f| f.action == "edit_webhook" && f.webhook_id == hook.id.as_str()), csrf, locale))
+                            (render_edit_form(&action, hook, retry.filter(|f| f.action == "edit_webhook" && f.webhook_id == hook.id.as_str()), forms))
                         }
                     }
                 }
@@ -305,13 +316,15 @@ pub(super) fn render_webhooks_section(
                     label for="webhook-new-secret" { (t::field_secret(locale)) }
                     input name="webhook_secret" type="password" autocomplete="new-password" size="40" maxlength=(MAX_SECRET_LEN) placeholder=(t::secret_placeholder(locale)) id="webhook-new-secret";
                 }
+                (confirm.field(locale))
                 button type="submit" { (t::add_button(locale)) }
             }
         }))
     }
 }
 
-fn render_edit_form(action: &str, hook: &Webhook, retry: Option<&RepoConfForm>, csrf: &str, locale: Locale) -> Html {
+fn render_edit_form(action: &str, hook: &Webhook, retry: Option<&RepoConfForm>, forms: FormChrome<'_>) -> Html {
+    let FormChrome { csrf, confirm, locale } = forms;
     let url = retry.map_or(hook.url.as_str(), |f| f.webhook_url.as_str());
     let active = retry.map_or(hook.active, |f| !f.webhook_active.is_empty());
     // One edit form per webhook on the page, so ids carry the webhook's.
@@ -327,6 +340,7 @@ fn render_edit_form(action: &str, hook: &Webhook, retry: Option<&RepoConfForm>, 
             }
             (render_event_boxes(|event| retry.map_or(hook.events.contains(&event), |f| !event_field(f, event).is_empty()), locale))
             (super::checkbox("webhook_active", active, &t::field_active(locale)))
+            (confirm.field(locale))
             button type="submit" { (t::save_button(locale)) }
         }
     }

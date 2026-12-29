@@ -1,4 +1,5 @@
 use crate::support::*;
+use gitquarry_test_support::PASSWORD;
 
 /// Every one of these notices was fixed English text.
 #[tokio::test]
@@ -47,6 +48,7 @@ async fn the_settings_notices_are_in_the_viewers_language() {
 
     let fields = [
         ("conf_action", "move_repo"),
+        ("reauth", PASSWORD),
         ("confirm_name", REPO),
         ("new_namespace", "alice"),
         ("new_local_name", "..."),

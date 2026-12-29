@@ -9,6 +9,8 @@ bucket under the repo (`repos/<uid>/webhooks`), sealed like everything else.
 The repo's owners and maintainers (and instance admins) can open the tab and
 manage them; anyone else is refused, and a private repo answers as if it
 didn't exist to those who can't see it. A repo has at most 20 webhooks.
+Everything but deleting one asks to confirm who is there, with the password, a
+2FA code, a passkey or a new sign-in through OIDC.
 
 Each webhook stores a destination URL, checked against `[webhooks]` when it is
 saved (see Configuration), the events it is for (`push`, `issue`,

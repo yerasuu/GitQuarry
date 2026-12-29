@@ -13,6 +13,7 @@ use gitquarry_mirror_external::deletion::{
     DeletionCandidate, DeletionClass, DeletionDecision, DeletionPlan, DeletionSide, PendingDeletion, PendingKind,
     PendingStatus, list_pending, record_pending,
 };
+use gitquarry_test_support::PASSWORD;
 use gitquarry_test_support::Work;
 
 const SENTINEL: &str = "ghp_SENTINEL_TOKEN_12345";
@@ -167,6 +168,7 @@ async fn the_form_takes_retention_days_and_warns_about_auto() {
             &root,
             &[
                 ("conf_action", "add_mirror"),
+                ("reauth", PASSWORD),
                 ("remote_url", "https://github.com/acme/demo.git"),
                 ("token", SENTINEL),
                 ("label", "backup"),
@@ -222,6 +224,7 @@ async fn the_form_sets_the_release_trash_retention_and_an_older_page_keeps_it() 
         let etag = stored().await.1;
         let mut fields = vec![
             ("conf_action", "edit_mirror"),
+            ("reauth", PASSWORD),
             ("mirror_id", id.as_str()),
             ("mirror_etag", etag.as_str()),
             ("remote_url", "https://github.com/acme/demo.git"),
@@ -256,6 +259,7 @@ async fn a_retention_out_of_range_or_not_a_number_is_refused() {
                 &root,
                 &[
                     ("conf_action", "add_mirror"),
+                    ("reauth", PASSWORD),
                     ("remote_url", "https://github.com/acme/demo.git"),
                     ("token", SENTINEL),
                     ("applied_retention_days", days),
@@ -913,7 +917,11 @@ async fn deletions_a_breaker_held_back_show_in_the_readers_language_and_not_as_a
             "{locale}"
         );
 
-        let sync = [("conf_action", "sync_mirror_now"), ("mirror_id", mirror.id.as_str())];
+        let sync = [
+            ("conf_action", "sync_mirror_now"),
+            ("reauth", PASSWORD),
+            ("mirror_id", mirror.id.as_str()),
+        ];
         let flash = gq.save(&root, &sync).await;
         assert!(flash.body.contains(&format!("<span>{flashed}")), "{}", flash.body);
         assert!(

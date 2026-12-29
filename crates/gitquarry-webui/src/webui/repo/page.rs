@@ -226,8 +226,12 @@ pub(crate) async fn handler_repo(
                 mirror_force: None,
                 mirror_delete: None,
                 webhook_secret: None,
-                confirm: &reauth::Control::for_access_change(&ctx, &headers, repo_settings::permissions_url(&name))
-                    .await,
+                confirm: &reauth::Control::for_access_change(
+                    &ctx,
+                    &headers,
+                    repo_settings::section_url(&name, view, delivery_log.as_ref()),
+                )
+                .await,
                 retry: None,
                 locale,
             },

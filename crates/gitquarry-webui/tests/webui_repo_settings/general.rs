@@ -2,6 +2,7 @@
 
 use crate::support::*;
 use axum::http::StatusCode;
+use gitquarry_test_support::PASSWORD;
 
 /// Regression: `owner` used to be a free `<select>` any admin could point
 /// at an unrelated user/group, independent of the repo's actual namespace.
@@ -75,7 +76,7 @@ async fn saving_unlisted_and_back_moves_the_repo_off_and_onto_the_index() {
         ("unlisted", Visibility::Unlisted, false),
         ("public", Visibility::Public, true),
     ] {
-        let saved = gq.save(&root, &[("visibility", field)]).await;
+        let saved = gq.save(&root, &[("reauth", PASSWORD), ("visibility", field)]).await;
         assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
         assert_eq!(gq.config().await.visibility, visibility);
         let uids = gitquarry_core::storage::settings::list_visible_repo_uids(gq.ctx.backend().as_ref())
@@ -91,7 +92,8 @@ async fn saving_unlisted_and_back_moves_the_repo_off_and_onto_the_index() {
         }
     }
 
-    gq.save(&root, &[("visibility", "unlisted")]).await;
+    gq.save(&root, &[("reauth", PASSWORD), ("visibility", "unlisted")])
+        .await;
     let html = gq.get(&settings_url("settings"), Some(&root)).await.body;
     assert!(html.contains(r#"<option value="unlisted" selected>"#), "{html}");
 }
@@ -113,7 +115,11 @@ async fn an_async_save_brings_the_title_bar_up_to_date() {
         ("unlisted", Some("unlisted")),
         ("public", None),
     ] {
-        let fields = [("visibility", visibility), ("description", "Now described")];
+        let fields = [
+            ("reauth", PASSWORD),
+            ("visibility", visibility),
+            ("description", "Now described"),
+        ];
         let saved = gq.save_async(&root, &fields).await;
         assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
         // `app.js` takes the second root element for the extra target.
@@ -133,7 +139,12 @@ async fn an_async_save_brings_the_title_bar_up_to_date() {
 async fn a_save_audits_the_visibility_flip_and_a_description_change() {
     let gq = Instance::new().await;
     let root = gq.login("root").await;
-    let saved = gq.save(&root, &[("visibility", "private"), ("description", "d")]).await;
+    let saved = gq
+        .save(
+            &root,
+            &[("reauth", PASSWORD), ("visibility", "private"), ("description", "d")],
+        )
+        .await;
     assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
 
     let audit = gitquarry_core::storage::audit::list_recent(&gq.ctx.backend(), &gq.ctx.cipher)

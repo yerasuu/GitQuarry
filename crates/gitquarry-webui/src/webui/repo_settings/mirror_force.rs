@@ -9,10 +9,12 @@
 //! showed, so the apply overwrites exactly what the user looked at or
 //! refuses.
 
-use super::{FlashOutcome, RepoConfForm};
+use super::{FlashOutcome, FormChrome, RepoConfForm};
+use crate::auth::web::reauth;
 use crate::webui::PreEscaped;
 use crate::webui::{AppError, repo_link};
 use anyhow::Result;
+use axum::http::HeaderMap;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::domain::release;
 use gitquarry_core::storage::uid::Uid;
@@ -118,9 +120,12 @@ fn restore_refused_text(error: &anyhow::Error, locale: Locale) -> String {
 }
 
 /// Dispatches `preview_mirror_force`, `apply_mirror_force` and
-/// `restore_mirror_force`, all Owner tier (see `needs_owner_tier`).
+/// `restore_mirror_force`, all Owner tier (see `needs_owner_tier`). Whoever
+/// applies one confirms who they are, and a refusal shows the preview again with
+/// what was typed. A restore only puts back what one overwrote.
 pub(super) async fn save_force(
     ctx: &AppContext,
+    headers: &HeaderMap,
     resolved: &ResolvedRepo,
     form: &RepoConfForm,
     actor: &str,
@@ -148,21 +153,24 @@ pub(super) async fn save_force(
         }),
         limits: DiffLimits::default(),
     };
+    let shown = |preview| ShownForce {
+        mirror_id: mirror.id.clone(),
+        mirror_label: mirror.display_name(),
+        retention_days: mirror
+            .applied_retention_days
+            .unwrap_or(gitquarry_mirror_external::access::DEFAULT_APPLIED_RETENTION_DAYS),
+        preview,
+    };
     if form.action == "preview_mirror_force" {
         return Ok(match preview_force(ctx, resolved, &mirror, &force).await {
-            Ok(preview) => (
-                FlashOutcome::Ok(t::previewed(locale)),
-                Some(ShownForce {
-                    mirror_id: mirror.id.clone(),
-                    mirror_label: mirror.display_name(),
-                    retention_days: mirror
-                        .applied_retention_days
-                        .unwrap_or(gitquarry_mirror_external::access::DEFAULT_APPLIED_RETENTION_DAYS),
-                    preview,
-                }),
-            ),
+            Ok(preview) => (FlashOutcome::Ok(t::previewed(locale)), Some(shown(preview))),
             Err(e) => (FlashOutcome::Invalid(refused_text(&e, locale)), None),
         });
+    }
+    if let Err(message) = reauth::confirm_access_change(ctx, headers, &form.reauth, locale).await {
+        // The refs may have moved, and then there is nothing left to confirm.
+        let preview = preview_force(ctx, resolved, &mirror, &force).await.ok();
+        return Ok((FlashOutcome::Invalid(message), preview.map(shown)));
     }
     let confirmation = ForceConfirmation {
         typed_ref_name: &form.force_confirm_ref,
@@ -271,8 +279,15 @@ pub(super) fn force_buttons(
 }
 
 /// The preview with its confirmation, above the mirrors list. Commit
-/// subjects and names come from either side and are escaped by maud.
-pub(super) fn render_panel(repo_name: &str, shown: &ShownForce, csrf: &str, locale: Locale) -> Html {
+/// subjects and names come from either side and are escaped by maud. `retry` is
+/// a refused `apply_mirror_force`.
+pub(super) fn render_panel(
+    repo_name: &str,
+    shown: &ShownForce,
+    retry: Option<&RepoConfForm>,
+    forms: FormChrome<'_>,
+) -> Html {
+    let FormChrome { csrf, confirm, locale } = forms;
     let action_url = repo_link(repo_name, "settings", "").to_string();
     let preview = &shown.preview;
     let d = &preview.divergence;
@@ -336,15 +351,15 @@ pub(super) fn render_panel(repo_name: &str, shown: &ShownForce, csrf: &str, loca
                 @if preview.is_head {
                     p class="flash-err" { (t::head_warning(locale)) }
                     label {
-                        input type="checkbox" name="force_confirm_head" value="1";
+                        input type="checkbox" name="force_confirm_head" value="1" checked[retry.is_some_and(|f| f.force_confirm_head == "1")];
                         " " (t::head_checkbox(locale))
                     }
                 }
                 label {
                     (t::type_ref_label(locale, &d.ref_name)) " "
-                    input type="text" name="force_confirm_ref" autocomplete="off" required;
+                    input type="text" name="force_confirm_ref" autocomplete="off" required value=[retry.map(|f| &f.force_confirm_ref)];
                 }
-                " "
+                (confirm.field(locale))
                 button type="submit" class="danger" { (t::confirm_button(locale)) }
             }
         }

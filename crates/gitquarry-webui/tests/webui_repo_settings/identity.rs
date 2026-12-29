@@ -1,0 +1,240 @@
+//! What gives lasting access to a repo's contents takes more than the session
+//! of who may do it: a stolen one could otherwise leave a way out for the code,
+//! or make it public. Each refusal keeps what was typed, except the secrets.
+
+use crate::support::*;
+use gitquarry_core::domain::webhook::{self, NewWebhook, SecretChoice};
+use gitquarry_core::webhooks::{SystemResolver, WebhookEvent};
+use gitquarry_mirror_external::access::ExternalMirror;
+use gitquarry_mirror_external::publish::{self, MirrorToken, PublishMirror};
+use gitquarry_test_support::PASSWORD;
+
+const TYPED_SECRET: &str = "typed-secret-marker-1395-abcdef";
+
+/// What any of these actions would change, its audit trail included.
+async fn state(gq: &Instance) -> String {
+    let uid = gq.resolved().await.uid;
+    let hooks = webhook::list(&gq.ctx, &uid).await.unwrap();
+    let mirrors = gitquarry_mirror_external::domain::list_with_etags(&gq.ctx, &uid)
+        .await
+        .unwrap();
+    let publish = publish::list_with_etags(&gq.ctx, &uid).await.unwrap();
+    let config = gq.config().await;
+    let audited = gitquarry_core::storage::audit::list_recent(&gq.ctx.backend(), &gq.ctx.cipher)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.target == REPO)
+        .count();
+    format!(
+        "{hooks:?} {mirrors:?} {publish:?} {} {} {:?} {audited}",
+        config.full_name, config.visibility, config.description
+    )
+}
+
+/// `fields` changes nothing without a confirmation or with a wrong one, and
+/// each answer shows `kept`; with the password it goes through.
+async fn only_once_confirmed(gq: &Instance, alice: &Session, fields: &[(&str, &str)], kept: &[&str]) {
+    let before = state(gq).await;
+    for attempt in ["", "not the password"] {
+        let page = gq.save(alice, &[fields, &[("reauth", attempt)]].concat()).await;
+        assert!(page.body.contains("flash-err"), "{fields:?}: {}", page.body);
+        assert_eq!(state(gq).await, before, "{fields:?}");
+        for kept in kept {
+            assert!(page.body.contains(kept), "{fields:?} lost {kept}: {}", page.body);
+        }
+        for secret in [TYPED_SECRET, "not the password"] {
+            assert!(!page.body.contains(secret), "{fields:?}: {}", page.body);
+        }
+        assert!(page.body.contains(r#"name="reauth""#), "{fields:?}: {}", page.body);
+    }
+    gq.save(alice, &[fields, &[("reauth", PASSWORD)]].concat()).await;
+    assert_ne!(state(gq).await, before, "{fields:?}");
+}
+
+#[tokio::test]
+async fn a_webhook_is_made_changed_or_rotated_only_once_confirmed() {
+    let gq = Instance::new().await;
+    let alice = gq.login("alice").await;
+    let new = NewWebhook {
+        url: "https://93.184.216.34/first",
+        events: [WebhookEvent::Push].into(),
+        secret: SecretChoice::Generate,
+        created_by: "alice",
+    };
+    let hook = webhook::create(&gq.ctx, &gq.resolved().await.uid, new, &SystemResolver)
+        .await
+        .unwrap()
+        .webhook;
+    let id = hook.id.as_str();
+
+    let typed = r#"value="https://93.184.216.34/typed""#;
+    let issue = r#"name="webhook_issue" value="1" checked"#;
+    let add = [
+        ("conf_action", "add_webhook"),
+        ("webhook_url", "https://93.184.216.34/typed"),
+        ("webhook_issue", "1"),
+        ("webhook_secret", TYPED_SECRET),
+    ];
+    only_once_confirmed(&gq, &alice, &add, &[typed, issue]).await;
+
+    let paused = [
+        ("conf_action", "edit_webhook"),
+        ("webhook_id", id),
+        ("webhook_url", "https://93.184.216.34/elsewhere"),
+        ("webhook_issue", "1"),
+    ];
+    let elsewhere = r#"value="https://93.184.216.34/elsewhere""#;
+    only_once_confirmed(&gq, &alice, &paused, &[elsewhere, issue]).await;
+    let resumed = [&paused[..], &[("webhook_active", "1")]].concat();
+    let active = r#"name="webhook_active" value="1" checked"#;
+    only_once_confirmed(&gq, &alice, &resumed, &[elsewhere, active]).await;
+
+    let rotate = [("conf_action", "rotate_webhook_secret"), ("webhook_id", id)];
+    only_once_confirmed(&gq, &alice, &rotate, &[]).await;
+}
+
+#[tokio::test]
+async fn a_mirror_is_made_or_changed_only_once_confirmed() {
+    let gq = Instance::new().await;
+    let alice = gq.login("alice").await;
+    let typed = [
+        ("remote_url", "https://github.com/mallory/typed.git"),
+        ("token", TYPED_SECRET),
+        ("label", "typed label"),
+        ("provider", "gitlab"),
+        ("direction", "push_only"),
+        ("mirror_enabled", "1"),
+        ("branch_patterns", "typed/*"),
+        ("deletions", "confirm"),
+        ("max_deletions_per_run", "7"),
+        ("sync_priority", "81"),
+        ("on_diverge_tags", "local_wins"),
+    ];
+    let kept = [
+        r#"value="https://github.com/mallory/typed.git""#,
+        r#"value="typed label""#,
+        r#"value="gitlab" selected"#,
+        r#"value="push_only" selected"#,
+        r#"value="typed/*""#,
+        r#"value="confirm" selected"#,
+        r#"value="7""#,
+        r#"value="81""#,
+        r#"value="local_wins" selected"#,
+    ];
+    let add = [&[("conf_action", "add_mirror")], &typed[..]].concat();
+    only_once_confirmed(&gq, &alice, &add, &kept).await;
+
+    let uid = gq.resolved().await.uid;
+    let old = ExternalMirror {
+        remote_url: "https://github.com/acme/demo.git".to_string(),
+        token: MirrorToken::new("ghp_stored".to_string()),
+        ..Default::default()
+    };
+    let old = gitquarry_mirror_external::domain::create(&gq.ctx, &uid, old)
+        .await
+        .unwrap();
+    let (_, etag) = gitquarry_mirror_external::domain::get(&gq.ctx, &uid, &old.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let edit = [
+        &[
+            ("conf_action", "edit_mirror"),
+            ("mirror_id", old.id.as_str()),
+            ("mirror_etag", etag.as_str()),
+        ],
+        &typed[..],
+        // What tells this form from the one of the mirror added above.
+        &[("tag_patterns", "typed-tag/*")],
+    ]
+    .concat();
+    let etag_kept = format!(r#"name="mirror_etag" value="{}""#, etag.replace('"', "&quot;"));
+    let kept = [&kept[..], &[r#"value="typed-tag/*""#, &etag_kept]].concat();
+    only_once_confirmed(&gq, &alice, &edit, &kept).await;
+}
+
+#[tokio::test]
+async fn a_publish_mirror_is_made_or_changed_only_once_confirmed() {
+    let gq = Instance::new().await;
+    let alice = gq.login("alice").await;
+    let typed = [
+        ("remote_url", "https://github.com/mallory/typed.git"),
+        ("token", TYPED_SECRET),
+        ("mirror_enabled", "1"),
+        ("publish_mode", "exclude"),
+        ("publish_branches", "typed-branch"),
+        ("publish_publisher_name", "Mallory"),
+        ("publish_publisher_email", "mallory@example.com"),
+    ];
+    let kept = [
+        r#"value="https://github.com/mallory/typed.git""#,
+        r#"value="exclude" selected"#,
+        r#"value="typed-branch""#,
+        r#"value="mallory@example.com""#,
+    ];
+    let add = [&[("conf_action", "add_publish_mirror")], &typed[..]].concat();
+    only_once_confirmed(&gq, &alice, &add, &kept).await;
+
+    let uid = gq.resolved().await.uid;
+    let old = PublishMirror {
+        remote_url: "https://github.com/acme/public.git".to_string(),
+        ..Default::default()
+    };
+    let old = publish::create(&gq.ctx, &uid, old).await.unwrap();
+    let (_, etag) = publish::get(&gq.ctx, &uid, &old.id).await.unwrap().unwrap();
+    let edit = [
+        &[
+            ("conf_action", "edit_publish_mirror"),
+            ("publish_mirror_id", old.id.as_str()),
+            ("publish_mirror_etag", etag.as_str()),
+        ],
+        &typed[..],
+        &[("label", "typed label")],
+    ]
+    .concat();
+    let kept = [&kept[..], &[r#"value="typed label""#]].concat();
+    only_once_confirmed(&gq, &alice, &edit, &kept).await;
+}
+
+#[tokio::test]
+async fn the_visibility_changes_only_once_confirmed_and_the_rest_without() {
+    let gq = Instance::new().await;
+    let alice = gq.login("alice").await;
+    for visibility in ["private", "limited", "unlisted", "public"] {
+        let described = format!("typed for {visibility}");
+        let fields = [("visibility", visibility), ("description", described.as_str())];
+        let picked = format!(r#"value="{visibility}" selected"#);
+        let typed = format!(r#"value="{described}""#);
+        only_once_confirmed(&gq, &alice, &fields, &[&picked, &typed]).await;
+    }
+
+    let fields = [("visibility", "public"), ("description", "only described")];
+    let page = gq.save(&alice, &fields).await;
+    assert!(page.body.contains("flash-ok"), "{}", page.body);
+    assert_eq!(gq.config().await.description.as_deref(), Some("only described"));
+}
+
+#[tokio::test]
+async fn a_repo_is_moved_only_once_confirmed() {
+    let gq = Instance::new().await;
+    let alice = gq.login("alice").await;
+    let before = state(&gq).await;
+    let fields = [
+        ("conf_action", "move_repo"),
+        ("new_namespace", "alice"),
+        ("new_local_name", "typed-name"),
+        ("confirm_name", REPO),
+        ("drop_grants", "1"),
+    ];
+    for attempt in ["", "not the password"] {
+        let page = gq.save(&alice, &[&fields[..], &[("reauth", attempt)]].concat()).await;
+        assert!(page.body.contains("flash-err"), "{}", page.body);
+        assert!(page.body.contains(r#"value="typed-name""#), "{}", page.body);
+        let drop = r#"name="drop_grants" value="1" checked"#;
+        assert!(page.body.contains(drop), "{}", page.body);
+        assert_eq!(state(&gq).await, before);
+    }
+    gq.save(&alice, &[&fields[..], &[("reauth", PASSWORD)]].concat()).await;
+    assert!(gq.ctx.resolve_repo("alice/typed-name").await.unwrap().is_some());
+}

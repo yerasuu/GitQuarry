@@ -14,6 +14,7 @@ use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::webhooks::delivery::{self, Clock, DeliveryStatus, DeliverySummary, Engine};
 use gitquarry_core::webhooks::{DestinationPolicy, Resolver, WebhookEvent, WebhookId};
+use gitquarry_test_support::PASSWORD;
 use std::io::{Read, Write};
 use std::net::{IpAddr, TcpListener};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -180,12 +181,34 @@ impl Setup {
                 session,
                 &[
                     ("conf_action", "redeliver_webhook"),
+                    ("reauth", PASSWORD),
                     ("webhook_id", self.hook.as_str()),
                     ("delivery_id", delivery),
                 ],
             )
             .await
     }
+}
+
+#[tokio::test]
+async fn an_unconfirmed_redelivery_queues_nothing_and_stays_on_its_page() {
+    let s = setup(receiver(|_| 200)).await;
+    s.push().await;
+    s.drain().await;
+    let done = s.deliveries().await.remove(0);
+    let alice = s.gq.login("alice").await;
+    let fields = [
+        ("conf_action", "redeliver_webhook"),
+        ("webhook_id", s.hook.as_str()),
+        ("delivery_id", done.id.as_str()),
+    ];
+
+    let page = s.gq.save(&alice, &fields).await;
+
+    assert!(page.body.contains("flash-err"), "{}", page.body);
+    assert_eq!(s.deliveries().await.len(), 1);
+    assert_eq!(rows(&page.body).len(), 1, "{}", page.body);
+    assert!(page.body.contains(r#"name="reauth""#), "{}", page.body);
 }
 
 /// Each delivery's row of the page, in page order.
@@ -338,6 +361,7 @@ async fn the_log_stops_at_fifty_and_a_webhook_disabled_by_failures_comes_back_wh
             &alice,
             &[
                 ("conf_action", "edit_webhook"),
+                ("reauth", PASSWORD),
                 ("webhook_id", s.hook.as_str()),
                 ("webhook_url", "https://93.184.216.34/hook"),
                 ("webhook_push", "1"),
@@ -460,6 +484,7 @@ async fn owner_and_maintainer_see_and_redeliver_nobody_else() {
     assert_eq!(gq.get(&url, None).await.status, StatusCode::SEE_OTHER);
     let fields = [
         ("conf_action", "redeliver_webhook"),
+        ("reauth", PASSWORD),
         ("webhook_id", s.hook.as_str()),
         ("delivery_id", ids[0].as_str()),
     ];

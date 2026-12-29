@@ -14,6 +14,7 @@ use gitquarry_mirror_external::deletion::{DeletionClass, DeletionSide, PendingDe
 use gitquarry_mirror_external::divergence::Side;
 use gitquarry_mirror_external::domain::{self, DeleteConfirmation};
 use gitquarry_mirror_external::force::{ForcedOverwrite, ForcedStatus, list_forced};
+use gitquarry_test_support::PASSWORD;
 use gitquarry_test_support::undeletable::Undeletable;
 use std::sync::Arc;
 
@@ -274,7 +275,10 @@ async fn archived_copies_the_bucket_kept_are_listed_and_can_be_purged_again() {
     assert!(!exists(&gq, &mirror).await);
 
     let alice = gq.login("alice").await;
-    let html = gq.save(&alice, &[("conf_action", "add_mirror")]).await.body;
+    let html = gq
+        .save(&alice, &[("conf_action", "add_mirror"), ("reauth", PASSWORD)])
+        .await
+        .body;
     let notice = format!("copies of the deleted mirror {}", mirror.id);
     assert!(html.contains(&notice), "{html}");
     assert!(!html.contains(SENTINEL));

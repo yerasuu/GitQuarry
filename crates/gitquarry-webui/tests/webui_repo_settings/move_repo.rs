@@ -2,6 +2,7 @@ use crate::support::*;
 use axum::http::StatusCode;
 use gitquarry_core::auth::entities::Permission;
 use gitquarry_core::storage::uid::Uid;
+use gitquarry_test_support::PASSWORD;
 
 #[tokio::test]
 async fn move_repo_form_lists_users_and_groups_as_namespace_options() {
@@ -39,6 +40,7 @@ async fn a_move_without_the_matching_name_is_refused() {
             &root,
             &[
                 ("conf_action", "move_repo"),
+                ("reauth", PASSWORD),
                 ("new_namespace", "root"),
                 ("new_local_name", "proj"),
                 ("confirm_name", "alice/other"),
@@ -72,6 +74,7 @@ async fn move_to(gq: &Instance, session: &Session, namespace: &str) -> Page {
         session,
         &[
             ("conf_action", "move_repo"),
+            ("reauth", PASSWORD),
             ("new_namespace", namespace),
             ("new_local_name", "proj"),
             ("confirm_name", REPO),
@@ -137,6 +140,7 @@ async fn a_repo_owner_can_rename_inside_a_namespace_they_do_not_own() {
             &carol,
             &[
                 ("conf_action", "move_repo"),
+                ("reauth", PASSWORD),
                 ("new_namespace", "alice"),
                 ("new_local_name", "renamed"),
                 ("confirm_name", REPO),
@@ -213,6 +217,7 @@ async fn refused_move_page(gq: &Instance, session: &Session) -> String {
             session,
             &[
                 ("conf_action", "move_repo"),
+                ("reauth", PASSWORD),
                 ("new_namespace", "alice"),
                 ("new_local_name", "proj"),
                 ("confirm_name", "wrong/name"),
@@ -337,6 +342,7 @@ async fn a_rename_inside_the_namespace_ignores_its_quota() {
             &alice,
             &[
                 ("conf_action", "move_repo"),
+                ("reauth", PASSWORD),
                 ("new_namespace", "alice"),
                 ("new_local_name", "renamed"),
                 ("confirm_name", REPO),
@@ -388,6 +394,7 @@ async fn move_group_repo(gq: &Instance, session: &Session, namespace: &str, loca
         session,
         &[
             ("conf_action", "move_repo"),
+            ("reauth", PASSWORD),
             ("new_namespace", namespace),
             ("new_local_name", local_name),
             ("confirm_name", GROUP_REPO),
@@ -493,6 +500,7 @@ async fn the_move_form_offers_a_group_repos_owner_only_its_group() {
             &mallory,
             &[
                 ("conf_action", "move_repo"),
+                ("reauth", PASSWORD),
                 ("new_namespace", "org"),
                 ("new_local_name", "secret"),
                 ("confirm_name", "wrong/name"),
@@ -508,6 +516,7 @@ async fn the_move_form_offers_a_group_repos_owner_only_its_group() {
 async fn move_dropping_grants(gq: &Instance, session: &Session, drop_grants: bool) -> Page {
     let mut fields = vec![
         ("conf_action", "move_repo"),
+        ("reauth", PASSWORD),
         ("new_namespace", "root"),
         ("new_local_name", "proj"),
         ("confirm_name", REPO),

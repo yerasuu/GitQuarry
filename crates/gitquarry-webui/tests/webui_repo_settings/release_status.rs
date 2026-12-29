@@ -10,6 +10,7 @@ use gitquarry_mirror_external::access::{
 };
 use gitquarry_mirror_external::release_link::{ExternalReleaseLink, merge_release_link};
 use gitquarry_mirror_external::releases::OMITTED_KEY;
+use gitquarry_test_support::PASSWORD;
 
 const SENTINEL: &str = "ghp_SENTINEL_TOKEN_12345";
 const FAR_FUTURE: u64 = 4_102_444_800;
@@ -117,6 +118,7 @@ async fn a_forged_form_cannot_turn_release_sync_on_for_a_plain_git_host() {
             &alice,
             &[
                 ("conf_action", "add_mirror"),
+                ("reauth", PASSWORD),
                 ("remote_url", "https://github.com/acme/demo.git"),
                 ("token", SENTINEL),
                 ("provider", "other"),
@@ -193,6 +195,7 @@ async fn enabling_release_sync_needs_the_csrf_token_and_stores_the_flag() {
     let etag = etag.unwrap();
     let fields = [
         ("conf_action", "edit_mirror"),
+        ("reauth", PASSWORD),
         ("mirror_id", mirror.id.as_str()),
         ("mirror_etag", etag.as_str()),
         ("remote_url", "https://github.com/acme/demo.git"),
@@ -232,6 +235,7 @@ async fn editing_a_plain_git_host_mirror_cannot_turn_release_sync_on() {
             &alice,
             &[
                 ("conf_action", "edit_mirror"),
+                ("reauth", PASSWORD),
                 ("mirror_id", mirror.id.as_str()),
                 ("mirror_etag", etag.as_str()),
                 ("remote_url", "https://github.com/acme/demo.git"),

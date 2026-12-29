@@ -7,10 +7,12 @@
 //! table of its `ExternalPrLink`s.
 
 use super::mirror_deletions::{render_deletions, render_ref_status};
-use super::{FlashOutcome, RepoConfForm};
+use super::{FlashOutcome, FormChrome, RepoConfForm};
+use crate::auth::web::reauth;
 use crate::webui::PreEscaped;
 use crate::webui::{AppError, non_empty, repo_link, settings_section};
 use anyhow::Result;
+use axum::http::HeaderMap;
 use gitquarry_core::app::AppContext;
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::uid::Uid;
@@ -58,24 +60,42 @@ fn provider_label(p: ExternalMirrorProvider) -> &'static str {
     }
 }
 
-/// Reads the tag, deletion, conflict and priority fields of the add and edit
-/// forms into `mirror`. A value the select doesn't offer falls back to the
-/// default, which overwrites and deletes nothing; a number that doesn't parse
-/// is refused rather than read as the default, so a typo never widens the
-/// cap. Range checks are `access::validate_external_mirror`'s.
+/// Reads the fields of the add and edit forms that take any value into
+/// `mirror`, all but its token. One the select doesn't offer falls back to the
+/// default, which overwrites and deletes nothing.
+fn apply_plain_fields(mirror: &mut ExternalMirror, form: &RepoConfForm) {
+    mirror.remote_url = form.remote_url.trim().to_string();
+    mirror.provider = form.provider.parse().unwrap_or_default();
+    mirror.direction = form.direction.parse().unwrap_or_default();
+    mirror.enabled = form.mirror_enabled == "1";
+    mirror.sync_merge_requests = form.sync_merge_requests == "1";
+    mirror.sync_releases = form.sync_releases == "1";
+    mirror.label = form.label.trim().to_string();
+    mirror.branch_patterns = gitquarry_core::domain::repo::parse_csv_field(&form.branch_patterns);
+    mirror.tag_patterns = gitquarry_core::domain::repo::parse_csv_field(&form.tag_patterns);
+    mirror.deletions = form.deletions.parse().unwrap_or_default();
+    mirror.move_tags = form.move_tags == "1";
+    mirror.on_diverge = ConflictPolicy {
+        branches: form.on_diverge_branches.parse().unwrap_or_default(),
+        tags: form.on_diverge_tags.parse().unwrap_or_default(),
+        releases: form.on_diverge_releases.parse().unwrap_or_default(),
+        assets: form.on_diverge_assets.parse().unwrap_or_default(),
+    };
+}
+
+/// Reads the number fields of the add and edit forms into `mirror`. One that
+/// doesn't parse is refused rather than read as the default, so a typo never
+/// widens the cap. Range checks are `access::validate_external_mirror`'s.
 ///
 /// # Errors
 ///
 /// The flash text for a number field that isn't one.
-fn apply_sync_settings(
+fn apply_numbers(
     mirror: &mut ExternalMirror,
     form: &RepoConfForm,
     locale: gitquarry_i18n::Locale,
 ) -> Result<(), String> {
     use gitquarry_i18n::web::repo_settings as t;
-    mirror.tag_patterns = gitquarry_core::domain::repo::parse_csv_field(&form.tag_patterns);
-    mirror.deletions = form.deletions.parse().unwrap_or_default();
-    mirror.move_tags = form.move_tags == "1";
     mirror.max_deletions_per_run = match form.max_deletions_per_run.trim() {
         "" => None,
         cap => Some(cap.parse().map_err(|_| t::mirror_invalid_max_deletions(locale))?),
@@ -97,12 +117,6 @@ fn apply_sync_settings(
         "" => SyncPriority::default(),
         priority => SyncPriority(priority.parse().map_err(|_| t::mirror_invalid_sync_priority(locale))?),
     };
-    mirror.on_diverge = ConflictPolicy {
-        branches: form.on_diverge_branches.parse().unwrap_or_default(),
-        tags: form.on_diverge_tags.parse().unwrap_or_default(),
-        releases: form.on_diverge_releases.parse().unwrap_or_default(),
-        assets: form.on_diverge_assets.parse().unwrap_or_default(),
-    };
     Ok(())
 }
 
@@ -121,8 +135,12 @@ fn direction_label(d: SyncDirection, locale: gitquarry_i18n::Locale) -> String {
 ///
 /// No response ever carries the mirror's token back: it is the user's own
 /// forge credential, already theirs, so a flash only says it was saved.
+///
+/// Whoever does it confirms who they are: each one sends the repo's contents to
+/// the remote, now or from then on.
 pub(super) async fn save_mirror(
     ctx: &gitquarry_core::app::AppContext,
+    headers: &HeaderMap,
     resolved: &gitquarry_core::app::ResolvedRepo,
     name: &str,
     form: &RepoConfForm,
@@ -133,18 +151,14 @@ pub(super) async fn save_mirror(
     match form.action.as_str() {
         "add_mirror" => {
             let mut mirror = ExternalMirror {
-                remote_url: form.remote_url.trim().to_string(),
                 token: gitquarry_mirror_external::publish::MirrorToken::new(form.token.trim().to_string()),
-                provider: form.provider.parse().unwrap_or_default(),
-                direction: form.direction.parse().unwrap_or_default(),
-                enabled: form.mirror_enabled == "1",
-                sync_merge_requests: form.sync_merge_requests == "1",
-                sync_releases: form.sync_releases == "1",
-                label: form.label.trim().to_string(),
-                branch_patterns: gitquarry_core::domain::repo::parse_csv_field(&form.branch_patterns),
                 ..Default::default()
             };
-            if let Err(message) = apply_sync_settings(&mut mirror, form, locale) {
+            apply_plain_fields(&mut mirror, form);
+            if let Err(message) = apply_numbers(&mut mirror, form, locale) {
+                return Ok(FlashOutcome::Invalid(message));
+            }
+            if let Err(message) = reauth::confirm_access_change(ctx, headers, &form.reauth, locale).await {
                 return Ok(FlashOutcome::Invalid(message));
             }
             let created = match domain::create(ctx, &resolved.uid, mirror).await {
@@ -175,19 +189,15 @@ pub(super) async fn save_mirror(
             else {
                 return Err(AppError::not_found(anyhow::anyhow!("no such mirror")));
             };
-            mirror.remote_url = form.remote_url.trim().to_string();
+            apply_plain_fields(&mut mirror, form);
             let rotated_token = !form.token.trim().is_empty();
             if rotated_token {
                 mirror.token = gitquarry_mirror_external::publish::MirrorToken::new(form.token.trim().to_string());
             }
-            mirror.provider = form.provider.parse().unwrap_or_default();
-            mirror.direction = form.direction.parse().unwrap_or_default();
-            mirror.enabled = form.mirror_enabled == "1";
-            mirror.sync_merge_requests = form.sync_merge_requests == "1";
-            mirror.sync_releases = form.sync_releases == "1";
-            mirror.label = form.label.trim().to_string();
-            mirror.branch_patterns = gitquarry_core::domain::repo::parse_csv_field(&form.branch_patterns);
-            if let Err(message) = apply_sync_settings(&mut mirror, form, locale) {
+            if let Err(message) = apply_numbers(&mut mirror, form, locale) {
+                return Ok(FlashOutcome::Invalid(message));
+            }
+            if let Err(message) = reauth::confirm_access_change(ctx, headers, &form.reauth, locale).await {
                 return Ok(FlashOutcome::Invalid(message));
             }
             let cas = match domain::update(ctx, &resolved.uid, &mirror, &form.mirror_etag).await {
@@ -243,6 +253,9 @@ pub(super) async fn save_mirror(
                 return Err(AppError::not_found(anyhow::anyhow!("no such mirror")));
             };
             gitquarry_core::domain::release::require_unarchived(resolved, locale).await?;
+            if let Err(message) = reauth::confirm_access_change(ctx, headers, &form.reauth, locale).await {
+                return Ok(FlashOutcome::Invalid(message));
+            }
             if let Err(e) = gitquarry_mirror_external::engine::sync_one_mirror_now(ctx, resolved, &mirror).await {
                 let error = e.to_string();
                 // Only when what is stored is this run's: a sync can fail
@@ -409,14 +422,17 @@ pub(super) fn ref_status_pill(ref_name: &str, status: &RefSyncStatus, locale: gi
 /// blank for the add form (`existing = None`) — same field set either way,
 /// just a different `action`/hidden-id and the token placeholder switching
 /// between "type one" and "leave blank to keep the current one" (`existing`
-/// alone decides which, no separate `is_edit` flag needed).
+/// alone decides which, no separate `is_edit` flag needed). `retry` is this very
+/// form when it was refused: it supplies what was typed, all but a credential, and
+/// the etag the browser loaded, so a conflict stays one.
 fn render_mirror_form(
     repo_name: &str,
     existing: Option<(&ExternalMirror, &str)>,
-    csrf: &str,
-    locale: gitquarry_i18n::Locale,
+    retry: Option<&RepoConfForm>,
+    forms: FormChrome<'_>,
 ) -> Html {
     use gitquarry_i18n::web::repo_settings as t;
+    let FormChrome { csrf, confirm, locale } = forms;
     let action_url = repo_link(repo_name, "settings", "").to_string();
     let blank = ExternalMirror {
         enabled: true,
@@ -425,6 +441,20 @@ fn render_mirror_form(
     let (action, etag, m) = match existing {
         Some((m, etag)) => ("edit_mirror", etag, m),
         None => ("add_mirror", "", &blank),
+    };
+    let etag = retry.map_or(etag, |form| form.mirror_etag.as_str());
+    let typed = retry.map(|form| {
+        let mut typed = m.clone();
+        apply_plain_fields(&mut typed, form);
+        typed.remote_url = super::typed_remote(form, &m.remote_url).to_string();
+        typed
+    });
+    let m = typed.as_ref().unwrap_or(m);
+    let number = |stored: Option<u32>, typed: fn(&RepoConfForm) -> &str| {
+        retry.map_or_else(
+            || stored.map(|n| n.to_string()),
+            |form| Some(typed(form).to_string()).filter(|typed| !typed.is_empty()),
+        )
     };
     let mirror_id = m.id.as_str();
     let (remote_url, provider, direction, label) = (m.remote_url.as_str(), m.provider, m.direction, m.label.as_str());
@@ -531,17 +561,17 @@ fn render_mirror_form(
             div class="field" {
                 label for=(id("max_deletions_per_run")) { (t::mirror_field_label_max_deletions(locale)) }
                 input type="number" name="max_deletions_per_run" min="1" max=(access::MAX_DELETIONS_PER_RUN)
-                    value=[m.max_deletions_per_run] placeholder=(t::mirror_max_deletions_placeholder(locale)) id=(id("max_deletions_per_run"));
+                    value=[number(m.max_deletions_per_run, |f| &f.max_deletions_per_run)] placeholder=(t::mirror_max_deletions_placeholder(locale)) id=(id("max_deletions_per_run"));
             }
             div class="field" {
                 label for=(id("applied_retention_days")) { (t::mirror_field_label_retention_days(locale)) }
                 input type="number" name="applied_retention_days" min="1" max=(access::MAX_APPLIED_RETENTION_DAYS)
-                    value=[m.applied_retention_days] placeholder=(t::mirror_retention_days_placeholder(locale)) id=(id("applied_retention_days"));
+                    value=[number(m.applied_retention_days, |f| &f.applied_retention_days)] placeholder=(t::mirror_retention_days_placeholder(locale)) id=(id("applied_retention_days"));
             }
             div class="field" {
                 label for=(id("release_trash_retention_days")) { (t::mirror_field_label_release_trash_retention(locale)) }
                 input type="number" name="release_trash_retention_days" min="0" max=(access::MAX_RELEASE_TRASH_RETENTION_DAYS)
-                    value=[m.release_trash_retention_days] placeholder=(t::mirror_retention_days_placeholder(locale)) id=(id("release_trash_retention_days"));
+                    value=[number(m.release_trash_retention_days, |f| f.release_trash_retention_days.as_deref().unwrap_or(""))] placeholder=(t::mirror_retention_days_placeholder(locale)) id=(id("release_trash_retention_days"));
             }
             p class="hint" { (t::mirror_deletions_hint(locale)) }
             // Always there, so choosing "automatic" in the select is read
@@ -574,9 +604,10 @@ fn render_mirror_form(
             }
             div class="field" {
                 label for=(id("sync_priority")) { (t::mirror_field_label_sync_priority(locale)) }
-                input type="number" name="sync_priority" min="0" max=(SyncPriority::MAX) value=(m.sync_priority.0) id=(id("sync_priority"));
+                input type="number" name="sync_priority" min="0" max=(SyncPriority::MAX) value=[number(Some(m.sync_priority.0.into()), |f| &f.sync_priority)] id=(id("sync_priority"));
             }
             p class="hint" { (t::mirror_sync_priority_hint(locale)) }
+            (confirm.field(locale))
             button type="submit" {
                 (if mirror_id.is_empty() { t::add_mirror_button(locale) } else { t::save_mirror_button(locale) })
             }
@@ -625,17 +656,19 @@ fn render_mr_links_table(
 }
 
 /// `delete_confirm` is the panel of a deletion just refused, rendered inside
-/// `#mirrors-section` so the async swap of that click shows it.
+/// `#mirrors-section` so the async swap of that click shows it. `retry` is the
+/// form that was refused, whichever it was.
 pub(crate) fn render_mirrors_section(
     repo_name: &str,
     mirrors: &[(ExternalMirror, String)],
     unfinished_deletions: &BTreeSet<String>,
     rows: MirrorRows<'_>,
     delete_confirm: Option<&ShownMirrorDelete>,
-    csrf: &str,
-    locale: gitquarry_i18n::Locale,
+    retry: Option<&RepoConfForm>,
+    forms: FormChrome<'_>,
 ) -> Html {
     use gitquarry_i18n::web::repo_settings as t;
+    let FormChrome { csrf, confirm, locale } = forms;
     let MirrorRows {
         archived,
         mr_links,
@@ -712,6 +745,7 @@ pub(crate) fn render_mirrors_section(
                                     (PreEscaped(csrf))
                                     input type="hidden" name="conf_action" value="sync_mirror_now";
                                     input type="hidden" name="mirror_id" value=(mirror.id);
+                                    (confirm.inline(locale))
                                     button type="submit" { (t::sync_now_button(locale)) }
                                 }
                                 " "
@@ -746,14 +780,21 @@ pub(crate) fn render_mirrors_section(
                         }
                     }
                     tr {
-                        td colspan="5" { (render_mirror_form(repo_name, Some((mirror, etag.as_str())), csrf, locale)) }
+                        td colspan="5" {
+                            (render_mirror_form(
+                                repo_name,
+                                Some((mirror, etag.as_str())),
+                                retry.filter(|f| f.action == "edit_mirror" && f.mirror_id == mirror.id),
+                                forms,
+                            ))
+                        }
                     }
                 }
             }
             }
         }
         h4 { (t::add_mirror_heading(locale)) }
-        (render_mirror_form(repo_name, None, csrf, locale))
+        (render_mirror_form(repo_name, None, retry.filter(|f| f.action == "add_mirror"), forms))
         }))
         }
     }

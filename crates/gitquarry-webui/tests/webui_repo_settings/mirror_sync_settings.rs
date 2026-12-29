@@ -7,6 +7,7 @@ use axum::http::StatusCode;
 use gitquarry_mirror_external::access::{
     ConflictPolicy, ExternalMirror, OnDiverge, RefDeletionMode, SyncDirection, SyncPriority,
 };
+use gitquarry_test_support::PASSWORD;
 use std::collections::BTreeSet;
 
 const SENTINEL: &str = "ghp_SENTINEL_TOKEN_12345";
@@ -29,6 +30,7 @@ async fn only_mirror(gq: &Instance) -> (ExternalMirror, String) {
 
 const ADD: &[(&str, &str)] = &[
     ("conf_action", "add_mirror"),
+    ("reauth", PASSWORD),
     ("remote_url", "https://github.com/acme/demo.git"),
     ("token", SENTINEL),
     ("label", "backup"),
@@ -164,6 +166,7 @@ async fn an_edit_with_a_blank_token_changes_the_fields_and_keeps_the_token() {
             &root,
             &[
                 ("conf_action", "edit_mirror"),
+                ("reauth", PASSWORD),
                 ("mirror_id", &mirror.id),
                 ("mirror_etag", &etag),
                 ("remote_url", "https://github.com/acme/demo.git"),
@@ -223,10 +226,11 @@ async fn an_edit_the_mirror_cant_honour_is_refused_and_changes_nothing() {
         let mut fields: Vec<(&str, &str)> = ADD
             .iter()
             .copied()
-            .filter(|(name, _)| *name != "conf_action" && *name != "token" && *name != field)
+            .filter(|(name, _)| !["conf_action", "reauth", "token"].contains(name) && *name != field)
             .collect();
         fields.extend([
             ("conf_action", "edit_mirror"),
+            ("reauth", PASSWORD),
             ("mirror_id", mirror.id.as_str()),
             ("mirror_etag", etag.as_str()),
             ("token", ""),

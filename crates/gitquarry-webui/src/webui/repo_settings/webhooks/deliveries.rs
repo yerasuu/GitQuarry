@@ -5,9 +5,11 @@
 //! can reach the page; a failure is a translated code, never text a
 //! receiver or a resolver wrote.
 
-use super::{FlashOutcome, RepoConfForm, event_label, status_cell};
+use super::{FlashOutcome, FormChrome, RepoConfForm, event_label, status_cell};
+use crate::auth::web::reauth;
 use crate::webui::PreEscaped;
 use crate::webui::{AppError, repo_link, settings_section};
+use axum::http::HeaderMap;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::domain::webhook::WebhookError;
 use gitquarry_core::storage::uid::Uid;
@@ -25,6 +27,13 @@ use maud::{Html, html};
 pub(crate) struct DeliveryLog {
     pub(super) webhook_id: WebhookId,
     deliveries: Vec<DeliverySummary>,
+}
+
+impl DeliveryLog {
+    /// The page that lists it.
+    pub(in super::super) fn url(&self, repo_name: &str) -> String {
+        url(repo_name, &self.webhook_id)
+    }
 }
 
 /// The log of the webhook `raw_id` names; `None` when that isn't a webhook
@@ -57,9 +66,11 @@ pub(super) fn url(repo_name: &str, id: &WebhookId) -> String {
 
 /// Queues a finished delivery again through `webhooks::delivery::redeliver`
 /// and audits it by webhook and delivery id. Every refusal is a flash: the
-/// engine's own messages are English, so each is translated here.
+/// engine's own messages are English, so each is translated here. Whoever does
+/// it confirms who they are.
 pub(in super::super) async fn redeliver(
     ctx: &AppContext,
+    headers: &HeaderMap,
     resolved: &ResolvedRepo,
     name: &str,
     form: &RepoConfForm,
@@ -72,6 +83,9 @@ pub(in super::super) async fn redeliver(
     let Ok(delivery_id) = form.delivery_id.parse::<DeliveryId>() else {
         return FlashOutcome::Invalid(t::unknown_delivery(locale));
     };
+    if let Err(message) = reauth::confirm_access_change(ctx, headers, &form.reauth, locale).await {
+        return FlashOutcome::Invalid(message);
+    }
     let message = match delivery::redeliver(ctx, &resolved.uid, &webhook_id, &delivery_id).await {
         Ok(_) => {
             gitquarry_core::storage::audit::record(
@@ -144,7 +158,8 @@ fn time_cell(secs: u64) -> Html {
     html! { time datetime=(stamp) { (stamp) } }
 }
 
-pub(super) fn render(repo_name: &str, hook: &Webhook, log: &DeliveryLog, csrf: &str, locale: Locale) -> Html {
+pub(super) fn render(repo_name: &str, hook: &Webhook, log: &DeliveryLog, forms: FormChrome<'_>) -> Html {
+    let FormChrome { csrf, confirm, locale } = forms;
     let action = repo_link(repo_name, "settings", "").to_string();
     let prose = t::deliveries_prose(locale, KEEP_DELIVERIES);
     html! {
@@ -190,6 +205,7 @@ pub(super) fn render(repo_name: &str, hook: &Webhook, log: &DeliveryLog, csrf: &
                                     input type="hidden" name="conf_action" value="redeliver_webhook";
                                     input type="hidden" name="webhook_id" value=(log.webhook_id);
                                     input type="hidden" name="delivery_id" value=(d.id);
+                                    (confirm.inline(locale))
                                     button type="submit" { (t::redeliver_button(locale)) }
                                 }
                             }
