@@ -14,7 +14,7 @@ use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::tracker_client;
 use gitquarry_i18n::Locale;
-use gitquarry_test_support::{Page, Work, account, git, send, serve_core_tracker_api, spawn_tracker};
+use gitquarry_test_support::{Page, Work, account, blank_board, git, send, serve_core_tracker_api, spawn_tracker};
 use gitquarry_wire::tracker::IssueEventKindDto;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -624,6 +624,7 @@ async fn a_token_that_cannot_read_merge_requests_gets_no_number_on_their_cards()
     let fx = fixture(true).await;
     fx.push_topic().await;
     let link = fx.ctx.tracker.as_ref().unwrap();
+    blank_board(&fx.ctx, &fx.repo).await;
     for column in ["Todo", "Doing"] {
         assert!(tracker_client::add_board_column(link, &fx.repo, column).await.unwrap());
     }
@@ -725,6 +726,7 @@ async fn a_token_that_cannot_read_merge_requests_cannot_probe_them_through_the_b
     let fx = fixture(true).await;
     fx.push_topic().await;
     let link = fx.ctx.tracker.as_ref().unwrap();
+    blank_board(&fx.ctx, &fx.repo).await;
     assert!(tracker_client::add_board_column(link, &fx.repo, "Todo").await.unwrap());
     let alice = fx.token("alice", TRACKER_AND_REPO).await;
     let mr = fx.open_merge(&alice, "Fix it", "d").await;

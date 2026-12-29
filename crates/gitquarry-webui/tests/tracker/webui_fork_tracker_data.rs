@@ -10,7 +10,7 @@ use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::entities::{OwnerRef, RepoConfig};
 use gitquarry_core::storage::settings::put_repo_config;
 use gitquarry_i18n::Locale;
-use gitquarry_test_support::{TrackerFixture, tracker_fixture};
+use gitquarry_test_support::{TrackerFixture, blank_board, tracker_fixture};
 use gitquarry_tracker::domain::{board, issue, milestone};
 use gitquarry_tracker::state::TrackerTarget;
 use gitquarry_tracker::storage::board::CardRef;
@@ -64,6 +64,7 @@ async fn fixture_with_tracker_data() -> TrackerFixture {
     milestone::create(&f.tracker, &f.target, "v1.0", "", "", "")
         .await
         .unwrap();
+    blank_board(&f.ctx, &f.target.uid).await;
     let _ = board::add_column(&f.tracker, &f.target, "Doing").await.unwrap();
     board::add_card(
         &f.tracker,
@@ -101,7 +102,9 @@ async fn assert_empty_tracker(f: &TrackerFixture, copy: &ResolvedRepo) {
     let target = TrackerTarget { uid: copy.uid.clone() };
     assert!(issue::list(&f.tracker, &target, None).await.unwrap().is_empty());
     assert!(milestone::list(&f.tracker, &target).await.unwrap().items.is_empty());
-    assert!(board::get(&f.tracker, &target).await.unwrap().0.columns.is_empty());
+    let (copied, etag) = board::get(&f.tracker, &target).await.unwrap();
+    assert!(etag.is_none(), "the copy has no stored board");
+    assert!(copied.columns.iter().all(|column| column.cards.is_empty()));
     // Not only empty: usable, and numbered from the start.
     let first = issue::create(&f.tracker, &target, "First", "", "bob").await.unwrap();
     assert_eq!(first.number, 1);

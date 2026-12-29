@@ -4,7 +4,7 @@
 use axum::http::StatusCode;
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_i18n::Locale;
-use gitquarry_test_support::{Session, TrackerFixture, tracker_fixture};
+use gitquarry_test_support::{Session, TrackerFixture, blank_board, tracker_fixture};
 use gitquarry_tracker::storage::board::CardRef;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -17,8 +17,20 @@ async fn board(f: &TrackerFixture) -> String {
 }
 
 #[tokio::test]
+async fn a_new_board_shows_the_starting_columns() {
+    let f = tracker_fixture(&[]).await;
+    let html = board(&f).await;
+    for name in ["To do", "In progress", "In review", "Done"] {
+        assert!(html.contains(name), "{name}: {html}");
+    }
+    assert!(html.contains(r#"data-column-index="3""#), "{html}");
+    assert!(!html.contains("no columns yet"), "{html}");
+}
+
+#[tokio::test]
 async fn board_shows_hint_when_empty() {
     let f = tracker_fixture(&[]).await;
+    blank_board(&f.ctx, &f.target.uid).await;
     let html = board(&f).await;
     assert!(html.contains("no columns yet"), "{html}");
     // Anonymous viewer: no manage forms.
@@ -31,6 +43,7 @@ async fn board_shows_columns_and_cards() {
     let issue = gitquarry_tracker::domain::issue::create(&f.tracker, &f.target, "fix crash", "body", "alice")
         .await
         .unwrap();
+    blank_board(&f.ctx, &f.target.uid).await;
     let _ = gitquarry_tracker::domain::board::add_column(&f.tracker, &f.target, "todo")
         .await
         .unwrap();
@@ -71,6 +84,7 @@ async fn board_shows_columns_and_cards() {
 /// Tracker requests one board render makes with `cards` issue cards on it.
 async fn tracker_calls_for_a_board_of(cards: usize) -> usize {
     let f = tracker_fixture(&[]).await;
+    blank_board(&f.ctx, &f.target.uid).await;
     let _ = gitquarry_tracker::domain::board::add_column(&f.tracker, &f.target, "todo")
         .await
         .unwrap();

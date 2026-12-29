@@ -2,7 +2,7 @@
 //! adding an issue card into a bound column moves the issue, and how a
 //! board stored before the field existed still reads.
 
-use crate::common;
+use crate::{blank_board, common};
 
 use common::{test_state, test_target};
 use gitquarry_i18n::Locale;
@@ -42,6 +42,7 @@ async fn a_column_binds_to_a_workflow_state_and_unbinds_again() {
     let (state, fake) = test_state(dir.path()).await;
     set_workflow(&fake, WORKFLOW);
     let target = test_target();
+    blank_board(&state, &target).await;
     let _ = add_column(&state, &target, "In progress").await.unwrap();
 
     let cas = set_column_settings(&state, &target, 0, Some("doing"), None, Locale::En)
@@ -62,6 +63,7 @@ async fn binding_to_a_state_the_repo_does_not_have_is_rejected() {
     let (state, fake) = test_state(dir.path()).await;
     set_workflow(&fake, WORKFLOW);
     let target = test_target();
+    blank_board(&state, &target).await;
     let _ = add_column(&state, &target, "Closed").await.unwrap();
 
     let err = set_column_settings(&state, &target, 0, Some("closed"), None, Locale::En)
@@ -79,6 +81,7 @@ async fn settings_for_a_column_that_does_not_exist_are_not_found() {
     let dir = tempfile::tempdir().unwrap();
     let (state, _fake) = test_state(dir.path()).await;
     let target = test_target();
+    blank_board(&state, &target).await;
     let err = set_column_settings(&state, &target, 3, None, None, Locale::En)
         .await
         .unwrap_err();
@@ -125,6 +128,7 @@ async fn an_unbound_column_is_stored_without_the_bound_state_key() {
     let (state, fake) = test_state(dir.path()).await;
     set_workflow(&fake, WORKFLOW);
     let target = test_target();
+    blank_board(&state, &target).await;
     let _ = add_column(&state, &target, "todo").await.unwrap();
     let _ = add_column(&state, &target, "doing").await.unwrap();
     let _ = set_column_settings(&state, &target, 1, Some("doing"), None, Locale::En)
@@ -161,6 +165,7 @@ async fn column_of(state: &TrackerState, target: &TrackerTarget, card_id: u64) -
 /// Columns `todo` (unbound), `doing` and `done`, the last two bound to the
 /// states of the same name, and one issue card in `todo`.
 async fn bound_board(state: &TrackerState, target: &TrackerTarget) -> u64 {
+    blank_board(state, target).await;
     for name in ["todo", "doing", "done"] {
         let _ = add_column(state, target, name).await.unwrap();
     }
@@ -308,6 +313,7 @@ async fn a_refused_transition_leaves_the_card_where_it_was() {
     let (state, fake) = test_state(dir.path()).await;
     set_workflow(&fake, WORKFLOW);
     let target = test_target();
+    blank_board(&state, &target).await;
     let _ = add_column(&state, &target, "todo").await.unwrap();
     let _ = add_column(&state, &target, "doing").await.unwrap();
     let _ = set_column_settings(&state, &target, 1, Some("doing"), None, Locale::En)
@@ -361,6 +367,7 @@ async fn a_wip_limit_outside_one_to_999_is_rejected() {
     let dir = tempfile::tempdir().unwrap();
     let (state, _fake) = test_state(dir.path()).await;
     let target = test_target();
+    blank_board(&state, &target).await;
     let _ = add_column(&state, &target, "doing").await.unwrap();
     for bad in [0, 1000] {
         let err = set_column_settings(&state, &target, 0, None, Some(bad), Locale::En)
@@ -386,6 +393,7 @@ async fn a_wip_limit_never_refuses_a_card() {
     let dir = tempfile::tempdir().unwrap();
     let (state, _fake) = test_state(dir.path()).await;
     let target = test_target();
+    blank_board(&state, &target).await;
     let _ = add_column(&state, &target, "todo").await.unwrap();
     let _ = add_column(&state, &target, "doing").await.unwrap();
     let _ = set_column_settings(&state, &target, 1, None, Some(1), Locale::En)
@@ -527,4 +535,30 @@ async fn adding_an_issue_already_in_the_bound_state_reports_no_transition() {
         .await
         .unwrap();
     assert_eq!(added.transition, None);
+}
+
+#[tokio::test]
+async fn on_a_new_board_done_closes_the_issue_and_moving_it_back_reopens_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    let number = issue::create(&state, &target, "Bug", "b", "alice")
+        .await
+        .unwrap()
+        .number;
+    add_card(&state, &target, 0, CardRef::Issue(number), "alice", Locale::En)
+        .await
+        .unwrap();
+    assert_eq!(state_of(&state, &target, number).await, "open");
+
+    move_card_to_column(&state, &target, 0, 3, "alice", Locale::En)
+        .await
+        .unwrap();
+    assert_eq!(state_of(&state, &target, number).await, "closed");
+
+    move_card_to_column(&state, &target, 0, 2, "alice", Locale::En)
+        .await
+        .unwrap();
+    assert_eq!(column_of(&state, &target, 0).await, 2);
+    assert_eq!(state_of(&state, &target, number).await, "open");
 }

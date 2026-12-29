@@ -33,7 +33,8 @@ pub use gpg::GpgHome;
 pub use logs::{warnings, warnings_and_errors};
 pub use ssh_server::ssh_server;
 pub use tracker::{
-    CoreApiPort, TrackerFixture, serve_core_tracker_api, spawn_counted_tracker, spawn_tracker, tracker_fixture,
+    CoreApiPort, TrackerFixture, blank_board, serve_core_tracker_api, spawn_counted_tracker, spawn_tracker,
+    tracker_fixture,
 };
 pub use web::{Page, Session, post_form, send};
 

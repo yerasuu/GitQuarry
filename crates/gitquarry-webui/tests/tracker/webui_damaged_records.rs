@@ -9,7 +9,7 @@ use gitquarry_core::domain::merge_request::{self, NewMergeRequest, NewReview};
 use gitquarry_core::storage::commit_sig::{bump_signing_epoch, signing_epoch};
 use gitquarry_core::storage::merge_requests::ReviewVerdict;
 use gitquarry_i18n::Locale;
-use gitquarry_test_support::{Page, Session, TrackerFixture, git, tracker_fixture};
+use gitquarry_test_support::{Page, Session, TrackerFixture, blank_board, git, tracker_fixture};
 use gitquarry_tracker::domain::{board, issue, milestone};
 use gitquarry_tracker::storage::board::CardRef;
 use s3db::{Collection, Singleton};
@@ -195,6 +195,7 @@ async fn the_relations_form_keeps_the_link_to_a_damaged_issue() {
 async fn the_board_shows_the_other_cards_beside_a_damaged_issue() {
     let f = tracker_fixture(&[]).await;
     let (whole, damaged) = (file(&f, "Whole", "").await, file(&f, "Damaged", "").await);
+    blank_board(&f.ctx, &f.target.uid).await;
     let _ = board::add_column(&f.tracker, &f.target, "Doing").await.unwrap();
     for number in [whole, damaged] {
         let card = CardRef::Issue(number);
@@ -244,6 +245,7 @@ async fn the_board_shows_the_other_cards_beside_a_damaged_issue() {
 async fn the_board_tells_a_damaged_merge_request_from_a_missing_one() {
     let f = tracker_fixture(&[("a.txt", "a\n")]).await;
     let mr = open_mr(&f).await;
+    blank_board(&f.ctx, &f.target.uid).await;
     let _ = board::add_column(&f.tracker, &f.target, "Doing").await.unwrap();
     board::add_card(&f.tracker, &f.target, 0, CardRef::MergeRequest(mr), "alice", Locale::En)
         .await

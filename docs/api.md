@@ -359,9 +359,10 @@ audited as `milestone.create`, `milestone.edit`, `milestone.close` and
 `DELETE`.
 
 The board is one answer, not pages: at most 16 columns and 200 cards, whose
-notes hold at most 240 KiB in all. A repo that never had a board has no
-columns, and the API doesn't manage columns (the web UI does), so `{column}` is a column's `index` from the
-read. Every card write answers the board as it is after it, since that is
+notes hold at most 240 KiB in all. A board never changed has four columns,
+"To do", "In progress", "In review" (bound to the workflow state `open`) and
+"Done" (bound to `closed`). The API doesn't manage columns (the web UI does),
+so `{column}` is a column's `index` from the read. Every card write answers the board as it is after it, since that is
 where the new card's `id` is; an issue or merge request may be on the
 board once, a note any number of times. The board has no `ETag`: the
 tracker writes it whole and refuses a write that lost a race as

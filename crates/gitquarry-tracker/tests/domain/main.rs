@@ -20,3 +20,16 @@ mod domain_issue_relations_reach;
 mod domain_issue_workflow;
 mod domain_milestone;
 mod domain_milestone_counts;
+
+/// Stores a board with no columns, for tests that lay out their own.
+pub async fn blank_board(
+    state: &gitquarry_tracker::state::TrackerState,
+    target: &gitquarry_tracker::state::TrackerTarget,
+) {
+    let board = gitquarry_tracker::storage::board::Board::default();
+    let cas =
+        gitquarry_tracker::storage::board::put_board(state.backend.as_ref(), &state.cipher, &target.uid, &board, None)
+            .await
+            .unwrap();
+    assert_eq!(cas, s3db::Cas::Ok);
+}

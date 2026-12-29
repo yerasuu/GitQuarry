@@ -1,7 +1,7 @@
 //! Reordering columns: the neighbor swap, its edges, and what travels with
 //! a column.
 
-use crate::common;
+use crate::{blank_board, common};
 
 use common::{test_state, test_target};
 use gitquarry_i18n::Locale;
@@ -22,6 +22,7 @@ async fn names(state: &TrackerState, target: &TrackerTarget) -> Vec<String> {
 }
 
 async fn three(state: &TrackerState, target: &TrackerTarget) {
+    blank_board(state, target).await;
     for name in ["a", "b", "c"] {
         let _ = add_column(state, target, name).await.unwrap();
     }

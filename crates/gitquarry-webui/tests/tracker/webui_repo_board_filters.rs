@@ -7,7 +7,7 @@ use gitquarry_core::auth::domain::user;
 use gitquarry_core::auth::entities::Permission;
 use gitquarry_core::domain::merge_request::{self, MrMetadataEdit, NewMergeRequest};
 use gitquarry_i18n::Locale;
-use gitquarry_test_support::{Session, TrackerFixture, git, tracker_fixture};
+use gitquarry_test_support::{Session, TrackerFixture, blank_board, git, tracker_fixture};
 use gitquarry_tracker::domain::issue::IssueChange;
 use gitquarry_tracker::domain::{board, issue};
 use gitquarry_tracker::storage::board::CardRef;
@@ -16,6 +16,7 @@ use std::sync::Arc;
 /// One column: issue #1 "Fix Crash" assigned to `dev`, issue #2 "Write docs"
 /// with nobody, and the note "buy milk".
 async fn mixed_board(f: &TrackerFixture) -> (axum::Router, Session) {
+    blank_board(&f.ctx, &f.target.uid).await;
     let _ = board::add_column(&f.tracker, &f.target, "A").await.unwrap();
     for title in ["Fix Crash", "Write docs"] {
         let number = issue::create(&f.tracker, &f.target, title, "", "alice")

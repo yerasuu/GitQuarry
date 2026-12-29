@@ -1,7 +1,7 @@
 //! The same issue or MR can be on a board once; notes are freeform and
 //! repeat as they like; a board that already holds duplicates still reads.
 
-use crate::common;
+use crate::{blank_board, common};
 
 use common::{test_state, test_target};
 use gitquarry_i18n::Locale;
@@ -19,6 +19,7 @@ async fn the_same_issue_is_refused_on_the_same_board_in_any_column() {
     let dir = tempfile::tempdir().unwrap();
     let (state, _fake) = test_state(dir.path()).await;
     let target = test_target();
+    blank_board(&state, &target).await;
     let _ = add_column(&state, &target, "todo").await.unwrap();
     let _ = add_column(&state, &target, "done").await.unwrap();
     let number = issue::create(&state, &target, "bug", "b", "alice")
@@ -46,6 +47,7 @@ async fn the_same_merge_request_is_refused_but_another_is_not() {
     let dir = tempfile::tempdir().unwrap();
     let (state, fake) = test_state(dir.path()).await;
     let target = test_target();
+    blank_board(&state, &target).await;
     fake.merge_requests.lock().unwrap().extend([7, 8]);
     let _ = add_column(&state, &target, "todo").await.unwrap();
     add_card(&state, &target, 0, CardRef::MergeRequest(7), "alice", Locale::En)
@@ -67,6 +69,7 @@ async fn an_issue_and_a_merge_request_with_one_number_do_not_clash() {
     let dir = tempfile::tempdir().unwrap();
     let (state, fake) = test_state(dir.path()).await;
     let target = test_target();
+    blank_board(&state, &target).await;
     let number = issue::create(&state, &target, "bug", "b", "alice")
         .await
         .unwrap()
@@ -86,6 +89,7 @@ async fn notes_are_not_deduplicated() {
     let dir = tempfile::tempdir().unwrap();
     let (state, _fake) = test_state(dir.path()).await;
     let target = test_target();
+    blank_board(&state, &target).await;
     let _ = add_column(&state, &target, "todo").await.unwrap();
     for _ in 0..2 {
         add_card(

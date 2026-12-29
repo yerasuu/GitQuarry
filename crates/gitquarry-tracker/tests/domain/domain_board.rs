@@ -1,4 +1,4 @@
-use crate::common;
+use crate::{blank_board, common};
 
 use common::{test_state, test_target};
 use gitquarry_tracker::domain::board::*;
@@ -7,13 +7,60 @@ use gitquarry_tracker::storage::board::CardRef;
 use s3db::Cas;
 
 #[tokio::test]
-async fn get_on_a_fresh_repo_is_an_empty_board() {
+async fn a_new_board_has_four_bound_columns_and_is_not_stored() {
     let dir = tempfile::tempdir().unwrap();
     let (state, _fake) = test_state(dir.path()).await;
     let target = test_target();
     let (board, etag) = get(&state, &target).await.unwrap();
-    assert!(board.columns.is_empty());
+    let columns: Vec<_> = board
+        .columns
+        .iter()
+        .map(|c| (c.name.as_str(), c.bound_state.as_deref()))
+        .collect();
+    assert_eq!(
+        columns,
+        [
+            ("To do", Some("open")),
+            ("In progress", Some("open")),
+            ("In review", Some("open")),
+            ("Done", Some("closed")),
+        ]
+    );
+    assert!(
+        board
+            .columns
+            .iter()
+            .all(|c| c.cards.is_empty() && c.wip_limit.is_none())
+    );
     assert!(etag.is_none());
+}
+
+#[tokio::test]
+async fn the_first_change_stores_the_starting_columns() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    assert_eq!(add_column(&state, &target, "shipped").await.unwrap(), Cas::Ok);
+    let (board, etag) = get(&state, &target).await.unwrap();
+    let names: Vec<_> = board.columns.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["To do", "In progress", "In review", "Done", "shipped"]);
+    assert!(etag.is_some());
+}
+
+#[tokio::test]
+async fn a_board_with_every_column_removed_stays_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    for _ in 0..4 {
+        let cas = remove_column(&state, &target, 0, gitquarry_i18n::Locale::En)
+            .await
+            .unwrap();
+        assert_eq!(cas, Cas::Ok);
+    }
+    let (board, etag) = get(&state, &target).await.unwrap();
+    assert!(board.columns.is_empty());
+    assert!(etag.is_some());
 }
 
 #[tokio::test]
@@ -21,6 +68,7 @@ async fn add_column_rejects_an_empty_name() {
     let dir = tempfile::tempdir().unwrap();
     let (state, _fake) = test_state(dir.path()).await;
     let target = test_target();
+    blank_board(&state, &target).await;
     assert!(add_column(&state, &target, "   ").await.is_err());
 }
 
@@ -29,6 +77,7 @@ async fn add_column_then_get_roundtrips() {
     let dir = tempfile::tempdir().unwrap();
     let (state, _fake) = test_state(dir.path()).await;
     let target = test_target();
+    blank_board(&state, &target).await;
     let _ = add_column(&state, &target, "todo").await.unwrap();
     let _ = add_column(&state, &target, "done").await.unwrap();
     let (board, _etag) = get(&state, &target).await.unwrap();
@@ -42,6 +91,7 @@ async fn add_card_rejects_a_dangling_issue_number() {
     let dir = tempfile::tempdir().unwrap();
     let (state, _fake) = test_state(dir.path()).await;
     let target = test_target();
+    blank_board(&state, &target).await;
     let _ = add_column(&state, &target, "todo").await.unwrap();
     let err = add_card(
         &state,
@@ -61,6 +111,7 @@ async fn add_card_accepts_a_real_issue_and_a_note() {
     let dir = tempfile::tempdir().unwrap();
     let (state, _fake) = test_state(dir.path()).await;
     let target = test_target();
+    blank_board(&state, &target).await;
     let created_issue = issue::create(&state, &target, "bug", "body", "alice").await.unwrap();
     let _ = add_column(&state, &target, "todo").await.unwrap();
 
@@ -98,6 +149,7 @@ async fn add_card_accepts_a_real_merge_request() {
     let dir = tempfile::tempdir().unwrap();
     let (state, fake) = test_state(dir.path()).await;
     let target = test_target();
+    blank_board(&state, &target).await;
     fake.merge_requests.lock().unwrap().insert(7);
     let _ = add_column(&state, &target, "todo").await.unwrap();
 
@@ -130,6 +182,7 @@ async fn move_card_to_column_relocates_it() {
     let dir = tempfile::tempdir().unwrap();
     let (state, _fake) = test_state(dir.path()).await;
     let target = test_target();
+    blank_board(&state, &target).await;
     let locale = gitquarry_i18n::Locale::En;
     let _ = add_column(&state, &target, "todo").await.unwrap();
     let _ = add_column(&state, &target, "done").await.unwrap();
@@ -152,6 +205,7 @@ async fn move_card_up_and_down_swap_neighbors_and_are_a_noop_at_the_edge() {
     let dir = tempfile::tempdir().unwrap();
     let (state, _fake) = test_state(dir.path()).await;
     let target = test_target();
+    blank_board(&state, &target).await;
     let locale = gitquarry_i18n::Locale::En;
     let _ = add_column(&state, &target, "todo").await.unwrap();
     add_card(&state, &target, 0, CardRef::Note("first".to_string()), "alice", locale)
@@ -177,6 +231,7 @@ async fn remove_card_removes_it() {
     let dir = tempfile::tempdir().unwrap();
     let (state, _fake) = test_state(dir.path()).await;
     let target = test_target();
+    blank_board(&state, &target).await;
     let locale = gitquarry_i18n::Locale::En;
     let _ = add_column(&state, &target, "todo").await.unwrap();
     add_card(&state, &target, 0, CardRef::Note("task".to_string()), "alice", locale)
@@ -194,6 +249,7 @@ async fn remove_column_rejects_a_non_empty_column() {
     let dir = tempfile::tempdir().unwrap();
     let (state, _fake) = test_state(dir.path()).await;
     let target = test_target();
+    blank_board(&state, &target).await;
     let locale = gitquarry_i18n::Locale::En;
     let _ = add_column(&state, &target, "todo").await.unwrap();
     add_card(&state, &target, 0, CardRef::Note("task".to_string()), "alice", locale)
@@ -208,6 +264,7 @@ async fn remove_column_deletes_an_empty_column() {
     let dir = tempfile::tempdir().unwrap();
     let (state, _fake) = test_state(dir.path()).await;
     let target = test_target();
+    blank_board(&state, &target).await;
     let locale = gitquarry_i18n::Locale::En;
     let _ = add_column(&state, &target, "todo").await.unwrap();
     let _ = add_column(&state, &target, "done").await.unwrap();
@@ -231,6 +288,7 @@ async fn column_names_and_notes_are_capped() {
     let dir = tempfile::tempdir().unwrap();
     let (state, _fake) = test_state(dir.path()).await;
     let target = test_target();
+    blank_board(&state, &target).await;
     let locale = gitquarry_i18n::Locale::En;
 
     assert!(is_invalid(
@@ -265,6 +323,7 @@ async fn a_board_full_of_long_notes_refuses_one_more_and_still_changes() {
     let dir = tempfile::tempdir().unwrap();
     let (state, _fake) = test_state(dir.path()).await;
     let target = test_target();
+    blank_board(&state, &target).await;
     let locale = gitquarry_i18n::Locale::En;
     for i in 0..16 {
         let _ = add_column(&state, &target, &format!("{i:-<64}")).await.unwrap();
@@ -302,6 +361,7 @@ async fn a_board_caps_its_columns_and_cards() {
     let dir = tempfile::tempdir().unwrap();
     let (state, _fake) = test_state(dir.path()).await;
     let target = test_target();
+    blank_board(&state, &target).await;
     let locale = gitquarry_i18n::Locale::En;
     const MAX_COLUMNS: usize = 16;
     const MAX_CARDS: usize = 200;
@@ -342,6 +402,7 @@ async fn move_card_to_position_inserts_at_the_index_and_clamps() {
     let dir = tempfile::tempdir().unwrap();
     let (state, _fake) = test_state(dir.path()).await;
     let target = test_target();
+    blank_board(&state, &target).await;
     let locale = gitquarry_i18n::Locale::En;
     let _ = add_column(&state, &target, "todo").await.unwrap();
     let _ = add_column(&state, &target, "done").await.unwrap();

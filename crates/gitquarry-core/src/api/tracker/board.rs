@@ -229,8 +229,9 @@ fn no_such_card() -> ApiError {
 }
 
 /// `GET /_api/v1/repos/{uid}/board`: the columns in order, each with its
-/// cards in order. A repo that never had a board has no columns. The board
-/// is bounded (16 columns, 200 cards), so it is one answer, not pages.
+/// cards in order. A repo whose board was never changed has the tracker's
+/// four starting columns. The board is bounded (16 columns, 200 cards), so it
+/// is one answer, not pages.
 pub(in crate::api) async fn view_board(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,

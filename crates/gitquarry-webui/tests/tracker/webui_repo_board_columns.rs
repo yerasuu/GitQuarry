@@ -6,7 +6,7 @@ use axum::http::StatusCode;
 use gitquarry_core::auth::domain::user;
 use gitquarry_core::auth::entities::Permission;
 use gitquarry_i18n::Locale;
-use gitquarry_test_support::{Session, TrackerFixture, post_form, tracker_fixture};
+use gitquarry_test_support::{Session, TrackerFixture, blank_board, post_form, tracker_fixture};
 use gitquarry_tracker::domain::{board, issue};
 use gitquarry_tracker::storage::board::CardRef;
 use std::sync::Arc;
@@ -27,6 +27,7 @@ async fn column_names(f: &TrackerFixture) -> Vec<String> {
 }
 
 async fn columns(f: &TrackerFixture, names: &[&str]) {
+    blank_board(&f.ctx, &f.target.uid).await;
     for name in names {
         let _ = board::add_column(&f.tracker, &f.target, name).await.unwrap();
     }

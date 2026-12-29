@@ -14,6 +14,9 @@ use gitquarry_core::domain::repo;
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_tracker::core_client::CoreClient;
 use gitquarry_tracker::state::{TrackerState, TrackerTarget};
+use gitquarry_tracker::storage::board::{Board, put_board};
+use gitquarry_wire::Uid;
+use s3db::Cas;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -70,6 +73,16 @@ pub async fn spawn_counted_tracker(base: &AppContext) -> (TrackerState, TrackerL
         http: reqwest::Client::new(),
     };
     (state, link, CoreApiPort(core_listener), calls)
+}
+
+/// Stores a board with no columns for `uid`, for tests that lay out their
+/// own. The repo's board must not have been stored yet.
+pub async fn blank_board(ctx: &AppContext, uid: &Uid) {
+    let board = Board::default();
+    let cas = put_board(ctx.backend().as_ref(), &ctx.cipher, uid, &board, None)
+        .await
+        .expect("storing the empty board");
+    assert_eq!(cas, Cas::Ok, "the board was already stored");
 }
 
 /// Core's real `tracker_api` over `ctx`, on the socket [`spawn_tracker`]

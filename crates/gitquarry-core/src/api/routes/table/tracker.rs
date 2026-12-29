@@ -308,8 +308,9 @@ pub(super) fn tracker_routes() -> Vec<Route> {
                 Op::get("get_board", tracker::view_board, Answer::json("Board"))
                     .doc(
                         "View the board",
-                        "The columns in order, each with its cards in order; a repo that never had a board has no \
-                     columns. The board is bounded (16 columns, 200 cards), so it is one answer, not pages.",
+                        "The columns in order, each with its cards in order; a board never changed has To do, In \
+                     progress, In review and Done. The board is bounded (16 columns, 200 cards), so it is one \
+                     answer, not pages.",
                     )
                     .needs(read),
             ],

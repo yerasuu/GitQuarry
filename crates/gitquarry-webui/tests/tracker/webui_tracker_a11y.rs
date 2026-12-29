@@ -7,7 +7,7 @@
 use gitquarry_core::auth::domain::user;
 use gitquarry_core::auth::entities::Permission;
 use gitquarry_i18n::Locale;
-use gitquarry_test_support::{Session, TrackerFixture, tracker_fixture};
+use gitquarry_test_support::{Session, TrackerFixture, blank_board, tracker_fixture};
 use gitquarry_tracker::domain::{board, issue, milestone};
 use gitquarry_tracker::storage::board::CardRef;
 use std::sync::Arc;
@@ -134,6 +134,7 @@ async fn a_refused_query_and_a_flash_are_announced() {
 #[tokio::test]
 async fn the_board_names_its_icon_buttons_and_labels_its_column_forms() {
     let f = tracker_fixture(&[]).await;
+    blank_board(&f.ctx, &f.target.uid).await;
     let _ = board::add_column(&f.tracker, &f.target, "todo").await.unwrap();
     let _ = board::add_column(&f.tracker, &f.target, "done").await.unwrap();
     board::add_card(&f.tracker, &f.target, 0, CardRef::Note("n".into()), "alice", Locale::En)

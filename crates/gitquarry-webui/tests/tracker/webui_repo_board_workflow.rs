@@ -7,7 +7,7 @@ use axum::http::StatusCode;
 use gitquarry_core::auth::domain::user;
 use gitquarry_core::auth::entities::Permission;
 use gitquarry_i18n::Locale;
-use gitquarry_test_support::{Session, TrackerFixture, tracker_fixture};
+use gitquarry_test_support::{Session, TrackerFixture, blank_board, tracker_fixture};
 use gitquarry_tracker::domain::{board, issue};
 use gitquarry_tracker::storage::board::CardRef;
 use std::collections::BTreeSet;
@@ -58,6 +58,7 @@ async fn column_of(f: &TrackerFixture, card_id: u64) -> usize {
 /// `Backlog`; `Doing` is left unbound for the test to bind.
 async fn board_with_an_issue(f: &TrackerFixture) -> u64 {
     customize(f, WORKFLOW).await;
+    blank_board(&f.ctx, &f.target.uid).await;
     let _ = board::add_column(&f.tracker, &f.target, "Backlog").await.unwrap();
     let _ = board::add_column(&f.tracker, &f.target, "Doing").await.unwrap();
     let number = issue::create(&f.tracker, &f.target, "Bug", "b", "alice")

@@ -98,6 +98,7 @@ Built:
 - `gitquarry-tracker/src/storage/board.rs`: `BoardColumn.bound_state: Option<String>` and `wip_limit: Option<u32>`, both omitted from the stored JSON when `None`, so a board stored before them loads unchanged.
 - The bound-column transition runs in `gitquarry-tracker/src/domain/board.rs` (`follow_bound_state`, from `move_card_to_column` and `add_card`), not in the webui handler: `webui/repo/board/handlers.rs` only forwards the move and writes the audit entries.
 - `set_column_settings` (`POST /_internal/board/columns/{column_index}/settings`, webui `/_board/column_settings`) replaces both settings; the board view shows the bound state, the card count against the limit, and the drift badge described in the design table.
+- A board never stored shows "To do", "In progress", "In review" (bound to `open`) and "Done" (bound to `closed`); it is stored on the first change, and a stored board is shown as it is, even with no columns.
 - Columns can be added, renamed, reordered (left/right) and removed when empty; the same issue or merge request can be on a board once (a duplicate is refused, notes are not compared; boards that already hold duplicates still load).
 
 Not built:

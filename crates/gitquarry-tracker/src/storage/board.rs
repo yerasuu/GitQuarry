@@ -9,6 +9,7 @@
 use crate::storage::REPOS_PREFIX;
 use anyhow::Result;
 use gitquarry_wire::Uid;
+use gitquarry_wire::tracker::{CLOSED_STATE_ID, OPEN_STATE_ID};
 use s3db::Collection;
 use s3db::{Backend, Cas};
 use s3db_crypto::Cipher;
@@ -71,14 +72,42 @@ pub struct Board {
 /// addresses its own single counter object.
 const BOARD_KEY: &str = "board";
 
+/// The columns are bound so that a card moved to "Done" closes its issue and
+/// one moved back reopens it. A workflow without these state ids leaves the
+/// column unbound in effect.
+fn starting_board() -> Board {
+    let column = |name: &str, state: &str| BoardColumn {
+        name: name.to_string(),
+        bound_state: Some(state.to_string()),
+        ..BoardColumn::default()
+    };
+    Board {
+        columns: vec![
+            column("To do", OPEN_STATE_ID),
+            column("In progress", OPEN_STATE_ID),
+            column("In review", OPEN_STATE_ID),
+            column("Done", CLOSED_STATE_ID),
+        ],
+        next_card_id: 0,
+    }
+}
+
 fn board_collection(uid: &Uid) -> Collection {
     Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/board")).without_history()
 }
 
+/// A repo whose board was never stored has four starting columns, "To do",
+/// "In progress", "In review" and "Done", and no etag: nothing is written
+/// until the first change. A stored board is returned as it is, even with no
+/// columns.
+///
+/// # Errors
+///
+/// The stored object can't be read or decrypted.
 pub async fn get_board(backend: &dyn Backend, cipher: &Cipher, uid: &Uid) -> Result<(Board, Option<String>)> {
     let collection = board_collection(uid);
     let (board, etag) = collection.get::<Board>(backend, cipher, BOARD_KEY).await?;
-    Ok((board.unwrap_or_default(), etag))
+    Ok((board.unwrap_or_else(starting_board), etag))
 }
 
 pub async fn put_board(

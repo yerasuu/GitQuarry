@@ -6,7 +6,7 @@ use axum::http::StatusCode;
 use gitquarry_core::auth::domain::user;
 use gitquarry_core::auth::entities::Permission;
 use gitquarry_i18n::Locale;
-use gitquarry_test_support::{Session, TrackerFixture, tracker_fixture};
+use gitquarry_test_support::{Session, TrackerFixture, blank_board, tracker_fixture};
 use gitquarry_tracker::domain::issue::IssueChange;
 use gitquarry_tracker::domain::{board, issue};
 use gitquarry_tracker::storage::board::CardRef;
@@ -24,6 +24,7 @@ async fn session_as(f: &TrackerFixture, name: &str, perm: Permission) -> (axum::
 
 /// Columns `A` and `B`; `A` holds notes with card ids 0, 1, 2.
 async fn board_with_notes(f: &TrackerFixture) {
+    blank_board(&f.ctx, &f.target.uid).await;
     let _ = board::add_column(&f.tracker, &f.target, "A").await.unwrap();
     let _ = board::add_column(&f.tracker, &f.target, "B").await.unwrap();
     for text in ["n0", "n1", "n2"] {
@@ -166,6 +167,7 @@ async fn the_board_page_carries_the_drag_hooks_for_a_developer_only() {
 async fn the_filter_keeps_only_matching_issue_cards() {
     let f = tracker_fixture(&[]).await;
     let (app, dev) = session_as(&f, "dev", Permission::Developer).await;
+    blank_board(&f.ctx, &f.target.uid).await;
     let _ = board::add_column(&f.tracker, &f.target, "A").await.unwrap();
     for title in ["mine", "theirs"] {
         let n = issue::create(&f.tracker, &f.target, title, "", "alice")

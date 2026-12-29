@@ -16,7 +16,7 @@ use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::tracker_client;
 use gitquarry_i18n::Locale;
-use gitquarry_test_support::{Page, account, send, serve_core_tracker_api, spawn_tracker};
+use gitquarry_test_support::{Page, account, blank_board, send, serve_core_tracker_api, spawn_tracker};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -141,8 +141,10 @@ impl Fixture {
         json(&page)["number"].as_u64().unwrap()
     }
 
-    /// Adds columns to the board, which the API doesn't manage.
+    /// Replaces the starting columns with `names`; the API doesn't manage
+    /// columns.
     async fn columns(&self, names: &[&str]) {
+        blank_board(&self.ctx, &self.repo).await;
         let link = self.ctx.tracker.as_ref().unwrap();
         for name in names {
             assert!(tracker_client::add_board_column(link, &self.repo, name).await.unwrap());
@@ -439,7 +441,13 @@ async fn the_board_takes_cards_moves_them_and_lets_them_go() {
 
     let page = fx.get("/board", &bob).await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
-    assert_eq!(json(&page)["columns"].as_array().unwrap().len(), 0);
+    let names: Vec<Value> = json(&page)["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|column| column["name"].clone())
+        .collect();
+    assert_eq!(names, ["To do", "In progress", "In review", "Done"]);
     fx.columns(&["Todo", "Doing"]).await;
     let issue = fx.file(&dave, "bug").await;
 
