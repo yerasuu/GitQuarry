@@ -593,7 +593,9 @@ async fn the_preview_says_somebody_else_moved_the_public_branch() {
     fx.work.commit(&[("LICENSE", MIT)], "start\n").await;
     fx.publish().await.unwrap();
     let dir = tempfile::tempdir().unwrap();
-    git(dir.path(), &["clone", "-q", &fx.public.to_string_lossy(), "theirs"]).await;
+    // The bare repository's HEAD may name another branch than the published one.
+    let url = fx.public.to_string_lossy();
+    git(dir.path(), &["clone", "-q", "-b", "main", &url, "theirs"]).await;
     let theirs = dir.path().join("theirs");
     git(&theirs, &["commit", "-q", "--allow-empty", "-m", "edited on the forge"]).await;
     git(&theirs, &["push", "-q", "origin", "HEAD:refs/heads/main"]).await;
