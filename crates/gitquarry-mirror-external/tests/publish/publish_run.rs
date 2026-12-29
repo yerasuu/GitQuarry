@@ -621,3 +621,22 @@ async fn the_preview_does_not_pass_without_a_token_or_a_remote_that_answers() {
     assert!(!error.contains(TOKEN), "{error}");
     assert!(!dry.passed());
 }
+
+#[tokio::test]
+async fn the_preview_says_a_deleted_public_branch_would_be_published_again() {
+    let fx = Fixture::new().await;
+    fx.work.commit(&[("LICENSE", MIT)], "start\n").await;
+    fx.publish().await.unwrap();
+    // A second snapshot, so that the recreated one differs from the recorded
+    // head: it has no parent.
+    fx.work.commit(&[("src/lib.rs", "pub fn run() {}\n")], "lib\n").await;
+    fx.publish().await.unwrap();
+    git(&fx.public, &["update-ref", "-d", "refs/heads/main"]).await;
+
+    let dry = previewed_main(&fx).await;
+
+    assert!(dry.public_missing && !dry.unchanged, "{dry:?}");
+    assert_eq!(dry.published_commits, 1);
+    assert_eq!(fx.publish().await.unwrap().outcome, RunOutcome::Published);
+    assert_eq!(dry.public_head, fx.public_head().await);
+}

@@ -109,7 +109,7 @@ async fn plan(git_dir: &Arc<std::path::PathBuf>, mirror: &PublishMirror, known: 
 /// over each ref, flagged truncated, with no public head since the window's
 /// ids aren't the real ones.
 fn windowed(git_dir: &Path, plan: &Plan, mirror: &PublishMirror, log: &PublishLog) -> Result<Vec<RefPreview>> {
-    let mut refs = crate::publish::preview::preview_refs(git_dir, mirror, log)?;
+    let mut refs = crate::publish::preview::preview_refs(git_dir, mirror, log, None)?;
     for r in &mut refs {
         r.public_head = None;
         r.commits_to_rewrite = plan

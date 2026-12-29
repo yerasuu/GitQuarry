@@ -98,6 +98,10 @@ msg!(preview_foreign(sha: &str) {
     Locale::Es => "el remoto público está en {sha}, que este espejo no publicó (lo movió otro): la publicación se negará.",
     Locale::En => "the public remote is at {sha}, which this mirror didn't publish (somebody else moved it): a publish will refuse.",
 });
+msg!(preview_public_missing() {
+    Locale::Es => "el remoto público ya no tiene esta ref: una publicación la volverá a publicar.",
+    Locale::En => "the public remote no longer has this ref: a publish will publish it again.",
+});
 msg!(preview_epoch(epoch: u32) { Locale::Es => "epoch {epoch}", Locale::En => "epoch {epoch}" });
 msg!(preview_force_push() {
     Locale::Es => "publicar ahora haría FORCE PUSH sobre lo publicado en el epoch anterior: todo el que haya clonado o hecho fork del repo público tiene una historia que ya no coincide.",

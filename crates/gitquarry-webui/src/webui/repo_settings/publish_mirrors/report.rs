@@ -41,6 +41,9 @@ fn render_ref(r: &RefPreview, history: bool, locale: Locale) -> Html {
             @if let Some(sha) = &r.foreign_head {
                 p class="flash flash-err" { (t::preview_foreign(locale, sha)) }
             }
+            @if r.public_missing {
+                p class="flash flash-err" { (t::preview_public_missing(locale)) }
+            }
             @if r.history_truncated {
                 p class="flash flash-err" { (t::history_truncated(locale, publish::preview::MAX_PREVIEW_COMMITS)) }
             }

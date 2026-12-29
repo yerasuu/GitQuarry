@@ -178,7 +178,11 @@ pub(super) fn build(
 }
 
 /// Which public commit `ref_name` builds on. `Err` names the foreign head.
-fn base_for(ref_name: &str, remote_head: Option<&str>, log: &PublishLog) -> Result<Option<PublicHead>, RefError> {
+pub(super) fn base_for(
+    ref_name: &str,
+    remote_head: Option<&str>,
+    log: &PublishLog,
+) -> Result<Option<PublicHead>, RefError> {
     let Some(remote_head) = remote_head else {
         return Ok(None);
     };

@@ -8,12 +8,12 @@
 
 use super::audit::{self, GateReport, PublishedSet};
 use super::filter::{Decision, ExcludedBy, Filter, REPO_FILTER_PATH, RepoFilterFile};
-use super::log::{self, PublishLog};
+use super::log::{self, PublicHead, PublishLog};
 use super::objects::{
     Commit, LocalRef, ObjectKind, ObjectReader, Oid, list_branches_and_tags, parse_tree, to_hex, topo_order_newest,
 };
 use super::rewrite::{EMPTY_TREE, Rewriter, entry_kind, join};
-use super::snapshot::{Snapshot, add_blob_set_gate, add_excluded, plan_snapshot, snapshot_gates};
+use super::snapshot::{Snapshot, add_blob_set_gate, add_excluded, base_for, plan_snapshot, snapshot_gates};
 use super::{NEVER_PUBLISHED_REF_PREFIXES, PublishMirror, PublishMode};
 use crate::git_remote;
 use anyhow::{Context, Result};
@@ -60,7 +60,8 @@ pub enum PublicSide {
     /// The remote didn't list its refs; the reason carries none of the
     /// mirror's tokens.
     Unreachable(String),
-    /// Listed: see [`RefPreview::foreign_head`].
+    /// Listed: see [`RefPreview::foreign_head`] and
+    /// [`RefPreview::public_missing`].
     Listed,
 }
 
@@ -96,8 +97,8 @@ pub struct RefPreview {
     /// the mode has no publisher to author the commit, or for a
     /// [`Self::skipped`] ref.
     pub public_head: Option<String>,
-    /// A publish would push nothing: the filtered tree is the one the last
-    /// recorded snapshot holds.
+    /// A publish would push nothing: the public ref already holds what it
+    /// would leave there.
     pub unchanged: bool,
     /// The file and gitlink paths of the public head tree, sorted, the first
     /// [`MAX_PREVIEW_PATHS`] of [`Self::published_paths_total`].
@@ -128,6 +129,9 @@ pub struct RefPreview {
     /// The commit the public ref is at when this mirror didn't publish it:
     /// a run refuses to build on it or force over it.
     pub foreign_head: Option<String>,
+    /// This mirror published the ref and the public remote no longer has it:
+    /// a run publishes it again.
+    pub public_missing: bool,
 }
 
 /// Runs every gate in dry-run against the repo's current refs.
@@ -145,18 +149,23 @@ pub async fn preview(ctx: &AppContext, resolved: &ResolvedRepo, mirror: &Publish
     } else {
         log::get(ctx, &resolved.uid, &mirror.id).await?
     };
+    // Listed first: what a snapshot run builds on depends on what the remote
+    // holds.
+    let (public_side, remote) = match list_public_side(mirror, &host).await {
+        Ok(remote) => (PublicSide::Listed, Some(remote)),
+        Err(side) => (side, None),
+    };
     let epoch = mirror.filter_epoch;
     let (mut refs, force_push, epoch_bump_needed) = if mirror.mode == PublishMode::History {
         let history = super::history::preview::preview(ctx, resolved, mirror, &log).await?;
         (history.refs, history.force_push, history.epoch_bump_needed)
     } else {
         let local = ctx.open_mirror_read(resolved).await?;
-        let (mirror, log) = (mirror.clone(), log.clone());
+        let (mirror, log, remote) = (mirror.clone(), log.clone(), remote.clone());
         // Thousands of synchronous pipe round trips, so off the async workers;
-        // `local` moves in whole so the repo lock is held until it's done, and
-        // released before the remote is asked.
+        // `local` moves in whole so the repo lock is held until it's done.
         let refs = tokio::task::spawn_blocking(move || {
-            let refs = preview_refs(&local.path, &mirror, &log);
+            let refs = preview_refs(&local.path, &mirror, &log, remote.as_ref());
             drop(local);
             refs
         })
@@ -164,7 +173,9 @@ pub async fn preview(ctx: &AppContext, resolved: &ResolvedRepo, mirror: &Publish
         .context("the preview task panicked")??;
         (refs, false, false)
     };
-    let public_side = check_public_side(mirror, &host, &mut refs, &log).await;
+    if let Some(remote) = &remote {
+        compare_public_side(mirror, remote, &mut refs, &log);
+    }
     Ok(Preview {
         host,
         refs,
@@ -175,30 +186,37 @@ pub async fn preview(ctx: &AppContext, resolved: &ResolvedRepo, mirror: &Publish
     })
 }
 
-/// Lists the public remote's refs and marks those a run would find foreign.
-/// A remote that can't be asked is part of the answer, not a failed preview.
-async fn check_public_side(
-    mirror: &PublishMirror,
-    host: &GateReport,
-    refs: &mut [RefPreview],
-    log: &PublishLog,
-) -> PublicSide {
+/// The public remote's refs, or why they aren't known. A remote that can't
+/// be asked is part of the answer, not a failed preview.
+async fn list_public_side(mirror: &PublishMirror, host: &GateReport) -> Result<HashMap<String, String>, PublicSide> {
     if !host.passed() {
-        return PublicSide::NotAsked;
+        return Err(PublicSide::NotAsked);
     }
     if mirror.token.is_empty() {
-        return PublicSide::NoToken;
+        return Err(PublicSide::NoToken);
     }
-    let remote = match git_remote::ls_remote_refs(&mirror.remote_url, mirror.token.expose()).await {
-        Ok(remote) => remote,
-        Err(e) => {
+    git_remote::ls_remote_refs(&mirror.remote_url, mirror.token.expose())
+        .await
+        .map_err(|e| {
             let secrets = [mirror.token.expose(), mirror.inbound_token.expose()];
             let message = git_remote::redact_secrets(&without_contents(&e), &secrets);
-            return PublicSide::Unreachable(log::stored_error(&message));
-        }
-    };
+            PublicSide::Unreachable(log::stored_error(&message))
+        })
+}
+
+/// Marks the refs the public remote holds somewhere a run wouldn't expect.
+fn compare_public_side(
+    mirror: &PublishMirror,
+    remote: &HashMap<String, String>,
+    refs: &mut [RefPreview],
+    log: &PublishLog,
+) {
     for r in refs.iter_mut().filter(|r| !r.skipped) {
         let Some(head) = remote.get(&r.ref_name) else {
+            if log.heads.contains_key(&r.ref_name) {
+                r.public_missing = true;
+                r.unchanged = false;
+            }
             continue;
         };
         // A history run also accepts a ref already at the value it would
@@ -214,7 +232,6 @@ async fn check_public_side(
             r.foreign_head = Some(head.clone());
         }
     }
-    PublicSide::Listed
 }
 
 /// The refs a mirror publishes: branches and tags matching its declared
@@ -239,7 +256,12 @@ pub(super) fn is_published_ref(mirror: &PublishMirror, name: &str) -> bool {
     patterns.iter().any(|p| segments_match(p, short))
 }
 
-pub(super) fn preview_refs(git_dir: &Path, mirror: &PublishMirror, log: &PublishLog) -> Result<Vec<RefPreview>> {
+pub(super) fn preview_refs(
+    git_dir: &Path,
+    mirror: &PublishMirror,
+    log: &PublishLog,
+    remote: Option<&HashMap<String, String>>,
+) -> Result<Vec<RefPreview>> {
     let mut reader = ObjectReader::open(git_dir)?;
     let mut previews = Vec::new();
     // As in a snapshot run's build: the blob-set audit waits until every
@@ -263,17 +285,25 @@ pub(super) fn preview_refs(git_dir: &Path, mirror: &PublishMirror, log: &Publish
             continue;
         }
         let preview = match head {
-            Some(head) => preview_ref(&mut reader, git_dir, mirror, log, &ref_name, head, &mut excluded)
-                .map(|(preview, set)| {
-                    published.extend(set.map(|set| (previews.len(), set)));
-                    preview
-                })
-                .unwrap_or_else(|e| RefPreview {
-                    ref_name: ref_name.clone(),
-                    private_head: to_hex(&head),
-                    error: Some(without_contents(&e)),
-                    ..Default::default()
-                }),
+            Some(head) => preview_ref(
+                &mut reader,
+                git_dir,
+                mirror,
+                base(log, remote, &ref_name).as_ref(),
+                &ref_name,
+                head,
+                &mut excluded,
+            )
+            .map(|(preview, set)| {
+                published.extend(set.map(|set| (previews.len(), set)));
+                preview
+            })
+            .unwrap_or_else(|e| RefPreview {
+                ref_name: ref_name.clone(),
+                private_head: to_hex(&head),
+                error: Some(without_contents(&e)),
+                ..Default::default()
+            }),
             None => RefPreview {
                 ref_name: ref_name.clone(),
                 error: Some("doesn't point at a commit".to_string()),
@@ -295,7 +325,7 @@ fn preview_ref(
     reader: &mut ObjectReader,
     git_dir: &Path,
     mirror: &PublishMirror,
-    log: &PublishLog,
+    base: Option<&PublicHead>,
     ref_name: &str,
     head: Oid,
     all_excluded: &mut HashMap<Oid, String>,
@@ -318,7 +348,7 @@ fn preview_ref(
     let (public_head, unchanged, set, gates) = match mirror.mode {
         PublishMode::Snapshot => {
             add_excluded(all_excluded, &rewriter);
-            let (public_head, unchanged) = snapshot_head(mirror, log, ref_name, &head_commit, head_tree)?;
+            let (public_head, unchanged) = snapshot_head(mirror, base, ref_name, &head_commit, head_tree)?;
             let (set, gates) = snapshot_gates(
                 reader,
                 &rewriter,
@@ -380,12 +410,23 @@ fn preview_ref(
     Ok((preview, set))
 }
 
+/// What a snapshot run would build on, by its own [`base_for`]. Without a
+/// listing of the remote, or with a foreign head there, the last snapshot the
+/// log recorded.
+fn base(log: &PublishLog, remote: Option<&HashMap<String, String>>, ref_name: &str) -> Option<PublicHead> {
+    let recorded = || log.heads.get(ref_name).cloned();
+    let Some(remote) = remote else {
+        return recorded();
+    };
+    let head = remote.get(ref_name)?;
+    base_for(ref_name, Some(head), log).unwrap_or_else(|_| recorded())
+}
+
 /// The commit a snapshot publish would leave on the branch and whether it is
-/// already there, from the same [`plan_snapshot`] the run uses. The base is
-/// the last snapshot the log recorded, the only one a run would build on.
+/// already there, from the same [`plan_snapshot`] the run uses.
 fn snapshot_head(
     mirror: &PublishMirror,
-    log: &PublishLog,
+    base: Option<&PublicHead>,
     ref_name: &str,
     head_commit: &Commit,
     head_tree: Option<Oid>,
@@ -393,13 +434,7 @@ fn snapshot_head(
     let Some(tree) = head_tree.filter(|tree| *tree != EMPTY_TREE) else {
         return Ok((None, false));
     };
-    let planned = plan_snapshot(
-        mirror.publisher.as_ref(),
-        ref_name,
-        head_commit,
-        tree,
-        log.heads.get(ref_name),
-    )?;
+    let planned = plan_snapshot(mirror.publisher.as_ref(), ref_name, head_commit, tree, base)?;
     Ok(match planned.snapshot {
         Some(Snapshot::Unchanged { commit, .. }) => (Some(commit), true),
         Some(Snapshot::New { commit, .. }) => (Some(commit), false),
