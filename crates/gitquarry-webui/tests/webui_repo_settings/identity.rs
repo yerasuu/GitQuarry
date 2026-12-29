@@ -254,8 +254,6 @@ async fn a_repo_archived_during_an_unconfirmed_save_stays_archived() {
     assert_eq!(config.description, None);
 }
 
-/// An owner gets a 404 on a deleted repo's settings, but not as the answer to a
-/// refused restore, or there would be nowhere to confirm it.
 #[tokio::test]
 async fn a_deleted_repo_is_restored_only_once_confirmed() {
     let gq = Instance::new().await;

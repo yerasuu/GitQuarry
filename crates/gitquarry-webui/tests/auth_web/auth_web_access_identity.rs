@@ -10,6 +10,7 @@ use gitquarry_core::auth::{access, domain};
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::settings;
 use gitquarry_i18n::Locale::En;
+use gitquarry_test_support::authenticator::live_code;
 use gitquarry_test_support::{PASSWORD, Session, send};
 use gitquarry_wire::time::unix_secs;
 use serde_json::{Value, json};
@@ -455,6 +456,80 @@ async fn no_kind_of_account_deletes_or_purges_a_repo_unconfirmed() {
         }
     }
     assert!(env.ctx.resolve_repo("acme/site").await.unwrap().is_none());
+}
+
+/// A code confirms once, so it isn't taken for a restore that can't be.
+#[tokio::test]
+async fn a_restore_that_cannot_be_spends_no_code() {
+    let env = admins().await;
+    let _ = gitquarry_core::domain::repo::create(&env.ctx, "acme/site", None, None, None, Visibility::Public)
+        .await
+        .unwrap()
+        .unwrap();
+    let repo = env.ctx.resolve_repo("acme/site").await.unwrap().unwrap();
+    let code = live_code(&env.set_totp("code", true).await);
+    let session = env.session("code", None).await;
+    let post = async |action| {
+        let fields = [
+            ("conf_action", action),
+            ("confirm_name", "acme/site"),
+            ("reauth", code.as_str()),
+        ];
+        session.post(&env.app, "/acme/site", &fields).await
+    };
+    let page = post("restore_repo").await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert!(page.body.contains("flash-err"), "{}", page.body);
+
+    gitquarry_core::domain::repo::delete(&env.ctx, &repo, "acme/site")
+        .await
+        .unwrap();
+    let (mut purging, etag) = repo.remote.get_repo_config().await.unwrap();
+    purging.purge_started_at = Some(unix_secs());
+    let _ = settings::put_repo_config(
+        env.ctx.backend().as_ref(),
+        repo.uid.as_str(),
+        &purging,
+        etag.as_deref(),
+        &env.ctx.cipher,
+    )
+    .await
+    .unwrap();
+    let page = post("restore_repo").await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert!(page.body.contains("flash-err"), "{}", page.body);
+
+    let page = post("purge_repo").await;
+    assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
+    assert!(env.ctx.resolve_repo("acme/site").await.unwrap().is_none());
+}
+
+/// The provider sends its owner back to where the restore is confirmed.
+#[tokio::test]
+async fn an_owner_confirms_a_restore_through_the_provider() {
+    let env = Env::new().await;
+    let _ = gitquarry_core::domain::repo::create(&env.ctx, "acme/site", None, None, None, Visibility::Private)
+        .await
+        .unwrap()
+        .unwrap();
+    let repo = env.ctx.resolve_repo("acme/site").await.unwrap().unwrap();
+    let _ = gitquarry_core::domain::repo::set_permission(&env.ctx, &repo.uid, "oidc", Some(Permission::Owner), En)
+        .await
+        .unwrap();
+    gitquarry_core::domain::repo::delete(&env.ctx, &repo, "acme/site")
+        .await
+        .unwrap();
+
+    let oidc = env.session("oidc", None).await;
+    let refused = submit(&env, &oidc, "/acme/site", &[("conf_action", "restore_repo")], "").await;
+    let back = env
+        .round_trip(Some(&oidc), &sign_in_link(&refused), &email("oidc"), None)
+        .await;
+    let url = "/acme/site?view=settings_danger_zone";
+    assert_eq!(back.location(), url);
+    let page = oidc.get(&env.app, url).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert!(page.body.contains(r#"value="restore_repo""#), "{}", page.body);
 }
 
 /// Whoever picks the provider picks who it says is signing in.

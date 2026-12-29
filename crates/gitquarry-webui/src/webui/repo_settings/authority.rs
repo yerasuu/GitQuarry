@@ -45,12 +45,37 @@ pub(super) fn needs_owner_tier(form: &RepoConfForm) -> bool {
     }
 }
 
-/// `None` if this request may proceed with the authority `form`'s action
-/// needs on `repo` ([`access::can_manage_repo_members_for`] or
-/// [`access::can_manage_repo_settings_for`], per [`needs_owner_tier`]), or
-/// for a `form` of `None` (a GET of a section `Maintainer` may open) the
-/// settings tier; `Some(response)` is what to return instead. Global admins always
-/// qualify — folded into those two calls already, same as
+/// What a request on a repo's settings takes from whoever sends it, beyond
+/// which a global admin always qualifies.
+#[derive(Clone, Copy)]
+pub(crate) enum Authority {
+    /// [`access::can_manage_repo_settings_for`], a `Maintainer`'s.
+    Settings,
+    /// [`access::can_manage_repo_members_for`], an `Owner`'s.
+    Ownership,
+    /// A global admin's alone.
+    Instance,
+}
+
+impl Authority {
+    /// What submitting `form` takes.
+    pub(super) fn needed_by(form: &RepoConfForm) -> Self {
+        if form.action == "purge_repo" {
+            // Skipping the grace window entirely is an instance-admin call, not
+            // something a repo's own Owner tier grants — see
+            // `domain::repo::purge`'s doc comment.
+            Self::Instance
+        } else if needs_owner_tier(form) {
+            Self::Ownership
+        } else {
+            Self::Settings
+        }
+    }
+}
+
+/// `None` if this request may proceed with `needed` on `repo`;
+/// `Some(response)` is what to return instead. Global admins always
+/// qualify — folded into the calls [`Authority`] names already, same as
 /// `crate::settings::web::require_admin`. This is what lets a `Maintainer`/
 /// `Owner` grant on THIS repo manage it without needing `is_admin`. Same
 /// "no login configured leaves admin pages open" and "session but not
@@ -60,7 +85,7 @@ pub(crate) async fn require_repo_authority(
     ctx: &gitquarry_core::app::AppContext,
     headers: &HeaderMap,
     repo: &str,
-    form: Option<&RepoConfForm>,
+    needed: Authority,
 ) -> Result<Option<Response>, AppError> {
     let login_configured = login::login_enforced(ctx).await;
     if !login_configured {
@@ -84,15 +109,15 @@ pub(crate) async fn require_repo_authority(
             Redirect::to(&format!("/_login?return_to={}", url_encode(&format!("/{repo}")))).into_response(),
         ));
     };
-    let allowed = if form.is_some_and(|form| form.action == "purge_repo") {
-        // Stricter than `needs_owner_tier`: skipping the grace window
-        // entirely is an instance-admin call, not something a repo's own
-        // Owner tier grants — see `domain::repo::purge`'s doc comment.
-        user.is_admin
-    } else if form.is_some_and(needs_owner_tier) {
-        access::can_manage_repo_members_for(ctx.backend().as_ref(), &ctx.cipher, &user.username, repo).await?
-    } else {
-        access::can_manage_repo_settings_for(ctx.backend().as_ref(), &ctx.cipher, &user.username, repo).await?
+    let (backend, username) = (ctx.backend(), &user.username);
+    let allowed = match needed {
+        Authority::Settings => {
+            access::can_manage_repo_settings_for(backend.as_ref(), &ctx.cipher, username, repo).await?
+        }
+        Authority::Ownership => {
+            access::can_manage_repo_members_for(backend.as_ref(), &ctx.cipher, username, repo).await?
+        }
+        Authority::Instance => user.is_admin,
     };
     if allowed {
         return Ok(None);
@@ -109,7 +134,8 @@ pub(crate) async fn require_repo_authority(
 
 /// Whether `config`'s repo is soft-deleted and so out of reach for `me`, who
 /// already passed [`require_repo_authority`]: the grants outlive the deletion
-/// for a restore, but only an admin opens the repo's settings before it.
+/// for a restore, but only an admin opens the repo's settings before it, save
+/// for the section an owner restores it from.
 /// `None` is the bootstrap-grant holder, who acts as one.
 pub(crate) fn hidden_by_deletion(config: &RepoConfig, me: Option<&User>) -> bool {
     config.deleted_at.is_some() && me.is_some_and(|user| !user.is_admin)

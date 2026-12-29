@@ -202,6 +202,7 @@ pub(crate) fn render_settings_section(
         mirror_delete,
         webhook_secret,
         confirm,
+        may_purge,
         retry,
         locale,
     } = chrome;
@@ -351,6 +352,7 @@ pub(crate) fn render_settings_section(
         "settings_danger_zone" => super::danger_zone::render_delete_repo_form(
             repo_name,
             config.deleted_at,
+            may_purge,
             retry_for("delete_repo"),
             retry_for("purge_repo"),
             forms,

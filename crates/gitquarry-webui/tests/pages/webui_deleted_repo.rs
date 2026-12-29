@@ -1,5 +1,6 @@
 //! A soft-deleted repo on the web: gone for everyone, its owner included, as
-//! it is over git and the API, except for the admin who may still restore it.
+//! it is over git and the API, except for the admin who may still restore it
+//! and the section of its settings an owner restores it from.
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
@@ -288,6 +289,8 @@ async fn a_developer_cannot_write_to_a_deleted_repo() {
 async fn an_owner_can_only_restore_a_deleted_repo_from_its_settings() {
     let gq = Instance::new().await;
     let carol = gq.member("carol", Permission::Owner).await;
+    let maria = gq.member("maria", Permission::Maintainer).await;
+    let mallory = gq.member("mallory", Permission::Guest).await;
     gq.delete().await;
 
     let saves: &[&[(&str, &str)]] = &[
@@ -306,6 +309,27 @@ async fn an_owner_can_only_restore_a_deleted_repo_from_its_settings() {
     let webhooks = carol.get(&gq.app, "/alice/proj?view=settings_webhooks").await;
     assert_eq!(webhooks.status, StatusCode::NOT_FOUND, "{}", webhooks.body);
 
+    // Where the restore is confirmed, with nothing on it that only an admin may
+    // do, before a refused restore and after it.
+    let refused = carol
+        .post(&gq.app, "/alice/proj", &[("conf_action", "restore_repo")])
+        .await;
+    assert!(refused.body.contains("flash-err"), "{}", refused.body);
+    let mut pages = vec![refused];
+    for view in ["settings", "settings_danger_zone"] {
+        let path = format!("/alice/proj?view={view}");
+        pages.push(carol.get(&gq.app, &path).await);
+        for cookie in [None, Some(mallory.cookie.as_str()), Some(maria.cookie.as_str())] {
+            let page = Session::get_as(&gq.app, &path, cookie).await;
+            assert_eq!(page.status, StatusCode::NOT_FOUND, "GET {path}: {}", page.body);
+        }
+    }
+    for page in pages {
+        assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+        assert!(page.body.contains(r#"value="restore_repo""#), "{}", page.body);
+        assert!(!page.body.contains(r#"value="purge_repo""#), "{}", page.body);
+    }
+
     let restored = carol
         .post(
             &gq.app,
@@ -314,7 +338,7 @@ async fn an_owner_can_only_restore_a_deleted_repo_from_its_settings() {
         )
         .await;
     assert_eq!(restored.status, StatusCode::SEE_OTHER, "{}", restored.body);
-    for path in ["/alice/proj", "/alice/proj?view=settings_webhooks"] {
+    for path in [restored.location(), "/alice/proj?view=settings_webhooks"] {
         let page = carol.get(&gq.app, path).await;
         assert_eq!(page.status, StatusCode::OK, "GET {path}: {}", page.body);
     }

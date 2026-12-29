@@ -1,6 +1,6 @@
 //! `POST` of the settings forms: dispatches each `action` to the module that saves it.
 
-use super::authority::{hidden_by_deletion, needs_owner_tier, require_repo_authority};
+use super::authority::{Authority, hidden_by_deletion, needs_owner_tier, require_repo_authority};
 use super::move_repo::MoveTargets;
 use super::required_reviewers::fetch_reviewers_without_grant;
 use super::section::{mirrors_on_replica, render_settings_section, section_for_action};
@@ -50,7 +50,7 @@ pub(crate) async fn handler_repo_conf_post(
     // before any login exists (see `require_repo_authority`). Read before that
     // gate: a session that ends after it would pass for the operator.
     let me = login::current_user(&ctx, &headers).await;
-    if let Some(resp) = require_repo_authority(&ctx, &headers, &name, Some(&form)).await? {
+    if let Some(resp) = require_repo_authority(&ctx, &headers, &name, Authority::needed_by(&form)).await? {
         return Ok(resp);
     }
     let not_found = || {
@@ -77,6 +77,7 @@ pub(crate) async fn handler_repo_conf_post(
     let group_names = access::list_group_names(ctx.backend().as_ref()).await?;
     let move_targets = MoveTargets::for_actor(&ctx, me.as_ref(), &name, &users, &group_names).await?;
     let actor = me.as_ref().map_or("", |u| u.username.as_str());
+    let is_admin = me.as_ref().is_none_or(|u| u.is_admin);
 
     let mut shown_preview = None;
     let mut shown_diff = None;
@@ -100,7 +101,11 @@ pub(crate) async fn handler_repo_conf_post(
         "restore_repo" => {
             match super::danger_zone::restore_repo(&ctx, &headers, &resolved, &name, &form, actor, locale).await? {
                 Err(refused) => refused,
-                Ok(()) => return Ok(Redirect::to(&repo_link(&name, "settings", "").to_string()).into_response()),
+                Ok(()) => {
+                    // Its settings open to admins alone once it's back.
+                    let page = if is_admin { "settings" } else { "about" };
+                    return Ok(Redirect::to(&repo_link(&name, page, "").to_string()).into_response());
+                }
             }
         }
         "move_repo" => {
@@ -359,6 +364,7 @@ pub(crate) async fn handler_repo_conf_post(
                 mirror_delete: shown_delete.as_ref(),
                 webhook_secret: shown_secret.as_ref(),
                 confirm: &confirm,
+                may_purge: is_admin,
                 retry: retry_form,
                 locale,
             },
@@ -406,6 +412,7 @@ pub(crate) async fn handler_repo_conf_post(
             mirror_delete: shown_delete.as_ref(),
             webhook_secret: shown_secret.as_ref(),
             confirm: &confirm,
+            may_purge: is_admin,
             retry: retry_form,
             locale,
         },

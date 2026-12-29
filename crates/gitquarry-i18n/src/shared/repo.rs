@@ -341,6 +341,14 @@ msg!(
 );
 
 msg!(
+    /// A restore of a repo whose contents are already being wiped.
+    repo_being_purged(repo: &str) {
+        Locale::Es => "el repo '{repo}' se está purgando y ya no se puede restaurar",
+        Locale::En => "repo '{repo}' is being purged and can't be restored any more",
+    }
+);
+
+msg!(
     /// `webui::repo_settings::require_repo_authority`: the actor has some
     /// permission on this repo but not enough for the action attempted
     /// (below `Maintainer` for settings, below `Owner` for delete/transfer/

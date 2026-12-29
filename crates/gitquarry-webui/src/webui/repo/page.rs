@@ -27,6 +27,7 @@ use crate::auth::web::{login, reauth};
 use crate::settings::web::require_admin;
 #[cfg(feature = "tracker")]
 use crate::webui::project_subnav;
+use crate::webui::repo_settings::Authority;
 use crate::webui::{
     AppError, HeaderExtras, State_, compound_path, effective_density, effective_locale, effective_theme, header_bar,
     layout, owner_is_linkable, render_repo_action_buttons, render_text_size_buttons, repo_label, repo_link,
@@ -109,16 +110,28 @@ pub(crate) async fn handler_repo(
         // Webhooks and required reviewers are the sections a repo's own
         // `Maintainer` may open, the latter because a refused merge sends
         // them there to take off a reviewer who can't approve any more:
-        // every other section's GET stays admin-only. A repo the caller
+        // every other section's GET stays admin-only. So does a deleted
+        // repo's, except for its `Owner` in the section it is restored from,
+        // which is also what its settings open on. A repo the caller
         // can't see answers a refusal as if it didn't exist, like any other
         // view: the login redirect or 403 would confirm it does.
-        let refused = if matches!(view, "settings_webhooks" | "settings_reviewers") {
-            repo_settings::require_repo_authority(&ctx, &headers, &name, None).await?
+        let me = login::current_user(&ctx, &headers).await;
+        let hidden = repo_settings::hidden_by_deletion(&config, me.as_ref());
+        let view = if hidden && view == "settings" {
+            "settings_danger_zone"
+        } else {
+            view
+        };
+        let restoring = hidden && view == "settings_danger_zone";
+        let refused = if restoring {
+            repo_settings::require_repo_authority(&ctx, &headers, &name, Authority::Ownership).await?
+        } else if matches!(view, "settings_webhooks" | "settings_reviewers") {
+            repo_settings::require_repo_authority(&ctx, &headers, &name, Authority::Settings).await?
         } else {
             let refused = require_admin(&ctx, &headers, &format!("/{raw_repo}?view={view}")).await;
             // "Not an admin" misleads whoever also lacks the repo's own tier.
-            if refused.is_some() && login::current_user(&ctx, &headers).await.is_some() {
-                repo_settings::require_repo_authority(&ctx, &headers, &name, None)
+            if refused.is_some() && me.is_some() {
+                repo_settings::require_repo_authority(&ctx, &headers, &name, Authority::Settings)
                     .await?
                     .or(refused)
             } else {
@@ -134,8 +147,7 @@ pub(crate) async fn handler_repo(
             }
             return Ok(resp);
         }
-        let me = login::current_user(&ctx, &headers).await;
-        if repo_settings::hidden_by_deletion(&config, me.as_ref()) {
+        if hidden && !restoring {
             return Err(AppError::not_found(anyhow::anyhow!(
                 "{}",
                 gitquarry_i18n::shared::repo::repo_not_found_in_bucket(locale, &name)
@@ -234,6 +246,7 @@ pub(crate) async fn handler_repo(
                     repo_settings::section_url(&name, view, delivery_log.as_ref()),
                 )
                 .await,
+                may_purge: me.as_ref().is_none_or(|u| u.is_admin),
                 retry: None,
                 locale,
             },

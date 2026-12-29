@@ -121,12 +121,22 @@ pub(super) async fn restore_repo(
     locale: gitquarry_i18n::Locale,
 ) -> Result<Result<(), FlashOutcome>, AppError> {
     let (current, etag) = resolved.remote.get_repo_config().await?;
-    if let Err(message) = reauth::confirm_access_change(ctx, headers, &form.reauth, locale).await {
-        return Ok(Err(FlashOutcome::Invalid(message)));
+    if current.deleted_at.is_none() {
+        return Ok(Err(FlashOutcome::Invalid(
+            gitquarry_i18n::shared::repo::repo_not_deleted(locale, name),
+        )));
+    }
+    if current.purge_started_at.is_some() {
+        return Ok(Err(FlashOutcome::Invalid(
+            gitquarry_i18n::shared::repo::repo_being_purged(locale, name),
+        )));
     }
     let Some(etag) = etag else {
         return Ok(Err(FlashOutcome::Conflict));
     };
+    if let Err(message) = reauth::confirm_access_change(ctx, headers, &form.reauth, locale).await {
+        return Ok(Err(FlashOutcome::Invalid(message)));
+    }
     match gitquarry_core::domain::repo::restore_over(ctx, resolved, current, &etag).await? {
         Cas::Conflict => return Ok(Err(FlashOutcome::Conflict)),
         Cas::Ok => {}
@@ -149,12 +159,13 @@ pub(super) async fn restore_repo(
 pub(super) fn render_delete_repo_form(
     repo_name: &str,
     deleted_at: Option<u64>,
+    may_purge: bool,
     retry_delete: Option<&RepoConfForm>,
     retry_purge: Option<&RepoConfForm>,
     forms: FormChrome<'_>,
 ) -> Html {
     match deleted_at {
-        Some(deleted_at) => render_restore_repo_form(repo_name, deleted_at, retry_purge, forms),
+        Some(deleted_at) => render_restore_repo_form(repo_name, deleted_at, may_purge, retry_purge, forms),
         None => render_delete_form(repo_name, retry_delete, forms),
     }
 }
@@ -212,14 +223,14 @@ fn render_delete_form(repo_name: &str, retry: Option<&RepoConfForm>, forms: Form
 /// turns that into how long is actually left, rounded up to whole days so
 /// "less than a day left" still reads as `1`, not `0`.
 ///
-/// Also offers "force purge now", labelled as the admins' own: only they open
-/// this tab of a deleted repo, but an owner whose restore was refused gets it
-/// as the answer. The POST side checks `User::is_admin` itself
-/// (`require_repo_authority`), so this button existing is never the only thing
-/// standing between a non-admin and an immediate purge.
+/// `may_purge` also offers "force purge now", labelled as the admins' own: an
+/// owner opens this tab too, for the restore. The POST side checks
+/// `User::is_admin` itself (`require_repo_authority`), so this button missing is
+/// never the only thing standing between a non-admin and an immediate purge.
 fn render_restore_repo_form(
     repo_name: &str,
     deleted_at: u64,
+    may_purge: bool,
     retry: Option<&RepoConfForm>,
     forms: FormChrome<'_>,
 ) -> Html {
@@ -238,26 +249,28 @@ fn render_restore_repo_form(
             p class="hint" { (t::restore_repo_hint(locale)) }
             p { button type="submit" { (t::restore_repo_label(locale)) } }
         }
-        h3 { (t::force_purge_label(locale)) }
-        p class="muted" { (t::force_purge_prose(locale)) }
-        button type="button" class="btn danger" data-modal-open="#purge-repo-modal" { (t::force_purge_label(locale)) }
-        div class="modal-backdrop" id="purge-repo-modal" hidden[retry.is_none()] {
-            div class="modal" {
-                div class="modal-header" {
-                    div class="modal-title" { (t::force_purge_label(locale)) }
-                    span class="close" data-modal-close aria-label=(gitquarry_i18n::shared::cancel_button(locale)) { "×" }
-                }
-                p class="muted" {
-                    (t::type_full_name_prefix(locale)) code { (repo_name) } (t::to_confirm_suffix(locale))
-                }
-                form method="post" action=(repo_link(repo_name, "settings", "").to_string()) {
-                    (PreEscaped(csrf))
-                    input type="hidden" name="conf_action" value="purge_repo";
-                    input name="confirm_name" value=(confirm_name) required size="40" placeholder=(repo_name);
-                    (confirm.field("purge-reauth", locale))
-                    div class="modal-footer" {
-                        button type="button" class="secondary" data-modal-close { (gitquarry_i18n::shared::cancel_button(locale)) }
-                        button type="submit" class="danger" { (t::force_purge_label(locale)) }
+        @if may_purge {
+            h3 { (t::force_purge_label(locale)) }
+            p class="muted" { (t::force_purge_prose(locale)) }
+            button type="button" class="btn danger" data-modal-open="#purge-repo-modal" { (t::force_purge_label(locale)) }
+            div class="modal-backdrop" id="purge-repo-modal" hidden[retry.is_none()] {
+                div class="modal" {
+                    div class="modal-header" {
+                        div class="modal-title" { (t::force_purge_label(locale)) }
+                        span class="close" data-modal-close aria-label=(gitquarry_i18n::shared::cancel_button(locale)) { "×" }
+                    }
+                    p class="muted" {
+                        (t::type_full_name_prefix(locale)) code { (repo_name) } (t::to_confirm_suffix(locale))
+                    }
+                    form method="post" action=(repo_link(repo_name, "settings", "").to_string()) {
+                        (PreEscaped(csrf))
+                        input type="hidden" name="conf_action" value="purge_repo";
+                        input name="confirm_name" value=(confirm_name) required size="40" placeholder=(repo_name);
+                        (confirm.field("purge-reauth", locale))
+                        div class="modal-footer" {
+                            button type="button" class="secondary" data-modal-close { (gitquarry_i18n::shared::cancel_button(locale)) }
+                            button type="submit" class="danger" { (t::force_purge_label(locale)) }
+                        }
                     }
                 }
             }

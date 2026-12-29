@@ -63,7 +63,7 @@ mod workflow;
 
 use super::{AppError, Flash, repo_link, url_encode};
 use crate::auth::web::reauth;
-pub(crate) use authority::{hidden_by_deletion, require_repo_authority};
+pub(crate) use authority::{Authority, hidden_by_deletion, require_repo_authority};
 use gitquarry_core::auth::entities::{Permission, User};
 use gitquarry_core::storage::remote::Manifest;
 use maud::{Html, html};
@@ -532,6 +532,8 @@ pub(crate) struct PageChrome<'a> {
     pub(crate) webhook_secret: Option<&'a webhooks::ShownSecret>,
     /// How the forms that need it ask who is there.
     pub(crate) confirm: &'a reauth::Control,
+    /// Whether to offer purging a deleted repo, which only an admin may do.
+    pub(crate) may_purge: bool,
     /// `Some(&form)` only when the just-submitted action was rejected or
     /// hit a CAS conflict — lets whichever single sub-form actually failed
     /// re-render the user's own typed values instead of the stale stored
