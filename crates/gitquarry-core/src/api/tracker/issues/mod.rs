@@ -12,6 +12,7 @@
 
 mod batch;
 mod comments;
+mod merges;
 mod preview;
 mod read;
 mod related;
@@ -20,6 +21,7 @@ mod write;
 
 pub(in crate::api) use batch::{MAX_OPERATIONS, batch};
 pub(in crate::api) use comments::{add_comment, delete_comment, edit_comment, list_comments};
+pub(in crate::api) use merges::list_merges;
 pub(in crate::api) use read::{kinds, list, view};
 pub(in crate::api) use related::{edit_related, list_related};
 pub(in crate::api) use timeline::timeline;
@@ -44,7 +46,7 @@ use std::convert::Infallible;
 
 #[derive(Debug, Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum Status {
+pub(in crate::api) enum Status {
     Open,
     Closed,
 }

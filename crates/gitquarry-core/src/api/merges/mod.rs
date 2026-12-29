@@ -21,12 +21,14 @@
 //! the repo gets none of these: a merge request spans the tree.
 
 mod diff;
+mod issues;
 mod merge;
 mod read;
 mod thread;
 mod write;
 
 pub(super) use diff::diff;
+pub(super) use issues::{LinkedMerge, edit_issues, issues, linked};
 pub(super) use merge::merge;
 pub(super) use read::{list, status, view};
 pub(super) use thread::{comments, reviews};

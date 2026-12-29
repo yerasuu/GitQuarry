@@ -32,6 +32,14 @@ msg!(
 );
 
 msg!(
+    /// Its links to issues can't change once it is merged.
+    merge_request_links_frozen() {
+        Locale::Es => "este merge request ya esta fusionado: sus tareas enlazadas no cambian",
+        Locale::En => "this merge request is already merged: the issues linked to it don't change",
+    }
+);
+
+msg!(
     /// `domain::merge_request::create`: a cross-repo MR's `source_repo` isn't
     /// actually a fork of the target repo (`RepoConfig::forked_from` doesn't
     /// point back at it) — cross-repo MRs are only allowed fork -> upstream,

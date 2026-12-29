@@ -1,6 +1,6 @@
 use super::{
     enveloped, flag, input, object, or_null, partial_page, reference, sha, text, text_or_null, texts, time,
-    time_or_null, uid,
+    time_or_null, uid, unreadable,
 };
 use serde_json::{Value, json};
 
@@ -118,6 +118,49 @@ pub(super) fn merges() -> Vec<(&'static str, Value)> {
                     "labels": { "type": "array", "items": text(), "description": "The whole list; `[]` clears it." },
                     "assignees": { "type": "array", "items": text(), "description": "Usernames; the whole list." },
                     "reviewers": { "type": "array", "items": text(), "description": "Usernames asked to review; the whole list." },
+                }),
+            ),
+        ),
+        (
+            "MergeRequestIssues",
+            object(json!({
+                "items": {
+                    "type": "array",
+                    "items": object(json!({
+                        "number": { "type": "integer", "minimum": 1 },
+                        "title": text(),
+                        "status": { "type": "string", "enum": ["open", "closed"] },
+                        "kind": text_or_null(),
+                        "linked": { "type": "boolean", "description": "Linked by hand." },
+                        "by_keyword": { "type": "boolean", "description": "The title or description says `closes #N`." },
+                        "closes": { "type": "boolean", "description": "What its link says or, without one, `by_keyword`." },
+                        "blocked": { "type": ["boolean", "null"], "description": "An open issue blocks it; `null` when not known." },
+                        "open_children": { "type": ["integer", "null"], "minimum": 0, "description": "`null` when not known." },
+                    })),
+                },
+                "target_branch_closes": { "type": "boolean", "description": "Whether a merge into the target branch closes issues, as the repo is set." },
+                "will_close": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "description": "Those of `items` that merging now closes; empty once it isn't open." },
+                "partial": { "type": "boolean", "description": "The text closes more issues than are listed." },
+                "unreadable": unreadable(),
+            })),
+        ),
+        (
+            "MergeRequestIssuesUpdate",
+            input(
+                &[],
+                json!({
+                    "add": {
+                        "type": "array",
+                        "maxItems": 50,
+                        "items": input(
+                            &["number"],
+                            json!({
+                                "number": { "type": "integer", "minimum": 1 },
+                                "closes": { "type": ["boolean", "null"], "description": "Whether merging closes it. When absent, a link there is stays as it is and a new one closes the issue unless its kind groups work, as an epic or a feature does, and the text doesn't close it either." },
+                            }),
+                        ),
+                    },
+                    "remove": { "type": "array", "maxItems": 50, "items": { "type": "integer", "minimum": 1 } },
                 }),
             ),
         ),

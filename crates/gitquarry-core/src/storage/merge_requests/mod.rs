@@ -247,16 +247,33 @@ async fn scan_merge_requests(
 ) -> Result<PartialListing<MergeRequestMeta>> {
     let collection = merges_collection(uid);
     let names = merge_request_names(&collection, backend.as_ref()).await?;
+    read_merge_requests(&collection, names, backend.as_ref(), cipher, undecodable).await
+}
 
-    let found = super::thread::scan(
-        &collection,
-        names,
-        "merge request",
-        backend.as_ref(),
-        cipher,
-        undecodable,
-    )
-    .await?;
+/// The MRs of `numbers`, newest first, as [`list_readable_merge_requests`]
+/// answers them; one that doesn't exist is left out.
+///
+/// # Errors
+///
+/// As [`list_readable_merge_requests`].
+pub async fn get_readable_merge_requests(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    uid: &Uid,
+    numbers: impl Iterator<Item = u64>,
+) -> Result<PartialListing<MergeRequestMeta>> {
+    let names = numbers.map(|number| number.to_string()).collect();
+    read_merge_requests(&merges_collection(uid), names, backend, cipher, Undecodable::Skip).await
+}
+
+async fn read_merge_requests(
+    collection: &Collection,
+    names: Vec<String>,
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    undecodable: Undecodable,
+) -> Result<PartialListing<MergeRequestMeta>> {
+    let found = super::thread::scan(collection, names, "merge request", backend, cipher, undecodable).await?;
     let mut items: Vec<MergeRequestMeta> = found.items.into_iter().map(|(_name, mr)| mr).collect();
     items.sort_unstable_by_key(|mr| std::cmp::Reverse(mr.number));
     Ok(PartialListing {

@@ -1,9 +1,9 @@
 use super::{CURSOR, LIMIT, PAGE_QUERY};
 use crate::api::merges;
-use crate::api::routes::Access::Repo;
+use crate::api::routes::Access::{Repo, Tracker};
 use crate::api::routes::Kind::{OneOf, Text, TreePath};
 use crate::api::routes::{Answer, Body, Op, Param, Route};
-use crate::auth::entities::ApiScope::{RepoMerge, RepoRead, RepoWrite};
+use crate::auth::entities::ApiScope::{RepoMerge, RepoRead, RepoWrite, TrackerRead, TrackerWrite};
 use crate::auth::entities::Permission::{Developer, Reporter};
 
 const MERGES_QUERY: &[Param] = &[
@@ -108,6 +108,37 @@ pub(super) fn merge_routes() -> Vec<Route> {
                 )
                 .needs(write)
                 .body(Body::Json("CommentCreate")),
+            ],
+        ),
+        Route::new(
+            "/repos/{uid}/merges/{number}/issues",
+            "merge_request.issues",
+            vec![
+                Op::get(
+                    "list_merge_request_issues",
+                    merges::issues,
+                    Answer::json("MergeRequestIssues"),
+                )
+                .doc(
+                    "List a merge request's issues",
+                    "Those linked to it by hand and those its title or description closes with `closes #N`, \
+                         lowest number first and whole, with which ones merging it closes. Needs `repo:read` too.",
+                )
+                .needs(Tracker(TrackerRead, Reporter)),
+                Op::post(
+                    "edit_merge_request_issues",
+                    merges::edit_issues,
+                    Answer::json("MergeRequestIssues"),
+                )
+                .doc(
+                    "Link a merge request to issues",
+                    "Links it to the issues in `add`, each with whether merging closes it, and takes away the \
+                         links to those in `remove`; the rest stay. What a link says stands above `closes #N`. \
+                         Answers its issues afterwards. `invalid_state` once merged. Needs `repo:write` too, and \
+                         to be its author or have developer from the token's owner.",
+                )
+                .needs(Tracker(TrackerWrite, Reporter))
+                .body(Body::Json("MergeRequestIssuesUpdate")),
             ],
         ),
         Route::new(

@@ -33,8 +33,8 @@ mod milestones;
 
 pub(in crate::api) use board::{add_card, move_card, remove_card, view_board};
 pub(in crate::api) use issues::{
-    MAX_OPERATIONS, add_comment, batch, close, create, delete_comment, edit, edit_comment, edit_related, kinds, list,
-    list_comments, list_related, reopen, timeline, view,
+    MAX_OPERATIONS, Status, add_comment, batch, close, create, delete_comment, edit, edit_comment, edit_related, kinds,
+    list, list_comments, list_merges, list_related, reopen, timeline, view,
 };
 pub(in crate::api) use milestones::{
     close_milestone, create_milestone, edit_milestone, list_milestones, reopen_milestone, view_milestone,
@@ -66,7 +66,7 @@ fn unavailable() -> ApiError {
 /// What `e`, from a [`tracker_client`] call made for this request, answers.
 /// Only a refusal tracker wrote for the requester keeps its message; the
 /// rest is logged here, since it can name tracker's address or core's own.
-fn tracker_error(e: &anyhow::Error) -> ApiError {
+pub(in crate::api) fn tracker_error(e: &anyhow::Error) -> ApiError {
     let Some(refusal) = e.downcast_ref::<TrackerRefusal>() else {
         tracing::error!(target: LOG_TARGET, error = %format!("{e:#}"), "call to gitquarry-tracker failed");
         return ApiError::new(ErrorCode::TrackerUnavailable, "the issue tracker didn't answer");
@@ -94,6 +94,42 @@ fn tracker_error(e: &anyhow::Error) -> ApiError {
         }
     };
     ApiError::new(code, refusal.message.clone())
+}
+
+fn require_scope(principal: &ApiPrincipal, op: Operation) -> Result<(), ApiError> {
+    if principal.scope_ceiling(Area::Tracker) >= Some(op.needs()) {
+        return Ok(());
+    }
+    let scope = match op {
+        Operation::Read => "tracker:read",
+        Operation::Write | Operation::Admin => "tracker:write",
+    };
+    let hint = format!("use a token with `{scope}`; `repo:*` scopes don't reach the tracker");
+    Err(ApiError::new(ErrorCode::Forbidden, format!("this needs the `{scope}` scope")).with_hint(hint))
+}
+
+/// The tracker, for an endpoint of another area that already checked what the
+/// token's owner may do on `uid`: here only the token is held to `op`, so the
+/// author of a merge request who can't write to the repo still edits its links.
+///
+/// # Errors
+///
+/// `forbidden` for a token whose scopes or ceiling fall short,
+/// `tracker_unavailable` without `[tracker]`.
+pub(in crate::api) fn link_for<'a>(
+    ctx: &'a AppContext,
+    principal: &ApiPrincipal,
+    uid: &Uid,
+    op: Operation,
+) -> Result<&'a TrackerLink, ApiError> {
+    require_scope(principal, op)?;
+    if principal.ceiling(Area::Tracker, uid) < Some(op.needs()) {
+        return Err(
+            ApiError::new(ErrorCode::Forbidden, "this token does not allow that on this repo")
+                .with_hint("its ceiling on the repo is too low"),
+        );
+    }
+    ctx.tracker.as_ref().ok_or_else(unavailable)
 }
 
 /// A repo whose tracker the request may use, and how to reach it.
@@ -124,14 +160,7 @@ impl<'a> Gate<'a> {
         uid: RepoUid,
         op: Operation,
     ) -> Result<Gate<'a>, ApiError> {
-        if principal.scope_ceiling(Area::Tracker) < Some(op.needs()) {
-            let scope = match op {
-                Operation::Read => "tracker:read",
-                Operation::Write | Operation::Admin => "tracker:write",
-            };
-            let hint = format!("use a token with `{scope}`; `repo:*` scopes don't reach the tracker");
-            return Err(ApiError::new(ErrorCode::Forbidden, format!("this needs the `{scope}` scope")).with_hint(hint));
-        }
+        require_scope(principal, op)?;
         let (target, permission) = repo(ctx, principal, Area::Tracker, uid, op).await?;
         let link = ctx.tracker.as_ref().ok_or_else(unavailable)?;
         let reads_merge_requests = merges::may_read(principal, &target.resolved.uid);

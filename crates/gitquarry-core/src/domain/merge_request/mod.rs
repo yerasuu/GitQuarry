@@ -21,6 +21,7 @@
 //! their writing counterpart runs and write nothing, for a dry run.
 
 mod diff;
+mod issue_links;
 mod merge;
 mod push;
 mod rejection;
@@ -29,6 +30,7 @@ mod state;
 mod tracker_push;
 
 pub use diff::{Compared, MrDiff, compared, conflicts, diff, fast_forwardable};
+pub use issue_links::{ClosingBranches, linked, require_links_editable};
 pub use merge::{MergeOutcome, MergePreview, mark_merged_externally, merge, merge_and_delete_source, preview_merge};
 pub(crate) use merge::{git_date_now, merger_identity};
 pub use push::source_push_consumer;

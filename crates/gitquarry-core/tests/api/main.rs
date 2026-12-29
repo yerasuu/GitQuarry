@@ -11,6 +11,7 @@ mod api_error_codes;
 mod api_limits;
 mod api_links;
 mod api_lost_access;
+mod api_merge_issues;
 mod api_merges;
 mod api_openapi;
 mod api_packages;

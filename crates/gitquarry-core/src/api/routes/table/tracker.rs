@@ -227,6 +227,24 @@ pub(super) fn tracker_routes() -> Vec<Route> {
             ],
         ),
         Route::new(
+            "/repos/{uid}/issues/{number}/merges",
+            "issue.merges",
+            vec![
+                Op::get(
+                    "list_issue_merge_requests",
+                    tracker::list_merges,
+                    Answer::json("IssueMergeRequests"),
+                )
+                .doc(
+                    "List the merge requests linked to an issue",
+                    "Newest first, whole: an issue has at most 50. One that only names the issue in its text is \
+                     not listed. Needs `repo:read` on the whole repo too. The links are edited on the merge \
+                     request.",
+                )
+                .needs(read),
+            ],
+        ),
+        Route::new(
             "/repos/{uid}/issues/{number}/comments/{comment_id}",
             "issue.comment",
             vec![

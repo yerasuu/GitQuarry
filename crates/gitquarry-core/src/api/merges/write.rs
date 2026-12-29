@@ -19,7 +19,7 @@ use gitquarry_i18n::Locale;
 use serde::Deserialize;
 use std::sync::Arc;
 
-async fn record(
+pub(super) async fn record(
     ctx: &AppContext,
     principal: &ApiPrincipal,
     action: &str,
@@ -47,7 +47,7 @@ fn branch(field: &str, value: &str) -> Result<(), ApiError> {
 }
 
 /// The merge request `number`, `not_found` if the repo has none.
-async fn existing(ctx: &AppContext, gate: &Gate, number: u64) -> Result<MergeRequestMeta, ApiError> {
+pub(super) async fn existing(ctx: &AppContext, gate: &Gate, number: u64) -> Result<MergeRequestMeta, ApiError> {
     mrs::get(ctx, &gate.target.resolved, number)
         .await
         .map_err(|e| ApiError::internal(&e))?
@@ -307,7 +307,7 @@ pub(in crate::api) async fn review(
 
 /// Gates an action on an existing merge request that its author may take
 /// and anyone else needs `Developer` for, as `mrs::may_manage` decides.
-async fn manageable(
+pub(super) async fn manageable(
     ctx: &AppContext,
     principal: &ApiPrincipal,
     gate: &Gate,
