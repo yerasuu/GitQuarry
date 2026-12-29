@@ -146,6 +146,12 @@ Examples:
     /// List, add and remove the issues related to one
     #[command(subcommand)]
     Related(RelatedCommand),
+    /// List the merge requests linked to an issue (`gq mr issue add` links one)
+    #[command(after_help = "Example:\n  gq issue merges -R team/api 12 --json")]
+    Merges {
+        #[command(flatten)]
+        issue: Numbered,
+    },
     /// Run up to 100 creates, edits, closes, reopens and comments from a JSON file in one request
     #[command(after_help = "\
 The input is `{\"operations\": [...]}` or the bare array. Each operation has `op` (create, edit,
@@ -398,6 +404,11 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
         Command::Reopen(args) => change(ctx, &client, "reopen", ("Reopened", "Would reopen"), args).await?,
         Command::Comment(command) => comment(command, ctx, &client).await?,
         Command::Related(command) => related(command, ctx, &client).await?,
+        Command::Merges { issue } => {
+            let body = client.get(issue_url(&client, &issue, &["merges"]).await?).await?;
+            ctx.out.show(&body, merges_table);
+            ctx.out.more(&body);
+        }
         Command::Batch { repo, input, write } => {
             let operations = operations(&read_text(&input)?)?;
             let url = client.repo_resource(&repo.repo, &["issues", "batch"]).await?;
@@ -527,6 +538,26 @@ fn related_table(body: &Value) -> String {
         })
         .collect();
     output::table(&["NUMBER", "STATUS", "KIND", "TITLE"], &rows)
+}
+
+fn merges_table(body: &Value) -> String {
+    let rows: Vec<Vec<String>> = output::items(body)
+        .iter()
+        .map(|mr| {
+            vec![
+                format!("!{}", output::field(mr, "number")),
+                output::field(mr, "status"),
+                if mr["closes"].as_bool() == Some(true) {
+                    "yes"
+                } else {
+                    "no"
+                }
+                .to_string(),
+                output::field(mr, "title"),
+            ]
+        })
+        .collect();
+    output::table(&["NUMBER", "STATUS", "CLOSES", "TITLE"], &rows)
 }
 
 async fn change(ctx: &Ctx, client: &Client, op: &str, verbs: (&str, &str), args: StateArgs) -> Result<()> {

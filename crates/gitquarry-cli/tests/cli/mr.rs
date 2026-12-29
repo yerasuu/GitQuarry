@@ -302,3 +302,52 @@ async fn a_view_holds_every_review_past_the_response_cap() {
     assert_eq!(reviews.len(), 25);
     assert!(reviews[24]["body"].as_str().unwrap().starts_with("review 25 "));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn linked_issues_through_the_cli() {
+    let server = Server::start_tracker().await;
+    for title in ["Login fails", "Audit keys"] {
+        server.gq(&["issue", "create", "-R", REPO, "--title", title]).await.ok();
+    }
+    let create = [
+        "mr",
+        "create",
+        "-R",
+        REPO,
+        "--source",
+        "feature",
+        "--target",
+        "main",
+        "--title",
+        "Add extra",
+        "--body",
+        "closes #2",
+    ];
+    server.gq(&create).await.ok();
+
+    let add = ["mr", "issue", "add", "-R", REPO, "1", "1"];
+    let dry = server.gq(&[&add[..], &["--dry-run"]].concat()).await;
+    assert!(dry.ok().stdout.contains("Would update"), "{}", dry.stdout);
+    let list = ["mr", "issue", "list", "-R", REPO, "1", "--json"];
+    let before = server.gq(&list).await;
+    assert_eq!(before.ok().json()["will_close"], serde_json::json!([2]));
+
+    server.gq(&add).await.ok();
+    let vetoed = ["mr", "issue", "add", "-R", REPO, "1", "2", "--no-close", "--json"];
+    let vetoed = server.gq(&vetoed).await;
+    assert_eq!(vetoed.ok().json()["will_close"], serde_json::json!([1]));
+    server
+        .gq(&[&add[..], &["--close", "--no-close"]].concat())
+        .await
+        .exits(2);
+
+    let human = server.gq(&["mr", "issue", "list", "-R", REPO, "1"]).await;
+    assert!(human.ok().stdout.contains("link, text"), "{}", human.stdout);
+    let merges = server.gq(&["issue", "merges", "-R", REPO, "1"]).await;
+    assert!(merges.ok().stdout.contains("Add extra"), "{}", merges.stdout);
+
+    let removed = server
+        .gq(&["mr", "issue", "remove", "-R", REPO, "1", "1", "2", "--json"])
+        .await;
+    assert_eq!(removed.ok().json()["will_close"], serde_json::json!([2]));
+}

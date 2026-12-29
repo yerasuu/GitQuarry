@@ -217,6 +217,61 @@ Examples:
         #[command(flatten)]
         write: WriteArgs,
     },
+    /// List, link and unlink the issues of a merge request, and choose which ones it closes
+    #[command(subcommand)]
+    Issue(IssueCommand),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum IssueCommand {
+    /// List the issues linked to a merge request and those its text closes
+    #[command(after_help = "Example:\n  gq mr issue list -R team/api 12 --json")]
+    List {
+        #[command(flatten)]
+        target: Target,
+    },
+    /// Link issues to a merge request, or change whether merging it closes them
+    #[command(after_help = "\
+What a link says stands above the text: with --no-close, merging leaves the issue open even if the
+description says `closes #15`. Without --close or --no-close a link there is stays as it is, and a new
+one closes the issue unless it is an epic or a feature.
+
+Examples:
+  gq mr issue add -R team/api 12 15 16
+  gq mr issue add -R team/api 12 15 --no-close")]
+    Add {
+        #[command(flatten)]
+        issues: IssuesArgs,
+        /// Merging closes them
+        #[arg(long, conflicts_with = "no_close")]
+        close: bool,
+        /// Merging leaves them open
+        #[arg(long)]
+        no_close: bool,
+        #[command(flatten)]
+        write: WriteArgs,
+    },
+    /// Take away the links between a merge request and issues
+    #[command(after_help = "\
+An issue that the text closes with `closes #15` is closed on merge again once its link is gone.
+
+Example:
+  gq mr issue remove -R team/api 12 15")]
+    Remove {
+        #[command(flatten)]
+        issues: IssuesArgs,
+        #[command(flatten)]
+        write: WriteArgs,
+    },
+}
+
+#[derive(Debug, Args)]
+pub struct IssuesArgs {
+    #[command(flatten)]
+    target: Target,
+    /// The issues' numbers
+    #[arg(required = true, value_name = "ISSUE")]
+    issues: Vec<u64>,
 }
 
 /// `/repos/<uid>/merges/<number>`, followed by `action` when given.
@@ -468,8 +523,87 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
                 }
             });
         }
+        Command::Issue(command) => linked_issues(command, ctx, &client).await?,
     }
     Ok(())
+}
+
+async fn linked_issues(command: IssueCommand, ctx: &Ctx, client: &Client) -> Result<()> {
+    let (args, write, fields) = match command {
+        IssueCommand::List { target } => {
+            let body = client.get(mr_url(client, &target, Some("issues")).await?).await?;
+            ctx.out.show(&body, issues_table);
+            ctx.out.more(&body);
+            return Ok(());
+        }
+        IssueCommand::Add {
+            issues,
+            close,
+            no_close,
+            write,
+        } => {
+            let closes = (close || no_close).then_some(close);
+            let add: Vec<Value> = issues
+                .issues
+                .iter()
+                .map(|number| match closes {
+                    Some(closes) => json!({ "number": number, "closes": closes }),
+                    None => json!({ "number": number }),
+                })
+                .collect();
+            (issues, write, json!({ "add": add }))
+        }
+        IssueCommand::Remove { issues, write } => {
+            let fields = json!({ "remove": issues.issues });
+            (issues, write, fields)
+        }
+    };
+    let url = mr_url(client, &args.target, Some("issues")).await?;
+    let answer = client.write(Method::POST, url, Some(&fields), &write).await?;
+    ctx.out.show(&answer, |body| {
+        let number = args.target.number;
+        let head = outcome(
+            &write,
+            &format!("Updated the issues of !{number}"),
+            &format!("Would update the issues of !{number}"),
+        );
+        format!("{head}:\n{}", issues_table(body))
+    });
+    Ok(())
+}
+
+fn issues_table(body: &Value) -> String {
+    let rows: Vec<Vec<String>> = output::items(body)
+        .iter()
+        .map(|issue| {
+            let by_keyword = issue["by_keyword"].as_bool() == Some(true);
+            let origin = match (issue["linked"].as_bool() == Some(true), by_keyword) {
+                (true, true) => "link, text",
+                (true, false) => "link",
+                (false, _) => "text",
+            };
+            vec![
+                format!("#{}", output::field(issue, "number")),
+                output::field(issue, "status"),
+                origin.to_string(),
+                if issue["closes"].as_bool() == Some(true) {
+                    "yes"
+                } else {
+                    "no"
+                }
+                .to_string(),
+                output::field(issue, "title"),
+            ]
+        })
+        .collect();
+    let mut out = output::table(&["NUMBER", "STATUS", "ORIGIN", "CLOSES", "TITLE"], &rows);
+    if body["target_branch_closes"].as_bool() == Some(false) {
+        out.push_str("Merging into this branch closes no issue.\n");
+    }
+    if body["partial"].as_bool() == Some(true) {
+        out.push_str("The text closes more issues than are listed.\n");
+    }
+    out
 }
 
 async fn change(ctx: &Ctx, client: &Client, op: &str, verbs: (&str, &str), args: StateArgs) -> Result<()> {
