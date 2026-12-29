@@ -1,9 +1,10 @@
 //! The commands that make a secret: where it goes is chosen, or nothing is
 //! made.
 
-use crate::instance::Instance;
+use crate::instance::{Instance, PASSPHRASE};
 use gitquarry_core::auth::access;
 use gitquarry_core::storage::audit;
+use gitquarry_test_support::private_file::write_private;
 use std::fs::OpenOptions;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -14,6 +15,18 @@ const HOOK_URL: &str = "https://198.51.100.7/hook";
 /// An instance with the account `root` and the repo `root/proj`.
 async fn instance(dir: &Path) -> Instance {
     let instance = Instance::new(dir, "[webhooks]\nallow_cidrs = [\"198.51.100.7/32\"]\n");
+    // `gitquarry federation` reads it for every command; nothing listens here.
+    write_private(
+        dir.join("gitquarry-federation.toml"),
+        format!(
+            "driver = \"local\"\nengine = \"files\"\nbucket = {:?}\npassphrase = {PASSPHRASE:?}\n\
+             instance_name = \"node\"\nlisten = \"127.0.0.1:1\"\n\
+             core_internal_url = \"http://127.0.0.1:1/_internal\"\n\
+             internal_token = \"0123456789abcdef0123456789abcdef\"\n",
+            instance.bucket().to_string_lossy()
+        ),
+    )
+    .unwrap();
     instance.ok(&["init"], "");
     instance.ok(&["admin", "create", "root"], "pw");
     instance.ok(&["repo", "create", "root/proj"], "");
