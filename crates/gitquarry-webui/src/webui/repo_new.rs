@@ -4,24 +4,26 @@
 //! does implicitly. The repo's folder (and `owner`) is either the creator's
 //! own username or an existing [`gitquarry_core::auth::entities::Group`] — never a
 //! free-text namespace: [`crate::auth::web::profile`] reads `owner` back to list "this
-//! user/group's repos", so it has to name something real. Admin-gated like
-//! `/_settings`/`/_users`: creating a repo is an operator action, not
-//! something every ssh:// user with write on some other repo gets to do —
-//! any admin may target any group, not just ones they're a member of, same
-//! as `is_admin` already bypasses per-repo grants everywhere else.
+//! user/group's repos", so it has to name something real. Anyone signed in
+//! creates in their own namespace and in the groups they own, themselves or
+//! through one it is inside, the same places a fork may go to; an instance
+//! admin in any ([`domain::repo::new_repo_owner`]).
 
 use super::{
     AppError, Flash, State_, csrf_field, effective_locale, layout_for_viewer, render_flash, require_csrf, url_encode,
 };
+use crate::auth::web::groups::manageable_group_names;
 use crate::auth::web::login;
 use crate::settings::web::require_admin;
 use crate::webui::PreEscaped;
 use crate::webui::guards::session_guard;
+use crate::webui::repo::can_view_repo;
 use axum::extract::{Form, State};
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Redirect, Response};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::auth::access;
+use gitquarry_core::auth::domain::group;
 use gitquarry_core::auth::entities::User;
 use gitquarry_core::domain;
 use gitquarry_core::storage::entities::{OwnerRef, Visibility};
@@ -30,14 +32,36 @@ use gitquarry_core::storage::uid::Uid;
 use maud::{Html, html};
 use std::sync::Arc;
 
-pub(crate) async fn handler_new_get(State(ctx): State_, headers: HeaderMap) -> Result<Response, AppError> {
-    if let Some(resp) = require_admin(&ctx, &headers, "/_new").await {
-        return Ok(resp);
+/// Whoever is signed in. The repo's folder is always the creator's own username
+/// or an existing group, so there has to be one: with nobody, `require_admin`
+/// answers where to sign in, or lets the first boot through, before any login is
+/// configured, which can name neither.
+async fn creator(ctx: &AppContext, headers: &HeaderMap) -> Result<User, Box<Response>> {
+    if let Some(me) = login::current_user(ctx, headers).await {
+        return Ok(me);
     }
-    let Some(me) = login::current_user(&ctx, &headers).await else {
-        return Ok(no_session_page(&ctx, &headers).await);
+    Err(Box::new(match require_admin(ctx, headers, "/_new").await {
+        Some(resp) => resp,
+        None => no_session_page(ctx, headers).await,
+    }))
+}
+
+/// The groups `me` may create in, for the form to offer.
+async fn group_names(ctx: &AppContext, me: &User) -> anyhow::Result<Vec<String>> {
+    if me.is_admin {
+        return access::list_group_names(ctx.backend().as_ref()).await;
+    }
+    let groups = group::visible_groups(ctx, me).await?.items;
+    let names = manageable_group_names(&groups, &me.uid, me.is_admin);
+    Ok(names.into_iter().map(str::to_string).collect())
+}
+
+pub(crate) async fn handler_new_get(State(ctx): State_, headers: HeaderMap) -> Result<Response, AppError> {
+    let me = match creator(&ctx, &headers).await {
+        Ok(me) => me,
+        Err(resp) => return Ok(*resp),
     };
-    let group_names = access::list_group_names(ctx.backend().as_ref()).await?;
+    let group_names = group_names(&ctx, &me).await?;
     let topnav = login::topnav(&ctx, &headers).await;
     let locale = effective_locale(&ctx, &headers).await;
     let body = render_new_form(&me.username, &group_names, &csrf_field(&headers), None, locale).into_string();
@@ -49,8 +73,8 @@ pub(crate) async fn handler_new_get(State(ctx): State_, headers: HeaderMap) -> R
 
 #[derive(serde::Deserialize)]
 pub(crate) struct NewRepoForm {
-    /// The creator's own username, or an existing group name — validated
-    /// against both lists in [`handler_new_post`], never trusted as-is:
+    /// The creator's own username, or the name of a group they may create in —
+    /// asked again in [`handler_new_post`], never trusted as-is:
     /// it's a `<select>` in the rendered form, but nothing stops a crafted
     /// POST from naming an arbitrary namespace otherwise.
     namespace: String,
@@ -75,45 +99,40 @@ pub(crate) async fn handler_new_post(
     headers: HeaderMap,
     Form(form): Form<NewRepoForm>,
 ) -> Result<Response, AppError> {
-    if let Some(resp) = require_admin(&ctx, &headers, "/_new").await {
-        return Ok(resp);
-    }
-    // The repo's folder is always the creator's own username or an
-    // existing group, so there has to be a logged-in identity — the one
-    // case `require_admin` still lets through with no session at all (no
-    // login configured whatsoever) can't name either.
-    let Some(me) = login::current_user(&ctx, &headers).await else {
-        return Ok(no_session_page(&ctx, &headers).await);
+    let me = match creator(&ctx, &headers).await {
+        Ok(me) => me,
+        Err(resp) => return Ok(*resp),
     };
     require_csrf(&headers, &form.csrf)?;
 
     let namespace = form.namespace.trim();
-    let Some(owner) = domain::repo::resolve_owner_ref(&ctx, namespace).await? else {
-        let group_names = access::list_group_names(ctx.backend().as_ref()).await?;
-        return Ok(error_page(&ctx, &headers, &me.username, &group_names, "invalid namespace.").await);
+    let Some(owner) = domain::repo::new_repo_owner(&ctx, &me, namespace).await? else {
+        return error_page(&ctx, &headers, &me, "invalid namespace.").await;
     };
 
     let locale = effective_locale(&ctx, &headers).await;
     let (display_name, name) = match domain::repo::new_repo_name(namespace, &form.name, locale) {
         Ok(names) => names,
         Err(e) => {
-            let group_names = access::list_group_names(ctx.backend().as_ref()).await?;
-            return Ok(error_page(&ctx, &headers, &me.username, &group_names, &e.to_string()).await);
+            return error_page(&ctx, &headers, &me, &e.to_string()).await;
         }
     };
     let template = form.template.trim();
     let source = if template.is_empty() {
         None
     } else {
+        const NOT_FOUND: &str = "template repo not found.";
         let Some(source) = ctx.resolve_repo(template).await? else {
-            let group_names = access::list_group_names(ctx.backend().as_ref()).await?;
-            return Ok(error_page(&ctx, &headers, &me.username, &group_names, "template repo not found.").await);
+            return error_page(&ctx, &headers, &me, NOT_FOUND).await;
         };
         let (config, _etag) = source.remote.get_repo_config().await?;
+        // Or a copy would be a way to read a repo they can't see.
+        if !can_view_repo(&ctx, &headers, template, &config).await? {
+            return error_page(&ctx, &headers, &me, NOT_FOUND).await;
+        }
         if config.deleted_at.is_some() {
-            let group_names = access::list_group_names(ctx.backend().as_ref()).await?;
             let refusal = gitquarry_i18n::shared::repo::repo_is_deleted(locale, template);
-            return Ok(error_page(&ctx, &headers, &me.username, &group_names, &refusal).await);
+            return error_page(&ctx, &headers, &me, &refusal).await;
         }
         let guard = template_guard(&ctx, &headers, &me, &source.uid, namespace, &owner);
         Some(ResolvedRepo {
@@ -133,8 +152,7 @@ pub(crate) async fn handler_new_post(
         Ok(description) => description,
         Err(_) if from_template => None,
         Err(e) => {
-            let group_names = access::list_group_names(ctx.backend().as_ref()).await?;
-            return Ok(error_page(&ctx, &headers, &me.username, &group_names, &e.to_string()).await);
+            return error_page(&ctx, &headers, &me, &e.to_string()).await;
         }
     };
     let location = format!("/{}", url_encode(&name));
@@ -175,11 +193,10 @@ pub(crate) async fn handler_new_post(
         Err(e) if from_template => super::fork::copy_refusal(&e, locale).unwrap_or_else(|| e.to_string()),
         Err(e) => return Err(e.into()),
     };
-    let group_names = access::list_group_names(ctx.backend().as_ref()).await?;
-    Ok(error_page(&ctx, &headers, &me.username, &group_names, &refusal).await)
+    error_page(&ctx, &headers, &me, &refusal).await
 }
 
-/// Whether `me` may still create a repo for `owner` out of `source`: asked once
+/// Whether `me` may still see `source` and create a repo for `owner`: asked once
 /// the template is copied, before the new repo shows it.
 fn template_guard(
     ctx: &Arc<AppContext>,
@@ -190,18 +207,19 @@ fn template_guard(
     owner: &OwnerRef,
 ) -> WriteGuard {
     let asked = Arc::new((headers.clone(), source.clone(), namespace.to_string(), owner.clone()));
-    session_guard(ctx, headers, me, move |ctx, _me| {
+    session_guard(ctx, headers, me, move |ctx, me| {
         let asked = Arc::clone(&asked);
         async move {
             let (headers, source, namespace, owner) = asked.as_ref();
-            if require_admin(&ctx, headers, "").await.is_some() {
-                return Err(AccessLost::Permission.into());
-            }
             let config = ctx.remote_for_uid(source).find_repo_config().await?;
-            if config.is_none_or(|(config, _etag)| config.deleted_at.is_some()) {
+            let (config, _etag) = config
+                .filter(|(config, _etag)| config.deleted_at.is_none())
+                .ok_or(AccessLost::Repo)?;
+            let seen = can_view_repo(&ctx, headers, &config.full_name, &config).await;
+            if !seen.map_err(AppError::into_cause)? {
                 return Err(AccessLost::Repo.into());
             }
-            if domain::repo::resolve_owner_ref(&ctx, namespace).await?.as_ref() != Some(owner) {
+            if domain::repo::new_repo_owner(&ctx, &me, namespace).await?.as_ref() != Some(owner) {
                 return Err(AccessLost::Permission.into());
             }
             Ok(())
@@ -231,21 +249,22 @@ async fn no_session_page(ctx: &gitquarry_core::app::AppContext, headers: &Header
 async fn error_page(
     ctx: &gitquarry_core::app::AppContext,
     headers: &HeaderMap,
-    username: &str,
-    group_names: &[String],
+    me: &User,
     message: &str,
-) -> Response {
+) -> Result<Response, AppError> {
+    let group_names = group_names(ctx, me).await?;
     let locale = effective_locale(ctx, headers).await;
     let content = render_new_form(
-        username,
-        group_names,
+        &me.username,
+        &group_names,
         &csrf_field(headers),
         Some(Flash::Err(message)),
         locale,
     );
     let topnav = login::topnav(ctx, headers).await;
     let body = content.into_string();
-    axum::response::Html(layout_for_viewer(ctx, headers, "new repo", "", &body, &topnav, locale).await).into_response()
+    let page = layout_for_viewer(ctx, headers, "new repo", "", &body, &topnav, locale).await;
+    Ok(axum::response::Html(page).into_response())
 }
 
 fn render_new_form(

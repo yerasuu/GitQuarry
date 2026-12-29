@@ -13,6 +13,7 @@ use gitquarry_core::storage::{Backend, settings};
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::interrupted::{Before, Interrupted};
 use gitquarry_test_support::leaving_client::HeldWrite;
+use gitquarry_test_support::namespaces::{group_of, set_role};
 use gitquarry_test_support::{Page, Session, ctx};
 use std::path::Path;
 use std::sync::Arc;
@@ -208,6 +209,52 @@ async fn a_repo_from_a_template_appears_only_if_it_still_may_once_it_is_copied()
 
         let made = w.elsewhere.resolve_repo("alice/made").await.unwrap();
         assert_judged(&page, loss, made.is_some());
+    }
+}
+
+/// As a fork: the copy shows a repo carol may no longer see, or in a group she no
+/// longer owns.
+#[tokio::test]
+async fn a_template_copy_appears_only_if_its_maker_still_sees_it_and_owns_the_group() {
+    for loses in ["nothing", "the repo", "the group"] {
+        let w = world().await;
+        new_carol(&w).await;
+        let ctx = &w.elsewhere;
+        let (mut config, etag) = w.proj.remote.get_repo_config().await.unwrap();
+        config.is_template = true;
+        let backend = ctx.backend();
+        let stored = settings::put_repo_config(
+            backend.as_ref(),
+            w.proj.uid.as_str(),
+            &config,
+            etag.as_deref(),
+            &ctx.cipher,
+        );
+        let _ = stored.await.unwrap();
+        let (alice, _) = gitquarry_core::auth::access::get_user(backend.as_ref(), &ctx.cipher, "alice")
+            .await
+            .unwrap();
+        let team = group_of(ctx, &alice.unwrap().uid, "team", None).await;
+        set_role(ctx, &team, "carol", Some("owner")).await;
+        let lose = async {
+            match loses {
+                "the repo" => {
+                    let guest = Some(gitquarry_core::auth::entities::Permission::Guest);
+                    let _ = repo::set_permission(ctx, &w.proj.uid, "carol", guest, Locale::En)
+                        .await
+                        .unwrap();
+                }
+                "the group" => set_role(ctx, &team, "carol", Some("maintainer")).await,
+                _ => {}
+            }
+        };
+
+        let fields = [("namespace", "team"), ("name", "made"), ("template", "alice/proj")];
+        let page = post_while_storing(&w, "carol", "/_new", &fields, lose).await;
+
+        let made = ctx.resolve_repo("team/made").await.unwrap().is_some();
+        assert_eq!(made, loses == "nothing", "{loses}: {}: {}", page.status, page.body);
+        assert_eq!(page.status.is_redirection(), made, "{loses}: {}", page.body);
     }
 }
 

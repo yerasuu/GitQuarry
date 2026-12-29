@@ -3,17 +3,19 @@
 use crate::app::AppContext;
 use crate::auth::access;
 use crate::auth::entities::User;
+use crate::auth::token_permissions::CreateIn;
 use crate::crypto::Cipher;
 use crate::storage::Backend;
 use crate::storage::entities::OwnerRef;
+use crate::storage::uid::Uid;
 use anyhow::Result;
 
 /// Resolves a namespace string (a form field naming a username or group) to
 /// the [`OwnerRef`] it names — user tried first, then group, matching
 /// [`access::reserve_namespace`]'s "never both" invariant. `None` if
-/// neither exists. The existence-only lookup behind `/_new`'s namespace
-/// field — not behind a fork or a move to another namespace, which are
-/// authorization-gated: see [`fork_owner`] and [`transfer_target`].
+/// neither exists. Existence only: who may put a repo there is for
+/// [`new_repo_owner`], [`token_repo_owner`], [`fork_owner`] and
+/// [`transfer_target`] to say.
 pub async fn resolve_owner_ref(ctx: &AppContext, namespace: &str) -> Result<Option<OwnerRef>> {
     owner_called(ctx.backend().as_ref(), &ctx.cipher, namespace).await
 }
@@ -86,6 +88,52 @@ pub async fn transfer_target(ctx: &AppContext, me: &User, namespace: &str) -> Re
         return resolve_owner_ref(ctx, namespace).await;
     }
     fork_owner(ctx, me, namespace).await
+}
+
+/// The owner a repo that `me` makes in `namespace` gets: [`fork_owner`]'s answer,
+/// plus any existing namespace for a global admin.
+///
+/// # Errors
+///
+/// Storage failures reading the user, the group or its ancestors.
+pub async fn new_repo_owner(ctx: &AppContext, me: &User, namespace: &str) -> Result<Option<OwnerRef>> {
+    transfer_target(ctx, me, namespace).await
+}
+
+/// [`new_repo_owner`] for a token of `me` that makes repos in `places`, by the
+/// backend in scope. `None` alike for a namespace the token isn't held to, one
+/// `me` doesn't own and one that doesn't exist, but for an instance admin's
+/// [`CreateIn::Instance`], who may see them all.
+///
+/// A group is told by its uid all the way up, never by its name: one made again
+/// under a listed one's name, or put inside it by name alone, is another group.
+///
+/// # Errors
+///
+/// Storage failures reading the user, the group or its ancestors.
+pub async fn token_repo_owner(
+    ctx: &AppContext,
+    me: &User,
+    places: &CreateIn,
+    namespace: &str,
+) -> Result<Option<OwnerRef>> {
+    let listed = match places {
+        CreateIn::Instance if me.is_admin => return resolve_owner_ref(ctx, namespace).await,
+        CreateIn::Instance => return Ok(None),
+        CreateIn::Own => None,
+        CreateIn::Listed(places) => Some(places),
+    };
+    let is_open = |uid: &Uid| listed.is_none_or(|places| places.contains(uid));
+    if namespace == me.username {
+        return Ok(is_open(&me.uid).then(|| OwnerRef::User(me.uid.clone())));
+    }
+    let backend = ctx.backend();
+    let Some(group) = access::get_group(backend.as_ref(), &ctx.cipher, namespace).await?.0 else {
+        return Ok(None);
+    };
+    let enclosing = access::enclosing_groups(backend.as_ref(), &ctx.cipher, namespace, &group.uid).await?;
+    let allowed = access::owns_group(&me.uid, &enclosing) && enclosing.iter().any(|group| is_open(&group.uid));
+    Ok(allowed.then_some(OwnerRef::Group(group.uid)))
 }
 
 /// Whether `me` may take a repo out of `namespace`, the source side of a

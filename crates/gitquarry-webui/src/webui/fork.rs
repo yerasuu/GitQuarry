@@ -3,11 +3,9 @@
 //! username or a group they own, server-side via
 //! [`gitquarry_core::storage::remote::Remote::copy_all_to`] — same primitive
 //! `webui::repo_settings`'s "move repo" uses, just to a namespace the caller
-//! doesn't have to be an admin for. Unlike `/_new` (admin-gated: repo
-//! creation is normally an operator action), forking is deliberately open
-//! to any logged-in user — that's the point of a fork, and the destination
-//! is always a namespace the caller already controls, never an arbitrary
-//! one.
+//! doesn't have to be an admin for. Open to any logged-in user, as `/_new` is,
+//! and the destination is always a namespace the caller already controls,
+//! never an arbitrary one: here not even for an admin.
 //!
 //! Also handles federation layer 2's fork-from-peer (`form.peer` non-empty):
 //! same destination-namespace rules, but the source is a linked peer's repo.

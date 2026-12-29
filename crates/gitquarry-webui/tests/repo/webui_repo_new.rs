@@ -1,10 +1,11 @@
-//! `/_new`: the admin-only form that creates an empty repo under the
-//! creator's own name or a group, and its POST.
+//! `/_new`: the form that creates an empty repo under the creator's own name or
+//! a group they own, and its POST.
 
 use axum::Router;
 use axum::http::{StatusCode, header};
 use gitquarry_core::app::AppContext;
 use gitquarry_i18n::Locale;
+use gitquarry_test_support::namespaces::{group_of, owned_repo, set_role, stored_group};
 use gitquarry_test_support::{Page, Session, ctx, post_form, user};
 use std::sync::Arc;
 
@@ -178,7 +179,7 @@ async fn a_post_without_the_csrf_token_creates_nothing() {
 }
 
 #[tokio::test]
-async fn only_an_admin_reaches_the_form() {
+async fn nobody_reaches_the_form_without_signing_in() {
     let s = site().await;
     let Page { status, headers, .. } = get(&s.app, "/_new", "").await;
     assert!(status.is_redirection(), "{status}");
@@ -186,13 +187,88 @@ async fn only_an_admin_reaches_the_form() {
         headers[header::LOCATION].to_str().unwrap().starts_with("/_login"),
         "{headers:?}"
     );
-
-    let bob = login(&s.app, "bob").await;
-    let Page { status, .. } = get(&s.app, "/_new", &bob).await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    let Page { status, .. } = post_form(&s.app, "/_new", Some(&bob), &[("namespace", "bob"), ("name", "web")]).await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
+    let fields = [("namespace", "bob"), ("name", "web")];
+    let Page { status, .. } = post_form(&s.app, "/_new", None, &fields).await;
+    assert!(status.is_redirection(), "{status}");
     assert!(s.ctx.resolve_repo("bob/web").await.unwrap().is_none());
+}
+
+/// What `fields` posted with `cookie` answer, with the form's own csrf token.
+async fn create(s: &Site, cookie: &str, fields: &[(&str, &str)]) -> Page {
+    let csrf = get(&s.app, "/_new", cookie).await.csrf();
+    let mut all = vec![("csrf", csrf.as_str())];
+    all.extend_from_slice(fields);
+    post_form(&s.app, "/_new", Some(cookie), &all).await
+}
+
+#[tokio::test]
+async fn anyone_creates_in_their_namespace_and_the_groups_they_own_and_nowhere_else() {
+    let s = site().await;
+    let acme = stored_group(&s.ctx, "acme").await;
+    set_role(&s.ctx, &acme, "bob", Some("owner")).await;
+    let alice = acme.members.keys().next().unwrap().clone();
+    group_of(&s.ctx, &alice, "web", Some(&acme)).await;
+    let widgets = stored_group(&s.ctx, "widgets").await;
+    set_role(&s.ctx, &widgets, "bob", Some("maintainer")).await;
+    let bob = login(&s.app, "bob").await;
+
+    let page = get(&s.app, "/_new", &bob).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let form = new_repo_body(&page.body);
+    for (namespace, offered) in [("bob", true), ("acme", true), ("acme/web", true), ("widgets", false)] {
+        assert_eq!(
+            form.contains(&format!(r#"<option value="{namespace}">"#)),
+            offered,
+            "{form}"
+        );
+    }
+    let listing = get(&s.app, "/_repos", &bob).await.body;
+    assert!(listing.contains(r#"<p class="muted"><a href="/_new">"#), "{listing}");
+
+    for namespace in ["bob", "acme", "acme/web"] {
+        let page = create(&s, &bob, &[("namespace", namespace), ("name", "web2")]).await;
+        assert!(page.status.is_redirection(), "{namespace}: {}", page.body);
+        let name = format!("{namespace}/web2");
+        assert!(s.ctx.resolve_repo(&name).await.unwrap().is_some());
+    }
+    for namespace in ["widgets", "alice", "nobody"] {
+        let page = create(&s, &bob, &[("namespace", namespace), ("name", "web2")]).await;
+        assert!(page.body.contains("invalid namespace."), "{namespace}: {}", page.body);
+        let name = format!("{namespace}/web2");
+        assert!(s.ctx.resolve_repo(&name).await.unwrap().is_none());
+    }
+
+    set_role(&s.ctx, &acme, "bob", Some("maintainer")).await;
+    let page = create(&s, &bob, &[("namespace", "acme"), ("name", "late")]).await;
+    assert!(page.body.contains("invalid namespace."), "{}", page.body);
+}
+
+/// A copy would otherwise read a private repo for anyone who can guess its name.
+#[tokio::test]
+async fn a_template_the_creator_cannot_see_is_one_that_is_not_there() {
+    let s = site().await;
+    let hidden = owned_repo(&s.ctx, "alice/hidden").await;
+    let (mut config, etag) = hidden.remote.get_repo_config().await.unwrap();
+    config.is_template = true;
+    let _ = gitquarry_core::storage::settings::put_repo_config(
+        s.ctx.backend().as_ref(),
+        hidden.uid.as_str(),
+        &config,
+        etag.as_deref(),
+        &s.ctx.cipher,
+    )
+    .await
+    .unwrap();
+    let bob = login(&s.app, "bob").await;
+    let mut answers = Vec::new();
+    for template in ["alice/hidden", "alice/missing"] {
+        let fields = [("namespace", "bob"), ("name", "copy"), ("template", template)];
+        let page = create(&s, &bob, &fields).await;
+        assert!(page.body.contains("template repo not found."), "{}", page.body);
+        answers.push((page.status, new_repo_body(&page.body).to_string()));
+        assert!(s.ctx.resolve_repo("bob/copy").await.unwrap().is_none());
+    }
+    assert_eq!(answers[0], answers[1]);
 }
 
 /// The rules of the API and `gitquarry repo create`, which this form went past.

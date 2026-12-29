@@ -62,7 +62,7 @@
 //!   answers 503.
 //! - [`fork`]: `POST /_fork`, copies a whole repo to a new one under the
 //!   caller's own namespace or a group they own — open to any logged-in
-//!   user, unlike [`repo_new`] which is admin-only.
+//!   user, as in [`repo_new`].
 //! - [`watch`]: `POST /_watch`, toggles the caller's watch on a repo — same
 //!   shape as `render_star_button`'s star toggle, its own tiny route
 //!   instead of a page of its own (watching has no list page yet).

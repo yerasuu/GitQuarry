@@ -40,7 +40,9 @@ pub use deletion::{
     DELETE_GRACE_SECS, delete, delete_over, grace_seconds_remaining, purge, purge_over, restore, restore_over,
 };
 pub(in crate::domain) use owners::owner_called;
-pub use owners::{can_move_out_of, fork_owner, namespace_owner, resolve_owner_ref, transfer_target};
+pub use owners::{
+    can_move_out_of, fork_owner, namespace_owner, new_repo_owner, resolve_owner_ref, token_repo_owner, transfer_target,
+};
 pub(crate) use protection::{can_approve, holds_grant};
 pub use protection::{
     parse_csv_field, required_reviewers_without_grant, set_protected_branches, set_protected_tags,
