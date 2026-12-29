@@ -121,3 +121,16 @@ async fn composer_js_is_served_as_a_script() {
     assert_eq!(page.status, StatusCode::OK);
     assert!(page.body.contains("textarea[data-composer]"));
 }
+
+/// The language choice sits among the toolbar's buttons, not on a row of its own.
+#[tokio::test]
+async fn the_toolbar_language_choice_is_only_as_wide_as_its_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = gitquarry_webui::webui::router(std::sync::Arc::new(gitquarry_test_support::ctx(dir.path())));
+
+    let css = gitquarry_test_support::Session::get_as(&app, "/_assets/style.css", None)
+        .await
+        .body;
+
+    assert!(css.contains(".composer-toolbar .composer-language { width: auto; }"));
+}
