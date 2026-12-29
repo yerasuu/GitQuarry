@@ -115,7 +115,7 @@ async fn create_and_revoke_share_one_async_target() {
 
     // Shown once: a later visit lists the token but never its secret.
     let html = pat_page(&app, &session).await;
-    assert!(html.contains("<td>ci</td>"), "{html}");
+    assert!(html.contains(r#"<td data-label="label">ci</td>"#), "{html}");
     assert!(html.contains("<code>alice/proj:developer</code>"), "{html}");
     assert!(!html.contains(&secret), "{html}");
 }
@@ -784,7 +784,7 @@ async fn the_page_stops_naming_a_repo_once_its_owner_revokes_the_grant() {
 
     grant(None).await;
     let html = pat_page(&app, &session).await;
-    assert!(html.contains("<td>ci</td>"), "{html}");
+    assert!(html.contains(r#"<td data-label="label">ci</td>"#), "{html}");
     assert!(!html.contains("bob/secret"), "{html}");
 }
 
@@ -1245,7 +1245,7 @@ async fn the_token_table_stacks_on_a_narrow_screen() {
         ("label", "ci"),
         ("scopes", "alice/proj:developer"),
     ];
-    let created = session.post(&app, "/_account/pat", &fields).await;
+    let created = post_pat(&app, &session, &fields).await;
     assert_eq!(created.status, StatusCode::OK, "{}", created.body);
 
     let html = pat_page(&app, &session).await;
