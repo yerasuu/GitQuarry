@@ -682,3 +682,22 @@ async fn a_backup_keeps_the_lost_packs_while_a_deletion_record_is_not_readable()
     assert!(lost.iter().all(|key| held.contains(key)), "{said}");
     assert!(said.contains("can't tell whether it is still needed"), "{said}");
 }
+
+#[tokio::test]
+async fn mirror_restore_refuses_in_an_archived_repo() {
+    let f = Fixture::new().await;
+    {
+        let ctx = instance(f.dir.path(), "mirrors-archive").await;
+        gitquarry_test_support::set_archived(&ctx, &resolve(&ctx).await, true).await;
+    }
+
+    for apply in [false, true] {
+        let out = f.restore("local", apply);
+
+        assert!(!out.status.success());
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("unarchive it first"), "{stderr}");
+    }
+    assert_eq!(f.local_tag().await, None);
+    assert_eq!(f.applied().await.len(), 1);
+}

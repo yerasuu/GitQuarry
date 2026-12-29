@@ -64,6 +64,8 @@ pub enum RestoreRefused {
     /// This repo's own push policy refuses the ref (see
     /// `gitquarry_core::mirror::policy::InboundGate::check`).
     Policy(String),
+    /// The repo is archived: neither side is restored, the forge's included.
+    Archived,
 }
 
 impl std::fmt::Display for RestoreRefused {
@@ -82,6 +84,7 @@ impl std::fmt::Display for RestoreRefused {
             RestoreRefused::Nested { other } => write!(f, "the ref can't exist next to '{other}' in this repo"),
             RestoreRefused::ObjectsMissing => f.write_str("the deleted ref's objects are no longer in this repo"),
             RestoreRefused::Policy(reason) => write!(f, "refused by this repo's own policy: {reason}"),
+            RestoreRefused::Archived => f.write_str("the repo is archived and read-only: unarchive it first"),
         }
     }
 }
@@ -231,15 +234,17 @@ async fn prepare(
         Some(current) => return Err(RestoreRefused::RefExists { sha: current }.into()),
         None => false,
     };
-    if !already_there {
-        if !crate::force::objects_present(resolved, &local_mirror.path, sha).await? {
-            return Err(RestoreRefused::ObjectsMissing.into());
-        }
-        if record.side == DeletionSide::Local {
-            let gate = gitquarry_core::mirror::policy::InboundGate::load(ctx, resolved).await?;
-            if let Some(reason) = gate.check(ctx, &local_mirror.path, &ref_name, None, sha).await? {
-                return Err(RestoreRefused::Policy(reason).into());
-            }
+    if !already_there && !crate::force::objects_present(resolved, &local_mirror.path, sha).await? {
+        return Err(RestoreRefused::ObjectsMissing.into());
+    }
+    // Asked after the slow reads, so the answer is as fresh as the write.
+    if resolved.remote.get_repo_config_uncached().await?.archived {
+        return Err(RestoreRefused::Archived.into());
+    }
+    if !already_there && record.side == DeletionSide::Local {
+        let gate = gitquarry_core::mirror::policy::InboundGate::load(ctx, resolved).await?;
+        if let Some(reason) = gate.check(ctx, &local_mirror.path, &ref_name, None, sha).await? {
+            return Err(RestoreRefused::Policy(reason).into());
         }
     }
     Ok(Prepared {

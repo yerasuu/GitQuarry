@@ -162,6 +162,11 @@ async fn what_a_force_overwrote_is_listed_and_put_back() {
         "restore-forced",
         &[main.as_slice(), &["--side", "remote", "--sha", &theirs]].concat(),
     );
+    instance.ok(&["repo", "set", "alice/proj", "archived", "on"], "");
+    let error = instance.refused(&restore, "");
+    assert!(error.contains("unarchive it first"), "{error}");
+    assert_eq!(git(&fake.git_dir, &["rev-parse", "refs/heads/main"]).await, ours);
+    instance.ok(&["repo", "set", "alice/proj", "archived", "off"], "");
     instance.ok(&restore, "");
     assert_eq!(git(&fake.git_dir, &["rev-parse", "refs/heads/main"]).await, theirs);
     let list = instance.ok(&args("forced", &["--mirror", id]), "");

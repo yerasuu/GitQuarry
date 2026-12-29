@@ -88,6 +88,7 @@ fn refused_text(error: &anyhow::Error, locale: Locale) -> String {
             ForceRefused::ConfirmationMismatch => t::refused_mismatch(locale),
             ForceRefused::Capped { cap } => t::refused_capped(locale, *cap),
             ForceRefused::Policy(reason) => t::refused_policy(locale, reason),
+            ForceRefused::Archived => gitquarry_i18n::shared::repo::repo_is_archived(locale),
         };
     }
     match error.downcast_ref::<DivergenceRefused>() {
@@ -111,6 +112,7 @@ fn restore_refused_text(error: &anyhow::Error, locale: Locale) -> String {
         Some(ForceRestoreRefused::Moved { sha: None }) => t::restore_refused_gone(locale),
         Some(ForceRestoreRefused::ObjectsMissing) => t::restore_refused_objects_missing(locale),
         Some(ForceRestoreRefused::Policy(reason)) => t::refused_policy(locale, reason),
+        Some(ForceRestoreRefused::Archived) => gitquarry_i18n::shared::repo::repo_is_archived(locale),
         None => cap_error(&without_contents(error)),
     }
 }
@@ -136,10 +138,7 @@ pub(super) async fn save_force(
     let Some(request) = parse_request(form) else {
         return Ok((FlashOutcome::Invalid(t::invalid_request(locale)), None));
     };
-    // Overwriting the forge's side changes nothing here, so archiving doesn't cover it.
-    if request.direction.overwritten() == Side::Local {
-        release::require_unarchived(resolved, locale).await?;
-    }
+    release::require_unarchived(resolved, locale).await?;
     let force = ForceRequest {
         ref_name: &request.ref_name,
         direction: request.direction,
@@ -195,9 +194,7 @@ async fn restore(
     ) else {
         return Ok(FlashOutcome::Invalid(t::invalid_restore(locale)));
     };
-    if side == Side::Local {
-        release::require_unarchived(resolved, locale).await?;
-    }
+    release::require_unarchived(resolved, locale).await?;
     let request = ForceRestoreRequest {
         side,
         ref_name: ref_name.as_str(),
@@ -230,7 +227,7 @@ fn side_label(side: Side, locale: Locale) -> String {
 
 /// The buttons under a difference panel: one per side the mirror's direction
 /// can write, each opening the preview of overwriting that side. An archived
-/// repo's own side is not offered.
+/// repo is offered neither.
 pub(super) fn force_buttons(
     action_url: &str,
     csrf: &str,
@@ -253,9 +250,9 @@ pub(super) fn force_buttons(
         ),
     ];
     html! {
-        p {
+        @if !archived { p {
             @for (force, allowed, label) in offered {
-                @if allowed && !(archived && force.overwritten() == Side::Local) {
+                @if allowed {
                     form method="post" action=(action_url) class="inline-form" {
                         (PreEscaped(csrf))
                         input type="hidden" name="conf_action" value="preview_mirror_force";
@@ -269,7 +266,7 @@ pub(super) fn force_buttons(
                     " "
                 }
             }
-        }
+        } }
     }
 }
 
@@ -394,9 +391,7 @@ pub(super) fn render_records(
                                 }
                             }
                             td {
-                                @if restorable(mirror, record) && archived && record.side == Side::Local {
-                                    // Restoring would write this repo, which answers 403.
-                                } @else if restorable(mirror, record) {
+                                @if restorable(mirror, record) && !archived {
                                     form method="post" action=(&action_url) class="inline-form" {
                                         (PreEscaped(csrf))
                                         input type="hidden" name="conf_action" value="restore_mirror_force";

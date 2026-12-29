@@ -71,6 +71,17 @@ async fn records(gq: &Instance, mirror: &ExternalMirror) -> Vec<PendingDeletion>
 
 /// The record of an applied deletion, written the way the sync writes one.
 async fn store_applied(gq: &Instance, mirror: &ExternalMirror, ref_name: &str, sha: &str) {
+    store_applied_on(gq, mirror, DeletionSide::Local, "applied-one", ref_name, sha).await;
+}
+
+async fn store_applied_on(
+    gq: &Instance,
+    mirror: &ExternalMirror,
+    side: DeletionSide,
+    object: &str,
+    ref_name: &str,
+    sha: &str,
+) {
     let uid = gq.resolved().await.uid;
     let collection = s3db::Collection::new_owned(format!(
         "{}/{uid}/mirrors/{}/pending-deletions",
@@ -84,7 +95,7 @@ async fn store_applied(gq: &Instance, mirror: &ExternalMirror, ref_name: &str, s
     let at = gitquarry_core::storage::audit::format_unix_secs(now);
     let record = PendingDeletion {
         ref_name: ref_name.to_string(),
-        side: DeletionSide::Local,
+        side,
         expected_sha: sha.to_string(),
         class: DeletionClass::of_ref(ref_name).unwrap(),
         created_at: at.clone(),
@@ -94,7 +105,7 @@ async fn store_applied(gq: &Instance, mirror: &ExternalMirror, ref_name: &str, s
         ..Default::default()
     };
     let _ = collection
-        .put(gq.ctx.backend().as_ref(), &gq.ctx.cipher, "applied-one", &record, None)
+        .put(gq.ctx.backend().as_ref(), &gq.ctx.cipher, object, &record, None)
         .await
         .unwrap();
 }
@@ -914,26 +925,37 @@ async fn deletions_a_breaker_held_back_show_in_the_readers_language_and_not_as_a
 }
 
 /// The same 403 as any other change to an archived repo, not the mirror's own
-/// policy text. A restore on the forge changes nothing here and isn't covered.
+/// policy text, for a deletion on either side.
 #[tokio::test]
-async fn an_archived_repo_restores_no_deleted_ref_here() {
+async fn an_archived_repo_restores_no_deleted_ref() {
     let gq = Instance::new().await;
     let mirror = seed(&gq, RefDeletionMode::Auto).await;
     store_applied(&gq, &mirror, "refs/heads/gone", OLD).await;
+    store_applied_on(
+        &gq,
+        &mirror,
+        DeletionSide::Remote,
+        "applied-two",
+        "refs/heads/gone",
+        OLD,
+    )
+    .await;
     gitquarry_test_support::set_archived(&gq.ctx, &gq.resolved().await, true).await;
     let root = gq.login("root").await;
-    let fields = [
-        ("conf_action", "restore_deletion"),
-        ("mirror_id", mirror.id.as_str()),
-        ("restore_side", "local"),
-        ("restore_ref", "refs/heads/gone"),
-        ("restore_sha", OLD),
-    ];
+    for side in ["local", "remote"] {
+        let fields = [
+            ("conf_action", "restore_deletion"),
+            ("mirror_id", mirror.id.as_str()),
+            ("restore_side", side),
+            ("restore_ref", "refs/heads/gone"),
+            ("restore_sha", OLD),
+        ];
 
-    let refused = gq.save(&root, &fields).await;
+        let refused = gq.save(&root, &fields).await;
 
-    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
-    assert!(refused.body.contains("unarchive it first"), "{}", refused.body);
+        assert_eq!(refused.status, StatusCode::FORBIDDEN, "{side}: {}", refused.body);
+        assert!(refused.body.contains("unarchive it first"), "{}", refused.body);
+    }
     assert_eq!(records(&gq, &mirror).await[0].status, PendingStatus::Applied);
     let html = page(&gq).await;
     assert!(html.contains("applied deletions"), "{html}");

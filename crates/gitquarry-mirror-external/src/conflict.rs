@@ -9,8 +9,8 @@
 //! and audit as a manual one. Only branches and tags: releases are settled
 //! by `releases::resolve`, and assets don't sync yet.
 //!
-//! What a level never touches, whatever it says: a protected branch or tag
-//! and the branch `HEAD` points at (left `Diverged` with
+//! In an archived repo no level resolves anything. What a level never touches,
+//! whatever it says: a protected branch or tag and the branch `HEAD` points at (left `Diverged` with
 //! [`RefStatusReason::Protected`]), a tag on a tree or a blob, a tag that
 //! moved on one side only (that is `move_tags`'s), and a divergence a user
 //! already undid by restoring the overwritten sha (see [`resolve`]).
@@ -212,9 +212,8 @@ pub(crate) async fn resolve(
                     (Some(ForceRefused::Protected | ForceRefused::HeadNeedsConfirmation), _) => {
                         Settled::Left(Some(RefStatusReason::Protected))
                     }
-                    (Some(ForceRefused::NotDiverged), _) | (_, Some(DivergenceRefused::Moved(_))) => {
-                        Settled::Left(candidate.reason)
-                    }
+                    (Some(ForceRefused::NotDiverged | ForceRefused::Archived), _)
+                    | (_, Some(DivergenceRefused::Moved(_))) => Settled::Left(candidate.reason),
                     _ => Settled::Failed(crate::git_remote::redact_secrets(
                         &without_contents(&e),
                         &[mirror.token.expose()],

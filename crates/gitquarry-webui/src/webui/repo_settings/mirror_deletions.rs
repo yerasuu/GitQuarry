@@ -206,6 +206,7 @@ fn restore_refused_text(refused: &RestoreRefused, locale: gitquarry_i18n::Locale
         RestoreRefused::Nested { other } => t::restore_refused_nested(locale, other),
         RestoreRefused::ObjectsMissing => t::restore_refused_objects_missing(locale),
         RestoreRefused::Policy(reason) => t::restore_refused_policy(locale, reason),
+        RestoreRefused::Archived => gitquarry_i18n::shared::repo::repo_is_archived(locale),
     }
 }
 
@@ -308,10 +309,7 @@ pub(super) async fn save_deletions(
             ) else {
                 return Ok(FlashOutcome::Invalid(t::deletions_invalid_restore(locale)));
             };
-            // A restore on the forge changes nothing here, so archiving doesn't cover it.
-            if side == DeletionSide::Local {
-                release::require_unarchived(resolved, locale).await?;
-            }
+            release::require_unarchived(resolved, locale).await?;
             let new_name = match form.restore_as.trim() {
                 "" => None,
                 typed => {
@@ -629,9 +627,7 @@ pub(super) fn render_deletions(
                             td { (record.created_at) }
                             td { (record.decided_by.as_deref().unwrap_or("")) }
                             td {
-                                @if restorable(mirror, record) && archived && record.side == DeletionSide::Local {
-                                    // Restoring would write this repo, which answers 403.
-                                } @else if restorable(mirror, record) {
+                                @if restorable(mirror, record) && !archived {
                                     form method="post" action=(&action_url) class="inline-form" {
                                         (PreEscaped(csrf))
                                         input type="hidden" name="conf_action" value="restore_deletion";

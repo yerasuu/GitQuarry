@@ -382,7 +382,7 @@ fn render_delete_confirmation(
 /// What each mirror row lists beside the mirror itself, keyed by mirror id
 /// and fetched once per render.
 pub(crate) struct MirrorRows<'a> {
-    /// Whether the repo is archived, which hides what would write it.
+    /// Whether the repo is archived, which hides every restore and force.
     pub archived: bool,
     pub mr_links: &'a HashMap<String, Vec<ExternalPrLink>>,
     pub deletion_records: &'a HashMap<String, Vec<PendingDeletion>>,

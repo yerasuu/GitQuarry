@@ -507,7 +507,7 @@ async fn a_local_restore_goes_through_the_repos_policy() {
 
     let result = f.restore(DeletionSide::Local, TAG).await;
 
-    assert_eq!(refused(result), RestoreRefused::Policy("repo is archived".to_string()));
+    assert_eq!(refused(result), RestoreRefused::Archived);
     assert_eq!(f.local(TAG).await, None);
 }
 
@@ -563,6 +563,20 @@ async fn a_branch_deleted_on_the_forge_is_restored_there() {
     }
     assert_eq!(f.remote(BRANCH).await, Some(h.b.clone()));
     assert_eq!(f.local(BRANCH).await, None);
+}
+
+#[tokio::test]
+async fn an_archived_repo_gets_no_deleted_ref_put_back_on_the_forge() {
+    let h = history().await;
+    let f = Fixture::new(&h, SyncDirection::PushOnly).await;
+    f.deleted_here(&[BRANCH]).await;
+    gitquarry_test_support::set_archived(&f.ctx, &f.repo, true).await;
+
+    let result = f.restore(DeletionSide::Remote, BRANCH).await;
+
+    assert_eq!(refused(result), RestoreRefused::Archived);
+    assert_eq!(f.remote(BRANCH).await, None);
+    assert_eq!(f.records().await[0].status, PendingStatus::Applied);
 }
 
 /// Restored on the forge while this repo holds the same sha again, the
@@ -825,7 +839,7 @@ async fn a_ref_is_not_restored_into_a_repo_another_process_has_just_archived() {
 
     let restored = restore_deleted_ref(&server, &repo, &f.mirror().await, DELETED_BRANCH, "alice").await;
 
-    assert!(matches!(refused(restored), RestoreRefused::Policy(_)));
+    assert_eq!(refused(restored), RestoreRefused::Archived);
     assert_eq!(f.local(BRANCH).await, None);
 }
 

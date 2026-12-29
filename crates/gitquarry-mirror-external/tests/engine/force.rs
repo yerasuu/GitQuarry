@@ -673,7 +673,7 @@ async fn a_branch_another_process_has_just_made_the_default_needs_its_confirmati
     assert!(f.records().await.is_empty());
 }
 
-/// What the repo's push policy is asked goes by the same config.
+/// The forge's side too.
 #[tokio::test]
 async fn a_repo_another_process_has_just_archived_is_not_overwritten() {
     let f = Fixture::new().await;
@@ -681,11 +681,15 @@ async fn a_repo_another_process_has_just_archived_is_not_overwritten() {
     let server = server_of(&f).await;
     f.change_config(|config| config.archived = true).await;
 
-    let (preview, forced) = forced_by_server(&f, &server, ForceDirection::RemoteWins).await;
+    for direction in [ForceDirection::LocalWins, ForceDirection::RemoteWins] {
+        let (preview, forced) = forced_by_server(&f, &server, direction).await;
 
-    assert!(matches!(force_refused(preview), ForceRefused::Policy(_)));
-    assert!(matches!(force_refused(forced), ForceRefused::Policy(_)));
+        assert_eq!(force_refused(preview), ForceRefused::Archived, "{direction:?}");
+        assert_eq!(force_refused(forced), ForceRefused::Archived, "{direction:?}");
+    }
     assert_eq!(f.local_main().await.as_deref(), Some(f.local.as_str()));
+    assert_eq!(f.remote_main().await, f.remote);
+    assert!(f.records().await.is_empty());
 }
 
 /// Undoes, on that server, a force of the fixture's divergence that `RemoteWins` made.
@@ -715,7 +719,10 @@ async fn a_restore_does_not_move_a_ref_another_process_has_just_protected() {
         let refused = restored_by_server(&f, &server).await.expect_err("refused");
 
         let refused = refused.downcast_ref::<ForceRestoreRefused>();
-        assert!(matches!(refused, Some(ForceRestoreRefused::Policy(_))), "{refused:?}");
+        match archive {
+            true => assert_eq!(refused, Some(&ForceRestoreRefused::Archived)),
+            false => assert!(matches!(refused, Some(ForceRestoreRefused::Policy(_))), "{refused:?}"),
+        }
         assert_eq!(f.local_main().await.as_deref(), Some(f.remote.as_str()));
         assert_eq!(f.records().await[0].status, ForcedStatus::Applied);
     }
@@ -810,11 +817,28 @@ async fn a_branch_made_the_default_while_a_force_uploads_needs_its_confirmation(
 
 #[tokio::test]
 async fn a_repo_archived_while_a_force_uploads_is_not_written_to() {
+    for direction in [ForceDirection::LocalWins, ForceDirection::RemoteWins] {
+        let f = Fixture::new().await;
+        let forced = forced_during(&f, direction, |elsewhere| {
+            elsewhere.change_config(|config| config.archived = true)
+        })
+        .await;
+        assert_eq!(force_refused(forced), ForceRefused::Archived, "{direction:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_archived_repo_gets_no_overwrite_of_the_forge_put_back() {
     let f = Fixture::new().await;
-    let forced = forced_during(&f, ForceDirection::RemoteWins, |elsewhere| {
-        elsewhere.change_config(|config| config.archived = true)
-    })
-    .await;
-    let error = forced.expect_err("refused").to_string();
-    assert!(error.contains("archived"), "{error}");
+    f.apply(ForceDirection::LocalWins).await.unwrap();
+    f.change_config(|config| config.archived = true).await;
+
+    let refused = f.restore(Side::Remote, &f.remote).await.expect_err("refused");
+
+    assert_eq!(
+        refused.downcast_ref::<ForceRestoreRefused>(),
+        Some(&ForceRestoreRefused::Archived)
+    );
+    assert_eq!(f.remote_main().await, f.local);
+    assert_eq!(f.records().await[0].status, ForcedStatus::Applied);
 }

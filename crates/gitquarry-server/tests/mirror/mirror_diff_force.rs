@@ -393,3 +393,18 @@ async fn bad_arguments_exit_non_zero() {
     }
     f.untouched().await;
 }
+
+#[tokio::test]
+async fn an_archived_repo_is_forced_neither_way() {
+    let f = Fixture::new().await;
+    {
+        let ctx = instance(f.dir.path(), "mirrors-archive").await;
+        gitquarry_test_support::set_archived(&ctx, &resolve(&ctx).await, true).await;
+    }
+    for direction in ["remote", "local"] {
+        for extra in [&[][..], &["--apply", "--confirm-ref", DEV]] {
+            refused(&f.force(DEV, direction, extra), "unarchive it first");
+        }
+    }
+    f.untouched().await;
+}

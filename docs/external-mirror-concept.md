@@ -888,7 +888,8 @@ record's own, with what `last_synced` says of it, isn't touched. It is checked
 by `validate_mirror_ref_name`, and a branch only comes back as a branch and a
 tag as a tag, else `OtherKind`. Checks, all before writing, the same in the preview:
 
-1. A restorable record exists, else `RestoreRefused::NoRecord`.
+1. A restorable record exists, else `RestoreRefused::NoRecord`; and the repo
+   is not archived, else `Archived`, for a deletion on either side.
 2. The side's current ref: the manifest here, one `ls-remote` on the forge
    (under the instance's host allowlist). At the record's sha already: only
    the record is marked. At another sha: `RefExists`, nothing overwritten.
@@ -992,19 +993,26 @@ ForceRestoreRequest, actor)` returns a `ForceRestorePlan`; `list_forced`,
 (`LocalWins` overwrites the remote, `RemoteWins` this repo), the `Pins` a
 preview showed and the `DiffLimits`. Refusals are typed: `ForceRefused`
 (`NotPreviewed`, `InSync`, `DirectionForbids`, `Protected`,
-`HeadNeedsConfirmation`, `ConfirmationMismatch`, `Capped`, `Policy`),
+`HeadNeedsConfirmation`, `ConfirmationMismatch`, `Capped`, `Policy`,
+`Archived`),
 `divergence::DivergenceRefused` (out of scope, a side missing, a side `Moved`
 since the preview, fetch limits) and `ForceRestoreRefused` (`NoRecord`,
-`Moved`, `ObjectsMissing`, `Policy`).
+`Moved`, `ObjectsMissing`, `Policy`, `Archived`).
+
+**Archived repos.** Nothing is forced or restored on either side, the forge's
+included: a force, its preview, a restore of an overwrite or of a deletion and
+the conflict levels of a sync all refuse. The web answers 403 and shows none of
+those buttons.
 
 **Checks**, the same in the preview and the apply, before anything is
 written: the ref in `branch_patterns`/`tag_patterns`; the mirror's direction
-writes the overwritten side; not a protected branch or tag
+writes the overwritten side; the repo not archived; not a protected branch or
+tag
 (`RepoConfig::protected_branches`/`protected_tags`), in either direction; at
 most `MAX_FORCES_PER_WINDOW` (10) forces of the mirror in `FORCE_CAP_WINDOW`
 (24 h), counted from the log; both sides present and different; with pins,
 neither side moved from them; for `RemoteWins`, the repo's push policy
-(`InboundGate::check`: deleted or archived repo, quota, signatures, blob
+(`InboundGate::check`: deleted repo, quota, signatures, blob
 ceiling). The apply also needs the pins, the full ref name typed exactly, and
 for the branch `HEAD` points at a separate confirmation. It holds the repo's
 sweep lock (`engine::sweep_lock_key`) throughout.

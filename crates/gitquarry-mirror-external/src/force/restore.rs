@@ -47,6 +47,8 @@ pub enum ForceRestoreRefused {
     ObjectsMissing,
     /// This repo's own push policy refuses the sha here.
     Policy(String),
+    /// The repo is archived: neither side is restored, the forge's included.
+    Archived,
 }
 
 impl std::fmt::Display for ForceRestoreRefused {
@@ -64,6 +66,7 @@ impl std::fmt::Display for ForceRestoreRefused {
             Self::Moved { sha: None } => f.write_str("the ref no longer exists; a restore never recreates it"),
             Self::ObjectsMissing => f.write_str("the overwritten sha's objects are no longer in this repo"),
             Self::Policy(reason) => write!(f, "refused by this repo's own policy: {reason}"),
+            Self::Archived => f.write_str("the repo is archived and read-only: unarchive it first"),
         }
     }
 }
@@ -159,6 +162,12 @@ async fn restore_unredacted(
         if !objects_present(resolved, &served.path, &record.overwritten_sha).await? {
             return Err(ForceRestoreRefused::ObjectsMissing.into());
         }
+    }
+    // Asked after the slow reads, so the answer is as fresh as the writes below.
+    if resolved.remote.get_repo_config_uncached().await?.archived {
+        return Err(ForceRestoreRefused::Archived.into());
+    }
+    if !already_there {
         match record.side {
             Side::Local => restore_local(ctx, resolved, &served.path, &record).await?,
             Side::Remote => restore_remote(ctx, mirror, &served.path, &record).await?,

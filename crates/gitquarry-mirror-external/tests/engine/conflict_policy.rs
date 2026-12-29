@@ -387,6 +387,25 @@ async fn local_wins_overwrites_the_forge_recoverably_and_respects_a_restore() {
     assert_eq!(w.audited().await.len(), 2);
 }
 
+#[tokio::test]
+async fn an_archived_repo_has_neither_side_overwritten_by_a_level() {
+    for level in [OnDiverge::LocalWins, OnDiverge::RemoteWins] {
+        let w = World::new(|m| m.on_diverge.branches = level).await;
+        let local = w.local_branch("feature", &date(10)).await;
+        let forge = w.forge_branch("feature", &date(20)).await;
+        gitquarry_test_support::set_archived(&w.ctx, &w.repo, true).await;
+
+        let report = w.sync().await;
+
+        assert_eq!(report.resolved, Vec::<String>::new(), "{level:?}");
+        assert_eq!(report.errors, [], "{level:?}");
+        assert_eq!(report.diverged, [branch("feature")], "{level:?}");
+        assert_eq!(w.local(&branch("feature")).await, Some(local), "{level:?}");
+        assert_eq!(w.remote(&branch("feature")).await, Some(forge), "{level:?}");
+        assert!(w.records().await.is_empty(), "{level:?}");
+    }
+}
+
 /// `RemoteWins` on "sync now" (the `Manual` trigger) writes the forge's
 /// branch and tag here through the manifest, and the overwritten local shas
 /// are restorable.
