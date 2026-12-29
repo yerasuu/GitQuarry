@@ -138,7 +138,7 @@ formats with `DELETE /_api/v1/packages/<namespace>/<format>/<name>` and
 | Prefix | Content | Backup class |
 |---|---|---|
 | `artifacts/blobs/<sha256>` | Stream-sealed, content-addressed blob; sha256 re-checked on upload, download and dedup | `Lfs` |
-| `artifacts/pkg/<format>/meta`, `.../tags`, `.../<name>/versions` | Package, dist-tag and version records (`s3db` collections) | `Entities` |
+| `artifacts/pkg/<format>/meta`, `.../tags`, `.../<name>/versions` | Package, dist-tag and version records (`s3db` collections). On a store that hides nested keys, as MinIO does, a part of the name ending in `.json` and followed by `/` is stored with a `+` after it (`tsconfig.json+/versions`) | `Entities` |
 | `artifacts/quota/usage/<owner>`, `artifacts/quota/charges/<sha256>/<owner>` | Per-owner byte counter and per-blob charge marker | `Entities` |
 | `artifacts/quota/reclaiming/<sha256>` | A delete is deciding whether the blob goes; one left by a process that died is ignored after 10 minutes | `Entities` |
 | `artifacts/quota/claim/current` | The last process that published, or that read the version records for a delete; deleting it is safe | `Entities` |

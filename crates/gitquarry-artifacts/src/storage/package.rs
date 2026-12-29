@@ -1,9 +1,9 @@
 //! Package/version metadata — content-addressed blob *references* live
 //! here (see [`PackageFile`]); the blobs themselves are
 //! [`super::blob`]'s own concern. Two `Collection` granularities, on
-//! purpose: [`package_meta_collection`]/[`package_tags_collection`] scoped
+//! purpose: [`package_meta`]/[`package_tags`] scoped
 //! per-*format* (so paging that collection lists every package name in that
-//! format, for [`list_packages`]), [`package_versions_collection`] scoped
+//! format, for [`list_packages`]), [`package_version`] scoped
 //! per-*package* (so paging it lists just that package's versions, for
 //! [`list_package_versions`]) — a deliberate reordering of
 //! `docs/artifacts-concept.md`'s original `pkg/<format>/<name>/meta.json`
@@ -13,15 +13,18 @@
 //!
 //! The scopes are runtime values, so these are `Collection::new_owned`
 //! rather than `#[derive(Entity)]`, whose collection name must be a literal.
+//! A name with a part ending in `.json` may have its records under another
+//! prefix: see [`super::place`].
 
 use crate::error::Refused;
 use crate::storage::cas;
+use crate::storage::place::{self, Places};
 use crate::validate::{validate_filename, validate_format, validate_package_name, validate_sha256, validate_version};
 use anyhow::{Result, bail};
 use gitquarry_wire::artifacts::NamespaceOwner;
-use s3db::{Backend, Cas, Cipher, Collection, Update, count_prefix};
-use serde::de::DeserializeOwned;
+use s3db::{Backend, Cas, Cipher, Collection, Update, count_prefix, get_json};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
@@ -88,35 +91,48 @@ pub struct PackageTags(pub BTreeMap<String, String>);
 
 fn package_meta_collection(format: &str) -> Result<Collection> {
     validate_format(format)?;
-    Ok(Collection::new_owned(format!("artifacts/pkg/{format}/meta")).without_history())
+    Ok(Collection::new_owned(package_meta_prefix(format)).without_history())
 }
 
-fn package_tags_collection(format: &str) -> Result<Collection> {
-    validate_format(format)?;
-    Ok(Collection::new_owned(format!("artifacts/pkg/{format}/tags")).without_history())
+fn package_meta_prefix(format: &str) -> String {
+    format!("artifacts/pkg/{format}/meta")
 }
 
-fn package_versions_collection(format: &str, name: &str) -> Result<Collection> {
+fn package_meta(format: &str, name: &str) -> Result<Places> {
     validate_package_name(format, name)?;
-    Ok(Collection::new_owned(format!("artifacts/pkg/{format}/{name}/versions")).without_history())
+    Ok(Places::new(package_meta_prefix(format), name))
+}
+
+fn package_tags(format: &str, name: &str) -> Result<Places> {
+    validate_package_name(format, name)?;
+    Ok(Places::new(format!("artifacts/pkg/{format}/tags"), name))
+}
+
+fn package_versions_prefix(format: &str, name: &str) -> Result<String> {
+    validate_package_name(format, name)?;
+    Ok(format!("artifacts/pkg/{format}/{name}/versions"))
+}
+
+fn package_version(format: &str, name: &str, version: &str) -> Result<Places> {
+    validate_version(version)?;
+    Ok(Places::new(package_versions_prefix(format, name)?, version))
 }
 
 /// Every record of every package is under it.
 pub(crate) const RECORDS_PREFIX: &str = "artifacts/pkg/";
 const RECORD_SUFFIX: &str = ".json";
 
-/// The key of a version's record.
-pub(crate) fn version_key(format: &str, name: &str, version: &str) -> Result<String> {
-    validate_version(version)?;
-    package_versions_collection(format, name)?.key(version)
+/// The keys a version's record can be at.
+pub(crate) fn version_keys(format: &str, name: &str, version: &str) -> Result<Vec<String>> {
+    package_version(format, name, version)?.keys()
 }
 
 /// The `(format, name, version)` whose record is at `key`; `None` for any
 /// other key under [`RECORDS_PREFIX`].
-pub(crate) fn parse_version_key(key: &str) -> Option<(&str, &str, &str)> {
+pub(crate) fn parse_version_key(key: &str) -> Option<(&str, Cow<'_, str>, &str)> {
     let (dir, file) = key.strip_prefix(RECORDS_PREFIX)?.rsplit_once('/')?;
     let (format, name) = dir.strip_suffix("/versions")?.split_once('/')?;
-    Some((format, name, file.strip_suffix(RECORD_SUFFIX)?))
+    Some((format, place::plain_form(name), file.strip_suffix(RECORD_SUFFIX)?))
 }
 
 /// The sha256 of every file of the version whose record is at `key`; `None`
@@ -125,8 +141,10 @@ pub(crate) async fn version_blobs(backend: &dyn Backend, cipher: &Cipher, key: &
     let Some((format, name, version)) = parse_version_key(key) else {
         bail!("{key} is not the key of a version record");
     };
-    let (meta, _) = get_package_version(backend, cipher, format, name, version).await?;
-    Ok(meta.map(|meta| meta.files.into_iter().map(|file| file.sha256).collect()))
+    validate_package_name(format, &name)?;
+    validate_version(version)?;
+    let (meta, etag) = get_json::<PackageVersionMeta>(backend, key, cipher).await?;
+    Ok(etag.map(|_| meta.files.into_iter().map(|file| file.sha256).collect()))
 }
 
 pub async fn get_package(
@@ -135,8 +153,7 @@ pub async fn get_package(
     format: &str,
     name: &str,
 ) -> Result<(Option<PackageMeta>, Option<String>)> {
-    validate_package_name(format, name)?;
-    package_meta_collection(format)?.get(backend, cipher, name).await
+    package_meta(format, name)?.get(backend, cipher).await
 }
 
 pub async fn put_package(
@@ -147,9 +164,11 @@ pub async fn put_package(
     meta: &PackageMeta,
     expected_etag: Option<&str>,
 ) -> Result<Cas> {
-    validate_package_name(format, name)?;
-    package_meta_collection(format)?
-        .put(backend, cipher, name, meta, expected_etag)
+    let places = package_meta(format, name)?;
+    let place = places.for_write(backend).await?;
+    place
+        .collection
+        .put(backend, cipher, &place.name, meta, expected_etag)
         .await
 }
 
@@ -177,12 +196,13 @@ pub(crate) async fn reserve_version(
     max_versions: u64,
     uncounted: u64,
 ) -> Result<PackageMeta> {
-    validate_package_name(format, name)?;
+    let places = package_meta(format, name)?;
+    let place = places.for_write(backend).await?;
     cas::update(
-        &package_meta_collection(format)?,
+        &place.collection,
         backend,
         cipher,
-        name,
+        &place.name,
         |stored: &mut PackageMeta| {
             // A missing entry reads back as `PackageMeta::default()`, and a
             // stored one always carries its name.
@@ -215,12 +235,13 @@ pub(crate) async fn release_version(
     name: &str,
     owner: &NamespaceOwner,
 ) -> Result<()> {
-    validate_package_name(format, name)?;
+    let places = package_meta(format, name)?;
+    let place = places.for_write(backend).await?;
     cas::update(
-        &package_meta_collection(format)?,
+        &place.collection,
         backend,
         cipher,
-        name,
+        &place.name,
         |stored: &mut PackageMeta| match stored.version_count {
             Some(taken) if !stored.name.is_empty() && stored.owner.as_ref() == Some(owner) => {
                 stored.version_count = Some(taken.saturating_sub(1));
@@ -242,12 +263,13 @@ pub(crate) async fn mark_deleting(
     name: &str,
     owner: &NamespaceOwner,
 ) -> Result<bool> {
-    validate_package_name(format, name)?;
+    let places = package_meta(format, name)?;
+    let place = places.for_write(backend).await?;
     let stored = cas::update(
-        &package_meta_collection(format)?,
+        &place.collection,
         backend,
         cipher,
-        name,
+        &place.name,
         |stored: &mut PackageMeta| {
             if stored.name.is_empty() || stored.owner.as_ref() != Some(owner) || stored.deleting {
                 return Ok(Update::Keep);
@@ -292,13 +314,17 @@ pub(crate) async fn remove_version_at(
     version: &str,
     etag: &str,
 ) -> Result<bool> {
-    Ok(backend.delete_cas(&version_key(format, name, version)?, etag).await? == Cas::Ok)
+    let places = package_version(format, name, version)?;
+    Ok(places.delete_cas(backend, etag).await? == Cas::Ok)
 }
 
 /// The versions of `name` stored, by listing their keys a page at a time.
 pub(crate) async fn count_package_versions(backend: &dyn Backend, format: &str, name: &str) -> Result<u64> {
-    let prefix = format!("{}/", package_versions_collection(format, name)?.prefix);
-    Ok(count_prefix(backend, &prefix).await?.objects)
+    let mut stored = 0;
+    for collection in place::collections(package_versions_prefix(format, name)?) {
+        stored += count_prefix(backend, &format!("{}/", collection.prefix)).await?.objects;
+    }
+    Ok(stored)
 }
 
 /// One page of [`list_packages`]/[`list_package_versions`]. `next_after` is
@@ -318,8 +344,8 @@ pub struct Page<T> {
 pub const MAX_PAGE_LEN: usize = 100;
 
 /// Packages published under `format`, in ascending name order, starting
-/// after the package named `after`. `limit` is clamped to
-/// `1..=`[`MAX_PAGE_LEN`].
+/// after `after`, the [`Page::next_after`] of the page before. `limit` is
+/// clamped to `1..=`[`MAX_PAGE_LEN`].
 ///
 /// # Errors
 ///
@@ -333,9 +359,18 @@ pub async fn list_packages(
     limit: usize,
 ) -> Result<Page<PackageMeta>> {
     if let Some(after) = after {
-        validate_package_name(format, after)?;
+        validate_package_name(format, &place::plain_form(after))?;
     }
-    read_page(backend, cipher, &package_meta_collection(format)?, after, limit).await
+    let collection = package_meta_collection(format)?;
+    // `list_names_page` refuses a limit of 0.
+    let (stored, next_after) = collection
+        .list_names_page(backend, after, limit.clamp(1, MAX_PAGE_LEN))
+        .await?;
+    let mut items = Vec::with_capacity(stored.len());
+    for name in &stored {
+        items.extend(collection.get(backend, cipher, name).await?.0);
+    }
+    Ok(Page { items, next_after })
 }
 
 pub async fn get_package_version(
@@ -345,10 +380,7 @@ pub async fn get_package_version(
     name: &str,
     version: &str,
 ) -> Result<(Option<PackageVersionMeta>, Option<String>)> {
-    validate_version(version)?;
-    package_versions_collection(format, name)?
-        .get(backend, cipher, version)
-        .await
+    package_version(format, name, version)?.get(backend, cipher).await
 }
 
 pub async fn put_package_version(
@@ -364,8 +396,11 @@ pub async fn put_package_version(
         validate_filename(&file.filename)?;
         validate_sha256(&file.sha256)?;
     }
-    package_versions_collection(format, name)?
-        .put(backend, cipher, &version_meta.version, version_meta, expected_etag)
+    let places = package_version(format, name, &version_meta.version)?;
+    let place = places.for_write(backend).await?;
+    place
+        .collection
+        .put(backend, cipher, &place.name, version_meta, expected_etag)
         .await
 }
 
@@ -385,17 +420,15 @@ pub async fn list_package_versions(
     after: Option<&str>,
     limit: usize,
 ) -> Result<Page<PackageVersionMeta>> {
-    if let Some(after) = after {
-        validate_version(after)?;
+    let versions = list_package_version_names(backend, format, name, after, limit).await?;
+    let mut items = Vec::with_capacity(versions.items.len());
+    for version in &versions.items {
+        items.extend(get_package_version(backend, cipher, format, name, version).await?.0);
     }
-    read_page(
-        backend,
-        cipher,
-        &package_versions_collection(format, name)?,
-        after,
-        limit,
-    )
-    .await
+    Ok(Page {
+        items,
+        next_after: versions.next_after,
+    })
 }
 
 /// The version strings of `name` under `format`, in the order and with the
@@ -416,29 +449,8 @@ pub(crate) async fn list_package_version_names(
     if let Some(after) = after {
         validate_version(after)?;
     }
-    let (items, next_after) = package_versions_collection(format, name)?
-        .list_names_page(backend, after, limit.clamp(1, MAX_PAGE_LEN))
-        .await?;
-    Ok(Page { items, next_after })
-}
-
-async fn read_page<T: DeserializeOwned + Default>(
-    backend: &dyn Backend,
-    cipher: &Cipher,
-    collection: &Collection,
-    after: Option<&str>,
-    limit: usize,
-) -> Result<Page<T>> {
-    // `list_names_page` indexes `limit - 1`, so 0 must never reach it.
-    let (names, next_after) = collection
-        .list_names_page(backend, after, limit.clamp(1, MAX_PAGE_LEN))
-        .await?;
-    let mut items = Vec::with_capacity(names.len());
-    for name in &names {
-        if let (Some(item), _etag) = collection.get(backend, cipher, name).await? {
-            items.push(item);
-        }
-    }
+    let prefix = package_versions_prefix(format, name)?;
+    let (items, next_after) = place::list_names_page(backend, prefix, after, limit.clamp(1, MAX_PAGE_LEN)).await?;
     Ok(Page { items, next_after })
 }
 
@@ -448,10 +460,8 @@ pub async fn get_tags(
     format: &str,
     name: &str,
 ) -> Result<(PackageTags, Option<String>)> {
-    validate_package_name(format, name)?;
-    package_tags_collection(format)?
-        .get_or_default(backend, cipher, name)
-        .await
+    let (tags, etag) = package_tags(format, name)?.get::<PackageTags>(backend, cipher).await?;
+    Ok((tags.unwrap_or_default(), etag))
 }
 
 pub async fn put_tags(
@@ -462,9 +472,11 @@ pub async fn put_tags(
     tags: &PackageTags,
     expected_etag: Option<&str>,
 ) -> Result<Cas> {
-    validate_package_name(format, name)?;
-    package_tags_collection(format)?
-        .put(backend, cipher, name, tags, expected_etag)
+    let places = package_tags(format, name)?;
+    let place = places.for_write(backend).await?;
+    place
+        .collection
+        .put(backend, cipher, &place.name, tags, expected_etag)
         .await
 }
 
@@ -480,8 +492,9 @@ pub(crate) async fn update_tags<F>(
 where
     F: FnMut(&mut PackageTags) -> Result<Update>,
 {
-    validate_package_name(format, name)?;
-    cas::update(&package_tags_collection(format)?, backend, cipher, name, mutate).await?;
+    let places = package_tags(format, name)?;
+    let place = places.for_write(backend).await?;
+    cas::update(&place.collection, backend, cipher, &place.name, mutate).await?;
     Ok(())
 }
 
@@ -505,18 +518,28 @@ where
 ///
 /// An invalid `format` or `name`, or a storage failure.
 pub async fn delete_package(backend: &dyn Backend, format: &str, name: &str, entry_etag: &str) -> Result<Cas> {
-    validate_package_name(format, name)?;
-    let entry = package_meta_collection(format)?.key(name)?;
-    let tags = package_tags_collection(format)?.key(name)?;
+    let places = package_meta(format, name)?;
+    let Some(entry) = places.locate(backend).await? else {
+        return Ok(Cas::Conflict);
+    };
+    let entry = entry.key()?;
+    let tags = package_tags(format, name)?;
     loop {
-        let (_, tags_etag) = backend.get(&tags).await?;
+        let stored_tags = match tags.locate(backend).await? {
+            Some(place) => {
+                let key = place.key()?;
+                let (_, etag) = backend.get(&key).await?;
+                etag.map(|etag| (key, etag))
+            }
+            None => None,
+        };
         // In this order: tags read before the entry is found unchanged can't
         // be those of a package that took the name since.
         if backend.get(&entry).await?.1.as_deref() != Some(entry_etag) {
             return Ok(Cas::Conflict);
         }
-        match tags_etag {
-            Some(etag) if backend.delete_cas(&tags, &etag).await? == Cas::Conflict => {}
+        match stored_tags {
+            Some((key, etag)) if backend.delete_cas(&key, &etag).await? == Cas::Conflict => {}
             _ => break,
         }
     }

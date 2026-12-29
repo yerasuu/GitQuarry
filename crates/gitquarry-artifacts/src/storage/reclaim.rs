@@ -42,6 +42,7 @@ use gitquarry_wire::time::unix_secs;
 use gitquarry_wire::without_contents;
 use s3db::{Backend, Cas, Cipher, Collection, Update};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::{BuildHasher, RandomState};
 use std::sync::{Arc, PoisonError};
@@ -291,7 +292,7 @@ impl StoredVersions {
     }
 
     /// The packages with a version that uses `sha256`, as `(format, name)`.
-    fn users(&self, sha256: &str) -> BTreeSet<(&str, &str)> {
+    fn users(&self, sha256: &str) -> BTreeSet<(&str, Cow<'_, str>)> {
         self.records
             .iter()
             .filter(|(_, stored)| stored.blobs.iter().any(|blob| blob == sha256))
@@ -361,12 +362,12 @@ impl Removals {
     /// To be called by a publish once it has tried to store its version
     /// record, whatever came of it: a write that failed may still have landed.
     pub(crate) fn published(&self, format: &str, name: &str, version: &str) -> Result<()> {
-        let key = package::version_key(format, name, version)?;
+        let keys = package::version_keys(format, name, version)?;
         self.process
             .published
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(key);
+            .extend(keys);
         Ok(())
     }
 
