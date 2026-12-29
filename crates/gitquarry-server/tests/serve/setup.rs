@@ -1088,7 +1088,8 @@ async fn a_submit_whose_browser_left_is_finished_and_audits_what_it_revoked() {
         ("s3_access_key_id", "id"),
         ("s3_path_style", "1"),
     ]);
-    let held = endpoint.hold_next(Method::DELETE, format!(".conf/tokens/{}", token.uid));
+    // The revocation: without conditional deletes, s3db writes a marker over the token.
+    let held = endpoint.hold_next(Method::PUT, format!(".conf/tokens/{}", token.uid));
 
     wizard.leave_at(&held, &fields).await;
     held.let_go();

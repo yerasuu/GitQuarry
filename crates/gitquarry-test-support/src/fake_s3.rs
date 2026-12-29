@@ -1,4 +1,7 @@
 //! An S3 endpoint that ignores `If-Match` on `DELETE`, as MinIO does.
+//!
+//! `s3db` finds that out with a probe and from then on deletes an entry with a `PUT` of
+//! a marker over it, so no `DELETE` at the entry's key arrives here.
 
 use axum::Router;
 use axum::body::Bytes;
