@@ -505,7 +505,7 @@ fn render_pat_page(
                 tr {
                     th { (t::label_column_header(locale)) }
                     th { (t::kind_column_header(locale)) }
-                    th { (t::scopes_column_header(locale)) }
+                    th { (t::repos_label(locale)) }
                     th { (t::expires_column_header(locale)) }
                     th { (t::last_used_column_header(locale)) }
                     th {}
@@ -558,7 +558,7 @@ fn render_pat_page(
             form method="post" action=(&action_url) class="form-grid pat-form" data-async data-async-target="#pat-body" {
                 (PreEscaped(csrf))
                 input type="hidden" name="pat_action" value="create";
-                (field(&t::label_column_header(locale), None, html! {
+                (field(&t::label_column_header(locale), Some(&t::label_hint(locale, access::MAX_PAT_LABEL_LEN)), html! {
                     input name="label" size="30" placeholder=(t::label_placeholder(locale));
                 }))
                 (field(&t::kind_column_header(locale), None, html! {
@@ -567,8 +567,8 @@ fn render_pat_page(
                         option value="api" { (t::kind_api(locale)) }
                     }
                 }))
-                (field(&t::scopes_column_header(locale), None, html! {
-                    input name="scopes" size="60" placeholder=(t::scopes_placeholder(locale));
+                (field(&t::repos_label(locale), Some(&t::repos_hint(locale)), html! {
+                    input name="scopes" size="60" placeholder=(t::repos_placeholder(locale));
                 }))
                 (field(&t::api_scopes_label(locale), Some(&t::api_scopes_hint(locale)), html! {
                     @for scope in ApiScope::ALL {

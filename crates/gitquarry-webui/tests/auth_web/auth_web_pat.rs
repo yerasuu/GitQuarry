@@ -118,6 +118,50 @@ async fn revoking_removes_the_token_from_the_list() {
     assert!(html.contains("no tokens yet"), "{html}");
 }
 
+/// The control `name`'s whole `div.field`: its label, itself and its hint.
+fn field_of<'a>(html: &'a str, name: &str) -> &'a str {
+    let control = html
+        .find(&format!(r#" name="{name}""#))
+        .unwrap_or_else(|| panic!("no {name} in {html}"));
+    let start = html[..control].rfind(r#"<div class="field">"#).unwrap();
+    &html[start..control + html[control..].find("</div>").unwrap()]
+}
+
+/// The formats stand in each field's hint, since a placeholder is gone once
+/// something is typed. The fields keep the names scripts post.
+#[tokio::test]
+async fn each_field_is_named_after_what_it_takes_and_shows_its_format() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, session) = app_with_alice(dir.path()).await;
+    let spanish = Session {
+        cookie: format!("{}; locale=es", session.cookie),
+        csrf: session.csrf.clone(),
+    };
+
+    for (session, name, label, format) in [
+        (&session, "scopes", "repositories", "owner/repo:permission"),
+        (
+            &session,
+            "paths",
+            "paths inside a repo (optional)",
+            "owner/repo:directory",
+        ),
+        (&spanish, "scopes", "repositorios", "propietario/repositorio:permiso"),
+        (
+            &spanish,
+            "paths",
+            "rutas dentro de un repositorio (opcional)",
+            "propietario/repositorio:directorio",
+        ),
+    ] {
+        let html = pat_page(&app, session).await;
+        let field = field_of(&html, name);
+        assert!(field.contains(&format!("<label>{label}</label>")), "{field}");
+        let (_, hint) = field.split_once(r#"<span class="hint">"#).expect("a hint");
+        assert!(hint.contains(format), "{field}");
+    }
+}
+
 /// A PAT can never scope to "every repo" — `*` is refused outright, not
 /// looked up as a repo name.
 #[tokio::test]
