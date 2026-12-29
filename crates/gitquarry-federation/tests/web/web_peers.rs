@@ -427,16 +427,15 @@ async fn every_form_that_may_give_access_has_a_place_to_confirm_who_is_there() {
         "request_sister",
         "end_sister",
         "delete_peer",
+        "set_rate_limit",
     ] {
         let forms = forms(&html, action);
         assert!(!forms.is_empty(), "no {action} in {html}");
         assert!(forms.iter().all(|form| form.contains(inline)), "{action}: {forms:?}");
     }
-    for action in ["ban_peer", "set_rate_limit"] {
-        let forms = forms(&html, action);
-        assert!(!forms.is_empty(), "no {action} in {html}");
-        assert!(forms.iter().all(|form| !form.contains(inline)), "{action}: {forms:?}");
-    }
+    let bans = forms(&html, "ban_peer");
+    assert!(!bans.is_empty(), "{html}");
+    assert!(bans.iter().all(|form| !form.contains(inline)), "{bans:?}");
 }
 
 #[tokio::test]
@@ -466,9 +465,17 @@ async fn a_form_core_refuses_comes_back_as_typed_and_changes_nothing() {
         assert_eq!(row.contains(picked), name == "acme", "{row}");
     }
     assert!(!forms(&html, "add_peer")[0].contains(r#"value="acme""#), "{html}");
+
+    let limit = "action=redisplay&of=set_rate_limit&name=acme&rate_limit=90%22";
+    let html = post(&state, limit).await;
+    for (row, name) in forms(&html, "set_rate_limit").iter().zip(["acme", "other"]) {
+        assert!(row.contains(&format!(r#"name="name" value="{name}""#)), "{row}");
+        assert_eq!(row.contains(r#"value="90&quot;""#), name == "acme", "{row}");
+    }
     let acme = access::get_peer(state.backend.as_ref(), &state.cipher, "acme")
         .await
         .unwrap()
         .unwrap();
     assert_eq!(acme.access_level, Peer::default().access_level);
+    assert_eq!(acme.rate_limit_override, None);
 }

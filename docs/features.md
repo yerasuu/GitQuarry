@@ -60,8 +60,8 @@ The full feature list of GitQuarry as published in 0.7.0. The README carries the
   administrator on `/_users`, with their own, to add a user or to change
   anyone's password, 2FA, email, SSH keys, permissions or administrator and
   moderator flags, or to delete a user or a group, and so does whoever gives or takes away a role in a group, changes a
-  permission on a repo or changes the instance's OIDC provider, the destination of
-  its backups or the instances it is linked to (banning or slowing one down isn't asked). On a repo it is
+  permission on a repo or changes the instance's OIDC provider, its
+  backup settings or the instances it is linked to (banning one isn't asked), or starts a backup. On a repo it is
   also asked to change its visibility, unarchive it (its mirrors resume; archiving
   it isn't asked), delete it, restore it or purge it once deleted, move it, add or edit a webhook, rotate its
   secret or redeliver, and to add, edit or run a mirror or a publish mirror or

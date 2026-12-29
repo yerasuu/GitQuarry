@@ -252,6 +252,7 @@ async fn a_save_is_audited_with_the_names_of_what_changed() {
                 ("class_entities", "1"),
                 ("class_audit", "1"),
                 ("keep", "3"),
+                ("reauth", PASSWORD),
             ],
         ),
     ] {
@@ -332,7 +333,7 @@ async fn a_saved_section_says_so_in_the_readers_language() {
         ),
         ("/_settings/backup", "guardado en el bucket."),
     ] {
-        let page = gq.post(path, &root, &[]).await;
+        let page = gq.post(path, &root, &[("reauth", PASSWORD)]).await;
         assert_eq!(page.status, StatusCode::OK, "{path}: {}", page.body);
         assert!(page.body.contains(notice), "{path}: {}", page.body);
         assert!(!page.body.contains("saved to the bucket"), "{path}: {}", page.body);

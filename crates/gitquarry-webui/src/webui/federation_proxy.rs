@@ -610,13 +610,14 @@ async fn peers_frame(ctx: &AppContext, headers: &HeaderMap, answer: Response, ab
 
 /// The first `action` of `body` on `/_peers` that the user has to confirm, if
 /// any: which of several federation reads is not for core to guess. That is all
-/// but those that can only cut an instance off or slow it down. Unlinking a
-/// sister, or ending with one, also lifts the bans that came from it.
+/// but a ban, which can only cut an instance off. A rate limit may be raised as
+/// well as lowered, and only federation knows which. Unlinking a sister, or
+/// ending with one, also lifts the bans that came from it.
 fn needs_confirmation(body: &Bytes) -> Option<String> {
     form_urlencoded::parse(body)
         .filter(|(key, _)| key == "action")
         .map(|(_, action)| action.into_owned())
-        .find(|action| !matches!(action.as_str(), "ban_peer" | "set_rate_limit"))
+        .find(|action| action != "ban_peer")
 }
 
 /// `/_account/tokens`: self-service, no username in the URL — always the
@@ -722,7 +723,7 @@ fn creates_token(body: &Bytes) -> bool {
 /// The fields of a new token that are shown again when it is refused.
 const TOKEN_FIELDS: [&str; 5] = ["label", "repos", "write", "merge", "expires_days"];
 /// Those of the forms of `/_peers`.
-const PEER_FIELDS: [&str; 4] = ["name", "web_base_url", "git_base_url", "access_level"];
+const PEER_FIELDS: [&str; 5] = ["name", "web_base_url", "git_base_url", "access_level", "rate_limit"];
 
 /// The `kept` fields of `body`, and `also`, under an action that only shows them
 /// again. Named one by one, so that neither an `action` that changes something

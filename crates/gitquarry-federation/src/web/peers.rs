@@ -2,7 +2,7 @@
 //! layer 1) — proxied from core, which already validated
 //! session+CSRF+the admin-or-moderator gate before ever reaching here (see
 //! `web::session`'s own doc comment). Core also confirms who asks before any
-//! action but a ban or a rate limit reaches here, with a control it draws at
+//! action but a ban reaches here, with a control it draws at
 //! each [`IDENTITY_SLOT`] and [`IDENTITY_SLOT_INLINE`]. Same add/delete-only shape as the
 //! single-binary predecessor: no edit flow, re-pointing an existing peer at
 //! a different URL isn't something this design calls for.
@@ -376,14 +376,15 @@ fn access_level_select(csrf: &str, name: &str, current: PeerAccessLevel, locale:
     )
 }
 
-fn rate_limit_control(csrf: &str, name: &str, current: Option<u32>, locale: Locale) -> String {
-    let value = current.map(|max| max.to_string()).unwrap_or_default();
+/// `value` is what its box shows, escaped.
+fn rate_limit_control(csrf: &str, name: &str, value: &str, locale: Locale) -> String {
     format!(
         "<form method=\"post\" action=\"/_peers\" class=\"inline-form\">\
          <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
          <input type=\"hidden\" name=\"action\" value=\"set_rate_limit\">\
          <input type=\"hidden\" name=\"name\" value=\"{name}\">\
          <input aria-label=\"{}\" name=\"rate_limit\" value=\"{value}\" size=\"6\" inputmode=\"numeric\" placeholder=\"{}\">\
+         {IDENTITY_SLOT_INLINE}\
          <button type=\"submit\">{}</button></form>",
         escape_html(&t::rate_limit_header(locale)),
         escape_html(&t::default_placeholder(locale)),
@@ -558,6 +559,11 @@ fn render_page(
             continue;
         }
         let ban = access::ban_covering(peers, peer);
+        let rate_limit = refused("set_rate_limit")
+            .filter(|form| form.name == peer.name)
+            .map(|form| escape_html(&form.rate_limit))
+            .or_else(|| peer.rate_limit_override.map(|max| max.to_string()))
+            .unwrap_or_default();
         rows.push_str(&format!(
             "<tr><td>{name}{}{}</td><td><code>{}</code></td><td><code>{}</code></td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
             refusal_status(peer, ban.is_some(), transport, locale),
@@ -574,7 +580,7 @@ fn render_page(
                     .unwrap_or(peer.access_level),
                 locale
             ),
-            rate_limit_control(&csrf, &name, peer.rate_limit_override, locale),
+            rate_limit_control(&csrf, &name, &rate_limit, locale),
             ban_control(&csrf, &name, peer, ban, locale),
             sister_control(&csrf, &name, peer, locale),
             delete_control(&csrf, &name, locale),

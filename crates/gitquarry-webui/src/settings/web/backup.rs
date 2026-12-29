@@ -1,7 +1,8 @@
 //! `/_settings/backup`: the schedule and destination form, the run reports and the button that starts one.
 //!
-//! A backup takes the whole bucket to its destination, so whoever changes that
-//! confirms who they are; the rest of the form asks nothing.
+//! A backup takes the whole bucket to its destination, and what is backed up,
+//! how often and for how long decides whether there is anything to go back to.
+//! So whoever changes any of it, or starts a run, confirms who they are.
 
 use super::{Applies, field, is_async, render_page, require_admin, save, saved_in_bucket_prose};
 use crate::auth::web::reauth;
@@ -30,7 +31,7 @@ const BACKUP_URL: &str = "/_settings/backup";
 
 /// The fields as typed, which is also what the form is drawn from: a refused
 /// submit shows them again instead of what is stored.
-#[derive(Clone, serde::Deserialize)]
+#[derive(Clone, PartialEq, serde::Deserialize)]
 pub(crate) struct BackupForm {
     #[serde(default)]
     backup_dest: String,
@@ -77,6 +78,9 @@ pub(crate) struct BackupForm {
 pub(crate) struct BackupRunForm {
     #[serde(default)]
     csrf: String,
+    /// As in [`BackupForm`].
+    #[serde(default)]
+    reauth: String,
 }
 
 impl BackupForm {
@@ -194,8 +198,6 @@ fn render_backup_page(
                             placeholder=(t::settings_backup_dest_placeholder(locale)) id="settings-backup-dest";
                         p class="muted" { (t::settings_backup_dest_hint(locale)) }
                     }
-                    (confirm.field("settings-backup-reauth", locale))
-                    p class="hint" { (t::settings_backup_confirm_hint(locale)) }
                     div class="field" {
                         label {
                             input type="checkbox" name="enabled" value="1" checked[checked(&form.enabled)];
@@ -262,6 +264,7 @@ fn render_backup_page(
                         input name="concurrency" value=(form.concurrency)
                             placeholder=(t::settings_backup_concurrency_placeholder(locale)) id="settings-concurrency";
                     }
+                    (confirm.field("settings-backup-reauth", locale))
                     p { button type="submit" { (t::settings_save_button(locale)) } }
                 }
                 p class="muted" { (t::settings_backup_secrets_warning(locale)) }
@@ -269,6 +272,7 @@ fn render_backup_page(
                 // now" must never carry unsaved edits into a run.
                 form method="post" action="/_settings/backup/run" {
                     (PreEscaped(csrf))
+                    (confirm.field("settings-backup-run-reauth", locale))
                     p { button type="submit" { (t::settings_backup_run_now_button(locale)) } }
                 }
             }))
@@ -391,11 +395,12 @@ pub(crate) async fn handler_settings_backup_post(
     let on_replica = replica_mark::is_replica_cached(ctx.backend().as_ref()).await?;
 
     let mut changed = build_backup_settings(&ctx, form.clone(), current.clone(), locale);
-    // Saved over this same read, so a destination that changes after it isn't
-    // put back unasked.
+    // Saved over this same read, so what changes after it isn't put back
+    // unasked. Compared as the form shows them: the first save also writes down
+    // the defaults, which changes nothing.
     if changed
         .as_ref()
-        .is_ok_and(|changed| changed.backup_dest != current.backup_dest)
+        .is_ok_and(|changed| BackupForm::stored(changed) != BackupForm::stored(&current))
         && let Err(message) = reauth::confirm_access_change(&ctx, &headers, &form.reauth, locale).await
     {
         changed = Err(message);
@@ -472,7 +477,7 @@ fn build_backup_settings(
         .map_err(|refused| refused.error.text(locale))
 }
 
-/// Starts a run and returns immediately. A backup walks the whole bucket and
+/// Starts a run, once whoever asks confirms who they are, and returns immediately. A backup walks the whole bucket and
 /// can take hours — tying it to the lifetime of an HTTP request would mean a
 /// proxy timeout kills it half-done. The run records itself in the bucket
 /// (`Outcome::Running` from the start), so reloading the page is how an
@@ -486,19 +491,22 @@ pub(crate) async fn handler_settings_backup_run_post(
         return Ok(resp);
     }
     require_csrf(&headers, &form.csrf)?;
-    let detached = Arc::clone(&ctx);
-    tokio::spawn(async move {
-        match schedule::run_once(&detached, Trigger::Manual, gitquarry_mirror_external::kept_objects).await {
-            Ok(run) if run.outcome == Outcome::Failed => warn!(
-                reason = run.error.as_deref().unwrap_or("no reason recorded"),
-                "manual backup failed"
-            ),
-            Ok(_) => {}
-            Err(e) => warn!(error = %e, "manual backup couldn't be recorded"),
-        }
-    });
-
     let locale = effective_locale(&ctx, &headers).await;
+    let confirmed = reauth::confirm_access_change(&ctx, &headers, &form.reauth, locale).await;
+    if confirmed.is_ok() {
+        let detached = Arc::clone(&ctx);
+        tokio::spawn(async move {
+            match schedule::run_once(&detached, Trigger::Manual, gitquarry_mirror_external::kept_objects).await {
+                Ok(run) if run.outcome == Outcome::Failed => warn!(
+                    reason = run.error.as_deref().unwrap_or("no reason recorded"),
+                    "manual backup failed"
+                ),
+                Ok(_) => {}
+                Err(e) => warn!(error = %e, "manual backup couldn't be recorded"),
+            }
+        });
+    }
+
     let (settings, _etag) = storage::settings::get_settings(ctx.backend().as_ref(), &ctx.cipher).await?;
     let on_replica = replica_mark::is_replica_cached(ctx.backend().as_ref()).await?;
     let runs = report::list_recent(ctx.backend().as_ref(), &ctx.cipher, report::LIST_LIMIT).await?;
@@ -509,7 +517,11 @@ pub(crate) async fn handler_settings_backup_run_post(
         on_replica,
         &csrf_field(&headers),
         &reauth::Control::for_access_change(&ctx, &headers, BACKUP_URL).await,
-        Some(Flash::Ok(&started)),
+        Some(
+            confirmed
+                .as_ref()
+                .map_or_else(|e| Flash::Err(e), |()| Flash::Ok(&started)),
+        ),
         locale,
     );
     Ok(render_page(&ctx, &headers, "backup", content, locale).await)

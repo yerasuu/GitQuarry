@@ -205,7 +205,9 @@ async fn a_submit_that_lost_a_race_keeps_what_was_typed() {
     let root = Session::login(&app, "root").await;
     assert!(!racing.happened().await);
 
-    let page = root.post(&app, "/_settings/backup", &[("keep", "7")]).await;
+    let page = root
+        .post(&app, "/_settings/backup", &[("keep", "7"), ("reauth", PASSWORD)])
+        .await;
 
     assert!(racing.happened().await);
     assert_eq!(page.status, StatusCode::OK);
@@ -225,7 +227,7 @@ async fn blobs_in_the_snapshot_are_off_until_ticked_and_then_stored() {
         .post(
             "/_settings/backup",
             &root,
-            &[("snapshot", "1"), ("snapshot_blobs", "1")],
+            &[("snapshot", "1"), ("snapshot_blobs", "1"), ("reauth", PASSWORD)],
         )
         .await;
     assert_eq!(page.status, StatusCode::OK);
@@ -386,8 +388,7 @@ async fn a_replica_says_that_its_schedule_does_not_run() {
     assert!(html.contains(NOTICE), "{html}");
 }
 
-/// The whole bucket goes there, the password hashes included. The rest of the
-/// form is saved without asking.
+/// The whole bucket goes there, the password hashes included.
 #[tokio::test]
 async fn the_destination_changes_only_once_confirmed() {
     let gq = Instance::new().await;
@@ -437,9 +438,97 @@ async fn the_destination_changes_only_once_confirmed() {
         let dest = Some(dest.to_string()).filter(|dest| !dest.is_empty());
         assert_eq!(stored().await, (dest.clone(), Some(keep)));
 
-        let same = [("backup_dest", dest.as_deref().unwrap_or("")), ("keep", "9")];
-        let page = gq.post("/_settings/backup", &root, &same).await;
-        assert!(page.body.contains("flash-ok"), "{}", page.body);
-        assert_eq!(stored().await, (dest, Some(9)));
+        let page = gq.post("/_settings/backup", &root, &fields).await;
+        assert!(
+            page.body.contains("flash-ok"),
+            "asked for nothing changed: {}",
+            page.body
+        );
+        assert_eq!(stored().await, (dest, Some(keep)));
     }
+}
+
+/// Whoever turns the backups off, or keeps less of them, leaves nothing to go
+/// back to.
+#[tokio::test]
+async fn backups_are_weakened_only_once_confirmed() {
+    let gq = Instance::new().await;
+    let root = gq.login("root").await;
+    let good = [
+        ("enabled", "1"),
+        ("interval", "6h"),
+        ("snapshot", "1"),
+        ("class_git", "1"),
+        ("class_entities", "1"),
+        ("keep", "30"),
+        ("audit_keep_months", "12"),
+        ("delete_grace_days", "30"),
+    ];
+    let stored = async || {
+        let (settings, _etag) = get_settings(gq.ctx.backend().as_ref(), &gq.ctx.cipher).await.unwrap();
+        serde_json::to_value(settings).unwrap()
+    };
+    let save = async |fields: &[(&str, &str)]| gq.post("/_settings/backup", &root, fields).await.body;
+    let html = save(&[&good[..], &[("reauth", PASSWORD)]].concat()).await;
+    assert!(html.contains("flash-ok"), "{html}");
+    let before = stored().await;
+
+    let without = |field: &str| good.into_iter().filter(|(name, _)| *name != field).collect::<Vec<_>>();
+    for (field, worse) in [
+        ("enabled", None),
+        ("snapshot", None),
+        ("class_git", None),
+        ("class_entities", None),
+        ("interval", Some("3650d")),
+        ("keep", Some("1")),
+        ("audit_keep_months", Some("1")),
+        ("delete_grace_days", Some("0")),
+    ] {
+        let mut fields = without(field);
+        fields.extend(worse.map(|worse| (field, worse)));
+        for attempt in ["", "not the password"] {
+            let html = save(&[&fields[..], &[("reauth", attempt)]].concat()).await;
+            assert!(html.contains("flash-err"), "{field}: {html}");
+            assert_eq!(stored().await, before, "{field}");
+        }
+    }
+
+    let html = save(&[&without("enabled")[..], &[("reauth", PASSWORD)]].concat()).await;
+    assert!(html.contains("flash-ok"), "{html}");
+    assert_ne!(stored().await, before);
+}
+
+#[tokio::test]
+async fn a_run_starts_only_once_confirmed() {
+    let gq = Instance::new().await;
+    let root = gq.login("root").await;
+    let shown = gq.get("/_settings/backup", Some(&root)).await.body;
+    let (_, form) = shown.split_once(r#"action="/_settings/backup/run""#).unwrap();
+    let form = form.split("</form>").next().unwrap();
+    assert!(form.contains(r#"name="reauth""#), "{form}");
+
+    let runs = async || {
+        report::list_recent(gq.ctx.backend().as_ref(), &gq.ctx.cipher, 20)
+            .await
+            .unwrap()
+            .len()
+    };
+    for attempt in ["", "not the password"] {
+        let page = gq.post("/_settings/backup/run", &root, &[("reauth", attempt)]).await;
+        assert!(page.body.contains("flash-err"), "{}", page.body);
+        assert!(!page.body.contains("not the password"), "{}", page.body);
+    }
+    assert_eq!(runs().await, 0);
+
+    let page = gq.post("/_settings/backup/run", &root, &[("reauth", PASSWORD)]).await;
+    assert!(page.body.contains("flash-ok"), "{}", page.body);
+    let started = async {
+        while runs().await == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(30), started)
+        .await
+        .unwrap();
+    assert_eq!(runs().await, 1);
 }

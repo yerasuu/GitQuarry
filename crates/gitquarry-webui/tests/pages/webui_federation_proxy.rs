@@ -674,7 +674,7 @@ async fn a_federation_token_is_created_only_once_its_owner_confirms() {
 }
 
 /// Federation can't ask who is there, and what a peer is let do outlives the
-/// session. Only cutting one off or slowing it down asks nothing.
+/// session. Only cutting one off asks nothing.
 #[tokio::test]
 async fn what_may_give_a_peer_access_is_done_only_once_confirmed() {
     let dir = tempfile::tempdir().unwrap();
@@ -694,6 +694,7 @@ async fn what_may_give_a_peer_access_is_done_only_once_confirmed() {
         "request_sister",
         "end_sister",
         "delete_peer",
+        "set_rate_limit",
         "of_a_later_release",
     ] {
         let sent = [("action", action), ("name", "acme"), ("access_level", "full")];
@@ -727,13 +728,10 @@ async fn what_may_give_a_peer_access_is_done_only_once_confirmed() {
             "the password reached federation"
         );
     }
-    for action in ["ban_peer", "set_rate_limit"] {
-        let page = alice
-            .post(&app, "/_peers", &[("action", action), ("name", "acme")])
-            .await;
-        assert_eq!(page.status, StatusCode::CREATED, "{action}: {}", page.body);
-        received(&mut rx);
-    }
+    let ban = [("action", "ban_peer"), ("name", "acme")];
+    let page = alice.post(&app, "/_peers", &ban).await;
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+    received(&mut rx);
 }
 
 #[tokio::test]
