@@ -113,7 +113,9 @@ pub struct WebhookSecret(String);
 
 impl WebhookSecret {
     /// 32 bytes from the same CSPRNG personal access tokens use, hex-encoded.
-    pub(crate) fn generate() -> Self {
+    /// Public so that a caller can deliver a secret before it replaces one, and
+    /// then set it as [`crate::domain::webhook::SecretChoice::Own`].
+    pub fn generate() -> Self {
         let raw: [u8; 32] = rand::random();
         WebhookSecret(raw.iter().map(|b| format!("{b:02x}")).collect())
     }

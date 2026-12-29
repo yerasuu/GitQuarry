@@ -15,8 +15,8 @@ pub enum Command {
     /// Store an API token for a host; the token is read from stdin, never from an argument
     #[command(after_help = "\
 gq can't mint a token itself. Do it on the server's /_account/pat page, where
-\"gq (command line)\" fills the form in, or with `gitquarry token create` on the
-server, then pipe it in. It has to be an API token; a git token is refused.
+\"gq (command line)\" fills the form in, or with `gitquarry token create --out FILE`
+on the server, then pipe it in. It has to be an API token; a git token is refused.
 The token is checked against /_api/v1/whoami before it is stored.
 
 It goes to the system keyring, or to hosts.toml in plain text (mode 0600) when

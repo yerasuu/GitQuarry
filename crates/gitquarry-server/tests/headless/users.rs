@@ -149,23 +149,26 @@ async fn gpg_keys_are_added_once_and_a_private_one_never() {
 async fn two_factor_is_started_confirmed_and_turned_off() {
     let dir = tempfile::tempdir().unwrap();
     let instance = with_bob(dir.path()).await;
-    let error = instance.refused(&["user", "2fa", "confirm", "bob"], "000000");
+    let error = instance.refused(&["user", "2fa", "confirm", "bob", "--show"], "000000");
     assert!(error.contains("nothing to confirm"), "{error}");
 
-    let uri = instance.ok(&["user", "2fa", "start", "bob"], "");
+    let uri = instance.ok(&["user", "2fa", "start", "bob", "--show"], "");
     assert!(uri.starts_with("otpauth://totp/") && uri.lines().count() == 1, "{uri}");
     let secret = bob(&instance).await.totp_secret.unwrap();
     assert!(uri.contains(&secret), "{uri}");
     assert!(!bob(&instance).await.totp_enabled);
-    let error = instance.refused(&["user", "2fa", "confirm", "bob"], "abcdef");
+    let error = instance.refused(&["user", "2fa", "confirm", "bob", "--show"], "abcdef");
     assert!(!error.contains("abcdef"), "{error}");
 
-    let codes = instance.ok(&["user", "2fa", "confirm", "bob"], &format!("{}\n", live_code(&secret)));
+    let codes = instance.ok(
+        &["user", "2fa", "confirm", "bob", "--show"],
+        &format!("{}\n", live_code(&secret)),
+    );
     assert_eq!(codes.lines().count(), 10, "{codes}");
     assert!(bob(&instance).await.totp_enabled);
-    let error = instance.refused(&["user", "2fa", "start", "bob"], "");
+    let error = instance.refused(&["user", "2fa", "start", "bob", "--show"], "");
     assert!(!error.contains(&secret), "{error}");
-    let fresh = instance.ok(&["user", "2fa", "recovery-codes", "bob"], "");
+    let fresh = instance.ok(&["user", "2fa", "recovery-codes", "bob", "--show"], "");
     assert!(fresh.lines().all(|code| !codes.contains(code)), "{fresh}");
     let show = instance.ok(&["user", "show", "bob"], "");
     assert!(show.contains("2fa\ton") && !show.contains(&secret), "{show}");

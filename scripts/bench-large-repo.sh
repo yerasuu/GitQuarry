@@ -186,7 +186,8 @@ setup_instance() {
     done
     # A git token is checked with a cheap lookup; the account password would be
     # re-hashed with Argon2id on each git request.
-    token=$(gq token create --user "$user" --label bench "${grants[@]}" 2>>"$tmp/steps.log")
+    gq token create --user "$user" --label bench "${grants[@]}" --out "$tmp/token" >>"$tmp/steps.log" 2>&1
+    token=$(<"$tmp/token")
     [ -n "$token" ] || { echo "bench: no token from 'gitquarry token create'" >&2; exit 1; }
     local auth
     # The git smart-HTTP gate reads the token from the Basic username.

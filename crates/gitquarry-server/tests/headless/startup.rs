@@ -103,6 +103,7 @@ async fn after_the_commands_the_server_serves_programs_and_no_page() {
         "t",
         "--scope",
         "admin:read",
+        "--show",
     ];
     let token = instance.ok(&create, "");
 
@@ -223,6 +224,7 @@ async fn a_new_instance_reaches_its_first_repo_without_a_page() {
         "repo:admin",
         "--repo",
         "root/first:owner",
+        "--show",
     ];
     let token = instance.ok(&create, "");
     let second = reqwest::Client::builder()

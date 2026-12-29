@@ -14,6 +14,7 @@ use gitquarry_core::auth::domain::pat::{Lifetime, MAX_REPOS_PER_TOKEN};
 use gitquarry_core::auth::entities::Permission;
 use gitquarry_core::storage::{audit, settings};
 use gitquarry_domain::commands::operator;
+use gitquarry_domain::commands::secret_output::{self, Choice, Destination};
 use gitquarry_federation::config::Config;
 use gitquarry_federation::domain::peer::{PartlyUnbanned, PartlyUnlinked};
 use gitquarry_federation::entities::{Peer, PeerAccessLevel};
@@ -34,6 +35,7 @@ usage:
   gitquarry federation sister request|end NAME
   gitquarry federation token create --user NAME --label TEXT --repo OWNER/NAME...
                                     [--write] [--merge] [--expires-days N]
+                                    (--out FILE | --copy | --show)
   gitquarry federation token list --user NAME
   gitquarry federation token revoke UID --user NAME
 Every one of them takes [--bucket NAME].
@@ -50,7 +52,8 @@ public. After a ban is lifted the peer is back to browse_only.
 has asked the other, they do. `sister end` and `peer remove` end that on both
 sides; one that couldn't be told is logged, and has to end it itself.
 
-`token create` prints the token on stdout, alone and only this once. It reads
+`token create` gives the token out, only this once, to where --out, --copy or
+--show says, and creates nothing without one of them. The token reads
 the repos named, which the account must have been granted; --write also lets
 it open merge requests, comment and push, --merge lets it merge. It lives 90
 days unless told otherwise, and never longer than
@@ -70,6 +73,7 @@ struct Args {
     merge: bool,
     expires_days: Option<u32>,
     bucket: Option<String>,
+    destination: Choice,
 }
 
 /// The flags of `command` (`peer add`, `token create`, ...); one that means
@@ -91,6 +95,9 @@ fn parse(command: &str, rest: &[String]) -> Result<Args> {
             }
             ("token create", "--write") => args.write = true,
             ("token create", "--merge") => args.merge = true,
+            ("token create", "--out") => args.destination.out = Some(value()?.into()),
+            ("token create", "--copy") => args.destination.copy = true,
+            ("token create", "--show") => args.destination.show = true,
             ("token create", "--expires-days") => {
                 let days = value()?;
                 let days = days
@@ -124,7 +131,8 @@ fn parse(command: &str, rest: &[String]) -> Result<Args> {
 /// action itself is refused for.
 pub async fn run(rest: &[String]) -> Result<()> {
     if rest.iter().any(|arg| arg == "--help" || arg == "-h") {
-        println!("{USAGE}"); // stdout, not tracing, because --help output is the CLI's answer
+        // stdout, not tracing, because --help output is the CLI's answer
+        println!("{USAGE}\n\n{}", secret_output::USAGE);
         return Ok(());
     }
     let [group, action, rest @ ..] = rest else {
@@ -132,13 +140,19 @@ pub async fn run(rest: &[String]) -> Result<()> {
     };
     let command = format!("{group} {action}");
     let mut args = parse(&command, rest)?;
+    // Before anything is opened, so that nothing is made with nowhere to go.
+    let destination = if command == "token create" {
+        Some(std::mem::take(&mut args.destination).prepare().await?)
+    } else {
+        None
+    };
     let config_path = Config::resolve_path()?;
     let config = Config::load_from(&config_path).with_context(|| format!("loading {}", config_path.display()))?;
     let ctx = operator::instance(args.bucket.take()).await?;
     match group.as_str() {
         "peer" => peer(&ctx, &config, action, &args).await,
         "sister" => sister_action(&ctx, &config, action, &args.values[0]).await,
-        _ => token(&ctx, action, &args).await,
+        _ => token(&ctx, action, &args, destination).await,
     }
 }
 
@@ -324,15 +338,17 @@ async fn sister_action(ctx: &AppContext, config: &Config, action: &str, name: &s
     Ok(())
 }
 
-async fn token(ctx: &AppContext, action: &str, args: &Args) -> Result<()> {
+async fn token(ctx: &AppContext, action: &str, args: &Args, destination: Option<Destination>) -> Result<()> {
     let backend = ctx.backend();
     let (backend, cipher) = (backend.as_ref(), ctx.cipher.as_ref());
     let username = args.user.as_deref().context("--user NAME is required")?;
     core_access::validate_username(username)?;
     let (user, _etag) = core_access::get_user(backend, cipher, username).await?;
     ensure!(user.is_some(), "no account is called '{username}'");
+    if let Some(destination) = destination {
+        return create_token(ctx, username, args, destination).await;
+    }
     match action {
-        "create" => create_token(ctx, username, args).await,
         "list" => list_tokens(ctx, username).await,
         _ => {
             let uid = args.values[0].as_str();
@@ -347,7 +363,7 @@ async fn token(ctx: &AppContext, action: &str, args: &Args) -> Result<()> {
     }
 }
 
-async fn create_token(ctx: &AppContext, username: &str, args: &Args) -> Result<()> {
+async fn create_token(ctx: &AppContext, username: &str, args: &Args, destination: Destination) -> Result<()> {
     let backend = ctx.backend();
     let label = args.label.as_deref().context("--label TEXT is required")?;
     ensure!(!args.repos.is_empty(), "--repo OWNER/NAME is required");
@@ -388,11 +404,29 @@ async fn create_token(ctx: &AppContext, username: &str, args: &Args) -> Result<(
     let uid = token.uid.as_str();
     record(ctx, "federation_token.create", uid, Some(format!("owner={username}"))).await;
     let expires = token.expires_at.as_deref().unwrap_or("never");
-    // stderr, not tracing: part of the CLI's answer, kept off stdout so a
-    // script can capture the token alone.
-    eprintln!("federation token {uid} for '{username}' (expires: {expires}); it is not shown again:");
-    println!("{secret}"); // stdout, not tracing, because the token is the CLI's answer and must not be logged
+    // stderr, not tracing: part of the CLI's answer, kept apart from the secret.
+    eprintln!("federation token {uid} for '{username}' (expires: {expires}); it is not shown again");
+    match destination.write(&[&secret]).await {
+        Ok(written) => written.commit(),
+        Err(error) => return Err(withdraw(ctx, username, uid, error).await),
+    }
     Ok(())
+}
+
+/// Revokes a token whose secret reached nobody, and says so.
+async fn withdraw(ctx: &AppContext, username: &str, uid: &str, cause: anyhow::Error) -> anyhow::Error {
+    let backend = ctx.backend();
+    let (backend, cipher) = (backend.as_ref(), ctx.cipher.as_ref());
+    let revoked = domain::token::revoke(backend, cipher, username, uid).await;
+    if let Some(note) = domain::token::audit_note(backend, cipher, username, uid, &revoked).await {
+        record(ctx, &note.action, &note.target, note.detail).await;
+    }
+    match revoked {
+        Ok(_) => cause.context(format!("federation token {uid} was revoked, as nobody got it")),
+        Err(error) => cause.context(format!(
+            "federation token {uid} was created and could not be revoked ({error:#}): revoke it with 'gitquarry federation token revoke'"
+        )),
+    }
 }
 
 async fn list_tokens(ctx: &AppContext, username: &str) -> Result<()> {

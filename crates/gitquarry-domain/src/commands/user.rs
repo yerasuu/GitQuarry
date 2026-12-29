@@ -5,6 +5,7 @@
 //! revokes the account's tokens in every module, which only the server has.
 
 use super::args::{self, Args, Shape, shown_on_off};
+use super::secret_output::{self, Choice};
 use super::{operator, public_key, secret_input};
 use anyhow::{Context, Result, bail, ensure};
 use gitquarry_core::app::AppContext;
@@ -30,9 +31,9 @@ usage:
   gitquarry user gpg-key remove NAME FINGERPRINT
   gitquarry user passkey list NAME
   gitquarry user passkey remove NAME ID
-  gitquarry user 2fa start NAME
-  gitquarry user 2fa confirm NAME [--code-file FILE]
-  gitquarry user 2fa recovery-codes NAME
+  gitquarry user 2fa start NAME (--out FILE | --copy | --show)
+  gitquarry user 2fa confirm NAME [--code-file FILE] (--out FILE | --copy | --show)
+  gitquarry user 2fa recovery-codes NAME (--out FILE | --copy | --show)
   gitquarry user 2fa disable NAME
   gitquarry user sessions revoke NAME
   gitquarry user email set NAME EMAIL
@@ -55,9 +56,11 @@ passkey removed and 2FA turned on or off end the account's web sessions, as
 'ssh-key add' takes an OpenSSH public key; 'gpg-key add' an armored OpenPGP
 public key from FILE or stdin, which release signatures are checked against.
 
-'2fa start' prints a new secret, alone on stdout and only this once, as the
+'2fa start' makes a new secret and gives it out, only this once, as the
 otpauth:// address an authenticator app takes. '2fa confirm' reads a code of
-that app, turns 2FA on and prints the recovery codes. Someone who lost both
+that app, turns 2FA on and gives out the recovery codes. Both, and
+'2fa recovery-codes', put it where --out, --copy or --show says and change
+nothing without one of them. Someone who lost both
 gets in again after '2fa disable'.
 
 A passkey is made by a browser, so it can be listed and removed here but not
@@ -74,12 +77,17 @@ tiers are guest, reporter, developer, maintainer and owner.
 /// `None` for a command there isn't.
 fn shape(command: &str) -> Option<Shape> {
     const NAME: &str = "the account's name";
+    let switches: &[_] = match command {
+        "2fa start" | "2fa confirm" | "2fa recovery-codes" => &["--copy", "--show"],
+        _ => &[],
+    };
     let (values, options): (&[_], &[_]) = match command {
         "list" => (&[], &[]),
-        "show" | "password remove" | "ssh-key list" | "gpg-key list" | "passkey list" | "2fa start"
-        | "2fa recovery-codes" | "2fa disable" | "sessions revoke" => (&[NAME], &[]),
+        "show" | "password remove" | "ssh-key list" | "gpg-key list" | "passkey list" | "2fa disable"
+        | "sessions revoke" => (&[NAME], &[]),
+        "2fa start" | "2fa recovery-codes" => (&[NAME], &["--out"]),
         "password set" => (&[NAME], &["--password-file"]),
-        "2fa confirm" => (&[NAME], &["--code-file"]),
+        "2fa confirm" => (&[NAME], &["--code-file", "--out"]),
         "ssh-key add" => (&[NAME], &["--pubkey", "--pubkey-file"]),
         "gpg-key add" => (&[NAME], &["--file"]),
         "ssh-key remove" | "gpg-key remove" => (&[NAME, "the key's fingerprint"], &[]),
@@ -93,7 +101,7 @@ fn shape(command: &str) -> Option<Shape> {
     Some(Shape {
         values,
         options,
-        ..Shape::default()
+        switches,
     })
 }
 
@@ -124,7 +132,8 @@ impl Done {
 
 pub async fn run(rest: &[String]) -> Result<()> {
     if rest.iter().any(|arg| arg == "--help" || arg == "-h") {
-        println!("{USAGE}"); // stdout, not tracing, because --help output is the CLI's answer
+        // stdout, not tracing, because --help output is the CLI's answer
+        println!("{USAGE}\n\n{}", secret_output::USAGE);
         return Ok(());
     }
     let words = match rest.first().map(String::as_str) {
@@ -137,6 +146,12 @@ pub async fn run(rest: &[String]) -> Result<()> {
     // Not quoted: it may be a value put in the wrong place.
     let shape = shape(&command).with_context(|| format!("unknown subcommand\n\n{USAGE}"))?;
     let mut args = Args::parse(rest, &shape, USAGE)?;
+    // Before the bucket is opened and a code is asked for, so that nothing is
+    // made with nowhere to go.
+    let destination = match command.as_str() {
+        "2fa start" | "2fa confirm" | "2fa recovery-codes" => Some(Choice::from_args(&mut args).prepare().await?),
+        _ => None,
+    };
     let ctx = operator::instance(args.bucket()).await?;
     if command == "list" {
         return list(&ctx).await;
@@ -147,6 +162,8 @@ pub async fn run(rest: &[String]) -> Result<()> {
         .await?
         .0
         .with_context(|| format!("no account is called '{username}'"))?;
+    // What the command gives out, after the change is saved and audited.
+    let mut secrets = Vec::new();
     let done = match command.as_str() {
         "show" => return show(&ctx, &account).await,
         "ssh-key list" => return ssh_keys(&account),
@@ -188,11 +205,11 @@ pub async fn run(rest: &[String]) -> Result<()> {
         "2fa start" => {
             let (cas, secret) = user::enable_totp(&ctx, &username, Locale::En).await?;
             saved(cas)?;
-            // stdout alone holds the secret, not tracing, because it is the CLI's answer
-            println!(
-                "{}",
-                gitquarry_auth_crypto::totp::otpauth_uri("gitquarry", &username, &secret)
-            );
+            secrets.push(gitquarry_auth_crypto::totp::otpauth_uri(
+                "gitquarry",
+                &username,
+                &secret,
+            ));
             Done::new(
                 "user.enable_totp",
                 format!("2FA is off until 'gitquarry user 2fa confirm {username}' has a code of the app"),
@@ -207,19 +224,19 @@ pub async fn run(rest: &[String]) -> Result<()> {
             let code = secret_input::read_secret(args.path("--code-file"), "code").await?;
             let (cas, codes) = user::confirm_totp(&ctx, &username, code.trim(), Locale::En).await?;
             saved(cas)?;
-            print_codes(&codes);
+            secrets = codes;
             Done::new(
                 "user.confirm_totp",
-                "2FA is on, web sessions ended; the recovery codes are shown only now",
+                "2FA is on, web sessions ended; the recovery codes are given out only now",
             )
         }
         "2fa recovery-codes" => {
             let (cas, codes) = user::regenerate_recovery_codes(&ctx, &username, Locale::En).await?;
             saved(cas)?;
-            print_codes(&codes);
+            secrets = codes;
             Done::new(
                 "user.regenerate_recovery_codes",
-                "new recovery codes, shown only now; the old ones no longer work",
+                "new recovery codes, given out only now; the old ones no longer work",
             )
         }
         "2fa disable" => {
@@ -298,6 +315,18 @@ pub async fn run(rest: &[String]) -> Result<()> {
         done.detail,
     )
     .await;
+    if let Some(destination) = destination {
+        let secrets: Vec<_> = secrets.iter().map(String::as_str).collect();
+        let written = destination.write(&secrets).await.with_context(|| {
+            let again = if command == "2fa start" {
+                "2fa start"
+            } else {
+                "2fa recovery-codes"
+            };
+            format!("the change to '{username}' was saved but what it made reached nobody: run 'gitquarry user {again}' again")
+        })?;
+        written.commit();
+    }
     // stderr, not tracing: it is for the person at the terminal, and stdout is
     // left to the secrets some of these print.
     eprintln!("'{username}': {}", done.said);
@@ -315,12 +344,6 @@ fn already(username: &str, what: &str, on: bool) -> Result<()> {
     // stderr, not tracing: for the person at the terminal, like every outcome here.
     eprintln!("'{username}': {what} is already {}", shown_on_off(on));
     Ok(())
-}
-
-fn print_codes(codes: &[String]) {
-    for code in codes {
-        println!("{code}"); // stdout, not tracing, because the codes are the CLI's answer
-    }
 }
 
 async fn add_ssh_key(ctx: &AppContext, account: &User, args: &mut Args) -> Result<Done> {

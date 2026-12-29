@@ -59,7 +59,10 @@ impl Instance {
             )
             .env("XDG_DATA_HOME", self.root.join("data"))
             .env("XDG_CACHE_HOME", self.root.join("cache"))
-            .env("NO_COLOR", "1");
+            .env("NO_COLOR", "1")
+            // `--copy` must never reach the clipboard of who runs the tests.
+            .env_remove("DISPLAY")
+            .env_remove("WAYLAND_DISPLAY");
         command
     }
 

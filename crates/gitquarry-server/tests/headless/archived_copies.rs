@@ -79,6 +79,7 @@ async fn what_a_command_deleted_is_audited_when_the_bucket_keeps_an_archived_cop
             user[1],
             "--repo",
             "root/demo:reporter",
+            "--show",
         ],
         "",
     );
@@ -94,6 +95,7 @@ async fn what_a_command_deleted_is_audited_when_the_bucket_keeps_an_archived_cop
             user[1],
             "--repo",
             "root/demo",
+            "--show",
         ],
         "",
     );
@@ -107,6 +109,7 @@ async fn what_a_command_deleted_is_audited_when_the_bucket_keeps_an_archived_cop
             "push",
             "--url",
             "https://198.51.100.7/",
+            "--show",
         ],
         "",
     );
@@ -128,6 +131,10 @@ async fn what_a_command_deleted_is_audited_when_the_bucket_keeps_an_archived_cop
     );
     let publish = publish.trim();
 
+    // A generated secret would be printed, also by the command that then fails.
+    let own = dir.path().join("secret");
+    std::fs::write(&own, "a-secret-of-the-operators-own-0123\n").unwrap();
+    let own = own.to_string_lossy();
     let in_repo = |collection: &str| format!("repos/{repo}/{collection}");
     let deletions: [(&str, String, Vec<&str>); 6] = [
         (
@@ -143,7 +150,7 @@ async fn what_a_command_deleted_is_audited_when_the_bucket_keeps_an_archived_cop
         (
             "webhook.rotate_secret",
             in_repo("webhooks"),
-            vec!["webhook", "rotate-secret", "root/demo", &webhook],
+            vec!["webhook", "rotate-secret", "root/demo", &webhook, "--secret-file", &own],
         ),
         (
             "webhook.delete",

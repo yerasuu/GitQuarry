@@ -82,7 +82,7 @@ The web UI is optional. To serve only git, the API and the optional modules, wri
 ```bash
 gitquarry init                  # creates the bucket's data key
 gitquarry admin create alice --pubkey-file ~/.ssh/id_ed25519.pub   # asks for the password
-gitquarry token create --user alice --label setup --scope admin:write   # an API token, printed once
+gitquarry token create --user alice --label setup --scope admin:write --out setup.token   # an API token, in a 0600 file
 ```
 
 What stays on, what goes and how to create the first repo is in [docs/operations.md](docs/operations.md#running-without-the-web-ui).

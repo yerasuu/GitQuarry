@@ -18,6 +18,7 @@ pub mod repo;
 pub mod repos;
 pub mod restore;
 pub mod secret_input;
+pub mod secret_output;
 pub mod settings;
 pub mod token;
 pub mod user;

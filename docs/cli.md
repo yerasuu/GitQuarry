@@ -14,7 +14,7 @@ build it with `cargo build --release -p gitquarry-cli` (binary `target/release/g
 
 ```sh
 # Mint an API token on /_account/pat, where "gq (command line)" fills the form in, or on the server with
-# `gitquarry token create --user NAME --label TEXT --scope SCOPE...`, then:
+# `gitquarry token create --user NAME --label TEXT --scope SCOPE... --out token.txt`, then:
 gq auth login --host https://git.example.com --with-token < token.txt
 gq auth status
 ```

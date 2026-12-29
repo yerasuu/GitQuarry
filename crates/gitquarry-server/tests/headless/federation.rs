@@ -203,6 +203,7 @@ async fn a_node_without_a_ui_is_linked_browsed_forked_and_proposed_to() {
         "read",
         "--repo",
         REPO,
+        "--show",
     ];
     let read_only = b.ok(&read, "");
     let token = b.ok(&[&read[..], &["--write"]].concat(), "");
@@ -351,7 +352,16 @@ async fn the_merge_requests_of_a_repo_a_node_does_not_list_open_with_its_token_a
             .await
             .unwrap();
     }
-    let mut create = vec!["federation", "token", "create", "--user", "bob", "--label", "hidden"];
+    let mut create = vec![
+        "federation",
+        "token",
+        "create",
+        "--user",
+        "bob",
+        "--label",
+        "hidden",
+        "--show",
+    ];
     create.extend(hidden.iter().flat_map(|(name, _)| ["--repo", name]));
     let token = b.ok(&create, "");
     // B's server keeps the accounts it read for a moment, and this process

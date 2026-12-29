@@ -2,6 +2,7 @@
 //! the operator for any account, through the same
 //! [`gitquarry_core::auth::domain::pat`].
 
+use super::secret_output::{self, Choice, Destination};
 use super::{args, operator};
 use anyhow::{Context, Result, bail, ensure};
 use gitquarry_core::app::AppContext;
@@ -19,6 +20,7 @@ usage:
   gitquarry token create --user NAME --label TEXT [--repo OWNER/NAME:PERMISSION]...
                          [--scope SCOPE]... [--path OWNER/NAME:PATH]...
                          [--expires-days N | --no-expiry] [--bucket NAME]
+                         (--out FILE | --copy | --show)
   gitquarry token edit UID --user NAME [--label TEXT] [--repo OWNER/NAME:PERMISSION]...
                        [--scope SCOPE]... [--path OWNER/NAME:PATH]...
                        [--whole-repo OWNER/NAME]... [--expires-days N | --no-expiry]
@@ -28,7 +30,8 @@ usage:
 Each of them also takes [--config PATH].
 
 Manages an account's personal access tokens, as its own /_account/pat page
-does. `create` prints the token on stdout, alone and only this once. `edit`
+does. `create` gives the token out only this once, to where --out, --copy or
+--show says, and creates nothing without one of them. `edit`
 keeps the token itself, so what uses it goes on working.
 
 Without --scope it is a git token, for clone and push over HTTP; with one or
@@ -69,7 +72,7 @@ an expired token can't be edited. An edit gives a token with an admin scope 30
 days at most. An edit that gives the token more than it
 has, or more time, needs --yes: whoever may have copied it gets that too.
 
-Examples:
+Examples (each `create` also takes --out FILE, --copy or --show):
   clone and push
     gitquarry token create --user alice --label laptop --repo alice/proj:developer
   read-only CI
@@ -98,6 +101,7 @@ struct Args {
     uid: Option<String>,
     confirmed: bool,
     bucket: Option<String>,
+    destination: Choice,
 }
 
 fn parse_scope(value: &str) -> Result<ApiScope> {
@@ -138,6 +142,9 @@ fn parse(command: &str, rest: &[String]) -> Result<Args> {
             "--no-expiry" if sets => args.lifetime = Some(Lifetime::NoExpiry),
             "--whole-repo" if edit => args.whole_repos.push(value()?),
             "--yes" if edit => args.confirmed = true,
+            "--out" if command == "create" => args.destination.out = Some(value()?.into()),
+            "--copy" if command == "create" => args.destination.copy = true,
+            "--show" if command == "create" => args.destination.show = true,
             uid if matches!(command, "edit" | "revoke") && !uid.starts_with('-') && args.uid.is_none() => {
                 args.uid = Some(uid.to_string())
             }
@@ -149,7 +156,8 @@ fn parse(command: &str, rest: &[String]) -> Result<Args> {
 
 pub async fn run(rest: &[String]) -> Result<()> {
     if rest.iter().any(|arg| arg == "--help" || arg == "-h") {
-        println!("{USAGE}"); // stdout, not tracing, because --help output is the CLI's answer
+        // stdout, not tracing, because --help output is the CLI's answer
+        println!("{USAGE}\n\n{}", secret_output::USAGE);
         return Ok(());
     }
     let Some((command, rest)) = rest.split_first() else {
@@ -161,13 +169,21 @@ pub async fn run(rest: &[String]) -> Result<()> {
     let mut args = parse(command, rest)?;
     let username = args.user.take().context("--user NAME is required")?;
     access::validate_username(&username)?;
+    // Before the bucket is opened, so that nothing is made with nowhere to go.
+    let destination = if command == "create" {
+        Some(std::mem::take(&mut args.destination).prepare().await?)
+    } else {
+        None
+    };
     let ctx = operator::instance(args.bucket.take()).await?;
     let user = access::get_user(ctx.backend().as_ref(), &ctx.cipher, &username)
         .await?
         .0
         .with_context(|| format!("no account is called '{username}'"))?;
+    if let Some(destination) = destination {
+        return create(&ctx, &user, args, destination).await;
+    }
     match command.as_str() {
-        "create" => create(&ctx, &user, args).await,
         "list" => list(&ctx, &user).await,
         _ => {
             let uid = args
@@ -234,7 +250,7 @@ async fn named_paths(ctx: &AppContext, user: &User, entries: &[String]) -> Resul
     Ok(paths)
 }
 
-async fn create(ctx: &AppContext, user: &User, args: Args) -> Result<()> {
+async fn create(ctx: &AppContext, user: &User, args: Args, destination: Destination) -> Result<()> {
     let label = args.label.context("--label TEXT is required")?;
     let repos = named_repos(ctx, user, &args.repos).await?;
     let paths = named_paths(ctx, user, &args.paths).await?;
@@ -255,14 +271,30 @@ async fn create(ctx: &AppContext, user: &User, args: Args) -> Result<()> {
     let (token, secret) = created.context("the new token's id was already in use; run the command again")?;
     record(ctx, "pat.create", &token, named(&token)).await;
     let expires = token.expires_at.as_deref().unwrap_or("never");
-    // stderr, not tracing: part of the CLI's answer, kept off stdout so a
-    // script can capture the token alone.
+    // stderr, not tracing: part of the CLI's answer, kept apart from the secret.
     eprintln!(
-        "token {} for '{}' (expires: {expires}); it is not shown again:",
+        "token {} for '{}' (expires: {expires}); it is not shown again",
         token.uid, user.username
     );
-    println!("{secret}"); // stdout, not tracing, because the token is the CLI's answer and must not be logged
+    match destination.write(&[&secret]).await {
+        Ok(written) => written.commit(),
+        Err(error) => return Err(withdraw(ctx, user, &token, error).await),
+    }
     Ok(())
+}
+
+/// Revokes a token whose secret reached nobody, and says so.
+async fn withdraw(ctx: &AppContext, user: &User, token: &PersonalAccessToken, cause: anyhow::Error) -> anyhow::Error {
+    let uid = token.uid.as_str();
+    match pat::revoke(ctx, &user.uid, uid, false).await {
+        Err(error) if !error.is::<pat::ArchivedTokenKept>() => cause.context(format!(
+            "token {uid} was created and could not be revoked ({error:#}): revoke it with 'gitquarry token revoke'"
+        )),
+        _ => {
+            record(ctx, "pat.revoke", token, named(token)).await;
+            cause.context(format!("token {uid} was revoked, as nobody got it"))
+        }
+    }
 }
 
 async fn list(ctx: &AppContext, user: &User) -> Result<()> {

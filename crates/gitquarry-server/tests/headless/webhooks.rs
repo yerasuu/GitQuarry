@@ -54,7 +54,10 @@ async fn a_webhook_is_added_edited_and_removed_without_showing_its_url_or_secret
     assert!(error.contains("--url or --url-file is required"), "{error}");
     assert!(listed(&instance).is_empty());
 
-    let added = instance.run(&[add.as_slice(), &["push,issue", "--url-file", &url_file]].concat(), "");
+    let added = instance.run(
+        &[add.as_slice(), &["push,issue", "--show", "--url-file", &url_file]].concat(),
+        "",
+    );
     assert!(added.status.success());
     let secret = String::from_utf8(added.stdout).unwrap();
     assert_eq!(secret.lines().count(), 1);
@@ -77,7 +80,7 @@ async fn a_webhook_is_added_edited_and_removed_without_showing_its_url_or_secret
     let own = dir.path().join("secret");
     std::fs::write(&own, "a-secret-of-the-operators-own-0123\n").unwrap();
     let rotate = ["webhook", "rotate-secret", "alice/proj", &id];
-    assert_ne!(instance.ok(&rotate, ""), secret);
+    assert_ne!(instance.ok(&[rotate.as_slice(), &["--show"]].concat(), ""), secret);
     let own = own.to_string_lossy();
     assert_eq!(
         instance.ok(&[rotate.as_slice(), &["--secret-file", &own]].concat(), ""),
@@ -127,7 +130,19 @@ async fn a_delivery_is_listed_and_sent_again() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/hook", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, receiver).await.unwrap() });
-    instance.ok(&["webhook", "add", "alice/proj", "--events", "push", "--url", &url], "");
+    instance.ok(
+        &[
+            "webhook",
+            "add",
+            "alice/proj",
+            "--events",
+            "push",
+            "--url",
+            &url,
+            "--show",
+        ],
+        "",
+    );
     let id = listed(&instance)[0][0].clone();
 
     let ctx = Arc::new(AppContext {

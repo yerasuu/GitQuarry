@@ -9,6 +9,7 @@ mod maintenance;
 mod mirrors;
 mod publish_mirrors;
 mod repo;
+mod secrets;
 mod settings;
 mod ssh_mldsa;
 mod startup;

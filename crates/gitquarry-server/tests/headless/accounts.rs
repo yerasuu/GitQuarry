@@ -148,6 +148,7 @@ async fn tokens_are_created_listed_and_revoked() {
         "ci",
         "--repo",
         "root/hidden:developer",
+        "--show",
     ];
     let out = instance.run(&git_token, "");
     let secret = String::from_utf8(out.stdout).unwrap();
@@ -169,6 +170,7 @@ async fn tokens_are_created_listed_and_revoked() {
         "root/hidden:docs",
         "--expires-days",
         "7",
+        "--show",
     ];
     instance.ok(&api_token, "");
 
@@ -209,7 +211,7 @@ async fn token_create_refuses_what_the_account_page_would() {
         .unwrap();
 
     let create = |user: &str, rest: &[&str]| {
-        let mut args = vec!["token", "create", "--user", user, "--label", "t"];
+        let mut args = vec!["token", "create", "--user", user, "--label", "t", "--show"];
         args.extend_from_slice(rest);
         instance.refused(&args, "")
     };
@@ -259,8 +261,7 @@ async fn token_edit_changes_what_is_given_and_asks_before_giving_more() {
         .await
         .unwrap()
         .unwrap();
-    let create =
-        "token create --user root --label agent --scope repo:write --repo root/proj:developer --path root/proj:src";
+    let create = "token create --user root --label agent --scope repo:write --repo root/proj:developer --path root/proj:src --show";
     let secret = instance.ok(&create.split(' ').collect::<Vec<_>>(), "");
     let row = || {
         let list = instance.ok(&["token", "list", "--user", "root"], "");
@@ -397,6 +398,7 @@ async fn the_config_flag_names_the_file_for_init_admin_and_token() {
         "ci",
         "--scope",
         "account:read",
+        "--show",
         "--config",
         &config,
     ]);
