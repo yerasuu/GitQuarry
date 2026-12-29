@@ -27,19 +27,48 @@ Manages an account's personal access tokens, as its own /_account/pat page
 does. `create` prints the token on stdout, alone and only this once.
 
 Without --scope it is a git token, for clone and push over HTTP; with one or
-more, an API token, for /_api/v1 and /_packages:
-  repo:read repo:write repo:merge repo:admin tracker:read tracker:write
-  packages:read packages:write account:read account:write admin:read
-  admin:write
+more, an API token, for gq, /_api/v1 and /_packages:
+  repo:read       read code, history, merge requests and releases
+  repo:write      that, and commit, open and review merge requests, fork and
+                  publish releases; it does not merge
+  repo:merge      read the repo and merge merge requests, nothing else
+  repo:admin      everything in the repo, its settings and creating repos too
+  tracker:read    read issues, the board and milestones
+  tracker:write   that, and create, edit, comment on and move issues
+  packages:read   download packages of the account's namespace and groups
+  packages:write  that, and publish them
+  account:read    read the account's profile, tokens (no secret) and groups
+  account:write   that, and change them
+  admin:read      read every user, group and token, while an instance admin
+  admin:write     that, and change them
 
 --repo names a repo the account can open and the most the token may do in
-it: guest, reporter, developer, maintainer or owner. A git token needs at
-least one, and so do the repo and tracker scopes. --path confines an API
-token to that part of a repo named with --repo.
+it: reporter to read, developer to read and write, maintainer or owner for
+its settings too (guest gives nothing yet). A git token needs at least one,
+and so do the repo and tracker scopes; the others need none. No scope or
+permission gives more than the account itself has.
+
+--path confines an API token to part of a repo also named with --repo: a
+directory and all it holds, or one file, from the repo's root and with no
+leading /. Without it the token reaches the whole repo.
 
 A token lives 90 days unless told otherwise, or 30 with admin:read or
 admin:write, and never longer than `[api] max_token_lifetime_days`;
---no-expiry needs that set to 0.";
+--no-expiry needs that set to 0.
+
+Examples:
+  clone and push
+    gitquarry token create --user alice --label laptop --repo alice/proj:developer
+  read-only CI
+    gitquarry token create --user alice --label ci --repo alice/proj:reporter
+  gq, or an agent
+    gitquarry token create --user alice --label gq --repo alice/proj:developer \\
+      --scope repo:write --scope tracker:write
+  gq, reading one directory only
+    gitquarry token create --user alice --label docs --repo alice/proj:reporter \\
+      --scope repo:read --path alice/proj:docs
+  publish packages
+    gitquarry token create --user alice --label npm --scope packages:write";
 
 #[derive(Default)]
 struct Args {
