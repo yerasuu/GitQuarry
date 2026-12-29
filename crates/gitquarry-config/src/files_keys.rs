@@ -24,6 +24,30 @@ fn collapsed(key: &str) -> Cow<'_, str> {
     Cow::Borrowed(key)
 }
 
+/// The prefix that lists what is below `prefix`, for one that has an empty segment
+/// with something after it, as `.conf/peer-tokens//.history/`. The engine lists
+/// nothing there, and a purge that goes by listings would take the archived copies of
+/// a deleted secret for gone.
+///
+/// `None` for one that goes to the engine as it is. That includes `a//`, which lists
+/// nothing, as opposed to everything under `a/`: the callers that know of these keys
+/// count on it.
+fn listed_under(prefix: &str) -> Option<String> {
+    if !prefix.contains("//") || prefix.ends_with("//") {
+        return None;
+    }
+    let mut under = collapsed(prefix).into_owned();
+    if prefix.ends_with('/') {
+        under.push('/');
+    }
+    Some(under)
+}
+
+/// `key`, listed below `under`, as it is below `prefix`.
+fn respelled(key: &str, under: &str, prefix: &str) -> String {
+    format!("{prefix}{}", key.strip_prefix(under).unwrap_or(key))
+}
+
 #[async_trait::async_trait]
 impl Backend for CollapsedKeys {
     fn as_any(&self) -> &dyn std::any::Any {
@@ -55,14 +79,37 @@ impl Backend for CollapsedKeys {
         self.0.delete_many(&keys).await
     }
 
-    // A prefix stays as it is: `a//` lists nothing, as opposed to everything
-    // under `a/`, which is what the callers that know of these keys count on.
     async fn list_prefix(&self, prefix: &str) -> Result<Vec<(String, u64)>> {
-        self.0.list_prefix(prefix).await
+        let Some(under) = listed_under(prefix) else {
+            return self.0.list_prefix(prefix).await;
+        };
+        let mut entries = self.0.list_prefix(&under).await?;
+        for (key, _) in &mut entries {
+            *key = respelled(key, &under, prefix);
+        }
+        Ok(entries)
     }
 
     async fn list_page(&self, prefix: &str, after: Option<&str>, limit: usize) -> Result<ListPage> {
-        self.0.list_page(prefix, after, limit).await
+        let Some(under) = listed_under(prefix) else {
+            return self.0.list_page(prefix, after, limit).await;
+        };
+        let after = match after {
+            // Before every key of the listing.
+            Some(after) if after < prefix => None,
+            Some(after) => match after.strip_prefix(prefix) {
+                Some(rest) => Some(format!("{under}{rest}")),
+                // Past all of them.
+                None => return Ok(ListPage::default()),
+            },
+            None => None,
+        };
+        let mut page = self.0.list_page(&under, after.as_deref(), limit).await?;
+        for (key, _) in &mut page.entries {
+            *key = respelled(key, &under, prefix);
+        }
+        page.next_after = page.next_after.map(|next| respelled(&next, &under, prefix));
+        Ok(page)
     }
 
     async fn hides_nested_keys(&self) -> Result<bool> {

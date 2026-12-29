@@ -157,3 +157,38 @@ async fn the_files_engine_stores_and_deletes_a_key_with_an_empty_segment() {
     assert_eq!(backend.delete_cas("tokens//peer.json", &etag).await.unwrap(), Cas::Ok);
     assert!(backend.get("tokens//peer.json").await.unwrap().1.is_none());
 }
+
+/// `s3db` lists `.history/` to purge the copies of a deleted secret: one that isn't
+/// listed would stay in the bucket.
+#[tokio::test]
+async fn the_files_engine_lists_what_is_below_an_empty_segment() {
+    let dir = tempfile::tempdir().unwrap();
+    #[allow(deprecated)]
+    let engine = LocalEngine::Files;
+    let params = LocalParams::new(dir.path().to_string_lossy(), engine);
+    let backend = open_bucket(&BackendConfig::Local(params)).unwrap();
+    let archived = ["1", "2", "3"].map(|version| format!("tokens//.history/peer/{version}.json"));
+    for key in archived.iter().map(String::as_str).chain(["tokens//peer.json"]) {
+        let _ = stored(backend.as_ref(), key).await;
+    }
+
+    for prefix in ["tokens//.history/", "tokens//.history/peer/", "tokens//.his"] {
+        let listed = backend.list_prefix(prefix).await.unwrap();
+        assert_eq!(listed, archived.clone().map(|key| (key, 7)), "{prefix}");
+        let mut paged = Vec::new();
+        let mut after = None;
+        loop {
+            let page = backend.list_page(prefix, after.as_deref(), 1).await.unwrap();
+            paged.extend(page.entries);
+            let Some(next) = page.next_after else { break };
+            after = Some(next);
+        }
+        assert_eq!(paged, listed, "{prefix}");
+    }
+    let before = backend.list_page("tokens//.history/", Some("tokens"), 9).await.unwrap();
+    assert_eq!(before.entries.len(), 3);
+    let past = backend.list_page("tokens//.history/", Some("u"), 9).await.unwrap();
+    assert!(past.entries.is_empty());
+    // Not everything under `tokens/`.
+    assert!(backend.list_prefix("tokens//").await.unwrap().is_empty());
+}
