@@ -541,6 +541,7 @@ pub(super) fn render_deletions(
     repo_name: &str,
     mirror: &ExternalMirror,
     records: &[PendingDeletion],
+    archived: bool,
     csrf: &str,
     locale: gitquarry_i18n::Locale,
 ) -> Html {
@@ -628,7 +629,9 @@ pub(super) fn render_deletions(
                             td { (record.created_at) }
                             td { (record.decided_by.as_deref().unwrap_or("")) }
                             td {
-                                @if restorable(mirror, record) {
+                                @if restorable(mirror, record) && archived && record.side == DeletionSide::Local {
+                                    // Restoring would write this repo, which answers 403.
+                                } @else if restorable(mirror, record) {
                                     form method="post" action=(&action_url) class="inline-form" {
                                         (PreEscaped(csrf))
                                         input type="hidden" name="conf_action" value="restore_deletion";

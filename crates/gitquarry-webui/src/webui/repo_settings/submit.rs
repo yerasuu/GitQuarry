@@ -293,6 +293,7 @@ pub(crate) async fn handler_repo_conf_post(
                 &mirrors_list,
                 &unfinished_deletions,
                 super::mirrors::MirrorRows {
+                    archived: config.archived,
                     mr_links: &mr_links_by_mirror,
                     deletion_records: &deletion_records,
                     forced_records: &forced_records,

@@ -229,12 +229,14 @@ fn side_label(side: Side, locale: Locale) -> String {
 }
 
 /// The buttons under a difference panel: one per side the mirror's direction
-/// can write, each opening the preview of overwriting that side.
+/// can write, each opening the preview of overwriting that side. An archived
+/// repo's own side is not offered.
 pub(super) fn force_buttons(
     action_url: &str,
     csrf: &str,
     mirror_id: &str,
     direction: SyncDirection,
+    archived: bool,
     (ref_name, local, remote): (&str, &str, &str),
     locale: Locale,
 ) -> Html {
@@ -253,7 +255,7 @@ pub(super) fn force_buttons(
     html! {
         p {
             @for (force, allowed, label) in offered {
-                @if allowed {
+                @if allowed && !(archived && force.overwritten() == Side::Local) {
                     form method="post" action=(action_url) class="inline-form" {
                         (PreEscaped(csrf))
                         input type="hidden" name="conf_action" value="preview_mirror_force";
@@ -358,6 +360,7 @@ pub(super) fn render_records(
     repo_name: &str,
     mirror: &ExternalMirror,
     records: &[ForcedOverwrite],
+    archived: bool,
     csrf: &str,
     locale: Locale,
 ) -> Html {
@@ -391,7 +394,9 @@ pub(super) fn render_records(
                                 }
                             }
                             td {
-                                @if restorable(mirror, record) {
+                                @if restorable(mirror, record) && archived && record.side == Side::Local {
+                                    // Restoring would write this repo, which answers 403.
+                                } @else if restorable(mirror, record) {
                                     form method="post" action=(&action_url) class="inline-form" {
                                         (PreEscaped(csrf))
                                         input type="hidden" name="conf_action" value="restore_mirror_force";

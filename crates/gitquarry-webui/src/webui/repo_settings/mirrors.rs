@@ -382,6 +382,8 @@ fn render_delete_confirmation(
 /// What each mirror row lists beside the mirror itself, keyed by mirror id
 /// and fetched once per render.
 pub(crate) struct MirrorRows<'a> {
+    /// Whether the repo is archived, which hides what would write it.
+    pub archived: bool,
     pub mr_links: &'a HashMap<String, Vec<ExternalPrLink>>,
     pub deletion_records: &'a HashMap<String, Vec<PendingDeletion>>,
     pub forced_records: &'a HashMap<String, Vec<ForcedOverwrite>>,
@@ -633,6 +635,7 @@ pub(crate) fn render_mirrors_section(
 ) -> Html {
     use gitquarry_i18n::web::repo_settings as t;
     let MirrorRows {
+        archived,
         mr_links,
         deletion_records,
         forced_records,
@@ -734,8 +737,8 @@ pub(crate) fn render_mirrors_section(
                     }
                     tr {
                         td colspan="5" {
-                            (render_deletions(repo_name, mirror, deletion_records.get(&mirror.id).map_or(&[][..], Vec::as_slice), csrf, locale))
-                            (super::mirror_force::render_records(repo_name, mirror, forced_records.get(&mirror.id).map_or(&[][..], Vec::as_slice), csrf, locale))
+                            (render_deletions(repo_name, mirror, deletion_records.get(&mirror.id).map_or(&[][..], Vec::as_slice), archived, csrf, locale))
+                            (super::mirror_force::render_records(repo_name, mirror, forced_records.get(&mirror.id).map_or(&[][..], Vec::as_slice), archived, csrf, locale))
                         }
                     }
                     tr {

@@ -935,4 +935,7 @@ async fn an_archived_repo_restores_no_deleted_ref_here() {
     assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
     assert!(refused.body.contains("unarchive it first"), "{}", refused.body);
     assert_eq!(records(&gq, &mirror).await[0].status, PendingStatus::Applied);
+    let html = page(&gq).await;
+    assert!(html.contains("applied deletions"), "{html}");
+    assert!(!html.contains(r#"value="restore_deletion""#), "{html}");
 }

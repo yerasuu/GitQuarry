@@ -327,7 +327,7 @@ fn render_file(file: &ShownFile, locale: Locale) -> Html {
 /// The panel, above the mirrors list. Commit subjects, author names, paths
 /// and tag messages are whatever the forge's side holds: maud escapes each,
 /// and none becomes a link.
-pub(super) fn render_panel(repo_name: &str, shown: &ShownDiff, csrf: &str, locale: Locale) -> Html {
+pub(super) fn render_panel(repo_name: &str, shown: &ShownDiff, archived: bool, csrf: &str, locale: Locale) -> Html {
     let action_url = repo_link(repo_name, "settings", "").to_string();
     let d = &shown.divergence;
     let paging = Target {
@@ -388,6 +388,7 @@ pub(super) fn render_panel(repo_name: &str, shown: &ShownDiff, csrf: &str, local
                 csrf,
                 &shown.mirror_id,
                 shown.mirror_direction,
+                archived,
                 (&d.ref_name, &d.local.sha, &d.remote.sha),
                 locale,
             ))

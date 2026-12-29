@@ -151,6 +151,20 @@ impl Diverged {
         )
     }
 
+    async fn mark_diverged(&self) {
+        access::set_ref_status_with_reason(
+            self.gq.ctx.backend().as_ref(),
+            &self.gq.ctx.cipher,
+            &self.gq.resolved().await.uid,
+            &self.mirror_id,
+            MAIN,
+            RefSyncStatus::Diverged,
+            None,
+        )
+        .await
+        .unwrap();
+    }
+
     async fn remote_main(&self) -> String {
         git(&self.target, &["rev-parse", MAIN]).await
     }
@@ -450,4 +464,65 @@ async fn an_archived_repo_is_neither_forced_nor_restored_here() {
 
     let forced = d.gq.save(&alice, &d.confirmed("local_wins")).await;
     assert!(forced.body.contains("refs/heads/main forced"), "{}", forced.body);
+}
+
+#[tokio::test]
+async fn an_archived_repo_offers_only_what_writes_the_forge() {
+    let d = diverged().await;
+    let alice = d.gq.login("alice").await;
+    // One forced overwrite of each side, so both kinds of restore are listed.
+    d.gq.save(&alice, &d.confirmed("local_wins")).await;
+    let remote_work = d._dir.path().join("remote-work");
+    git(&remote_work, &["fetch", "-q", "origin"]).await;
+    git(&remote_work, &["reset", "-q", "--hard", "origin/main~1"]).await;
+    let newer = commit_and_push(&remote_work, "again").await;
+    let mut pull = d.confirmed("remote_wins");
+    for field in pull.iter_mut() {
+        match field.0 {
+            "force_local_sha" => field.1 = d.local.as_str(),
+            "force_remote_sha" => field.1 = newer.as_str(),
+            _ => {}
+        }
+    }
+    d.mark_diverged().await;
+    let page = d.gq.save(&alice, &pull).await;
+    assert!(
+        page.body.contains(r#"name="restore_side" value="local""#),
+        "{}",
+        page.body
+    );
+    assert!(
+        page.body.contains(r#"name="restore_side" value="remote""#),
+        "{}",
+        page.body
+    );
+
+    git(&remote_work, &["reset", "-q", "--hard", "HEAD~1"]).await;
+    let latest = commit_and_push(&remote_work, "once more").await;
+    d.mark_diverged().await;
+    gitquarry_test_support::set_archived(&d.gq.ctx, &d.gq.resolved().await, true).await;
+    let page =
+        d.gq.save(
+            &alice,
+            &[
+                ("conf_action", "view_mirror_diff"),
+                ("mirror_id", d.mirror_id.as_str()),
+                ("diff_ref", MAIN),
+            ],
+        )
+        .await;
+
+    assert!(page.body.contains(&latest), "{}", page.body);
+    assert!(page.body.contains(r#"value="local_wins""#), "{}", page.body);
+    assert!(!page.body.contains(r#"value="remote_wins""#), "{}", page.body);
+    assert!(
+        !page.body.contains(r#"name="restore_side" value="local""#),
+        "{}",
+        page.body
+    );
+    assert!(
+        page.body.contains(r#"name="restore_side" value="remote""#),
+        "{}",
+        page.body
+    );
 }

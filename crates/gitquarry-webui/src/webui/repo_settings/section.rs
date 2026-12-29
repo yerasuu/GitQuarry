@@ -301,13 +301,19 @@ pub(crate) fn render_settings_section(
                 (super::mirror_force::render_panel(repo_name, shown, csrf, locale))
             }
             @if let Some(shown) = mirror_diff {
-                (super::mirror_diff::render_panel(repo_name, shown, csrf, locale))
+                (super::mirror_diff::render_panel(repo_name, shown, config.archived, csrf, locale))
             }
             (super::mirrors::render_mirrors_section(
                 repo_name,
                 mirrors,
                 unfinished_mirror_deletions,
-                super::mirrors::MirrorRows { mr_links, deletion_records, forced_records, release_links },
+                super::mirrors::MirrorRows {
+                    archived: config.archived,
+                    mr_links,
+                    deletion_records,
+                    forced_records,
+                    release_links,
+                },
                 mirror_delete,
                 csrf,
                 locale,
