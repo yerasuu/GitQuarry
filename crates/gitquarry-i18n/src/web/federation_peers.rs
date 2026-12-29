@@ -8,6 +8,10 @@ msg!(unreadable() {
     Locale::Es => "ahora mismo no se pueden leer las instancias enlazadas, inténtalo más tarde.",
     Locale::En => "the linked instances can't be read right now, try again later.",
 });
+msg!(module_of_another_release() {
+    Locale::Es => "el módulo de federación y el servidor son de versiones distintas, así que no se ha mostrado ni cambiado nada. Instala la misma versión de los dos y reinícialos.",
+    Locale::En => "the federation module and the server are of different releases, so nothing was shown or changed. Install the same release of both and restart them.",
+});
 msg!(change_saved() { Locale::Es => "el cambio se ha guardado.", Locale::En => "the change was saved." });
 msg!(name_header() { Locale::Es => "nombre", Locale::En => "name" });
 msg!(web_url_header() { Locale::Es => "url web", Locale::En => "web url" });

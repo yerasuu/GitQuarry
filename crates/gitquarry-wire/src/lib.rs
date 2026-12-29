@@ -51,14 +51,15 @@ pub use uid::Uid;
 /// Bumped whenever a DTO in this crate changes shape in a way that isn't
 /// backward-compatible (a field removed/renamed/re-typed — adding a new
 /// `#[serde(default)]` field doesn't count), or one side starts to call a
-/// loopback route the other's last release lacks. Sent as [`WIRE_VERSION_HEADER`]
+/// loopback route the other's last release lacks, or to need something of its
+/// pages that it lacks ([`IDENTITY_SLOT`]: core refuses a form without it). Sent as [`WIRE_VERSION_HEADER`]
 /// on every loopback call between core and a module, in both directions
 /// ([`ipc::SignedRequestBuilderExt`]), and checked by both
 /// sides' [`ipc::require_internal_token`] middleware — a mismatch means one binary
 /// got upgraded without the other, which would otherwise show up as a
 /// confusing serde failure deep inside some specific route instead of one
 /// clear "these two don't speak the same wire version" error at the door.
-pub const WIRE_PROTOCOL_VERSION: u32 = 2;
+pub const WIRE_PROTOCOL_VERSION: u32 = 3;
 
 /// Header carrying [`WIRE_PROTOCOL_VERSION`] — same casing convention
 /// `x-internal-token` already uses for this same loopback traffic.

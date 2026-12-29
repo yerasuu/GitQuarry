@@ -734,6 +734,43 @@ async fn what_may_give_a_peer_access_is_done_only_once_confirmed() {
     received(&mut rx);
 }
 
+/// Its pages have no place to confirm who is there, so core would refuse every
+/// action on them without a way to go on.
+#[tokio::test]
+async fn a_module_of_the_last_release_is_refused_with_the_reason() {
+    const ITS_WIRE_VERSION: &str = "2";
+    let module = axum::Router::new().fallback(|headers: HeaderMap| async move {
+        let sent = headers.get(gitquarry_wire::WIRE_VERSION_HEADER);
+        if sent.is_some_and(|sent| sent == ITS_WIRE_VERSION) {
+            axum::response::Html("<form>its page</form>").into_response()
+        } else {
+            gitquarry_wire::ipc::json_error(StatusCode::CONFLICT, "wire protocol version mismatch")
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, module).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(federated(dir.path(), url));
+    let app = gitquarry_webui::webui::router(Arc::clone(&ctx));
+    user(&ctx, "alice", true).await;
+    let alice = Session::login(&app, "alice").await;
+
+    let ban = [("action", "ban_peer"), ("name", "acme")];
+    for page in [
+        alice.get(&app, "/_peers").await,
+        alice.get(&app, "/_account/tokens").await,
+        alice.post(&app, "/_peers", &ban).await,
+    ] {
+        assert_eq!(page.status, StatusCode::SERVICE_UNAVAILABLE, "{}", page.body);
+        for text in ["<html", "of different releases", "Install the same release of both"] {
+            assert!(page.body.contains(text), "{text}: {}", page.body);
+        }
+        assert!(!page.body.contains("its page"), "{}", page.body);
+    }
+    assert!(audited(&ctx).await.is_empty(), "nothing was done");
+}
+
 #[tokio::test]
 async fn the_forms_of_a_peer_ask_who_is_there_and_come_back_with_what_was_typed() {
     let federation = axum::Router::new().fallback(|body: String| async move {

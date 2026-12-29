@@ -28,7 +28,7 @@ Read this first:
 
 ### 1.1 What federation is in this codebase
 
-Two processes per instance, talking only over loopback HTTP, authenticated by a shared `internal_token` (header `x-internal-token`, plus the wire version header, `WIRE_PROTOCOL_VERSION = 2`):
+Two processes per instance, talking only over loopback HTTP, authenticated by a shared `internal_token` (header `x-internal-token`, plus the wire version header, `WIRE_PROTOCOL_VERSION = 3`):
 
 | Process | Binary | Listens on | Config |
 |---|---|---|---|
@@ -628,7 +628,7 @@ These must be run in the strict pass unless noted. In the lab pass the guard is 
 
 | ID | Type | Case | Steps | Expected / hardening | Existing |
 |---|---|---|---|---|---|
-| FED-U-001 | AE | Core and federation of different wire versions | Rebuild one with `WIRE_PROTOCOL_VERSION=1` | 409 on every call; core `/_readyz` `module:federation` | `readiness.rs::a_module_at_another_wire_version_is_not_ready` |
+| FED-U-001 | AE | Core and federation of different wire versions | Rebuild one with another `WIRE_PROTOCOL_VERSION` | 409 on every call; core `/_readyz` `module:federation` | `readiness.rs::a_module_at_another_wire_version_is_not_ready` |
 | FED-U-002 | AM | Peer on an older version: missing fields | FP omits `total_bans_issued`, omits `topics`, adds unknown fields | `total_bans_issued` defaults 0; unknown fields ignored; missing required field fails the parse | none |
 | FED-U-003 | AM | Peer on a newer version: new enum values | `access_level`-style or `action` values unknown (`"action":"mute"`) | 400 for ban-event; whole list rejected if a repo field changes type | none |
 | FED-U-004 | AM | Unknown protocol version negotiation | There is none between instances (only core-federation loopback has a version header). Peer-to-peer has no version gate: RISK: any mismatch shows up as parse errors | none |

@@ -46,7 +46,7 @@ use gitquarry_core::app::{AppContext, FederationLink};
 use gitquarry_core::auth::entities::User;
 use gitquarry_core::validate;
 use gitquarry_i18n::Locale;
-use gitquarry_i18n::web::remote_pulls;
+use gitquarry_i18n::web::{federation_peers, remote_pulls};
 use gitquarry_wire::AuditNote;
 use gitquarry_wire::ipc::SignedRequestBuilderExt;
 use serde::de::DeserializeOwned;
@@ -581,6 +581,7 @@ async fn peers_page(State(ctx): State_, req: Request) -> Result<Response, AppErr
 /// Federation's page of linked instances inside this site's, with `above` over
 /// it and the control to confirm who is there where it asks for one.
 async fn peers_frame(ctx: &AppContext, headers: &HeaderMap, answer: Response, above: &str) -> Response {
+    let answer = explained(ctx, headers, answer).await;
     framed(answer, async |content| {
         let locale = effective_locale(ctx, headers).await;
         let control = reauth::Control::for_access_change(ctx, headers, PEERS_URL).await;
@@ -690,6 +691,7 @@ async fn tokens_page(State(ctx): State_, req: Request) -> Result<Response, AppEr
 /// Federation's token page inside this site's, with `above` over it and the
 /// control to confirm who is creating a token where it asks for one.
 async fn tokens_frame(ctx: &AppContext, headers: &HeaderMap, user: &User, answer: Response, above: &str) -> Response {
+    let answer = explained(ctx, headers, answer).await;
     framed(answer, async |content| {
         let locale = effective_locale(ctx, headers).await;
         let control = reauth::Control::of(ctx, headers, user, TOKENS_URL).await;
@@ -777,6 +779,19 @@ fn is_html(answer: &Response) -> bool {
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.starts_with("text/html"))
+}
+
+/// `answer`, or why there is none when the module refused the call for being of
+/// another release ([`gitquarry_wire::ipc::require_internal_token`]), which it
+/// says as JSON meant for a program. None of its pages answers a 409 itself.
+async fn explained(ctx: &AppContext, headers: &HeaderMap, answer: Response) -> Response {
+    if answer.status() != StatusCode::CONFLICT {
+        return answer;
+    }
+    let locale = effective_locale(ctx, headers).await;
+    let message = federation_peers::module_of_another_release(locale);
+    let page = axum::response::Html(render_flash(Some(Flash::Err(&message)), locale));
+    (StatusCode::SERVICE_UNAVAILABLE, page).into_response()
 }
 
 /// Federation's own pages are only their content: it knows nothing of the
