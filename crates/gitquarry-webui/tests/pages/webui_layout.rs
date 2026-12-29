@@ -13,3 +13,10 @@ async fn stylesheet() -> String {
 async fn whatever_is_scrolled_to_stays_clear_of_the_sticky_top_bar() {
     assert!(stylesheet().await.contains(":root { scroll-padding-top: 4rem; }"));
 }
+
+#[tokio::test]
+async fn the_markdown_tools_are_compact_enough_for_one_row_of_a_field() {
+    let css = stylesheet().await;
+    assert!(css.contains(".composer-toolbar .composer-tool { min-width: 26px;"));
+    assert!(css.contains(".composer-toolbar .composer-language { width: 6rem;"));
+}
