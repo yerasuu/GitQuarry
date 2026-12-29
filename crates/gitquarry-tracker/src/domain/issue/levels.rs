@@ -20,6 +20,14 @@ fn check(kinds: &[IssueChoice], child: Placed<'_>, parent: Placed<'_>, locale: L
     if kind_nests_under(kinds, child.1, parent.1) {
         return Ok(());
     }
+    if child.0 == super::UNNUMBERED {
+        bail!(DomainError::Invalid(i18n::new_kind_level_refused(
+            locale,
+            child.1.unwrap_or_default(),
+            parent.0,
+            parent.1.unwrap_or_default(),
+        )));
+    }
     bail!(DomainError::Invalid(i18n::kind_level_refused(
         locale,
         child.0,

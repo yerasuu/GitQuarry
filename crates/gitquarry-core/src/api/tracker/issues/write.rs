@@ -112,6 +112,7 @@ pub(super) async fn create_issue(w: Writer<'_>, mode: Mode, input: CreateInput) 
         actor: gate.actor(principal).to_string(),
         priority: choice("priority", input.priority)?,
         kind: choice("kind", input.kind)?,
+        parent: None,
     };
     if mode == Mode::DryRun {
         let preview = IssueSummary {

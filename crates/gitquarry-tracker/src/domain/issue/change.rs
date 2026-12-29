@@ -5,8 +5,8 @@
 //! writes it back under one CAS, so it never overwrites a concurrent edit
 //! of the issue's other fields with a stale copy.
 
-use super::relations::MAX_ESTIMATE;
-use super::{IssueFields, move_milestone_counts, validate_fields, workflow_states};
+use super::relations::{MAX_ESTIMATE, check_reparent};
+use super::{IssueFields, index, move_milestone_counts, validate_fields, workflow_states};
 use crate::domain::DomainError;
 use crate::i18n;
 use crate::state::{TrackerState, TrackerTarget};
@@ -45,6 +45,9 @@ pub enum IssueChange<'a> {
     SetKind(Option<&'a str>),
     /// `None` clears it.
     SetEstimate(Option<u32>),
+    /// `None` leaves the issue without a parent. A new one is held to the
+    /// same rules as in [`super::edit_relations`].
+    SetParent(Option<u64>),
 }
 
 /// Applies `change` to `number`. Nothing is written when the change is refused
@@ -56,8 +59,8 @@ pub enum IssueChange<'a> {
 ///
 /// [`DomainError::NotFound`] for a missing issue, [`DomainError::Invalid`]
 /// for an unknown label, user or milestone, a closed milestone, a full label
-/// list or a kind that doesn't fit the hierarchy, or a failed core or storage call. `Ok(Cas::Conflict)` means
-/// the issue changed under the write and nothing was written.
+/// list or a kind or parent that doesn't fit the hierarchy, or a failed core or
+/// storage call. `Ok(Cas::Conflict)` means the issue changed under the write and nothing was written.
 pub async fn change(
     state: &TrackerState,
     target: &TrackerTarget,
@@ -104,7 +107,8 @@ pub async fn change(
         | IssueChange::SetLabels(_)
         | IssueChange::SetPriority(_)
         | IssueChange::SetKind(_)
-        | IssueChange::SetEstimate(_) => None,
+        | IssueChange::SetEstimate(_)
+        | IssueChange::SetParent(_) => None,
     };
 
     let (issue, etag) = issues::get_issue(state.backend.as_ref(), &state.cipher, &target.uid, number).await?;
@@ -215,12 +219,27 @@ pub async fn change(
             }
             issue.estimate = points;
         }
+        IssueChange::SetParent(wanted) => {
+            if issue.parent == wanted {
+                return Ok(Cas::Ok);
+            }
+            if let Some(parent) = wanted {
+                check_reparent(state, target, &issue, parent, locale).await?;
+            }
+            issue.parent = wanted;
+        }
     }
     let was_open = match change {
         IssueChange::SetMilestone(_) => Some(issue.is_open(&workflow_states(state, target).await?)),
         _ => None,
     };
     issue.updated_at = now_stamp();
+    let indexed = issue.parent != before.parent;
+    let marker = if indexed {
+        index::begin(state, target).await
+    } else {
+        None
+    };
     let cas = issues::put_issue(
         state.backend.as_ref(),
         &state.cipher,
@@ -228,7 +247,11 @@ pub async fn change(
         &issue,
         etag.as_deref(),
     )
-    .await?;
+    .await;
+    if indexed {
+        index::finish(state, target, marker, &[number]).await;
+    }
+    let cas = cas?;
     if cas == Cas::Ok {
         super::events::record(state, target, number, actor, super::events::diff(&before, &issue)).await;
     }

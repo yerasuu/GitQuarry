@@ -165,11 +165,17 @@ pub(super) async fn handler_issue_create(
         Ok(states) => states,
         Err(e) => return error_response(e),
     };
-    let fields = issue::IssueFields {
-        priority: req.priority.as_deref(),
-        kind: req.kind.as_deref(),
+    let new = issue::NewIssue {
+        title: &req.title,
+        body: &req.body,
+        author: actor,
+        fields: issue::IssueFields {
+            priority: req.priority.as_deref(),
+            kind: req.kind.as_deref(),
+        },
+        parent: req.parent,
     };
-    match issue::create_with_fields(&state, &target, &req.title, &req.body, actor, fields, API_LOCALE).await {
+    match issue::create_issue(&state, &target, new, API_LOCALE).await {
         Ok(issue) => Json(issue_summary(issue, &states)).into_response(),
         Err(e) => error_response(e),
     }
@@ -236,6 +242,7 @@ pub(super) async fn handler_issue_change(
         IssueFieldChange::SetPriority(id) => issue::IssueChange::SetPriority(id.as_deref()),
         IssueFieldChange::SetKind(id) => issue::IssueChange::SetKind(id.as_deref()),
         IssueFieldChange::SetEstimate(points) => issue::IssueChange::SetEstimate(*points),
+        IssueFieldChange::SetParent(number) => issue::IssueChange::SetParent(*number),
     };
     match issue::change(&state, &target, number, actor, change, API_LOCALE).await {
         Ok(cas) => Json(cas == s3db::Cas::Ok).into_response(),

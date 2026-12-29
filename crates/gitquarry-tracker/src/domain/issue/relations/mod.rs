@@ -309,6 +309,19 @@ async fn sync_mirror(
     false
 }
 
+/// [`check_new_parent`] and the levels of both kinds, for an `issue` that may
+/// not be stored yet.
+pub(super) async fn check_reparent(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    issue: &IssueMeta,
+    parent: u64,
+    locale: Locale,
+) -> Result<()> {
+    let parent = check_new_parent(state, target, issue.number, parent, locale).await?;
+    super::levels::check_new_parent(state, target, issue, &parent, locale).await
+}
+
 /// What [`edit_relations`] checks an edit against and may have to rewrite.
 struct Around {
     /// The edited issue, every issue the edit names, and the new parent's

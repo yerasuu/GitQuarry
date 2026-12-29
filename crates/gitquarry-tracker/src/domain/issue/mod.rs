@@ -116,6 +116,10 @@ async fn validate_fields(
     Ok((fields.priority.map(str::to_string), fields.kind.map(str::to_string)))
 }
 
+/// The number of an issue being created until storage gives it its own: one
+/// that no text mentions, since a mention of its own number isn't a link.
+const UNNUMBERED: u64 = u64::MAX;
+
 /// [`create_with_fields`] with neither priority nor kind set.
 pub async fn create(
     state: &TrackerState,
@@ -127,10 +131,7 @@ pub async fn create(
     create_with_fields(state, target, title, body, author, IssueFields::default(), Locale::En).await
 }
 
-/// # Errors
-///
-/// An invalid title or body, a priority or kind id outside the repo's
-/// effective sets (nothing is written then), or a failed core or storage call.
+/// [`create_issue`] with no parent.
 pub async fn create_with_fields(
     state: &TrackerState,
     target: &TrackerTarget,
@@ -140,25 +141,57 @@ pub async fn create_with_fields(
     fields: IssueFields<'_>,
     locale: Locale,
 ) -> Result<IssueMeta> {
-    let title = validate_issue_title(title)?;
-    validate_body(body)?;
-    let (priority, kind) = validate_fields(state, target, fields, None, locale).await?;
+    let new = NewIssue {
+        title,
+        body,
+        author,
+        fields,
+        parent: None,
+    };
+    create_issue(state, target, new, locale).await
+}
+
+pub struct NewIssue<'a> {
+    pub title: &'a str,
+    pub body: &'a str,
+    pub author: &'a str,
+    pub fields: IssueFields<'a>,
+    /// An issue of the same repo, whose kind's level must allow the new one's.
+    pub parent: Option<u64>,
+}
+
+/// # Errors
+///
+/// An invalid title or body, a priority or kind id outside the repo's
+/// effective sets, a parent that doesn't exist or that the levels don't allow
+/// (nothing is written then), or a failed core or storage call.
+pub async fn create_issue(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    new: NewIssue<'_>,
+    locale: Locale,
+) -> Result<IssueMeta> {
+    let title = validate_issue_title(new.title)?;
+    validate_body(new.body)?;
+    let (priority, kind) = validate_fields(state, target, new.fields, None, locale).await?;
     let states = workflow_states(state, target).await?;
     let initial = first_state(&states, false)?;
     let stamp = now_stamp();
     let mut issue = IssueMeta {
-        // Until `create_issue` sets it, one that no text mentions: a mention
-        // of its own number isn't a link.
-        number: u64::MAX,
+        number: UNNUMBERED,
         title,
-        body: body.to_string(),
-        author: author.to_string(),
+        body: new.body.to_string(),
+        author: new.author.to_string(),
+        parent: new.parent,
         priority,
         kind,
         created_at: stamp.clone(),
         updated_at: stamp,
         ..IssueMeta::default()
     };
+    if let Some(parent) = new.parent {
+        relations::check_reparent(state, target, &issue, parent, locale).await?;
+    }
     issue.set_state(initial);
     // An issue that names no other one needs no entry: a reader takes a
     // missing entry as empty facts.

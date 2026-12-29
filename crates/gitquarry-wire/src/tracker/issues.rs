@@ -313,6 +313,8 @@ pub struct CreateIssueRequest {
     pub priority: Option<String>,
     #[serde(default)]
     pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<u64>,
 }
 
 /// `POST /_internal/issues/{number}/close`: the same already-decided
@@ -396,6 +398,8 @@ pub enum IssueFieldChange {
     SetKind(Option<String>),
     /// `None` clears it.
     SetEstimate(Option<u32>),
+    /// `None` leaves the issue without a parent.
+    SetParent(Option<u64>),
 }
 
 /// Replaces an issue's parent, dependencies and estimate whole: an empty

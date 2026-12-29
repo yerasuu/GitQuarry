@@ -196,6 +196,14 @@ gitquarry_i18n::msg!(
 );
 
 gitquarry_i18n::msg!(
+    /// [`kind_level_refused`] for an issue that has no number yet.
+    new_kind_level_refused(child_kind: &str, parent: u64, parent_kind: &str) {
+        Locale::Es => "una tarea de tipo \"{child_kind}\" no puede colgar de #{parent} (tipo \"{parent_kind}\"): el tipo de una tarea hija debe tener un nivel mas profundo que el de su padre",
+        Locale::En => "an issue of kind \"{child_kind}\" can't sit under #{parent} (kind \"{parent_kind}\"): a child's kind needs a deeper level than its parent's",
+    }
+);
+
+gitquarry_i18n::msg!(
     estimate_out_of_range(max: u32) {
         Locale::Es => "la estimacion va de 0 a {max} puntos, o vacia para no tener",
         Locale::En => "the estimate is 0 to {max} points, or empty for none",

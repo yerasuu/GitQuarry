@@ -46,6 +46,7 @@ pub(crate) async fn handler_create_post(
     let req = CreateIssueRequest {
         priority: super::fields::submitted(&form.priority).map(str::to_string),
         kind: super::fields::submitted(&form.kind).map(str::to_string),
+        parent: None,
         title: form.title,
         body: normalize_newlines(&form.body).into_owned(),
         actor: me.username,
