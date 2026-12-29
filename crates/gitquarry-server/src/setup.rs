@@ -27,7 +27,7 @@
 //! merely reaches the port first is not. The token also rides in the form
 //! body, which a cross-site page can't know, so it doubles as CSRF defence.
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use axum::Router;
 use axum::extract::{Form, Query, State};
 use axum::http::StatusCode;
@@ -653,6 +653,8 @@ fn backend_config_from_form(form: &WizardForm, existing: Option<&BackendConfig>)
 /// the wizard has to stay open for another try or the bucket would be left
 /// without an admin. The same if another account's record got in first: whoever
 /// submitted would be told of an admin whose password isn't the one they typed.
+/// Also if a read or a write failed. After any of them the same name can be
+/// submitted again.
 async fn seed_admin_user(
     backend: &dyn Backend,
     cipher: &Cipher,
@@ -663,6 +665,7 @@ async fn seed_admin_user(
     if !access::list_usernames(backend).await?.is_empty() {
         return Ok(());
     }
+    let password_hash = pw::hash_password(password)?;
     let taken = || gitquarry_i18n::shared::auth::name_already_taken(gitquarry_i18n::Locale::DEFAULT, username);
     ensure!(
         settings::repo_name_claim(backend, cipher, username).await?.is_none(),
@@ -670,10 +673,17 @@ async fn seed_admin_user(
     );
     if !access::reserve_namespace(backend, cipher, username, "user").await? {
         // Another wizard run against the same fresh bucket may have won
-        // already: "already set up, leave it" as above. With still no user
-        // the name is a group's, or what a run that was cut left behind.
-        ensure!(!access::list_usernames(backend).await?.is_empty(), taken());
-        return Ok(());
+        // already: "already set up, leave it" as above.
+        if !access::list_usernames(backend).await?.is_empty() {
+            return Ok(());
+        }
+        // With still no user, a user's reservation is what a run that failed or
+        // was cut left behind, and this one goes on with it. If its run is still
+        // under way, only one of the two gets to create the record below.
+        ensure!(
+            access::is_reserved_for_a_user(backend, cipher, username).await?,
+            taken()
+        );
     }
     // One created since the check above; `AppContext::create_repo` looks for
     // the reservation the same way.
@@ -694,7 +704,6 @@ async fn seed_admin_user(
     if let Err(e) = federation_token::forget_revoked_tokens(backend, cipher).await {
         warn!(username, error = %without_contents(&e), "archived copies of revoked federation tokens not purged");
     }
-    let password_hash = pw::hash_password(password)?;
     let user = User {
         uid: gitquarry_core::storage::uid::Uid::new(),
         username: username.to_string(),
@@ -724,18 +733,33 @@ async fn seed_admin_user(
         secondary_emails: Default::default(),
         saved_filters: Default::default(),
     };
-    if access::put_user(backend, cipher, &user, None).await? == Cas::Conflict {
-        // The reservation is that account's now.
-        let usernames = access::list_usernames(backend).await?;
-        ensure!(
-            usernames.iter().all(|name| name != username),
-            "'{username}' was created from elsewhere meanwhile, and the password typed here isn't its: \
-             submit again to start the server with the accounts the bucket has"
-        );
-        // S3 also refuses a write that only overlapped another one, and the next
-        // try needs the name free.
-        access::release_namespace(backend, username).await;
-        bail!("admin not created: another write to the bucket got in the way, submit again");
+    let refused = match access::put_user(backend, cipher, &user, None).await {
+        Ok(Cas::Ok) => None,
+        // S3 also refuses a write that only overlapped another one.
+        Ok(Cas::Conflict) => Some(anyhow!(
+            "admin not created: another write to the bucket got in the way, submit again"
+        )),
+        Err(e) => Some(e.context("admin not created: couldn't write its record, submit again")),
+    };
+    if let Some(refused) = refused {
+        // A write whose answer was lost landed all the same, and reads as an
+        // error or as a conflict with itself.
+        match access::get_user(backend, cipher, username).await {
+            Ok((Some(stored), _)) => ensure!(
+                stored.uid == user.uid,
+                "'{username}' was created from elsewhere meanwhile, and the password typed here isn't its: \
+                 submit again to start the server with the accounts the bucket has"
+            ),
+            Ok((None, _)) => {
+                // The next try may be with another name.
+                access::release_namespace(backend, username).await;
+                return Err(refused);
+            }
+            Err(e) => {
+                warn!(username, error = %without_contents(&e), "couldn't tell whether the admin's record was stored");
+                return Err(refused);
+            }
+        }
     }
     let _ = user.claim_uid(backend, cipher).await;
     // Without this the address is stored on the record but resolves to

@@ -20,6 +20,9 @@ struct Objects {
     by_key: HashMap<String, (String, Bytes)>,
     written: u32,
     lose_next_put_reply: bool,
+    lose_put_reply_at: Option<String>,
+    refuse_writes_from: Option<String>,
+    refuses_writes: bool,
     hides_nested: bool,
     rival: Option<(String, Bytes)>,
     held: Option<(Method, String, Arc<Signals>)>,
@@ -104,6 +107,21 @@ impl FakeS3 {
         self.objects.lock().expect("the fake S3 objects").lose_next_put_reply = true;
     }
 
+    /// As [`FakeS3::lose_next_put_reply`], for the next `PUT` at `key`.
+    pub fn lose_put_reply_at(&self, key: impl Into<String>) {
+        self.objects.lock().expect("the fake S3 objects").lose_put_reply_at = Some(key.into());
+    }
+
+    /// The next `PUT` at `key` and every write after it are denied, until
+    /// [`FakeS3::accept_writes`].
+    pub fn refuse_writes_from(&self, key: impl Into<String>) {
+        self.objects.lock().expect("the fake S3 objects").refuse_writes_from = Some(key.into());
+    }
+
+    pub fn accept_writes(&self) {
+        self.objects.lock().expect("the fake S3 objects").refuses_writes = false;
+    }
+
     /// Another client stores `body` at `key` right before the next `PUT` there.
     pub fn beat_next_put(&self, key: impl Into<String>, body: impl Into<Bytes>) {
         self.objects.lock().expect("the fake S3 objects").rival = Some((key.into(), body.into()));
@@ -145,8 +163,11 @@ async fn list(
 }
 
 /// `DeleteObjects`, for keys that need no escaping.
-async fn delete_many(State(objects): State<Arc<Mutex<Objects>>>, body: String) -> String {
+async fn delete_many(State(objects): State<Arc<Mutex<Objects>>>, body: String) -> Response {
     let mut objects = objects.lock().expect("the fake S3 objects");
+    if objects.refuses_writes {
+        return access_denied();
+    }
     let deleted: String = body
         .split("<Key>")
         .skip(1)
@@ -156,7 +177,15 @@ async fn delete_many(State(objects): State<Arc<Mutex<Objects>>>, body: String) -
             format!("<Deleted><Key>{key}</Key></Deleted>")
         })
         .collect();
-    format!("<?xml version=\"1.0\"?><DeleteResult>{deleted}</DeleteResult>")
+    format!("<?xml version=\"1.0\"?><DeleteResult>{deleted}</DeleteResult>").into_response()
+}
+
+fn access_denied() -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        "<?xml version=\"1.0\"?><Error><Code>AccessDenied</Code><Message>none</Message></Error>",
+    )
+        .into_response()
 }
 
 /// The object in an `aws-chunked` body, how the SDK sends what it streams from
@@ -207,6 +236,12 @@ fn answer(objects: &Mutex<Objects>, method: &Method, key: String, headers: &Head
         let etag = format!("\"{}\"", objects.written);
         objects.by_key.insert(key.clone(), (etag, body));
     }
+    if method == Method::PUT && objects.refuse_writes_from.take_if(|from| *from == key).is_some() {
+        objects.refuses_writes = true;
+    }
+    if objects.refuses_writes && (method == Method::PUT || method == Method::DELETE) {
+        return access_denied();
+    }
     let etag = objects.by_key.get(&key).map(|(etag, _)| etag.clone());
     match *method {
         Method::PUT => {
@@ -222,8 +257,9 @@ fn answer(objects: &Mutex<Objects>, method: &Method, key: String, headers: &Head
             } else {
                 body
             };
+            let is_reply_lost = objects.lose_put_reply_at.take_if(|at| *at == key).is_some();
             objects.by_key.insert(key, (etag.clone(), body));
-            if std::mem::take(&mut objects.lose_next_put_reply) {
+            if std::mem::take(&mut objects.lose_next_put_reply) || is_reply_lost {
                 return StatusCode::INTERNAL_SERVER_ERROR.into_response();
             }
             [(header::ETAG, etag)].into_response()

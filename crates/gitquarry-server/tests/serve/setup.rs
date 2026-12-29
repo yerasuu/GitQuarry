@@ -728,6 +728,77 @@ async fn an_admin_created_meanwhile_from_elsewhere_is_not_reported_as_this_one()
     assert!(!is_name_free, "a group could take the account's name");
 }
 
+fn fake_s3_prefill(endpoint: &FakeS3) -> Prefill {
+    Prefill {
+        name: "main".to_string(),
+        bucket_cfg: BucketConfig {
+            backend: BackendConfig::S3(endpoint.params()),
+            passphrase: "hunter2".to_string().into(),
+            resilience: Default::default(),
+        },
+    }
+}
+
+/// The form of [`fake_s3_prefill`] sent as it came, with an admin.
+fn fake_s3_fields(url: &str) -> Vec<(&str, &str)> {
+    with_admin(&[
+        ("driver", "s3"),
+        ("s3_bucket", "bucket"),
+        ("s3_region", "us-east-1"),
+        ("s3_endpoint_url", url),
+        ("s3_access_key_id", "id"),
+        ("s3_path_style", "1"),
+    ])
+}
+
+/// The bucket stops taking writes at the admin's record, so the name reserved
+/// just before can't be given back either.
+#[tokio::test]
+async fn an_admin_whose_record_could_not_be_written_can_be_submitted_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let endpoint = FakeS3::start().await;
+    let url = endpoint.params().endpoint_url.unwrap();
+    let wizard = start(&dir.path().join("gitquarry.toml"), Some(fake_s3_prefill(&endpoint))).await;
+    let fields = fake_s3_fields(&url);
+
+    endpoint.refuse_writes_from(User::COLLECTION.key("admin").unwrap());
+    let (status, html) = wizard.post(&fields).await;
+    assert_eq!(status, 400, "{html}");
+    assert!(html.contains("admin not created"), "{html}");
+    assert!(!wizard.handle.is_finished());
+
+    endpoint.accept_writes();
+    let (status, html) = wizard.post(&fields).await;
+    assert_eq!(status, 200, "{html}");
+    let outcome = wizard.handle.await.unwrap().unwrap();
+    let (backend, cipher) = (outcome.backend.as_ref(), &outcome.cipher);
+    let (admin, _) = access::get_user(backend, cipher, "admin").await.unwrap();
+    assert!(admin.unwrap().is_admin);
+    let is_name_free = access::reserve_namespace(backend, cipher, "admin", "group")
+        .await
+        .unwrap();
+    assert!(!is_name_free, "a group could take the account's name");
+}
+
+/// The driver sends the write again and it is refused, as the record is there.
+#[tokio::test]
+async fn an_admin_stored_with_its_answer_lost_is_created() {
+    let dir = tempfile::tempdir().unwrap();
+    let endpoint = FakeS3::start().await;
+    let url = endpoint.params().endpoint_url.unwrap();
+    let wizard = start(&dir.path().join("gitquarry.toml"), Some(fake_s3_prefill(&endpoint))).await;
+
+    endpoint.lose_put_reply_at(User::COLLECTION.key("admin").unwrap());
+    let (status, html) = wizard.post(&fake_s3_fields(&url)).await;
+
+    assert_eq!(status, 200, "{html}");
+    let outcome = wizard.handle.await.unwrap().unwrap();
+    let (backend, cipher) = (outcome.backend.as_ref(), &outcome.cipher);
+    let (admin, _) = access::get_user(backend, cipher, "admin").await.unwrap();
+    let by_uid = access::resolve_user_uid(backend, cipher, &admin.unwrap().uid).await;
+    assert_eq!(by_uid.unwrap().unwrap().username, "admin");
+}
+
 #[tokio::test]
 async fn a_refused_submit_keeps_what_was_typed_except_the_passwords() {
     let dir = tempfile::tempdir().unwrap();

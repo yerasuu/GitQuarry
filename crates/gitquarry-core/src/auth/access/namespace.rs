@@ -116,6 +116,19 @@ pub async fn namespace_reserved(backend: &dyn Backend, cipher: &Cipher, name: &s
         .is_some())
 }
 
+/// Whether what holds `name` in the namespace is a user's reservation. One can
+/// outlive a creation that was cut, so it doesn't mean that the user exists.
+///
+/// # Errors
+///
+/// `name` can't be a namespace, or the bucket couldn't be read.
+pub async fn is_reserved_for_a_user(backend: &dyn Backend, cipher: &Cipher, name: &str) -> Result<bool> {
+    let (reservation, _etag) = namespace_index(name)
+        .resolve::<NamespaceReservation>(backend, cipher, name)
+        .await?;
+    Ok(reservation.is_some_and(|reservation| reservation.kind == "user"))
+}
+
 /// [`namespace_reserved`] asked again by whoever has just claimed `name` as a
 /// repo's: a user or group that reserved it since the first check either shows
 /// up here or finds the repo's claim itself.
