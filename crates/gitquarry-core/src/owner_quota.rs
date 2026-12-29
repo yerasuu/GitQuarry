@@ -85,7 +85,8 @@ pub(crate) struct Usage {
 }
 
 impl Usage {
-    /// Counts `incoming` bytes more, if they fit.
+    /// Counts `incoming` bytes more, if they fit. None at all always fit, also
+    /// for an owner already over the limit.
     ///
     /// # Errors
     ///
@@ -93,7 +94,7 @@ impl Usage {
     pub(crate) fn add(&mut self, incoming: u64) -> Result<(), OverQuota> {
         let Usage { used, limit } = *self;
         let total = used.saturating_add(incoming);
-        if total > limit {
+        if incoming > 0 && total > limit {
             return Err(OverQuota { incoming, used, limit });
         }
         self.used = total;

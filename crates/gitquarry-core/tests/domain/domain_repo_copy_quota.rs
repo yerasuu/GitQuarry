@@ -24,14 +24,18 @@ enum How {
 
 /// A template counted as [`PACK_BYTES`] of git and [`LFS_BYTES`] of LFS.
 async fn source(ctx: &AppContext) -> ResolvedRepo {
-    let source = repo::create(ctx, "team/proj", None, None, None, Visibility::Public)
+    template(ctx, "team/proj", PACK_BYTES, LFS_BYTES).await
+}
+
+async fn template(ctx: &AppContext, name: &str, pack_bytes: u64, lfs_bytes: u64) -> ResolvedRepo {
+    let source = repo::create(ctx, name, None, None, None, Visibility::Public)
         .await
         .unwrap()
         .unwrap();
     let (config, etag) = source.remote.get_repo_config().await.unwrap();
     let config = RepoConfig {
-        pack_bytes: PACK_BYTES,
-        lfs_bytes: LFS_BYTES,
+        pack_bytes,
+        lfs_bytes,
         is_template: true,
         ..config
     };
@@ -89,6 +93,27 @@ async fn a_copy_that_does_not_fit_in_the_quota_is_refused_and_leaves_nothing_beh
             .await
             .unwrap();
         assert!(copy(&ctx, how, &source, "alice/two", &alice).await.unwrap().is_some());
+    }
+}
+
+/// A copy of an empty repo takes no room.
+#[tokio::test]
+async fn an_empty_repo_is_copied_to_an_owner_over_the_quota() {
+    for how in [How::Fork, How::Template] {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = gitquarry_test_support::ctx(dir.path());
+        let alice = OwnerRef::User(gitquarry_test_support::account(&ctx, "alice", None).await.uid);
+        let source = source(&ctx).await;
+        let empty = template(&ctx, "team/empty", 0, 0).await;
+        copy(&ctx, how, &source, "alice/one", &alice).await.unwrap().unwrap();
+        let _ = set_storage_quota(&ctx, "alice", Some(1), Locale::En).await.unwrap();
+
+        let Err(err) = copy(&ctx, how, &source, "alice/two", &alice).await else {
+            panic!("{how:?} went over the quota");
+        };
+        assert!(err.is::<OverQuota>(), "{how:?}: {err:#}");
+        let copied = copy(&ctx, how, &empty, "alice/empty", &alice).await.unwrap();
+        assert!(copied.is_some(), "{how:?}");
     }
 }
 

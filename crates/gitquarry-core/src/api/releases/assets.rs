@@ -114,7 +114,12 @@ pub(in crate::api) async fn upload(
     // A keyed retry of an upload that landed is already billed for it; the
     // check inside the write decides only when there is no stored answer.
     if !write.keyed() {
-        release::check_asset_quota(&ctx, resolved, size.or(content_length).unwrap_or(0), Locale::DEFAULT)
+        // A dry run sends no body, so an empty one says nothing about the file.
+        let sent = content_length.filter(|&len| len > 0 || write.mode() == Mode::Apply);
+        // Of an unknown size it is weighed as the smallest file that takes room,
+        // so that an owner with none left is refused before the body is read.
+        let declared = size.max(sent).unwrap_or(1);
+        release::check_asset_quota(&ctx, resolved, declared, Locale::DEFAULT)
             .await
             .map_err(|e| domain_error(&e))?;
     }

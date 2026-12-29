@@ -154,8 +154,8 @@ async fn release_without(
 /// quota and the asset would not fit in what is left of it. Unlike the
 /// "already over" gate pushes get (`auth::access::check_quota`), the size is
 /// known before anything is stored, so it is weighed as the mirror's asset
-/// sync weighs it. A repo with no owner, or an owner with no limit, always
-/// passes.
+/// sync weighs it. An empty asset, a repo with no owner, or an owner with no
+/// limit always passes.
 ///
 /// Holds nothing, so only for refusing early or previewing: what stores the
 /// asset takes [`hold_asset_room`] first.
@@ -170,6 +170,9 @@ pub async fn check_asset_quota(
     size: u64,
     locale: gitquarry_i18n::Locale,
 ) -> Result<()> {
+    if size == 0 {
+        return Ok(());
+    }
     let (config, _etag) = resolved.remote.get_repo_config().await?;
     let Some(owner) = config.owner else {
         return Ok(());

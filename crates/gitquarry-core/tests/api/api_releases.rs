@@ -778,6 +778,40 @@ async fn an_upload_that_fits_only_without_the_release_assets_is_refused() {
     assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
 }
 
+/// An empty file takes no room, so an owner over the quota may still have one.
+#[tokio::test]
+async fn an_empty_upload_is_admitted_with_the_owner_over_the_quota() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let bob = fx.token("bob", WRITE).await;
+    fx.release_v1(&bob).await;
+    let used = fx.used_by_alice().await;
+    assert!(used > 1, "{used}");
+    let _ = domain::user::set_storage_quota(&fx.ctx, "alice", Some(1), Locale::En)
+        .await
+        .unwrap();
+    let upload = "/_api/v1/repos/:uid/releases/v1.0/assets";
+
+    let page = fx.upload(&format!("{upload}?name=one.bin"), &bob, b"1".to_vec()).await;
+    assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.body);
+    // Nothing tells the size of the file.
+    let page = fx
+        .upload(&format!("{upload}?name=any.bin&dry_run=true"), &bob, Vec::new())
+        .await;
+    assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.body);
+
+    let page = fx
+        .upload(
+            &format!("{upload}?name=empty.bin&dry_run=true&size=0"),
+            &bob,
+            Vec::new(),
+        )
+        .await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let page = fx.upload(&format!("{upload}?name=empty.bin"), &bob, Vec::new()).await;
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+}
+
 /// Each would fit alone. While the first one's bytes are on their way to the
 /// bucket nothing there counts them yet; once it landed it counts once.
 #[tokio::test]
