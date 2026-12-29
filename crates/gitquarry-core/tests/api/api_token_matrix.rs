@@ -121,6 +121,9 @@ const CASES: &[Case] = &[
     case("reopen_merge_request", "/repos/{uid}/merges/1/reopen", REPO_WRITE),
     case("mark_merge_request_ready", "/repos/{uid}/merges/1/ready", REPO_WRITE),
     case("mark_merge_request_draft", "/repos/{uid}/merges/1/draft", REPO_WRITE),
+    // These take a `repo:*` scope and a `tracker:*` one, so none is enough alone.
+    case("list_merge_request_issues", "/repos/{uid}/merges/1/issues", NONE),
+    case("edit_merge_request_issues", "/repos/{uid}/merges/1/issues", NONE),
     case("list_releases", "/repos/{uid}/releases", REPO_READ),
     case("create_release", "/repos/{uid}/releases", REPO_WRITE),
     case("get_release", "/repos/{uid}/releases/v1", REPO_READ),
@@ -156,6 +159,13 @@ const CASES: &[Case] = &[
     case("get_issue_timeline", "/repos/{uid}/issues/1/timeline", TRACKER_READ),
     case("list_related_issues", "/repos/{uid}/issues/1/related", TRACKER_READ),
     case("edit_related_issues", "/repos/{uid}/issues/1/related", TRACKER_WRITE),
+    // Where there is a tracker this takes `repo:read` too, which
+    // `api_merge_issues` covers; a missing tracker is answered before that.
+    case(
+        "list_issue_merge_requests",
+        "/repos/{uid}/issues/1/merges",
+        TRACKER_READ,
+    ),
     case(
         "update_issue_comment",
         "/repos/{uid}/issues/1/comments/{comment}",
