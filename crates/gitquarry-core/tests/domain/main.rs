@@ -15,6 +15,7 @@ mod domain_repo_create_from_template;
 mod domain_repo_create_leftovers;
 mod domain_repo_delete;
 mod domain_repo_former_name;
+mod domain_repo_json_owner;
 mod domain_repo_move_quota;
 mod domain_repo_name_races;
 mod domain_repo_purge_race;
