@@ -234,10 +234,16 @@ fn events<'a>(markdown: &'a str, mentions: &HashMap<(MentionKind, u64), String>)
 /// `</details>` on lines of their own, without attributes, for collapsible
 /// blocks. The tags are written here, never copied from the source, and each
 /// block is closed inside the quote, list item or other element that opened it,
-/// so the author cannot unbalance the page around the text.
+/// so the author cannot unbalance the page around the text. A raw HTML block
+/// that starts with anything else is dropped whole, and so is a comment inside
+/// one: a tag commented out there would open a block over the rest of the text.
 #[derive(Default)]
 struct Collapsibles {
     nesting: usize,
+    /// Whether the current raw HTML block starts with one of the tags, `None`
+    /// until its first line with text.
+    honoured: Option<bool>,
+    in_comment: bool,
     /// The nesting at which each block still open was opened.
     open: Vec<usize>,
 }
@@ -247,19 +253,42 @@ impl Collapsibles {
     /// it was raw HTML, which this consumes.
     fn take<'a>(&mut self, event: Event<'a>, out: &mut Vec<Event<'a>>) -> Option<Event<'a>> {
         match &event {
-            Event::Start(Tag::HtmlBlock) | Event::End(TagEnd::HtmlBlock) => {}
+            Event::Start(Tag::HtmlBlock) => {
+                self.honoured = None;
+                self.in_comment = false;
+            }
+            Event::End(TagEnd::HtmlBlock) => {}
             Event::Start(_) => self.nesting += 1,
             Event::End(_) => {
                 self.nesting = self.nesting.saturating_sub(1);
                 self.close_deeper_than(self.nesting, out);
             }
             Event::Html(line) => {
-                self.line(line.trim(), out);
+                let line = line.trim();
+                if !line.is_empty() && self.honours(line) {
+                    self.line(line, out);
+                }
                 return None;
             }
             _ => {}
         }
         Some(event)
+    }
+
+    /// Whether `line`, the next one with text of the current block, can hold a tag.
+    fn honours(&mut self, line: &str) -> bool {
+        let honoured = *self.honoured.get_or_insert_with(|| {
+            ["<details>", "<summary>", "</details>"]
+                .iter()
+                .any(|tag| line.starts_with(tag))
+        });
+        let commented = self.in_comment;
+        if let Some(at) = line.rfind("<!--") {
+            self.in_comment = !line[at..].contains("-->");
+        } else if line.contains("-->") {
+            self.in_comment = false;
+        }
+        honoured && !commented
     }
 
     fn line<'a>(&mut self, line: &str, out: &mut Vec<Event<'a>>) {

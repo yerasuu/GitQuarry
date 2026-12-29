@@ -128,3 +128,28 @@ async fn keeps_collapsible_blocks_balanced_and_without_attributes() {
     assert!(!html.contains("onclick"), "{html}");
     assert!(!html.contains("<img"), "{html}");
 }
+
+#[tokio::test]
+async fn ignores_collapsible_tags_inside_other_raw_html() {
+    for source in [
+        "<!--\n<details>\n<summary>hidden</summary>\n-->\n\nafter",
+        "<div>\n<details>\n<summary>hidden</summary>\n</div>\n\nafter",
+        "<pre>\n<details>\n\n<summary>hidden</summary>\n</pre>\n\nafter",
+    ] {
+        let html = readme(source).await;
+        assert!(!html.contains("<details>"), "{source}: {html}");
+        assert!(!html.contains("hidden"), "{source}: {html}");
+        assert!(html.contains("<p>after</p>"), "{source}: {html}");
+    }
+}
+
+#[tokio::test]
+async fn ignores_collapsible_tags_commented_out_inside_a_collapsible_block() {
+    let html =
+        readme("<details>\n<!--\n</details>\n<details>\n-->\n<summary>s</summary>\n\nin\n\n</details>\n\nafter").await;
+    assert_eq!(html.matches("<details>").count(), 1, "{html}");
+    assert!(html.contains("<summary>s</summary>"), "{html}");
+    let closed = html.find("</details>").unwrap();
+    assert!(html.find("<p>in</p>").unwrap() < closed, "{html}");
+    assert!(closed < html.find("<p>after</p>").unwrap(), "{html}");
+}
