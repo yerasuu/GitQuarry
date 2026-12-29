@@ -171,6 +171,6 @@ pub(super) fn edit_refusal(refused: EditError, locale: Locale) -> String {
         EditError::Expiry(RenewalError::PastCap { cap, max }) => t::edit_past_cap(locale, &cap, max),
         EditError::Expiry(RenewalError::PastCut { until }) => t::edit_past_cut(locale, &until),
         EditError::Expiry(RenewalError::NoCreationTime) => t::edit_no_creation_time(locale),
-        EditError::AdminLifetime { max } => t::edit_admin_lifetime(locale, max),
+        EditError::RiskLifetime { max } => t::edit_risk_lifetime(locale, max),
     }
 }

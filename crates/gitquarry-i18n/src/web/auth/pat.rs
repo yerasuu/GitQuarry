@@ -117,9 +117,9 @@ pub fn edit_past_cap(locale: Locale, cap: &str, max: u32) -> String {
         ),
     }
 }
-msg!(edit_admin_lifetime(max: u32) {
-    Locale::Es => "duración: al editarlo, un token que administra la instancia dura como mucho {max} días desde hoy.",
-    Locale::En => "lifetime: an edited token that administers the instance lasts at most {max} days from today.",
+msg!(edit_risk_lifetime(max: u32) {
+    Locale::Es => "duración: al darle más, un token con estos permisos dura como mucho {max} días desde hoy.",
+    Locale::En => "lifetime: once given more, a token with these permissions lasts at most {max} days from today.",
 });
 msg!(edit_past_cut(until: &str) {
     Locale::Es => "duración: una edición dejó este token hasta el {until} como mucho.",
@@ -132,12 +132,12 @@ msg!(edit_no_creation_time() {
 msg!(lifetime_kept(at: &str) { Locale::Es => "no cambiarla (hasta {at})", Locale::En => "leave it (until {at})" });
 msg!(lifetime_kept_never() { Locale::Es => "no cambiarla (sin caducidad)", Locale::En => "leave it (no expiry)" });
 msg!(edit_lifetime_hint_max(max: u32) {
-    Locale::Es => "Los días cuentan desde ahora. Ningún token pasa de {max} días desde que se creó. Si le das admin:read o admin:write y no eliges duración, le quedan 30 días como mucho.",
-    Locale::En => "Days count from now. No token lasts past {max} days from its creation. If you give it admin:read or admin:write and choose no lifetime, it keeps 30 days at most.",
+    Locale::Es => "Los días cuentan desde ahora. Ningún token pasa de {max} días desde que se creó. Al darle más a un token que administra la instancia le quedan 30 días como mucho, y 90 si administra repositorios o grupos.",
+    Locale::En => "Days count from now. No token lasts past {max} days from its creation. Giving more to a token that administers the instance leaves it 30 days at most, and 90 if it administers repos or groups.",
 });
 msg!(edit_lifetime_hint_open() {
-    Locale::Es => "Los días cuentan desde ahora. Si le das admin:read o admin:write y no eliges duración, le quedan 30 días como mucho.",
-    Locale::En => "Days count from now. If you give it admin:read or admin:write and choose no lifetime, it keeps 30 days at most.",
+    Locale::Es => "Los días cuentan desde ahora. Al darle más a un token que administra la instancia le quedan 30 días como mucho, y 90 si administra repositorios o grupos.",
+    Locale::En => "Days count from now. Giving more to a token that administers the instance leaves it 30 days at most, and 90 if it administers repos or groups.",
 });
 msg!(summary_asks_identity() {
     Locale::Es => "Esto le da más de lo que tiene ahora: para guardarlo tendrás que confirmar tu identidad.",

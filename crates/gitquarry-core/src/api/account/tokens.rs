@@ -414,7 +414,7 @@ fn edit_refused(refused: EditError) -> ApiError {
             | RenewalError::NoCreationTime
             | RenewalError::Expired,
         )
-        | EditError::AdminLifetime { .. } => would_widen(),
+        | EditError::RiskLifetime { .. } => would_widen(),
         EditError::GitToken
         | EditError::Label(_)
         | EditError::Path(_)

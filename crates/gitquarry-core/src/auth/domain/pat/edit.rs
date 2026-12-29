@@ -5,8 +5,8 @@
 //! [`edit`] writes the first only for a caller that has confirmed who asks.
 
 use super::{
-    ADMIN_DEFAULT_LIFETIME_DAYS, GrantError, Lifetime, LifetimeError, RenewalError, ceiling, check_grant, expiry_after,
-    extended_expires_at, lifetime_for,
+    GrantError, Lifetime, LifetimeError, RenewalError, ceiling, check_grant, expiry_after, extended_expires_at,
+    lifetime_for, risk_max_days,
 };
 use crate::app::AppContext;
 use crate::auth::access;
@@ -50,9 +50,9 @@ pub enum EditError {
     Path(String),
     Grant(GrantError),
     Expiry(RenewalError),
-    /// More than `max` days from now, or no expiry, for a token that
-    /// administers the instance.
-    AdminLifetime {
+    /// More than `max` days from now, or no expiry, for a token whose
+    /// permissions are above [`Risk::Normal`](crate::auth::token_permissions::Risk::Normal).
+    RiskLifetime {
         max: u32,
     },
 }
@@ -65,9 +65,9 @@ impl fmt::Display for EditError {
             EditError::Label(why) | EditError::Path(why) => f.write_str(why),
             EditError::Grant(refused) => refused.fmt(f),
             EditError::Expiry(refused) => refused.fmt(f),
-            EditError::AdminLifetime { max } => write!(
+            EditError::RiskLifetime { max } => write!(
                 f,
-                "an edit gives a token that administers the instance at most {max} days from now"
+                "an edit that gives more to a token with permissions like these leaves it at most {max} days from now"
             ),
         }
     }
@@ -227,10 +227,6 @@ fn covers_repos(outer: &PersonalAccessToken, inner: &PersonalAccessToken) -> boo
     })
 }
 
-fn administers(token: &PersonalAccessToken) -> bool {
-    token.api.as_ref().is_some_and(ApiGrant::administers_instance)
-}
-
 /// What `change` makes of `token` now, writing nothing.
 ///
 /// What a new token couldn't be given, an edited one can't either. More time
@@ -239,10 +235,11 @@ fn administers(token: &PersonalAccessToken) -> bool {
 /// for ([`PersonalAccessToken::renewable_until`]), or it would undo the cut by
 /// itself. More than that lifts it. A token that gets more reach
 /// can't outlive a new one: without an expiry, or with one past the operator
-/// maximum, it needs a new expiry in the same edit. One that gets its first
-/// instance administration scope lives [`ADMIN_DEFAULT_LIFETIME_DAYS`] from
-/// now at most, and one that has such a scope is extended no further: unlike
-/// a new token, whose secret nobody has yet, not even when more is asked for.
+/// maximum, it needs a new expiry in the same edit. One whose permissions are
+/// above [`Risk::Normal`](crate::auth::token_permissions::Risk::Normal) lives
+/// at most what that risk allows from any edit that gives it more: longer is
+/// refused if asked for, and cut to that if not. An edit that only takes
+/// from it leaves its expiry alone.
 ///
 /// # Errors
 ///
@@ -330,34 +327,33 @@ fn new_expiry(ctx: &AppContext, edited: &Edited, asked: Option<Lifetime>) -> Res
     let Edited { before, after } = edited;
     let max = ctx.api_limits.max_token_lifetime_days();
     let current = before.expires_at.as_deref();
-    let admin_days = ADMIN_DEFAULT_LIFETIME_DAYS.min(ceiling(max));
-    let becomes_admin = administers(after) && !administers(before);
+    let risk_days = risk_max_days(ctx, after.api.as_ref());
+    let widens_reach = edited.widens_reach();
     let expiry = match asked {
         Some(asked) => {
             let days = lifetime_for(ctx, after.api.as_ref(), asked).days(max)?;
             let wanted = days.map(expiry_after);
-            let gives_more = becomes_admin || lasts_longer(wanted.as_deref(), current);
-            if administers(after) && gives_more && days.is_none_or(|days| days > admin_days) {
-                return Err(EditError::AdminLifetime { max: admin_days });
+            let extends = lasts_longer(wanted.as_deref(), current);
+            if let Some(max) = risk_days
+                && (widens_reach || extends)
+                && days.is_none_or(|days| days > max)
+            {
+                return Err(EditError::RiskLifetime { max });
             }
-            if days.is_some() && lasts_longer(wanted.as_deref(), current) {
+            if days.is_some() && extends {
                 Some(extended_expires_at(ctx, before, days).map_err(EditError::Expiry)?)
             } else {
                 wanted
             }
         }
-        None if becomes_admin => {
-            let longest = expiry_after(admin_days);
-            if lasts_longer(current, Some(&longest)) {
-                Some(longest)
-            } else {
-                before.expires_at.clone()
-            }
-        }
-        None => before.expires_at.clone(),
+        None => risk_days
+            .filter(|_| widens_reach)
+            .map(expiry_after)
+            .filter(|longest| lasts_longer(current, Some(longest)))
+            .or_else(|| before.expires_at.clone()),
     };
     let longest = expiry_after(ceiling(max));
-    if max.is_some() && edited.widens_reach() && lasts_longer(expiry.as_deref(), Some(&longest)) {
+    if max.is_some() && widens_reach && lasts_longer(expiry.as_deref(), Some(&longest)) {
         return Err(LifetimeError::ExpiryRequired { max: ceiling(max) }.into());
     }
     Ok(expiry)

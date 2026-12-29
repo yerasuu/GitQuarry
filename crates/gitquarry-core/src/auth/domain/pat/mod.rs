@@ -15,6 +15,7 @@ use crate::app::AppContext;
 use crate::auth::access;
 use crate::auth::entities::{ApiGrant, Permission, PersonalAccessToken, PersonalAccessTokenIndexes};
 use crate::auth::revoked_tokens::{self, HashedToken};
+use crate::auth::token_permissions::Risk;
 use crate::storage::Cas;
 use crate::storage::audit::format_unix_secs;
 use crate::storage::token_audit;
@@ -39,6 +40,9 @@ pub use gitquarry_wire::token_limits::DEFAULT_LIFETIME_DAYS;
 /// ([`ApiScope::is_instance_admin`](crate::auth::entities::ApiScope::is_instance_admin)),
 /// unless the operator maximum is lower. Only a default: a longer lifetime asked for is granted.
 pub const ADMIN_DEFAULT_LIFETIME_DAYS: u32 = 30;
+
+/// The longest an edit that gives a [`Risk::Sensitive`] token more leaves it.
+pub const SENSITIVE_MAX_LIFETIME_DAYS: u32 = 90;
 
 /// The operator maximum when `[api] max_token_lifetime_days` is absent; an
 /// explicit `0` lifts it. A token can only be minted without an expiry by
@@ -153,6 +157,17 @@ impl Lifetime {
     pub fn expires_at(self, ctx: &AppContext) -> Result<Option<String>, LifetimeError> {
         Ok(self.days(ctx.api_limits.max_token_lifetime_days())?.map(expiry_after))
     }
+}
+
+/// The most days an edit that gives more to a token with `api` leaves it on
+/// `ctx`; `None` where only the operator maximum bounds it.
+fn risk_max_days(ctx: &AppContext, api: Option<&ApiGrant>) -> Option<u32> {
+    let days = match api.map_or(Risk::Normal, ApiGrant::risk) {
+        Risk::Normal => return None,
+        Risk::Sensitive => SENSITIVE_MAX_LIFETIME_DAYS,
+        Risk::Administration => ADMIN_DEFAULT_LIFETIME_DAYS,
+    };
+    Some(days.min(ceiling(ctx.api_limits.max_token_lifetime_days())))
 }
 
 fn ceiling(max: Option<u32>) -> u32 {

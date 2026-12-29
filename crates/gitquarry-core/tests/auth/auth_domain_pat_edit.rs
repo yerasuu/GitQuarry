@@ -7,7 +7,7 @@ use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::pat::{
     self, ADMIN_DEFAULT_LIFETIME_DAYS, Edit, EditError, EditOutcome, Edited, GrantError, Lifetime, LifetimeError,
-    Renewal, RenewalError, Widening,
+    Renewal, RenewalError, SENSITIVE_MAX_LIFETIME_DAYS, Widening,
 };
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, PersonalAccessToken};
 use gitquarry_core::auth::token_permissions::Permissions;
@@ -477,7 +477,7 @@ async fn a_token_that_becomes_an_admin_one_gets_the_lifetime_of_a_new_one() {
         assert_eq!(env.stored(&token).await.expires_at, edited.after.expires_at);
     }
 
-    let too_long = EditError::AdminLifetime {
+    let too_long = EditError::RiskLifetime {
         max: ADMIN_DEFAULT_LIFETIME_DAYS,
     };
     let (token, _) = env.api(Lifetime::Days(90)).await;
@@ -564,6 +564,63 @@ async fn only_a_lifetime_somebody_chose_is_a_cut() {
 
     assert!(edited.after.expires_at < token.expires_at);
     assert_eq!(edited.after.renewable_until, None);
+}
+
+/// `settings:write` is worth more than `contents:write` to whoever takes the
+/// secret, so the edit that gives it leaves less time, and none gives more.
+#[tokio::test]
+async fn a_token_that_gains_a_sensitive_permission_is_held_to_its_maximum() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path(), 365).await;
+    let max = SENSITIVE_MAX_LIFETIME_DAYS;
+    let change = |scope, lifetime| Edit {
+        permissions: Some(Permissions::from(BTreeSet::from([scope]))),
+        lifetime,
+        ..Edit::default()
+    };
+    let run_it = |lifetime| change(ApiScope::RepoAdmin, lifetime);
+
+    for (had, asked, gets) in [
+        (200, None, u64::from(max)),
+        (12, None, 12),
+        (200, Some(max), u64::from(max)),
+    ] {
+        let (token, _) = env.api(Lifetime::Days(had)).await;
+        let change = run_it(asked.map(Lifetime::Days));
+        expires_in(
+            &edited(env.edit(&token, &change, Widening::Confirmed).await).after,
+            gets,
+        );
+    }
+    let (token, _) = env.api(Lifetime::Days(200)).await;
+    let too_long = run_it(Some(Lifetime::Days(max + 1)));
+    let refusal = refused(env.edit(&token, &too_long, Widening::Confirmed).await);
+    assert_eq!(refusal, EditError::RiskLifetime { max });
+
+    // One that had it for longer already keeps its time until it gets more.
+    env.rewrite(&token, |token| {
+        token.api.as_mut().unwrap().permissions = Permissions::from(BTreeSet::from([ApiScope::RepoAdmin])).levels;
+    })
+    .await;
+    let renamed = Edit {
+        label: Some("still 200 days".to_string()),
+        ..Edit::default()
+    };
+    expires_in(&edited(env.edit(&token, &renamed, Widening::Refused).await).after, 200);
+    let another_repo = Edit {
+        repos: Some(BTreeMap::from([
+            (env.one.clone(), Permission::Developer),
+            (env.two.clone(), Permission::Reporter),
+        ])),
+        ..Edit::default()
+    };
+    let given = edited(env.edit(&token, &another_repo, Widening::Confirmed).await);
+    expires_in(&given.after, u64::from(max));
+
+    // Nothing of the kind for the rest.
+    let (token, _) = env.api(Lifetime::Days(200)).await;
+    let merges = change(ApiScope::RepoMerge, Some(Lifetime::Days(300)));
+    expires_in(&edited(env.edit(&token, &merges, Widening::Confirmed).await).after, 300);
 }
 
 #[tokio::test]

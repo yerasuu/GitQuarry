@@ -63,8 +63,9 @@ What withholding `repo:merge` does not stop:
 A token expires after 90 days, or 30 if it carries `admin:read` or
 `admin:write`, unless another lifetime is picked: 30 or 90 days, a custom
 number of days, the maximum, or (with no maximum) no expiry. The shorter
-default is for new tokens, and for one that an edit makes an admin token: a
-renewal gives every token the same one.
+default is for new tokens; an edit that gives a token more has limits of its own
+(see [Editing a token](#editing-a-token)), and a renewal gives every token the
+same default.
 `[api] max_token_lifetime_days` sets the most days a token may be created or
 renewed for, 365 when the key is left out; asking for more is refused and the
 default becomes the maximum when that is lower. Only an explicit `0` lifts the
@@ -141,9 +142,11 @@ the token as `GET` does, and takes `If-Match`, `?dry_run=true` and
 The limits of a new token hold for an edited one. A later expiry never passes
 the token's creation plus the maximum, as in a renewal. A token without an
 expiry, or with one past the maximum, gets a new one in the same edit that
-gives it more access. One that is given `admin:read` or `admin:write` keeps 30
-days at most, and an edit never extends one that has them past 30 days from
-now, whatever lifetime you choose.
+gives it more access. An edit that gives anything more to a token that can
+administer something leaves it a shorter time, counted from the edit: at most
+30 days with `admin:read` or `admin:write`, and 90 with `repo:admin` or
+`account:write`. More days than that are refused if you ask for them; if you
+choose no lifetime, a later expiry is brought forward.
 
 An edit that brings the expiry forward also sets the latest the token can be
 renewed until, by itself or by another token: more days than that are

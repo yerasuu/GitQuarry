@@ -506,6 +506,17 @@ impl ApiGrant {
             && (outer.adds_created || !inner.adds_created)
     }
 
+    /// The highest of its permissions'. One [`CATALOGUE`] doesn't have, which a
+    /// later release may have stored, counts as the highest there is.
+    pub fn risk(&self) -> Risk {
+        let held = self.translated();
+        let risks = held.permissions.iter().map(|(&subject, &level)| {
+            let entries = CATALOGUE.iter().filter(|e| e.subject == subject && e.level <= level);
+            entries.map(|e| e.risk).max().unwrap_or(Risk::Administration)
+        });
+        risks.max().unwrap_or(Risk::Normal)
+    }
+
     /// Whether any of its permissions is over the instance.
     pub fn administers_instance(&self) -> bool {
         self.has_any_over(Place::Instance)
