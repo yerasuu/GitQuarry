@@ -35,8 +35,10 @@ pub async fn set_role(ctx: &AppContext, group: &Group, username: &str, role: Opt
         .expect("reading the test group");
     let mut stored = stored.expect("the test group exists");
     match role {
-        Some(role) => group::set_member(ctx, &mut stored, username, role, Locale::En).await,
-        None => group::remove_member(ctx, &mut stored, username).await,
+        Some(role) => group::set_member(ctx, &mut stored, username, role, Locale::En)
+            .await
+            .map(drop),
+        None => group::remove_member(ctx, &mut stored, username).await.map(drop),
     }
     .expect("changing the test group's members");
     let _ = access::put_group(backend.as_ref(), &ctx.cipher, &stored, etag.as_deref())
