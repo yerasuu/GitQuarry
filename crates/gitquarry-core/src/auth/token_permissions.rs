@@ -6,7 +6,7 @@
 //! their ceilings) and its permissions. A git token has no permissions, and
 //! its selection is all there is to it.
 //!
-//! Up to 0.8.0 tokens were stored with the twelve older [`ApiScope`] names. Each
+//! Up to 0.8.0 tokens were stored with twelve of the [`ApiScope`] names. Each
 //! is read as the permissions that let a token do what that name always did
 //! ([`ApiGrant::translated`]), whether the record is ever rewritten or not, but
 //! for `account:write`, which no longer runs its owner's groups. A
@@ -213,9 +213,11 @@ pub enum CreateIn {
     /// `repo:admin` always meant. Owning a group is not enough, so its owner's
     /// older tokens don't start making repos there.
     Instance,
-    /// Wherever the owner may, by whatever they are.
+    /// The owner's personal namespace and every group they own, by themselves or
+    /// through one it is inside, those to come included. Being an instance admin
+    /// adds nothing: that takes [`Self::Instance`].
     Own,
-    /// The groups and personal namespaces with these uids.
+    /// Of those, the ones with these uids and the groups inside them.
     Listed(BTreeSet<Uid>),
 }
 
@@ -259,6 +261,45 @@ pub struct Permissions {
     pub packages_in: Option<Within>,
     pub groups: Option<Within>,
     pub adds_created: bool,
+}
+
+impl Permissions {
+    /// These, with what no [`ApiScope`] says of `before`'s `repo:create` as it
+    /// was, if both have it: where it makes repos, and whether it names them. For
+    /// a caller that only speaks those names, whose edit would otherwise open
+    /// every namespace of the owner's to a token held to some.
+    #[must_use]
+    pub fn keeping_creation(mut self, before: &ApiGrant) -> Self {
+        let before = before.translated();
+        if self.create_in == Some(CreateIn::Own)
+            && matches!(before.create_in, Some(CreateIn::Own | CreateIn::Listed(_)))
+        {
+            self.create_in.clone_from(&before.create_in);
+            self.adds_created |= before.adds_created;
+        }
+        self
+    }
+}
+
+impl From<Permissions> for ApiGrant {
+    fn from(permissions: Permissions) -> Self {
+        let Permissions {
+            levels,
+            create_in,
+            packages_in,
+            groups,
+            adds_created,
+        } = permissions;
+        ApiGrant {
+            scopes: BTreeSet::new(),
+            permissions: levels,
+            paths: BTreeMap::new(),
+            create_in,
+            packages_in,
+            groups,
+            adds_created,
+        }
+    }
 }
 
 impl From<BTreeSet<ApiScope>> for Permissions {
@@ -345,11 +386,11 @@ impl From<&ApiGrant> for Reach {
             scopes: _,
             paths: _,
         } = grant.translated().into_owned();
-        // TODO(#1312, #1344): no endpoint asks which namespace a permission is
-        // held over yet. Until it does, one held over anything but all of them
+        // TODO(#1344): no endpoint asks which namespace a permission on packages
+        // is held over yet. Until it does, one held over anything but all of them
         // is not held, or its list would be passed over.
         permissions.retain(|subject, _| match subject.place() {
-            Place::Namespaces if *subject == Subject::RepoCreate => create_in == Some(CreateIn::Instance),
+            Place::Namespaces if *subject == Subject::RepoCreate => create_in.is_some(),
             Place::Namespaces => packages_in == Some(Within::Own),
             Place::Groups => groups.is_some(),
             Place::Repos | Place::Account | Place::Instance => true,
@@ -396,6 +437,7 @@ fn permissions_of(scope: ApiScope) -> &'static [(Subject, Level)] {
             (Subject::Settings, Write),
             (Subject::RepoCreate, Write),
         ],
+        ApiScope::RepoCreate => &[(Subject::RepoCreate, Write)],
         ApiScope::TrackerRead => &[(Subject::Issues, Read)],
         ApiScope::TrackerWrite => &[(Subject::Issues, Write)],
         ApiScope::PackagesRead => &[(Subject::Packages, Read)],
@@ -453,9 +495,11 @@ impl ApiGrant {
         }
         match scope {
             ApiScope::RepoAdmin => {
-                self.create_in = Some(CreateIn::Instance);
+                self.create_in.get_or_insert(CreateIn::Instance);
                 self.adds_created = true;
             }
+            // Whoever asks for both names says where, whichever comes first.
+            ApiScope::RepoCreate => self.create_in = Some(CreateIn::Own),
             ApiScope::PackagesRead | ApiScope::PackagesWrite => self.packages_in = Some(Within::Own),
             ApiScope::AccountRead | ApiScope::AccountWrite => self.groups = Some(Within::Own),
             ApiScope::RepoRead
@@ -470,13 +514,17 @@ impl ApiGrant {
 
     /// The fewest [`ApiScope`] names that say what it holds, for the surfaces
     /// that still speak them: one that another of them implies is left out, as
-    /// is whatever no name says.
+    /// is whatever no name says. `repo:create` stands for any list of places too.
     pub fn names(&self) -> BTreeSet<ApiScope> {
+        let create_in = &self.translated().create_in;
         let held: Vec<_> = ApiScope::ALL
             .into_iter()
             .filter(|&scope| {
                 let mut named = ApiGrant::default();
                 named.give(scope);
+                if named.create_in.is_some() && matches!(create_in, Some(CreateIn::Own | CreateIn::Listed(_))) {
+                    named.create_in.clone_from(create_in);
+                }
                 self.permits_all_of(&named)
             })
             .collect();
@@ -520,16 +568,19 @@ impl ApiGrant {
     /// Whether it holds every permission `inner` does, wherever `inner` holds
     /// it. Says nothing of the repos of either, nor of [`Self::paths`].
     pub(crate) fn permits_all_of(&self, inner: &ApiGrant) -> bool {
+        let (outer, inner_grant) = (self.translated(), inner.translated());
         self.permits_wherever_groups(inner)
+            && covers_place(outer.groups.as_ref(), inner_grant.groups.as_ref(), Within::covers)
             && covers_place(
-                self.translated().groups.as_ref(),
-                inner.translated().groups.as_ref(),
-                Within::covers,
+                outer.create_in.as_ref(),
+                inner_grant.create_in.as_ref(),
+                CreateIn::covers,
             )
     }
 
-    /// [`Self::permits_all_of`] but for which groups the one on groups is held
-    /// over, for a caller that compares those by what is inside each.
+    /// [`Self::permits_all_of`] but for which groups the ones on groups and on
+    /// making repos are held over, for a caller that compares those by what is
+    /// inside each.
     pub(crate) fn permits_wherever_groups(&self, inner: &ApiGrant) -> bool {
         let (outer, inner) = (self.translated(), inner.translated());
         let permissions = inner
@@ -537,7 +588,6 @@ impl ApiGrant {
             .iter()
             .all(|(subject, level)| outer.permissions.get(subject) >= Some(level));
         permissions
-            && covers_place(outer.create_in.as_ref(), inner.create_in.as_ref(), CreateIn::covers)
             && covers_place(outer.packages_in.as_ref(), inner.packages_in.as_ref(), Within::covers)
             && (outer.adds_created || !inner.adds_created)
     }

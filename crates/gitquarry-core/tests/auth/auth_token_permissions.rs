@@ -2,7 +2,9 @@
 //! read as.
 
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Group};
-use gitquarry_core::auth::token_permissions::{CATALOGUE, CreateIn, Level, Place, Reach, Risk, Subject, Within};
+use gitquarry_core::auth::token_permissions::{
+    CATALOGUE, CreateIn, Level, Permissions, Place, Reach, Risk, Subject, Within,
+};
 use gitquarry_core::storage::uid::Uid;
 use std::collections::BTreeSet;
 
@@ -53,6 +55,7 @@ fn each_stored_scope_is_read_as_these_permissions_and_no_other() {
             ApiScope::RepoAdmin,
             [&read[..], &write, &["merge:write", "settings:write", "repo:create"]].concat(),
         ),
+        (ApiScope::RepoCreate, vec!["repo:create"]),
         (ApiScope::TrackerRead, vec!["issues:read"]),
         (ApiScope::TrackerWrite, vec!["issues:read", "issues:write"]),
         (ApiScope::PackagesRead, vec!["packages:read"]),
@@ -64,14 +67,39 @@ fn each_stored_scope_is_read_as_these_permissions_and_no_other() {
     ] {
         let reach = reach(&[scope]);
         assert_eq!(held(&reach), permissions.into_iter().collect(), "{scope:?}");
-        let made_repos = scope == ApiScope::RepoAdmin;
-        assert_eq!(
-            reach.create_in(),
-            made_repos.then_some(&CreateIn::Instance),
-            "{scope:?}"
-        );
-        assert_eq!(reach.adds_created(), made_repos, "{scope:?}");
+        let create_in = match scope {
+            ApiScope::RepoAdmin => Some(&CreateIn::Instance),
+            ApiScope::RepoCreate => Some(&CreateIn::Own),
+            _ => None,
+        };
+        assert_eq!(reach.create_in(), create_in, "{scope:?}");
+        assert_eq!(reach.adds_created(), scope == ApiScope::RepoAdmin, "{scope:?}");
     }
+    let both = reach(&[ApiScope::RepoAdmin, ApiScope::RepoCreate]);
+    assert_eq!((both.create_in(), both.adds_created()), (Some(&CreateIn::Own), true));
+}
+
+#[test]
+fn an_edit_by_names_leaves_a_token_creating_repos_where_it_did() {
+    let listed = CreateIn::Listed([Uid::new()].into());
+    let held = |create_in: &CreateIn, adds_created| ApiGrant {
+        permissions: [(Subject::RepoCreate, Level::Write)].into(),
+        create_in: Some(create_in.clone()),
+        adds_created,
+        ..ApiGrant::default()
+    };
+    let named = |scopes: &[ApiScope]| Permissions::from(scopes.iter().copied().collect::<BTreeSet<_>>());
+    let before = held(&listed, true);
+    assert_eq!(before.names(), [ApiScope::RepoCreate].into());
+
+    let kept = named(&[ApiScope::RepoCreate, ApiScope::RepoRead]).keeping_creation(&before);
+    assert_eq!((kept.create_in, kept.adds_created), (Some(listed.clone()), true));
+    let dropped = named(&[ApiScope::RepoRead]).keeping_creation(&before);
+    assert_eq!((dropped.create_in, dropped.adds_created), (None, false));
+    let anywhere = named(&[ApiScope::RepoAdmin]).keeping_creation(&before);
+    assert_eq!(anywhere.create_in, Some(CreateIn::Instance));
+    let given = named(&[ApiScope::RepoCreate]).keeping_creation(&held(&CreateIn::Instance, true));
+    assert_eq!((given.create_in, given.adds_created), (Some(CreateIn::Own), false));
 }
 
 #[test]
@@ -123,8 +151,9 @@ fn a_translated_grant_is_named_by_what_it_came_from() {
     }
 }
 
-/// Until the endpoints ask which namespace a permission is held over, a token
-/// that holds it over some only must not have it over all of them.
+/// Until the endpoints ask which namespace a permission on packages is held over,
+/// a token that holds it over some only must not have it over all of them. The one
+/// that creates repos asks.
 #[test]
 fn a_permission_held_over_a_list_of_places_is_not_held_everywhere() {
     let everything = ApiGrant {
@@ -139,8 +168,9 @@ fn a_permission_held_over_a_list_of_places_is_not_held_everywhere() {
     assert!(confined.iter().all(|&subject| whole.holds(subject, Level::Write)));
 
     let some = || Within::Listed(BTreeSet::from([Uid::new()]));
+    let create_in = CreateIn::Listed(BTreeSet::from([Uid::new()]));
     let listed = ApiGrant {
-        create_in: Some(CreateIn::Listed(BTreeSet::from([Uid::new()]))),
+        create_in: Some(create_in.clone()),
         packages_in: Some(some()),
         groups: Some(some()),
         ..everything.clone()
@@ -151,10 +181,11 @@ fn a_permission_held_over_a_list_of_places_is_not_held_everywhere() {
         groups: None,
         ..everything
     };
-    for grant in [listed, nowhere] {
+    for (grant, create_in) in [(listed, Some(&create_in)), (nowhere, None)] {
         let reach = Reach::from(&grant);
-        assert!(confined.iter().all(|&subject| !reach.holds(subject, Level::Read)));
-        assert_eq!(reach.create_in(), None);
+        assert!(!reach.holds(Subject::Packages, Level::Read));
+        assert_eq!(reach.holds(Subject::RepoCreate, Level::Write), create_in.is_some());
+        assert_eq!(reach.create_in(), create_in);
         assert!(reach.holds(Subject::Contents, Level::Write));
     }
 }

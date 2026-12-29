@@ -604,7 +604,7 @@ async fn a_token_that_gains_a_sensitive_permission_is_held_to_its_maximum() {
 
     // One that had it for longer already keeps its time until it gets more.
     env.rewrite(&token, |token| {
-        token.api.as_mut().unwrap().permissions = Permissions::from(BTreeSet::from([ApiScope::RepoAdmin])).levels;
+        token.api = Some(Permissions::from(BTreeSet::from([ApiScope::RepoAdmin])).into());
     })
     .await;
     let renamed = Edit {

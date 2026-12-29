@@ -4,7 +4,7 @@ use crate::api::routes::Access::{Repo, Scope};
 use crate::api::routes::Kind::{Count, Flag, Rev, Text, TreePath};
 use crate::api::routes::{Answer, Body, Op, Param, Route};
 use crate::api::{code, repos};
-use crate::auth::entities::ApiScope::{RepoAdmin, RepoRead, RepoWrite};
+use crate::auth::entities::ApiScope::{RepoAdmin, RepoCreate, RepoRead, RepoWrite};
 use crate::auth::entities::Permission::{Developer, Maintainer, Reporter};
 
 const REPOS_QUERY: &[Param] = &[
@@ -85,10 +85,14 @@ pub(super) fn repo_routes() -> Vec<Route> {
                 Op::post("create_repo", repos::create, Answer::json("Repo").created())
                     .doc(
                         "Create an empty repo",
-                        "Needs `repo:admin` and a token owner who is an instance admin. The repo is not added \
-                         to the token's scope: `POST /_api/v1/tokens/self/repos` adds it by the uid this answers.",
+                        "In the token owner's own namespace or a group they own, where the token's `create_in` \
+                         reaches. A token with `repo:admin` and without `repo:create` creates in any namespace, \
+                         and only while its owner is an instance admin. The token gets nothing on the repo, not \
+                         even to read it, unless it is in a group or namespace the token already reaches: one \
+                         whose `adds_created` is true adds it with `POST /_api/v1/tokens/self/repos`, by the uid \
+                         this answers.",
                     )
-                    .needs(Scope(RepoAdmin))
+                    .needs(Scope(RepoCreate))
                     .body(Body::Json("RepoCreate")),
             ],
         ),

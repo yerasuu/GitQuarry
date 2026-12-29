@@ -6,9 +6,11 @@ use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::pat::{self, Lifetime};
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, PersonalAccessToken};
+use gitquarry_core::auth::token_permissions::{CreateIn, Permissions};
 use gitquarry_core::storage::audit;
 use gitquarry_core::storage::entities::{OwnerRef, Visibility};
 use gitquarry_core::storage::uid::Uid;
+use gitquarry_test_support::namespaces::group_of;
 use gitquarry_test_support::{PASSWORD, Session, ctx, user};
 use s3db::Entity;
 use std::collections::{BTreeMap, BTreeSet};
@@ -176,6 +178,47 @@ async fn the_form_opens_filled_in_with_the_token_and_saving_it_untouched_changes
         (&token.label, &token.scopes, &token.api, &token.expires_at)
     );
     assert!(env.edits().await.is_empty());
+}
+
+/// A token that creates repos in one place opens and saves as that, and leaves it
+/// only for an owner who says who they are.
+#[tokio::test]
+async fn where_a_token_creates_repos_survives_an_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path()).await;
+    let alice = env.uid_of("alice").await;
+    let team = group_of(&env.ctx, &alice, "team", None).await;
+    let place = CreateIn::Listed(BTreeSet::from([team.uid.clone()]));
+    let grant = ApiGrant::from(Permissions {
+        create_in: Some(place.clone()),
+        ..Permissions::from(BTreeSet::from([ApiScope::RepoCreate]))
+    });
+    let made = pat::create_api(&env.ctx, &alice, "maker", BTreeMap::new(), grant, Lifetime::Default).await;
+    let (token, _) = made.unwrap().unwrap();
+
+    let html = env.form(&token).await;
+    for filled in [
+        r#"name="repo:create" value="1" checked"#,
+        r#"<option value="listed" selected>"#,
+        r#"name="create_namespaces" size="60" value="team""#,
+    ] {
+        assert!(html.contains(filled), "no {filled} in {html}");
+    }
+    let base = [("label", "maker"), ("repo:create", "1")];
+    let save = async |extra: &[(&str, &str)]| env.post(&token, &[&base, extra].concat()).await;
+    let html = save(&[("create_in", "listed"), ("create_namespaces", "team")]).await;
+    assert!(html.contains("flash-ok"), "{html}");
+    assert!(env.edits().await.is_empty());
+
+    for wider in [&[("create_in", "own")][..], &[("create_namespaces", "team, alice")]] {
+        let html = save(wider).await;
+        assert!(html.contains("flash-err"), "{html}");
+    }
+    let held = async || env.stored(&token).await.api.unwrap().create_in;
+    assert_eq!(held().await, Some(place));
+    let html = save(&[("create_in", "own"), ("reauth", PASSWORD)]).await;
+    assert!(html.contains("flash-ok"), "{html}");
+    assert_eq!(held().await, Some(CreateIn::Own));
 }
 
 #[tokio::test]

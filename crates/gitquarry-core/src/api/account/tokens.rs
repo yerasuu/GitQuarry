@@ -18,7 +18,7 @@ use crate::auth::domain::pat::{
     self, Edit, EditError, EditOutcome, Edited, Lifetime, Renewal, RenewalError, TokenRefusal, Widening,
 };
 use crate::auth::entities::{ApiGrant, ApiScope, Permission, PersonalAccessToken};
-use crate::auth::token_permissions::{Level, Permissions, Subject};
+use crate::auth::token_permissions::{CreateIn, Level, Permissions, Reach, Subject};
 use crate::storage::uid::Uid;
 use axum::Json;
 use axum::extract::State;
@@ -36,6 +36,8 @@ pub(in crate::api) struct TokenBody {
     label: String,
     kind: &'static str,
     scopes: Option<BTreeSet<ApiScope>>,
+    create_in: Option<CreateIn>,
+    adds_created: bool,
     repos: Vec<TokenRepo>,
     namespaces: Vec<TokenPlace>,
     expires_at: Option<String>,
@@ -61,11 +63,14 @@ struct TokenPlace {
 
 fn token_resource(headers: &HeaderMap, principal: &ApiPrincipal, token: &PersonalAccessToken) -> Resource<TokenBody> {
     let grant = token.api.as_ref();
+    let reach = grant.map(Reach::from).unwrap_or_default();
     let body = TokenBody {
         owner_uid: token.owner_uid.clone(),
         label: token.label.clone(),
         kind: if grant.is_some() { "api" } else { "git" },
         scopes: grant.map(ApiGrant::names),
+        create_in: reach.create_in().cloned(),
+        adds_created: reach.adds_created(),
         repos: token
             .scopes
             .iter()
@@ -392,10 +397,14 @@ impl EditBody {
     ///
     /// `forbidden` for a repo uid that isn't one, as for any repo the calling
     /// token doesn't name, and `invalid_parameter` for one given twice.
-    fn into_edit(self) -> Result<Edit, ApiError> {
+    fn into_edit(self, token: &PersonalAccessToken) -> Result<Edit, ApiError> {
+        let permissions = self.scopes.map(Permissions::from);
         let mut edit = Edit {
             label: self.label.map(|label| label.trim().to_string()),
-            permissions: self.scopes.map(Permissions::from),
+            permissions: match &token.api {
+                Some(grant) => permissions.map(|permissions| permissions.keeping_creation(grant)),
+                None => permissions,
+            },
             lifetime: self.expires_days.map(Lifetime::Days),
             ..Edit::default()
         };
@@ -523,7 +532,7 @@ pub(in crate::api) async fn edit_token(
     let (ctx, principal, headers) = (&ctx, &principal, &headers);
     let response = write
         .run(ctx, principal, |mode, body| async move {
-            let change = parse::<EditBody>(&body)?.into_edit()?;
+            let change = parse::<EditBody>(&body)?.into_edit(&token)?;
             if !own && change.label.is_some() {
                 return Err(forbidden(
                     "another user's token keeps its label",

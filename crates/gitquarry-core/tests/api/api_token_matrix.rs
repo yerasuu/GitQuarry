@@ -1,12 +1,12 @@
-//! What each of the twelve stored scope names lets a token do, over every
-//! operation of the route table. The table here is the contract: however the
+//! What each scope name lets a token do, over every operation of the route
+//! table: the twelve that releases up to 0.8.0 stored, and `repo:create`. The table here is the contract: however the
 //! server decides, a token made before keeps this reach and gains nothing. It
 //! lost that `account:write` ran its owner's groups, and that `admin:write`
 //! changed the members of any group and who is an instance admin.
 
 use ApiScope::{
-    AccountRead, AccountWrite, AdminRead, AdminWrite, PackagesRead, PackagesWrite, RepoAdmin, RepoMerge, RepoRead,
-    RepoWrite, TrackerRead, TrackerWrite,
+    AccountRead, AccountWrite, AdminRead, AdminWrite, PackagesRead, PackagesWrite, RepoAdmin, RepoCreate, RepoMerge,
+    RepoRead, RepoWrite, TrackerRead, TrackerWrite,
 };
 use axum::body::Body;
 use axum::extract::FromRequestParts;
@@ -37,6 +37,7 @@ const REPO_READ: &[ApiScope] = &[RepoRead, RepoWrite, RepoMerge, RepoAdmin];
 const REPO_WRITE: &[ApiScope] = &[RepoWrite, RepoAdmin];
 const MERGE: &[ApiScope] = &[RepoMerge, RepoAdmin];
 const REPO_ADMIN: &[ApiScope] = &[RepoAdmin];
+const REPO_CREATE: &[ApiScope] = &[RepoCreate];
 const TRACKER_READ: &[ApiScope] = &[TrackerRead, TrackerWrite];
 const TRACKER_WRITE: &[ApiScope] = &[TrackerWrite];
 const PACKAGES_WRITE: &[ApiScope] = &[PackagesWrite];
@@ -90,7 +91,7 @@ const CASES: &[Case] = &[
     case("whoami", "/whoami", EVERY),
     case("batch", "/batch", EVERY).body(r#"{"requests":[{"id":"a","path":"/_api/v1/whoami"}]}"#),
     case("list_repos", "/repos", REPO_READ).listed(),
-    case("create_repo", "/repos", NONE)
+    case("create_repo", "/repos", REPO_CREATE)
         .body(r#"{"name":"fresh"}"#)
         .or_admin(REPO_ADMIN),
     case("get_repo", "/repos/{uid}", REPO_READ),

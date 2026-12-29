@@ -4,7 +4,9 @@
 
 use super::Shown;
 use super::editing::Editing;
-use super::form::{Access, FILE, OFFERED_SCOPES, PATH, PATH_KIND, PATH_REPO, PatForm, PathRow, Preset, REPO_ACCESS};
+use super::form::{
+    Access, FILE, LISTED, OFFERED_SCOPES, PATH, PATH_KIND, PATH_REPO, PatForm, PathRow, Preset, REPO_ACCESS,
+};
 use super::repos::{RepoChoice, RepoChoices};
 use crate::auth::web::passkey;
 use crate::auth::web::reauth::Means;
@@ -13,7 +15,7 @@ use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::pat::{DEFAULT_LIFETIME_DAYS, MAX_LIFETIME_DAYS, RISK_DEFAULT_LIFETIME_DAYS};
 use gitquarry_core::auth::entities::{ApiScope, PersonalAccessToken};
-use gitquarry_core::auth::token_permissions::Risk;
+use gitquarry_core::auth::token_permissions::{CreateIn, Risk};
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::auth::{pat as t, security as reauth};
@@ -65,6 +67,7 @@ pub(super) fn scope_sentence(scope: ApiScope, locale: Locale) -> String {
         ApiScope::RepoWrite => t::scope_repo_write(locale),
         ApiScope::RepoMerge => t::scope_repo_merge(locale),
         ApiScope::RepoAdmin => t::scope_repo_admin(locale),
+        ApiScope::RepoCreate => t::scope_repo_create(locale),
         ApiScope::TrackerRead => t::scope_tracker_read(locale),
         ApiScope::TrackerWrite => t::scope_tracker_write(locale),
         ApiScope::PackagesRead => t::scope_packages_read(locale),
@@ -81,6 +84,7 @@ fn preset_name(preset: Preset, locale: Locale) -> String {
         Preset::Clone => t::preset_clone(locale),
         Preset::Ci => t::preset_ci(locale),
         Preset::Gq => t::preset_gq(locale),
+        Preset::Create => t::preset_create(locale),
         Preset::Packages => t::preset_packages(locale),
     }
 }
@@ -194,6 +198,9 @@ impl Page<'_> {
                                     Some(grant) => {
                                         (t::kind_api(locale))
                                         @for scope in grant.names() { " " code { (scope.as_str()) } }
+                                        @if let Some(CreateIn::Listed(places)) = &grant.create_in {
+                                            " (" (t::creates_in_some(locale, places.len())) ")"
+                                        }
                                     }
                                 }
                             }
@@ -248,6 +255,7 @@ impl Page<'_> {
                 (lifetime_field(self.form, max, &default_lifetime(maxima, locale), &hint, locale))
                 (self.kinds())
                 (self.scopes())
+                (self.creation())
                 (self.repos())
                 (self.paths())
                 (self.admin_warning())
@@ -283,7 +291,10 @@ impl Page<'_> {
                 input type="hidden" name="uid" value=(editing.token.uid.as_str());
                 (self.label())
                 (lifetime_field(self.form, max, &kept, &hint, locale))
-                @if editing.is_api() { (self.scopes()) }
+                @if editing.is_api() {
+                    (self.scopes())
+                    (self.creation())
+                }
                 (self.repos())
                 @if unseen > 0 {
                     label class="wide" {
@@ -399,6 +410,30 @@ impl Page<'_> {
                         input type="checkbox" name=(scope.as_str()) value="1" checked[self.form.has_scope(scope)];
                         span { code { (scope.as_str()) } " " span class="hint" { (scope_sentence(scope, locale)) } }
                     }
+                }
+            }
+        }
+    }
+
+    /// Where `repo:create` is held, and whether the token names what it creates.
+    fn creation(&self) -> Html {
+        let (locale, form) = (self.locale, self.form);
+        let listed = form.creates_only_in().is_some();
+        html! {
+            fieldset class="wide api-only pat-create" {
+                legend { (t::create_in_label(locale)) }
+                (field(Some("pat-create-in"), &t::create_in_where(locale), None, html! {
+                    select name="create_in" id="pat-create-in" {
+                        option value="own" { (t::create_in_own(locale)) }
+                        option value=(LISTED) selected[listed] { (t::create_in_listed(locale)) }
+                    }
+                }))
+                (field(Some("pat-create-namespaces"), &t::create_namespaces_label(locale), Some(&t::create_namespaces_hint(locale)), html! {
+                    input name="create_namespaces" size="60" value=[shown(&form.create_namespaces)] placeholder=(t::create_namespaces_placeholder(locale)) id="pat-create-namespaces";
+                }))
+                label {
+                    input type="checkbox" name="adds_created" value="1" checked[form.adds_created()];
+                    " " (t::adds_created_label(locale))
                 }
             }
         }

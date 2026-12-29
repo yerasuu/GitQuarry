@@ -129,6 +129,8 @@ pub(super) fn account() -> Vec<(&'static str, Value)> {
                 "label": text(),
                 "kind": { "type": "string", "enum": ["git", "api"] },
                 "scopes": or_null(json!({ "type": "array", "items": reference("Scope") })),
+                "create_in": reference("CreateIn"),
+                "adds_created": flag(),
                 "repos": {
                     "type": "array",
                     "items": object(json!({
@@ -157,7 +159,7 @@ pub(super) fn account() -> Vec<(&'static str, Value)> {
                     "scopes": {
                         "type": "array",
                         "items": reference("Scope"),
-                        "description": "Every scope it is to have. Refused for a git token.",
+                        "description": "Every scope it is to have. Refused for a git token. One held to some places by `create_in` stays held to them while `repo:create` is among the scopes.",
                     },
                     "repos": {
                         "type": "array",

@@ -103,6 +103,8 @@ enum Access {
     /// The permission of this name in `token_permissions::CATALOGUE`, which no
     /// scope includes.
     Held(&'static str),
+    /// A token that may name the repos it makes (`adds_created`).
+    AddsCreated,
     /// `scope` on the token, and `permission` on the repo in the path: the
     /// lower of the token's ceiling there and its owner's own permission.
     Repo(ApiScope, Permission),

@@ -21,7 +21,7 @@ use crate::app::AppContext;
 use crate::auth::access;
 use crate::auth::entities::{ApiGrant, Permission, PersonalAccessToken, PersonalAccessTokenIndexes};
 use crate::auth::revoked_tokens::{self, HashedToken};
-use crate::auth::token_permissions::Risk;
+use crate::auth::token_permissions::{CreateIn, Risk, Subject};
 use crate::storage::Cas;
 use crate::storage::audit::format_unix_secs;
 use crate::storage::token_audit;
@@ -105,6 +105,11 @@ pub enum GrantError {
     LowerInside,
     /// A path list for a repo in a place of the token's, which opens all of it.
     PathRepoInPlace,
+    /// Making repos, and nowhere to make them.
+    NoPlaceToCreate,
+    /// A place to make repos in that is no group its owner owns, nor their
+    /// personal namespace.
+    UnknownPlaceToCreate,
 }
 
 impl fmt::Display for GrantError {
@@ -124,6 +129,13 @@ impl fmt::Display for GrantError {
             GrantError::PathRepoInPlace => write!(
                 f,
                 "a path list can't confine the token in a repo of a group or namespace it names, which opens it whole"
+            ),
+            GrantError::NoPlaceToCreate => {
+                write!(f, "a token that makes repos needs at least one place to make them in")
+            }
+            GrantError::UnknownPlaceToCreate => write!(
+                f,
+                "a token only makes repos in groups its owner owns and in their own personal namespace"
             ),
             GrantError::NoApiScope => write!(f, "an API token needs at least one scope"),
             GrantError::NoRepoForScope => write!(
@@ -329,7 +341,10 @@ pub fn check_grant(selection: &Selection, api: Option<&ApiGrant>) -> Result<()> 
     if grant.translated().permissions.is_empty() {
         return Err(GrantError::NoApiScope.into());
     }
-    if nowhere && grant.is_repo_bound() {
+    if let Some(refused) = refused_creation(&grant.translated()) {
+        return Err(refused.into());
+    }
+    if nowhere && grant.is_repo_bound() && !names_what_it_makes(&grant.translated()) {
         return Err(GrantError::NoRepoForScope.into());
     }
     for (repo_uid, paths) in &grant.paths {
@@ -352,11 +367,34 @@ pub fn check_grant(selection: &Selection, api: Option<&ApiGrant>) -> Result<()> 
     Ok(())
 }
 
+fn refused_creation(grant: &ApiGrant) -> Option<GrantError> {
+    if !grant.permissions.contains_key(&Subject::RepoCreate) {
+        return None;
+    }
+    match &grant.create_in {
+        None => Some(GrantError::NoPlaceToCreate),
+        Some(CreateIn::Listed(places)) if places.is_empty() => Some(GrantError::NoPlaceToCreate),
+        Some(CreateIn::Listed(places)) if places.len() > MAX_PLACES_PER_TOKEN => Some(GrantError::PlaceCount {
+            max: MAX_PLACES_PER_TOKEN,
+        }),
+        Some(CreateIn::Instance | CreateIn::Own | CreateIn::Listed(_)) => None,
+    }
+}
+
+/// Whether a token that names no repo gets some by itself, so that what it may
+/// do on repos means something from the start. Not so for `repo:admin` alone,
+/// which makes them only for an instance admin.
+fn names_what_it_makes(grant: &ApiGrant) -> bool {
+    let creates = grant.permissions.contains_key(&Subject::RepoCreate);
+    creates && grant.adds_created && matches!(grant.create_in, Some(CreateIn::Own | CreateIn::Listed(_)))
+}
+
 /// [`create`] for a `/_api/v1` and `/_packages/*` token, which git-smart-HTTP
 /// refuses, stored by permissions whichever way `grant` says them. `grant`
 /// needs at least one scope or permission, `scopes` at least one repo
 /// unless no scope is repo-bound (`packages:*` caps a namespace,
-/// `account:*` and `admin:*` an account, not a repo), and each of its path lists has to name a repo in `scopes` and
+/// `account:*` and `admin:*` an account, not a repo) or the token names those it
+/// makes with `repo:create`, and each of its path lists has to name a repo in `scopes` and
 /// hold only non-root paths `validate::validate_tree_path` accepts: a path is matched against request paths by whole segments, so
 /// anything else would either never match or match more than it says.
 ///

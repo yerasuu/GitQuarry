@@ -448,7 +448,7 @@ async fn create_token(
     form: &PatForm,
     locale: Locale,
 ) -> Result<NewToken, Failure> {
-    let Plan { grant, lifetime } = plan(ctx, headers, form, locale).await?;
+    let Plan { grant, lifetime } = plan(ctx, headers, me, form, locale).await?;
     let label = form.label.trim();
     access::validate_pat_label(label).map_err(|_| t::invalid_label(locale, access::MAX_PAT_LABEL_LEN))?;
     let means = Means::of(ctx, me).await;
@@ -480,7 +480,7 @@ async fn edit_token(
     editing: &Editing,
     locale: Locale,
 ) -> Result<String, Failure> {
-    let (change, _names) = editing.change(ctx, headers, form, locale).await?;
+    let (change, _names) = editing.change(ctx, headers, me, form, locale).await?;
     let edit = async |widening| {
         domain::pat::edit(ctx, &me.uid, editing.token.uid.as_str(), &change, widening)
             .await

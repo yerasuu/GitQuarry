@@ -112,27 +112,31 @@ struct CreateBody {
     visibility: Option<Visibility>,
 }
 
-/// `POST /_api/v1/repos`: an empty repo, as `/_new` makes one. The same
-/// operator gate as `/_new` (the owner is an instance admin) and the
-/// `repo:admin` scope, since the token names no repo this could be capped
-/// by.
+/// `POST /_api/v1/repos`: an empty repo, as `/_new` makes one, where the token
+/// makes them ([`domain::repo::token_repo_owner`]): with `repo:create` in the
+/// namespaces its owner owns, with `repo:admin` alone in any, only while they are
+/// an instance admin. It gives the token nothing on the repo it makes.
 pub(in crate::api) async fn create(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
     headers: HeaderMap,
     write: WriteRequest,
 ) -> Result<Response, ApiError> {
-    let Some(CreateIn::Instance) = principal.create_in() else {
-        return Err(
-            ApiError::new(ErrorCode::Forbidden, "creating a repo needs the `repo:admin` scope")
-                .with_hint("use a token with `repo:admin`, or fork an existing repo with `repo:write`"),
-        );
-    };
-    if !principal.user().is_admin {
-        return Err(
-            ApiError::new(ErrorCode::Forbidden, "creating a repo is for instance admins")
-                .with_hint("fork an existing repo instead, or ask an admin to create it"),
-        );
+    match principal.create_in() {
+        None => {
+            return Err(
+                ApiError::new(ErrorCode::Forbidden, "creating a repo needs the `repo:create` scope")
+                    .with_hint("use a token with `repo:create`, or fork an existing repo with `repo:write`"),
+            );
+        }
+        Some(CreateIn::Instance) if !principal.user().is_admin => {
+            return Err(ApiError::new(
+                ErrorCode::Forbidden,
+                "creating a repo with `repo:admin` is for instance admins",
+            )
+            .with_hint("use a token with `repo:create`, which makes repos in your own namespace and groups"));
+        }
+        Some(CreateIn::Instance | CreateIn::Own | CreateIn::Listed(_)) => {}
     }
     // To its end even if the client leaves: a create cut half-way leaves
     // objects and a name claim that nothing removes.
@@ -143,21 +147,41 @@ pub(in crate::api) async fn create(
         .map_err(|e| ApiError::internal(&e))
 }
 
+/// Who a repo the request makes in `namespace` belongs to, by the groups as they
+/// are stored now.
+async fn owner_of_new(ctx: &AppContext, principal: &ApiPrincipal, namespace: &str) -> Result<OwnerRef, ApiError> {
+    let refused = || {
+        ApiError::new(
+            ErrorCode::Forbidden,
+            format!("this token can't create a repo in `{namespace}`"),
+        )
+        .with_hint(
+            "name in `namespace` one the token makes repos in, see `create_in` in `GET /_api/v1/whoami`: \
+             your own username, or a group you own",
+        )
+    };
+    let places = principal.create_in().ok_or_else(refused)?;
+    let target = domain::repo::token_repo_owner(ctx, principal.user(), places, namespace);
+    let owner = REQUEST_BACKEND
+        .scope(ctx.latest_backend(), target)
+        .await
+        .map_err(|e| ApiError::internal(&e))?;
+    owner.ok_or_else(|| match places {
+        CreateIn::Instance => ApiError::new(
+            ErrorCode::InvalidParameter,
+            format!("no user or group named `{namespace}`"),
+        ),
+        CreateIn::Own | CreateIn::Listed(_) => refused(),
+    })
+}
+
 async fn run_create(ctx: &AppContext, principal: &ApiPrincipal, headers: &HeaderMap, write: WriteRequest) -> Response {
     write
         .run(ctx, principal, |mode, body| async move {
             let body: CreateBody = parse(&body)?;
             let user = principal.user();
             let namespace = body.namespace.as_deref().map_or(user.username.as_str(), str::trim);
-            let owner = domain::repo::resolve_owner_ref(ctx, namespace)
-                .await
-                .map_err(|e| ApiError::internal(&e))?
-                .ok_or_else(|| {
-                    ApiError::new(
-                        ErrorCode::InvalidParameter,
-                        format!("no user or group named `{namespace}`"),
-                    )
-                })?;
+            let owner = owner_of_new(ctx, principal, namespace).await?;
             let (display_name, full_name) =
                 domain::repo::new_repo_name(namespace, &body.name, Locale::DEFAULT).map_err(|e| invalid(&e))?;
             let description = description(body.description.as_deref())?.flatten();

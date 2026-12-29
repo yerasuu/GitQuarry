@@ -7,6 +7,7 @@ use crate::app::AppContext;
 use crate::auth::access;
 use crate::auth::domain::group;
 use crate::auth::entities::{Group, Permission, PersonalAccessToken};
+use crate::auth::token_permissions::CreateIn;
 use crate::storage::entities::OwnerRef;
 use crate::storage::settings;
 use crate::storage::uid::Uid;
@@ -72,12 +73,36 @@ pub(super) async fn refusal(
             return Ok(Some(GrantError::UnknownPlace));
         }
     }
+    if creates_elsewhere(ctx, before, after).await? {
+        return Ok(Some(GrantError::UnknownPlaceToCreate));
+    }
     if before.is_none_or(|before| before.namespaces != after.namespaces) && lowers_inside(ctx, after).await? {
         return Ok(Some(GrantError::LowerInside));
     }
     Ok(confined_in_place(ctx, before, after)
         .await?
         .then_some(GrantError::PathRepoInPlace))
+}
+
+/// Whether `after` names a place to make repos in, which `before` didn't, where
+/// its owner couldn't make one now without being an instance admin.
+async fn creates_elsewhere(
+    ctx: &AppContext,
+    before: Option<&PersonalAccessToken>,
+    after: &PersonalAccessToken,
+) -> Result<bool> {
+    let listed =
+        |token: &PersonalAccessToken| match token.api.as_ref().map(|grant| grant.translated().create_in.clone()) {
+            Some(Some(CreateIn::Listed(places))) => places,
+            Some(None | Some(CreateIn::Instance | CreateIn::Own)) | None => BTreeSet::new(),
+        };
+    let had = before.map(listed).unwrap_or_default();
+    for place in listed(after).difference(&had) {
+        if *place != after.owner_uid && !access::owns_group(&after.owner_uid, &enclosing(ctx, place).await?) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Whether `token` names a group with a lower ceiling than one it is inside.

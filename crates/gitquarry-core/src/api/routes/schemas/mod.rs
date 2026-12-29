@@ -176,6 +176,17 @@ fn shared() -> Vec<(&'static str, Value)> {
         ),
         ("Scope", json!({ "type": "string", "enum": ApiScope::ALL })),
         (
+            "CreateIn",
+            json!({
+                "oneOf": [
+                    { "type": "null" },
+                    { "type": "string", "enum": ["instance", "own"] },
+                    object(json!({ "listed": { "type": "array", "items": uid() } })),
+                ],
+                "description": "Where the token creates repos, always as far as its owner may: nowhere (`null`); in any namespace while they are an instance admin (`instance`); in their own and in every group they own (`own`); or in those of them with these uids, and the groups inside (`listed`).",
+            }),
+        ),
+        (
             "Visibility",
             json!({ "type": "string", "enum": ["public", "limited", "private", "unlisted"] }),
         ),
@@ -309,6 +320,8 @@ fn discovery() -> Vec<(&'static str, Value)> {
                     "expires_at": time_or_null(),
                     "last_used_at": time_or_null(),
                     "scopes": or_null(json!({ "type": "array", "items": reference("Scope") })),
+                    "create_in": reference("CreateIn"),
+                    "adds_created": { "type": "boolean", "description": "Whether the token may add to itself, with `POST /tokens/self/repos`, the repos it creates or forks." },
                     "namespaces": {
                         "type": "array",
                         "items": object(json!({

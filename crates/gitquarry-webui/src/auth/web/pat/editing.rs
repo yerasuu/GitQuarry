@@ -9,8 +9,9 @@ use axum::http::HeaderMap;
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::pat::{Edit, EditError, RenewalError};
-use gitquarry_core::auth::entities::{ApiGrant, Permission, PersonalAccessToken, User};
-use gitquarry_core::auth::token_permissions::Permissions;
+use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, PersonalAccessToken, User};
+use gitquarry_core::auth::token_permissions::{CreateIn, Permissions};
+use gitquarry_core::domain;
 use gitquarry_core::storage::settings;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_i18n::Locale;
@@ -22,6 +23,9 @@ pub(super) struct Editing {
     pub(super) token: PersonalAccessToken,
     /// The names of the repos it names that this session may see listed.
     names: BTreeMap<Uid, String>,
+    /// Those of the namespaces it creates repos in that its owner still owns, if
+    /// it is held to some. Saving the form drops the others.
+    creates_in: Option<Vec<String>>,
 }
 
 impl Editing {
@@ -65,7 +69,12 @@ impl Editing {
                 names.insert(repo.clone(), config.full_name);
             }
         }
-        Ok(Editing { token, names })
+        let creates_in = creates_in(ctx, me, &token).await.map_err(|e| failed(&e, locale))?;
+        Ok(Editing {
+            token,
+            names,
+            creates_in,
+        })
     }
 
     pub(super) fn is_api(&self) -> bool {
@@ -103,6 +112,10 @@ impl Editing {
         for scope in self.token.api.iter().flat_map(ApiGrant::names) {
             form.tick(scope);
         }
+        if form.has_scope(ApiScope::RepoCreate) {
+            let adds_created = self.token.api.as_ref().is_some_and(|grant| grant.adds_created);
+            form.create_repos(self.creates_in.as_deref(), adds_created);
+        }
         form
     }
 
@@ -115,12 +128,13 @@ impl Editing {
         &self,
         ctx: &AppContext,
         headers: &HeaderMap,
+        me: &User,
         form: &PatForm,
         locale: Locale,
     ) -> Result<(Edit, BTreeMap<Uid, String>), String> {
         let label = form.label.trim();
         access::validate_pat_label(label).map_err(|_| t::invalid_label(locale, access::MAX_PAT_LABEL_LEN))?;
-        let Grant { mut repos, names, api } = grant(ctx, headers, form, self.is_api(), locale).await?;
+        let Grant { mut repos, names, api } = grant(ctx, headers, me, form, self.is_api(), locale).await?;
         let (permissions, paths) = match api {
             Some(mut api) => {
                 // The form shows every path of these repos, so one it leaves
@@ -131,7 +145,14 @@ impl Editing {
                     .collect();
                 // Of repos the form gives no access to; `plan_edit` refuses them.
                 paths.append(&mut api.paths);
-                (Some(Permissions::from(api.scopes)), paths)
+                let permissions = Permissions {
+                    levels: api.permissions,
+                    create_in: api.create_in,
+                    packages_in: api.packages_in,
+                    groups: api.groups,
+                    adds_created: api.adds_created,
+                };
+                (Some(permissions), paths)
             }
             None => (None, BTreeMap::new()),
         };
@@ -159,6 +180,34 @@ impl Editing {
         };
         Ok((change, names))
     }
+}
+
+/// [`Editing::creates_in`] of `token`, whose owner is `me`.
+async fn creates_in(ctx: &AppContext, me: &User, token: &PersonalAccessToken) -> anyhow::Result<Option<Vec<String>>> {
+    let grant = token.api.as_ref().map(ApiGrant::translated);
+    let Some(CreateIn::Listed(places)) = grant.and_then(|grant| grant.create_in.clone()) else {
+        return Ok(None);
+    };
+    let mut names = Vec::with_capacity(places.len());
+    for uid in &places {
+        let name = if *uid == me.uid {
+            Some(me.username.clone())
+        } else {
+            let group = access::resolve_group_uid(ctx.backend().as_ref(), &ctx.cipher, uid).await?;
+            group.map(|group| group.name)
+        };
+        let Some(name) = name else {
+            continue;
+        };
+        if domain::repo::token_repo_owner(ctx, me, &CreateIn::Own, &name)
+            .await?
+            .is_some()
+        {
+            names.push(name);
+        }
+    }
+    names.sort();
+    Ok(Some(names))
 }
 
 pub(super) fn edit_refusal(refused: EditError, locale: Locale) -> String {

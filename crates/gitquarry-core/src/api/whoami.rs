@@ -5,7 +5,7 @@ use crate::app::AppContext;
 use crate::auth::access;
 use crate::auth::domain::pat;
 use crate::auth::entities::{ApiGrant, ApiScope, Permission};
-use crate::auth::token_permissions::{Level, Subject};
+use crate::auth::token_permissions::{CreateIn, Level, Subject};
 use crate::storage::entities::RepoConfig;
 use crate::storage::settings;
 use crate::storage::uid::Uid;
@@ -39,6 +39,8 @@ struct TokenInfo<'a> {
     expires_at: Option<&'a str>,
     last_used_at: Option<&'a str>,
     scopes: Option<BTreeSet<ApiScope>>,
+    create_in: Option<&'a CreateIn>,
+    adds_created: bool,
     namespaces: Vec<PlaceInfo<'a>>,
 }
 
@@ -167,6 +169,8 @@ pub(super) async fn handler(
             expires_at: token.expires_at.as_deref(),
             last_used_at: token.last_used_at.as_deref(),
             scopes: token.api.as_ref().map(ApiGrant::names),
+            create_in: principal.create_in(),
+            adds_created: principal.adds_created(),
             namespaces,
         },
         scopes: Page { items, next_cursor },

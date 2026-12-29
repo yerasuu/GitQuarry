@@ -155,8 +155,8 @@ async fn plan(
 
 /// `POST /_api/v1/tokens/self/repos`: adds repos this token created or
 /// forked, named by their uids, to its own scope, each at the requested
-/// `ceiling` capped by the owner's permission there. Needs `repo:admin`, the scope that creates
-/// repos and the only one whose ceiling reaches `owner`. A repo the token
+/// `ceiling` capped by the owner's permission there. Needs [`ApiPrincipal::adds_created`], which `repo:admin` has
+/// and `repo:create` may be given. A repo the token
 /// already names is left as it is, so a repeat succeeds and changes
 /// nothing. All or nothing: one refused repo refuses the request.
 pub(super) async fn add_repos(
@@ -167,9 +167,12 @@ pub(super) async fn add_repos(
     if !principal.adds_created() {
         return Err(ApiError::new(
             ErrorCode::Forbidden,
-            "adding repos to a token needs the `repo:admin` scope",
+            "this token may not add the repos it creates to itself",
         )
-        .with_hint("ask the token's owner to grant the repo in the web UI instead"));
+        .with_hint(
+            "that takes `repo:admin`, or `repo:create` with adding what it creates; or the token's owner grants \
+             the repo on /_account/pat",
+        ));
     }
     let (ctx, principal) = (&ctx, &principal);
     let response = write

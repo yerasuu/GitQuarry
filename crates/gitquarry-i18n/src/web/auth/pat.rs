@@ -139,10 +139,10 @@ fn risk_maxima(locale: Locale, sensitive: u32, admin: u32) -> String {
     let (sensitive, admin) = (day_count(locale, sensitive), day_count(locale, admin));
     match locale {
         Locale::Es => format!(
-            "Uno que administra repositorios o grupos (repo:admin) dura como mucho {sensitive}, y uno que administra la instancia (admin:read, admin:write), {admin}."
+            "Uno que administra repositorios o grupos (repo:admin) o los crea (repo:create) dura como mucho {sensitive}, y uno que administra la instancia (admin:read, admin:write), {admin}."
         ),
         Locale::En => format!(
-            "One that administers repos or groups (repo:admin) lives at most {sensitive}, and one that administers the instance (admin:read, admin:write), {admin}."
+            "One that administers repos or groups (repo:admin) or creates them (repo:create) lives at most {sensitive}, and one that administers the instance (admin:read, admin:write), {admin}."
         ),
     }
 }
@@ -221,10 +221,10 @@ pub fn lifetime_hint_max(locale: Locale, max: u32, sensitive: u32, admin: u32) -
     let (max, risky) = (day_count(locale, max), risk_maxima(locale, sensitive, admin));
     match locale {
         Locale::Es => format!(
-            "Por defecto 90 días (30 con repo:admin, admin:read o admin:write), o el máximo si es menor. Esta instancia no deja que un token viva más de {max}. {risky} Renovarlo por la API (/_api/v1/tokens/self/renew) lo alarga dentro de su máximo, contado desde que se creó. A medida, escribe un número entero de días."
+            "Por defecto 90 días (30 con repo:admin, repo:create, admin:read o admin:write), o el máximo si es menor. Esta instancia no deja que un token viva más de {max}. {risky} Renovarlo por la API (/_api/v1/tokens/self/renew) lo alarga dentro de su máximo, contado desde que se creó. A medida, escribe un número entero de días."
         ),
         Locale::En => format!(
-            "90 days by default (30 with repo:admin, admin:read or admin:write), or the maximum if lower. This instance lets no token live longer than {max}. {risky} Renewing it through the API (/_api/v1/tokens/self/renew) extends it within its maximum, counted from its creation. For a custom lifetime, write a whole number of days."
+            "90 days by default (30 with repo:admin, repo:create, admin:read or admin:write), or the maximum if lower. This instance lets no token live longer than {max}. {risky} Renewing it through the API (/_api/v1/tokens/self/renew) extends it within its maximum, counted from its creation. For a custom lifetime, write a whole number of days."
         ),
     }
 }
@@ -232,10 +232,10 @@ pub fn lifetime_hint_open(locale: Locale, sensitive: u32, admin: u32) -> String 
     let risky = risk_maxima(locale, sensitive, admin);
     match locale {
         Locale::Es => format!(
-            "Por defecto 90 días (30 con repo:admin, admin:read o admin:write). Esta instancia no fija un máximo para los demás, que también pueden no caducar nunca. {risky} A medida, escribe un número entero de días."
+            "Por defecto 90 días (30 con repo:admin, repo:create, admin:read o admin:write). Esta instancia no fija un máximo para los demás, que también pueden no caducar nunca. {risky} A medida, escribe un número entero de días."
         ),
         Locale::En => format!(
-            "90 days by default (30 with repo:admin, admin:read or admin:write). This instance sets no maximum for the others, which may also never expire. {risky} For a custom lifetime, write a whole number of days."
+            "90 days by default (30 with repo:admin, repo:create, admin:read or admin:write). This instance sets no maximum for the others, which may also never expire. {risky} For a custom lifetime, write a whole number of days."
         ),
     }
 }
@@ -262,9 +262,34 @@ msg!(scope_repo_merge() {
     Locale::Es => "Lee el repositorio y fusiona merge requests. No hace commits ni comenta.",
     Locale::En => "Reads the repo and merges merge requests. It does not commit or comment.",
 });
+msg!(scope_repo_create() {
+    Locale::Es => "Crea repositorios vacíos en tu espacio personal y en los grupos de los que eres owner. No lee ni cambia nada, tampoco lo que crea.",
+    Locale::En => "Creates empty repos in your personal namespace and in the groups you own. It reads and changes nothing, not even what it creates.",
+});
+msg!(create_in_label() { Locale::Es => "crear repositorios", Locale::En => "creating repos" });
+msg!(create_in_where() { Locale::Es => "dónde", Locale::En => "where" });
+msg!(create_in_own() {
+    Locale::Es => "en mi espacio personal y en todos los grupos de los que soy owner, también los que vengan",
+    Locale::En => "in my personal namespace and every group I own, those to come included",
+});
+msg!(create_in_listed() { Locale::Es => "solo en estos", Locale::En => "only in these" });
+msg!(create_namespaces_label() { Locale::Es => "solo en", Locale::En => "only in" });
+msg!(create_namespaces_hint() {
+    Locale::Es => "Tu nombre de usuario o grupos de los que eres owner, separados por comas. Un grupo incluye sus subgrupos. Si escribes algo aquí, el token no crea en ningún otro sitio.",
+    Locale::En => "Your username or groups you own, separated by commas. A group includes its subgroups. With anything written here, the token creates nowhere else.",
+});
+msg!(create_namespaces_placeholder() { Locale::Es => "equipo, equipo/web", Locale::En => "team, team/web" });
+msg!(adds_created_label() {
+    Locale::Es => "Puede añadirse los repositorios que cree, para usar en ellos sus otros permisos.",
+    Locale::En => "It may add the repos it creates to itself, to use its other permissions on them.",
+});
+msg!(creates_in_some(places: usize) {
+    Locale::Es => "sitios donde crea: {places}",
+    Locale::En => "places it creates in: {places}",
+});
 msg!(scope_repo_admin() {
-    Locale::Es => "Todo lo del repositorio: leer, escribir, fusionar, crear repositorios y cambiar sus ajustes. Para los ajustes, da al repositorio maintainer u owner escribiéndolo a mano.",
-    Locale::En => "Everything in the repo: reading, writing, merging, creating repos and changing their settings. For settings, give the repo maintainer or owner by writing it by hand.",
+    Locale::Es => "Todo lo del repositorio: leer, escribir, fusionar y cambiar sus ajustes. Mientras administres la instancia, también crea repositorios en cualquier sitio. Para los ajustes, da al repositorio maintainer u owner escribiéndolo a mano.",
+    Locale::En => "Everything in the repo: reading, writing, merging and changing its settings. While you are an instance admin, it creates repos anywhere too. For settings, give the repo maintainer or owner by writing it by hand.",
 });
 msg!(scope_tracker_read() {
     Locale::Es => "Lee tareas, tablero e hitos.",
@@ -328,6 +353,7 @@ msg!(presets_hint() {
 msg!(preset_clone() { Locale::Es => "clonar y hacer push", Locale::En => "clone and push" });
 msg!(preset_ci() { Locale::Es => "CI de solo lectura", Locale::En => "read-only CI" });
 msg!(preset_gq() { Locale::Es => "gq (línea de comandos)", Locale::En => "gq (command line)" });
+msg!(preset_create() { Locale::Es => "crear repositorios", Locale::En => "create repos" });
 msg!(preset_packages() { Locale::Es => "publicar paquetes", Locale::En => "publish packages" });
 msg!(preset_wants_read() {
     Locale::Es => "Para este uso basta con dar «leer» a cada repositorio que necesite.",
@@ -416,6 +442,19 @@ msg!(summary_git() {
 msg!(summary_api() {
     Locale::Es => "Usa la API, gq y el registro de paquetes. No clona ni hace push con git.",
     Locale::En => "Uses the API, gq and the package registry. It can't clone or push with git.",
+});
+msg!(summary_creates_own() {
+    Locale::Es => "Crea repositorios en tu espacio personal y en los grupos de los que seas owner.",
+    Locale::En => "Creates repos in your personal namespace and in the groups you own.",
+});
+msg!(summary_creates_only_in() { Locale::Es => "Crea repositorios solo en", Locale::En => "Creates repos only in" });
+msg!(summary_adds_created() {
+    Locale::Es => "Puede añadirse los que cree y usar en ellos sus otros permisos.",
+    Locale::En => "It may add those it creates to itself, and use its other permissions on them.",
+});
+msg!(summary_leaves_created() {
+    Locale::Es => "No llega a los que crea, salvo que se los des tú.",
+    Locale::En => "It doesn't reach those it creates, unless you give them to it.",
 });
 msg!(summary_repos() { Locale::Es => "Solo en estos repositorios:", Locale::En => "Only in these repos:" });
 msg!(summary_no_repos() { Locale::Es => "No llega a ningún repositorio.", Locale::En => "It reaches no repo." });
@@ -545,6 +584,18 @@ msg!(path_repo_not_named() {
 msg!(path_repo_in_place() {
     Locale::Es => "rutas: el token llega a un grupo o espacio personal entero que contiene ese repositorio, así que una lista de rutas no lo limitaría. Quita la línea.",
     Locale::En => "paths: the token reaches a whole group or personal namespace holding that repo, so a path list would not confine it. Remove the line.",
+});
+msg!(create_namespace_not_owned(name: &str) {
+    Locale::Es => "crear repositorios: no eres owner de ningún espacio llamado «{name}».",
+    Locale::En => "creating repos: you own no namespace called \"{name}\".",
+});
+msg!(no_place_to_create() {
+    Locale::Es => "crear repositorios: has elegido «solo en estos» sin escribir ninguno.",
+    Locale::En => "creating repos: \"only in these\" is chosen and none is written.",
+});
+msg!(unknown_place_to_create() {
+    Locale::Es => "un token solo crea repositorios en tu espacio personal y en grupos de los que eres owner.",
+    Locale::En => "a token only creates repos in your personal namespace and in groups you own.",
 });
 msg!(unknown_place() {
     Locale::Es => "un token solo llega a grupos de los que eres miembro y a tu espacio personal.",

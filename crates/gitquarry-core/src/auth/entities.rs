@@ -586,6 +586,13 @@ pub enum ApiScope {
     RepoMerge,
     #[serde(rename = "repo:admin")]
     RepoAdmin,
+    /// Makes empty repos in the owner's own namespace and the groups they own,
+    /// and nothing on any repo, those it made included. Newer than the twelve
+    /// others and spelled as its permission: no stored token has it among its
+    /// names, and [`Self::RepoAdmin`], which makes repos only for an instance
+    /// admin, doesn't include it.
+    #[serde(rename = "repo:create")]
+    RepoCreate,
     #[serde(rename = "tracker:read")]
     TrackerRead,
     #[serde(rename = "tracker:write")]
@@ -619,11 +626,12 @@ pub enum ApiScope {
 }
 
 impl ApiScope {
-    pub const ALL: [ApiScope; 12] = [
+    pub const ALL: [ApiScope; 13] = [
         ApiScope::RepoRead,
         ApiScope::RepoWrite,
         ApiScope::RepoMerge,
         ApiScope::RepoAdmin,
+        ApiScope::RepoCreate,
         ApiScope::TrackerRead,
         ApiScope::TrackerWrite,
         ApiScope::PackagesRead,
@@ -668,6 +676,7 @@ impl ApiScope {
                 ApiScope::AccountWrite => other == ApiScope::AccountRead,
                 ApiScope::AdminWrite => other == ApiScope::AdminRead,
                 ApiScope::RepoRead
+                | ApiScope::RepoCreate
                 | ApiScope::TrackerRead
                 | ApiScope::PackagesRead
                 | ApiScope::AccountRead
@@ -681,6 +690,7 @@ impl ApiScope {
             ApiScope::RepoWrite => "repo:write",
             ApiScope::RepoMerge => "repo:merge",
             ApiScope::RepoAdmin => "repo:admin",
+            ApiScope::RepoCreate => "repo:create",
             ApiScope::TrackerRead => "tracker:read",
             ApiScope::TrackerWrite => "tracker:write",
             ApiScope::PackagesRead => "packages:read",

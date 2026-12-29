@@ -536,7 +536,7 @@ async fn a_retried_create_with_the_same_key_creates_one_repo() {
 }
 
 #[tokio::test]
-async fn creating_needs_an_admin_owner_and_the_repo_admin_scope() {
+async fn creating_with_repo_admin_needs_an_admin_owner() {
     let dir = tempfile::tempdir().unwrap();
     let env = Env::new(dir.path());
     let root = env.admin("root").await;

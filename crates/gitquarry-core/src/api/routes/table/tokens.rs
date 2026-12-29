@@ -1,9 +1,8 @@
 use super::{CURSOR, LIMIT};
-use crate::api::routes::Access::Scope;
+use crate::api::routes::Access::AddsCreated;
 use crate::api::routes::Kind::{Text, Time};
 use crate::api::routes::{Answer, Body, Op, Param, Route};
 use crate::api::{audit, token_lifetime, tokens};
-use crate::auth::entities::ApiScope::RepoAdmin;
 
 const AUDIT_QUERY: &[Param] = &[
     Param::optional("since", Time, "Only the events at or after this time."),
@@ -35,7 +34,7 @@ pub(super) fn token_routes() -> Vec<Route> {
                          permission there; 32 per request, 256 per token. A repo already named is left as it \
                          is. All or nothing: one refused repo refuses the request.",
                     )
-                    .needs(Scope(RepoAdmin))
+                    .needs(AddsCreated)
                     .body(Body::Json("TokenReposAdd")),
             ],
         ),
@@ -61,7 +60,7 @@ pub(super) fn token_routes() -> Vec<Route> {
                         "Renew this token",
                         "Sets its expiry to `days` from now, within the maximum of what it can do and never \
                          past its creation plus that maximum: `[api] max_admin_token_lifetime_days` with \
-                         `admin:*`, `max_sensitive_token_lifetime_days` with `repo:admin` or `groups:write`, \
+                         `admin:*`, `max_sensitive_token_lifetime_days` with `repo:admin`, `repo:create` or `groups:write`, \
                          `max_token_lifetime_days` otherwise. An expired token can't renew itself.",
                     )
                     .body(Body::Json("TokenRenew")),

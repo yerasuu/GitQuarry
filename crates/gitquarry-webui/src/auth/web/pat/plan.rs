@@ -7,7 +7,10 @@ use crate::webui::repo::can_view_repo;
 use axum::http::HeaderMap;
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::domain::pat::{self, GrantError, Lifetime, LifetimeError, Selection};
-use gitquarry_core::auth::entities::{ApiGrant, Permission};
+use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, User};
+use gitquarry_core::auth::token_permissions::{CreateIn, Permissions};
+use gitquarry_core::domain;
+use gitquarry_core::storage::entities::OwnerRef;
 use gitquarry_core::storage::settings;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::validate::validate_tree_path;
@@ -37,10 +40,11 @@ pub(super) struct Grant {
 pub(super) async fn plan(
     ctx: &AppContext,
     headers: &HeaderMap,
+    me: &User,
     form: &PatForm,
     locale: Locale,
 ) -> Result<Plan, String> {
-    let grant = grant(ctx, headers, form, form.is_api(), locale).await?;
+    let grant = grant(ctx, headers, me, form, form.is_api(), locale).await?;
     let lifetime = requested_lifetime(form, ctx.api_limits.max_token_lifetime_days(), locale)?;
     let selection = Selection {
         repos: grant.repos.clone(),
@@ -62,6 +66,7 @@ pub(super) async fn plan(
 pub(super) async fn grant(
     ctx: &AppContext,
     headers: &HeaderMap,
+    me: &User,
     form: &PatForm,
     api: bool,
     locale: Locale,
@@ -80,10 +85,14 @@ pub(super) async fn grant(
         names.insert(uid, name);
     }
     let api = if api {
+        let mut permissions = Permissions::from(form.api_scopes());
+        if form.has_scope(ApiScope::RepoCreate) {
+            permissions.create_in = Some(creation_places(ctx, me, form, locale).await?);
+            permissions.adds_created |= form.adds_created();
+        }
         Some(ApiGrant {
-            scopes: form.api_scopes(),
             paths: resolve_paths(ctx, headers, form, locale).await?,
-            ..ApiGrant::default()
+            ..ApiGrant::from(permissions)
         })
     } else if form.names_paths() {
         return Err(t::paths_on_git_token(locale));
@@ -91,6 +100,24 @@ pub(super) async fn grant(
         None
     };
     Ok(Grant { repos, names, api })
+}
+
+/// Where `form` lets a token of `me` create repos. A namespace `me` doesn't own
+/// gets the answer of one that doesn't exist.
+async fn creation_places(ctx: &AppContext, me: &User, form: &PatForm, locale: Locale) -> Result<CreateIn, String> {
+    let Some(names) = form.creates_only_in() else {
+        return Ok(CreateIn::Own);
+    };
+    let mut places = BTreeSet::new();
+    for name in names {
+        let owner = domain::repo::token_repo_owner(ctx, me, &CreateIn::Own, name)
+            .await
+            .map_err(|e| failed(&e, locale))?
+            .ok_or_else(|| t::create_namespace_not_owned(locale, name))?;
+        let (OwnerRef::User(uid) | OwnerRef::Group(uid)) = owner;
+        places.insert(uid);
+    }
+    Ok(CreateIn::Listed(places))
 }
 
 fn access_ceiling(access: &str, locale: Locale) -> Result<Permission, String> {
@@ -228,6 +255,8 @@ pub(super) fn refusal(error: &anyhow::Error, locale: Locale) -> String {
         Some(GrantError::PlaceCeiling) => t::place_ceiling(locale),
         Some(GrantError::LowerInside) => t::lower_inside(locale),
         Some(GrantError::PathRepoInPlace) => t::path_repo_in_place(locale),
+        Some(GrantError::NoPlaceToCreate) => t::no_place_to_create(locale),
+        Some(GrantError::UnknownPlaceToCreate) => t::unknown_place_to_create(locale),
         None => failed(error, locale),
     }
 }

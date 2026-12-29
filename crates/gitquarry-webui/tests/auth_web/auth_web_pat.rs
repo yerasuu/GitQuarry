@@ -3,6 +3,8 @@
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
+use gitquarry_core::auth::access;
+use gitquarry_core::auth::token_permissions::CreateIn;
 use gitquarry_test_support::{PASSWORD, Page, Session, ctx, send, user};
 use std::sync::Arc;
 
@@ -1162,6 +1164,7 @@ async fn each_use_fills_the_form_in() {
         ("clone", "git", &[][..]),
         ("ci", "git", &[]),
         ("gq", "api", &["repo:write", "tracker:write"]),
+        ("create", "api", &["repo:create"]),
         ("packages", "api", &["packages:write"]),
         ("nonsense", "git", &[]),
     ] {
@@ -1178,6 +1181,67 @@ async fn each_use_fills_the_form_in() {
         }
         assert_eq!(html.contains("aria-current=\"true\""), preset != "nonsense", "{preset}");
     }
+}
+
+/// Its form names no repo, and says where only in words of its own.
+#[tokio::test]
+async fn a_token_that_only_creates_repos_is_made_without_any() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, session, ctx) = app_with_bobs_repos(dir.path()).await;
+    let create = async |extra: &[(&str, &str)]| {
+        let mut fields = vec![("label", "maker"), ("pat_action", "create"), ("kind", "api")];
+        fields.push(("repo:create", "1"));
+        fields.extend_from_slice(extra);
+        post_pat(&app, &session, &fields).await.body
+    };
+    let everywhere = create(&[("create_in", "own")]).await;
+    let secret = revealed_secret(&everywhere).to_string();
+    let grant = async |secret: &str| {
+        let token = access::resolve_by_secret(ctx.backend().as_ref(), &ctx.cipher, secret).await;
+        let token = token.unwrap().unwrap();
+        assert!(token.scopes.is_empty());
+        token.api.unwrap()
+    };
+    let made = grant(&secret).await;
+    assert_eq!((made.create_in, made.adds_created), (Some(CreateIn::Own), false));
+
+    // Names typed count, whatever was chosen: a browser without JavaScript posts
+    // the choice it was left with.
+    let some = create(&[
+        ("create_in", "own"),
+        ("create_namespaces", " alice , "),
+        ("adds_created", "1"),
+    ])
+    .await;
+    assert!(some.contains("places it creates in: 1"), "{some}");
+    let made = grant(revealed_secret(&some)).await;
+    let alice = access::get_user(ctx.backend().as_ref(), &ctx.cipher, "alice").await;
+    let alice = alice.unwrap().0.unwrap().uid;
+    let only = CreateIn::Listed([alice].into());
+    assert_eq!((made.create_in, made.adds_created), (Some(only), true));
+
+    let empty = create(&[("create_in", "listed")]).await;
+    assert!(empty.contains("none is written"), "{empty}");
+    let bobs = create(&[("create_namespaces", "bob")]).await;
+    let nobodys = create(&[("create_namespaces", "nobody")]).await;
+    assert!(bobs.contains("you own no namespace called"), "{bobs}");
+    assert!(nobodys.contains("you own no namespace called"), "{nobodys}");
+    assert_eq!(expiries(&ctx).await.len(), 2);
+
+    let summary = async |extra: &[(&str, &str)]| {
+        let mut fields = vec![("pat_action", "create"), ("preview", "summary"), ("kind", "api")];
+        fields.push(("repo:create", "1"));
+        fields.extend_from_slice(extra);
+        post_pat(&app, &session, &fields).await.body
+    };
+    let alone = summary(&[]).await;
+    assert!(alone.contains("in the groups you own."), "{alone}");
+    assert!(alone.contains("reach those it creates"), "{alone}");
+    assert!(alone.contains("It reaches no repo."), "{alone}");
+    assert!(alone.contains(&day_in(30)), "{alone}");
+    let listed = summary(&[("create_namespaces", "alice"), ("adds_created", "1")]).await;
+    assert!(listed.contains("only in <code>alice</code>."), "{listed}");
+    assert!(listed.contains("It may add those it creates"), "{listed}");
 }
 
 #[tokio::test]

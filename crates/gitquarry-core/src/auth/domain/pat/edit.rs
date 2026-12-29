@@ -14,7 +14,7 @@ use super::{
 use crate::app::AppContext;
 use crate::auth::access;
 use crate::auth::entities::{ApiGrant, Permission, PersonalAccessToken};
-use crate::auth::token_permissions::{Level, Permissions, Reach, Subject, Within};
+use crate::auth::token_permissions::{CreateIn, Level, Permissions, Reach, Subject, Within};
 use crate::storage::Cas;
 use crate::storage::audit::format_unix_secs;
 use crate::storage::uid::Uid;
@@ -258,8 +258,8 @@ pub fn covers(outer: &PersonalAccessToken, inner: &PersonalAccessToken) -> bool 
 
 /// [`covers`], with a group covering those inside it, at whatever depth: for one
 /// token to renew another or give it more. The ceiling that counts over a group is
-/// that of the closest one `outer` names. The groups a permission on them is held
-/// over go by the same rule. A repo `outer` names for some paths, and has as one of
+/// that of the closest one `outer` names. The groups a permission on them, or on
+/// making repos, is held over go by the same rule. A repo `outer` names for some paths, and has as one of
 /// a group as well, counts at what the group leaves it there.
 ///
 /// # Errors
@@ -272,6 +272,7 @@ pub async fn covers_with_groups(
 ) -> Result<bool> {
     Ok(covers_but_groups(outer, inner)
         && covers_groups_run(ctx, outer, inner).await?
+        && covers_creation(ctx, outer, inner).await?
         && places::covered(ctx, outer, inner).await?
         && !places::exceeds_place(ctx, outer, inner).await?)
 }
@@ -285,8 +286,30 @@ async fn covers_groups_run(ctx: &AppContext, outer: &PersonalAccessToken, inner:
         (None, Some(_)) | (Some(Within::Listed(_)), Some(Within::Own)) => return Ok(false),
         (Some(Within::Listed(outer)), Some(Within::Listed(inner))) => (outer, inner),
     };
-    for uid in inner.difference(&outer) {
-        if !places::is_within(ctx, uid, &outer).await? {
+    covers_listed(ctx, &outer, &inner).await
+}
+
+/// Whether `outer` makes repos everywhere `inner` does, a group standing for
+/// those inside it too.
+async fn covers_creation(ctx: &AppContext, outer: &PersonalAccessToken, inner: &PersonalAccessToken) -> Result<bool> {
+    let place = |token: &PersonalAccessToken| {
+        token
+            .api
+            .as_ref()
+            .and_then(|grant| grant.translated().create_in.clone())
+    };
+    match (place(outer), place(inner)) {
+        (_, None)
+        | (Some(CreateIn::Instance), Some(CreateIn::Instance))
+        | (Some(CreateIn::Own), Some(CreateIn::Own | CreateIn::Listed(_))) => Ok(true),
+        (Some(CreateIn::Listed(outer)), Some(CreateIn::Listed(inner))) => covers_listed(ctx, &outer, &inner).await,
+        (None | Some(CreateIn::Instance | CreateIn::Own | CreateIn::Listed(_)), Some(_)) => Ok(false),
+    }
+}
+
+async fn covers_listed(ctx: &AppContext, outer: &BTreeSet<Uid>, inner: &BTreeSet<Uid>) -> Result<bool> {
+    for uid in inner.difference(outer) {
+        if !places::is_within(ctx, uid, outer).await? {
             return Ok(false);
         }
     }
@@ -382,20 +405,9 @@ pub fn plan_edit(ctx: &AppContext, token: PersonalAccessToken, change: &Edit) ->
 
 fn change_grant(grant: &mut ApiGrant, repos: &BTreeMap<Uid, Permission>, change: &Edit) -> Result<(), EditError> {
     *grant = match change.permissions.clone() {
-        Some(Permissions {
-            levels,
-            create_in,
-            packages_in,
-            groups,
-            adds_created,
-        }) => ApiGrant {
-            scopes: BTreeSet::new(),
-            permissions: levels,
+        Some(permissions) => ApiGrant {
             paths: std::mem::take(&mut grant.paths),
-            create_in,
-            packages_in,
-            groups,
-            adds_created,
+            ..ApiGrant::from(permissions)
         },
         None => grant.translated().into_owned(),
     };

@@ -18,6 +18,9 @@ const MAX_FILLED_ROWS: usize = 8;
 /// The [`PATH_KIND`] of a single file; any other value is a directory.
 pub(super) const FILE: &str = "file";
 
+/// The `create_in` of a token that creates repos in some namespaces only.
+pub(super) const LISTED: &str = "listed";
+
 /// Serialized only to be kept in the browser ([`super::draft`]), so a field
 /// that must not outlive its request is `skip_serializing`.
 #[derive(Default, serde::Serialize, serde::Deserialize)]
@@ -52,6 +55,15 @@ pub(crate) struct PatForm {
     kind: String,
     #[serde(default)]
     pub(super) paths: String,
+    /// Where `repo:create` is held: [`LISTED`] for `create_namespaces` and
+    /// nowhere else, anything else for wherever its owner may.
+    #[serde(default)]
+    create_in: String,
+    #[serde(default)]
+    pub(super) create_namespaces: String,
+    /// Ticked for a token that may name the repos it creates.
+    #[serde(default)]
+    adds_created: String,
     /// What its owner confirms who they are with, see
     /// [`crate::auth::web::reauth::confirm_identity`]; never sent back in an
     /// answer.
@@ -187,6 +199,35 @@ impl PatForm {
         !self.drop_unseen.is_empty()
     }
 
+    /// The namespaces `repo:create` is held to, by name; `None` for all of its
+    /// owner's. Names typed count whatever was chosen, and choosing them without
+    /// typing any is an empty list: neither may end up as everywhere.
+    pub(super) fn creates_only_in(&self) -> Option<Vec<&str>> {
+        let names: Vec<_> = self
+            .create_namespaces
+            .split(',')
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .collect();
+        (self.create_in == LISTED || !names.is_empty()).then_some(names)
+    }
+
+    pub(super) fn adds_created(&self) -> bool {
+        !self.adds_created.is_empty()
+    }
+
+    /// Fills in where `repo:create` is held, `None` being everywhere, and whether
+    /// the token names what it creates.
+    pub(super) fn create_repos(&mut self, only_in: Option<&[String]>, adds_created: bool) {
+        if let Some(names) = only_in {
+            self.create_in = LISTED.to_string();
+            self.create_namespaces = names.join(", ");
+        }
+        if adds_created {
+            self.adds_created = "1".to_string();
+        }
+    }
+
     /// Whether no lifetime was chosen, which in the edit form keeps the
     /// expiry the token has.
     pub(super) fn leaves_lifetime(&self) -> bool {
@@ -246,17 +287,19 @@ pub(super) enum Preset {
     Clone,
     Ci,
     Gq,
+    Create,
     Packages,
 }
 
 impl Preset {
-    pub(super) const ALL: [Preset; 4] = [Preset::Clone, Preset::Ci, Preset::Gq, Preset::Packages];
+    pub(super) const ALL: [Preset; 5] = [Preset::Clone, Preset::Ci, Preset::Gq, Preset::Create, Preset::Packages];
 
     pub(super) fn as_str(self) -> &'static str {
         match self {
             Preset::Clone => "clone",
             Preset::Ci => "ci",
             Preset::Gq => "gq",
+            Preset::Create => "create",
             Preset::Packages => "packages",
         }
     }
@@ -270,17 +313,18 @@ impl Preset {
         match self {
             Preset::Ci => Some(Access::Read),
             Preset::Clone | Preset::Gq => Some(Access::Write),
-            Preset::Packages => None,
+            Preset::Create | Preset::Packages => None,
         }
     }
 
     /// The scopes of its API token, or none for a git one. `gq mcp` refuses a
-    /// token with `repo:merge`, `repo:admin`, `account:*` or `admin:*`, so the
+    /// token with `repo:merge`, `repo:admin`, `repo:create`, `account:*` or `admin:*`, so the
     /// one for `gq` leaves them for its owner to add.
     fn scopes(self) -> &'static [ApiScope] {
         match self {
             Preset::Clone | Preset::Ci => &[],
             Preset::Gq => &[ApiScope::RepoWrite, ApiScope::TrackerWrite],
+            Preset::Create => &[ApiScope::RepoCreate],
             Preset::Packages => &[ApiScope::PackagesWrite],
         }
     }

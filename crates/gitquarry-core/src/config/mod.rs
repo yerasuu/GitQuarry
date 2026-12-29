@@ -251,7 +251,7 @@ pub struct ApiSection {
     pub max_token_lifetime_days: Option<u32>,
     /// The same for a token with a
     /// [`Risk::Sensitive`](crate::auth::token_permissions::Risk::Sensitive)
-    /// permission, such as `repo:admin`. Absent is
+    /// permission, such as `repo:admin` or `repo:create`. Absent is
     /// [`crate::auth::domain::pat::DEFAULT_SENSITIVE_MAX_LIFETIME_DAYS`], or
     /// [`Self::max_token_lifetime_days`] when lower, which is its ceiling too.
     /// No value lifts it: an explicit `0` is refused.

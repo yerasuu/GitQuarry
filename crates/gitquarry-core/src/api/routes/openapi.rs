@@ -16,7 +16,7 @@ and scripts.
 
 Every request carries `Authorization: Bearer <token>`, an API access token minted on `/_account/pat` or, on the \
 server, with `gitquarry token create`. \
-A token holds scopes (`repo:read`, `repo:write`, `repo:merge`, `repo:admin`, ...) and names the repos it reaches, each \
+A token holds scopes (`repo:read`, `repo:write`, `repo:merge`, `repo:admin`, `repo:create`, ...) and names the repos it reaches, each \
 with a ceiling. On a repo a request acts with the lower of that ceiling and the token owner's own \
 permission, and each operation says the scope and the permission it needs. A repo the token can't read \
 answers `not_found`, never `forbidden`, so a token can't probe which repos exist. `GET /_api/v1/whoami` \
@@ -114,7 +114,7 @@ fn wire<T: Serialize>(value: T) -> Value {
 
 fn operation(route: &Route, op: &Op, schemas: &Map<String, Value>) -> Value {
     let (scope, permission) = match op.access {
-        Access::Token | Access::WebOnly => (Value::Null, Value::Null),
+        Access::Token | Access::AddsCreated | Access::WebOnly => (Value::Null, Value::Null),
         Access::Scope(scope) | Access::Packages(scope) => (wire(scope), Value::Null),
         Access::Held(name) => (wire(name), Value::Null),
         Access::Repo(scope, permission) | Access::Tracker(scope, permission) => (wire(scope), wire(permission)),
@@ -135,6 +135,10 @@ fn operation(route: &Route, op: &Op, schemas: &Map<String, Value>) -> Value {
         (Value::String(scope), _) => format!("Needs the `{scope}` scope."),
         _ if matches!(op.access, Access::WebOnly) => {
             "No token may do this, whatever its scopes: it always answers `forbidden`.".to_string()
+        }
+        _ if matches!(op.access, Access::AddsCreated) => {
+            "Needs a token whose `adds_created` is true: one with `repo:admin`, or with `repo:create` and that option."
+                .to_string()
         }
         _ => "Any API token, whatever its scopes.".to_string(),
     };

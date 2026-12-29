@@ -89,6 +89,7 @@ async fn whoami_names_the_user_the_token_and_its_capped_permission() {
     assert_eq!(body["scopes"]["items"][0]["paths"], Value::Null);
     let scopes = [
         "repo:admin",
+        "repo:create",
         "tracker:write",
         "packages:write",
         "account:write",

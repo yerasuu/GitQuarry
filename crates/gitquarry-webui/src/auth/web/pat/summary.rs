@@ -26,10 +26,20 @@ pub(super) enum Summary {
 pub(super) struct Reach {
     /// `None` for a git token.
     scopes: Option<Vec<ApiScope>>,
+    /// `None` without `repo:create`.
+    creates: Option<Creates>,
     repos: Vec<RepoReach>,
     expires_at: Option<String>,
     /// Saving it takes confirming who its owner is.
     asks_identity: bool,
+}
+
+/// Where `repo:create` works and what comes of it.
+struct Creates {
+    /// `None` for every namespace of its owner's.
+    only_in: Option<Vec<String>>,
+    /// Whether the token may go on to use what it creates.
+    adds: bool,
 }
 
 struct RepoReach {
@@ -102,12 +112,12 @@ impl Reach {
         form: &PatForm,
         locale: Locale,
     ) -> Result<Self, String> {
-        let plan = plan(ctx, headers, form, locale).await?;
+        let plan = plan(ctx, headers, me, form, locale).await?;
         let expires_at = plan
             .lifetime
             .expires_at(ctx, plan.grant.api.as_ref())
             .map_err(|e| refusal(&e.into(), locale))?;
-        Reach::of(ctx, me, plan.grant, expires_at, locale).await
+        Reach::of(ctx, me, form, plan.grant, expires_at, locale).await
     }
 
     async fn of_edit(
@@ -118,7 +128,7 @@ impl Reach {
         editing: &Editing,
         locale: Locale,
     ) -> Result<Self, String> {
-        let (change, names) = editing.change(ctx, headers, form, locale).await?;
+        let (change, names) = editing.change(ctx, headers, me, form, locale).await?;
         let edited = plan_edit(ctx, editing.token.clone(), &change).map_err(|e| edit_refusal(e, locale))?;
         let asks_identity = edited.widens();
         let grant = Grant {
@@ -126,7 +136,7 @@ impl Reach {
             names,
             api: edited.after.api,
         };
-        let reach = Reach::of(ctx, me, grant, edited.after.expires_at, locale).await?;
+        let reach = Reach::of(ctx, me, form, grant, edited.after.expires_at, locale).await?;
         Ok(Reach { asks_identity, ..reach })
     }
 
@@ -134,6 +144,7 @@ impl Reach {
     async fn of(
         ctx: &AppContext,
         me: &User,
+        form: &PatForm,
         mut grant: Grant,
         expires_at: Option<String>,
         locale: Locale,
@@ -161,7 +172,14 @@ impl Reach {
             }
             repos.sort_by(|a, b| a.name.cmp(&b.name));
         }
+        let creates = grant.api.as_ref().filter(|_| form.has_scope(ApiScope::RepoCreate));
         Ok(Reach {
+            creates: creates.map(|grant| Creates {
+                only_in: form
+                    .creates_only_in()
+                    .map(|names| names.into_iter().map(str::to_string).collect()),
+                adds: grant.adds_created,
+            }),
             scopes: grant.api.map(|grant| grant.names().into_iter().collect()),
             repos,
             expires_at,
@@ -180,6 +198,20 @@ impl Reach {
                             li { code { (scope.as_str()) } " " (view::scope_sentence(*scope, locale)) }
                         }
                     }
+                }
+            }
+            @if let Some(creates) = &self.creates {
+                p {
+                    @match &creates.only_in {
+                        None => (t::summary_creates_own(locale)),
+                        Some(names) => {
+                            (t::summary_creates_only_in(locale))
+                            @for name in names { " " code { (name) } }
+                            "."
+                        }
+                    }
+                    " "
+                    (if creates.adds { t::summary_adds_created(locale) } else { t::summary_leaves_created(locale) })
                 }
             }
             @if self.repos.is_empty() {
@@ -225,7 +257,8 @@ fn needed(grant: &ApiGrant) -> Option<Permission> {
             | ApiScope::AccountRead
             | ApiScope::AccountWrite
             | ApiScope::AdminRead
-            | ApiScope::AdminWrite => None,
+            | ApiScope::AdminWrite
+            | ApiScope::RepoCreate => None,
         })
         .max()
 }
