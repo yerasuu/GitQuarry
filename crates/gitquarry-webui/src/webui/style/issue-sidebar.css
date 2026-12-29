@@ -12,7 +12,8 @@
 .issue-head-actions { display: flex; align-items: center; gap: 0.4rem; }
 .issue-more { position: relative; }
 details.dropdown.issue-more summary::after { content: none; }
-.issue-byline { margin: 0.3rem 0 0.6rem; }
+.issue-byline { margin: 0.3rem 0 0.6rem; font-size: var(--fs-sm); }
+.issue-head .breadcrumb, #issue-task-progress, .subtask-progress p { font-size: var(--fs-sm); }
 .issue-edit .field { max-width: none; }
 #content .issue-edit textarea, #content .comment-edit textarea { width: 100%; max-width: none; box-sizing: border-box; }
 .sidebar-field { padding: 0.6rem 0; border-bottom: 1px solid var(--border); }
@@ -40,8 +41,9 @@ details.dropdown.issue-more summary::after { content: none; }
 .picker-list li[hidden] { display: none; }
 .label-swatch { display: inline-block; width: 0.8em; height: 0.8em; border-radius: 50%; vertical-align: middle; background: var(--muted); }
 .details-toggle-input, .details-toggle-btn { display: none; }
-.relations { list-style: none; margin: 0 0 0.6rem; padding: 0; }
-.relation { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.4rem; padding: 0.3rem 0;
+.relations, .subtasks { border: 1px solid var(--border); border-radius: var(--radius); }
+.relations { list-style: none; margin: 0 0 0.6rem; padding: 0 0.6rem; }
+.relation { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.4rem; padding: 0.4rem 0;
             border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
 .relation-kind { flex: 0 0 8rem; color: var(--muted); font-size: var(--fs-sm); }
 .relations-edit > summary, .comment-edit > summary, .event-run > summary { cursor: pointer; }
@@ -53,7 +55,8 @@ details.dropdown.issue-more summary::after { content: none; }
 /* Author, then the actions, on the box's first row; an open editor takes a
    row of its own and stands in for the text. */
 .comment { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; column-gap: 0.6rem;
-           border: 1px solid var(--border); border-radius: var(--radius); margin: 0.6rem 0; padding: 0 0.6rem; }
+           border: 1px solid var(--border); border-radius: var(--radius); margin: 0.6rem 0; padding: 0 0.6rem;
+           background: var(--surface-2); }
 .comment-meta { grid-row: 1; grid-column: 1; margin: 0.4rem 0; color: var(--muted); }
 .comment-meta strong { color: var(--fg); }
 .comment-edit { grid-column: 2; grid-row: 1; }
@@ -63,7 +66,8 @@ details.dropdown.issue-more summary::after { content: none; }
 .comment-edit > summary:hover, .comment-edit[open] > summary { background: var(--surface-3); color: var(--accent); }
 .comment-edit[open] { grid-column: 1 / -1; grid-row: 2; }
 .comment-delete { grid-column: 3; grid-row: 1; margin: 0; }
-.comment-body { grid-column: 1 / -1; min-width: 0; border-top: 1px solid var(--border); }
+.comment-body { grid-column: 1 / -1; min-width: 0; border-top: 1px solid var(--border); background: var(--bg);
+                margin: 0 -0.6rem; padding: 0 0.6rem; border-radius: 0 0 var(--radius) var(--radius); }
 .comment:has(> .comment-edit[open]) > .comment-body { display: none; }
 .issue-event, .event-run { color: var(--muted); font-size: var(--fs-sm); border-left: 2px solid var(--border);
                            margin-left: 0.6rem; padding-left: 0.8rem; }
@@ -82,8 +86,12 @@ details.dropdown.issue-more summary::after { content: none; }
 }
 
 /* Subtasks on the issue page (`repo::issues::subtasks`). */
-.subtasks { list-style: none; margin: 0 0 0.6rem; padding: 0; }
-.subtask { padding: 0.3rem 0; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.subtasks { list-style: none; margin: 0 0 0.6rem; padding: 0 0.6rem; }
+.subtask { padding: 0.4rem 0; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.relation:last-child, .subtask:last-child { border-bottom: none; }
+.subtask-progress { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; }
+#content .subtask-progress progress { width: 180px; max-width: 100%; margin: 0; }
+.subtask-progress p { margin: 0.3rem 0; }
 /* The vendored sheet makes selects and text inputs full width, which would
    give each control a row of its own. */
 .subtask-form { display: flex; align-items: center; gap: 0.4rem; margin: 0.4rem 0; }
