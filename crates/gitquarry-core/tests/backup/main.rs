@@ -9,6 +9,7 @@ mod backup_prune;
 mod backup_replica;
 mod backup_replica_floor;
 mod backup_report;
+mod backup_restore_avatars;
 mod backup_restore_blobs;
 mod backup_restore_deletion;
 mod backup_restore_refs;

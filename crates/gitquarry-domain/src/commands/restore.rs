@@ -21,6 +21,7 @@
 use anyhow::{Context, Result, bail};
 use gitquarry_core::backup::deletion::{DeletionOutcome, RestoredDeletion};
 use gitquarry_core::backup::dest::{self, Dest, Resolved, Source};
+use gitquarry_core::backup::restore_avatars::{AvatarOutcome, RestoredAvatar};
 use gitquarry_core::backup::restore_blobs::BlobReport;
 use gitquarry_core::backup::restore_refs::{ChangedRepo, ReposDiffer};
 use gitquarry_core::backup::restore_repo::{self, EntitySource, Mode, RefsDiffer, RepoRestoreReport};
@@ -47,7 +48,9 @@ restore keeps its live refs.json. A repo that was deleted when the snapshot was
 taken stays live if it is live now; otherwise it comes back deleted, with a new
 30-day window to recover it. A restored package whose files are not in
 the live bucket gets them from the replica at the same destination; the ones
-it doesn't hold are listed. Dry-run unless --apply is passed.
+it doesn't hold are listed. So does a user whose avatar in the snapshot is no
+longer there; without it in the replica they keep the one they have now, if any.
+Dry-run unless --apply is passed.
 
 --apply is refused, with nothing written, if the branches, tags or default
 branch of a live repo aren't the backup's: any repo whose git data the snapshot
@@ -294,6 +297,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
             );
         }
         warn_missing_blobs(&report.blobs);
+        list_avatars(&report.avatars);
         list_deletions(&report.deletions);
         if !report.failures.is_empty() {
             warn!("objects that would fail ({}):", report.failures.len());
@@ -320,6 +324,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         );
     }
     warn_missing_blobs(&report.blobs);
+    list_avatars(&report.avatars);
     list_deletions(&report.deletions);
     if !report.failures.is_empty() {
         warn!("failures ({}):", report.failures.len());
@@ -392,6 +397,24 @@ fn list_deletions(deletions: &[RestoredDeletion]) {
             DeletionOutcome::GraceRestarted => "deleted, with a new 30-day window to recover it",
         };
         info!("  - {name} ({uid}): {outcome}");
+    }
+}
+
+fn list_avatars(avatars: &[RestoredAvatar]) {
+    if avatars.is_empty() {
+        return;
+    }
+    info!(
+        "users whose avatar in the snapshot is no longer in the live bucket ({}):",
+        avatars.len()
+    );
+    for RestoredAvatar { username, outcome } in avatars {
+        let outcome = match outcome {
+            AvatarOutcome::FromReplica => "copied from the replica",
+            AvatarOutcome::KeptLive => "no usable copy in the replica, keeps the current one",
+            AvatarOutcome::Removed => "no usable copy in the replica, left with none",
+        };
+        info!("  - {username}: {outcome}");
     }
 }
 

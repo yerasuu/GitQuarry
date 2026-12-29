@@ -35,6 +35,7 @@ pub mod replica_floor;
 pub mod replica_mark;
 mod replica_remains;
 pub mod report;
+pub mod restore_avatars;
 pub mod restore_blobs;
 mod restore_missing;
 mod restore_redirects;

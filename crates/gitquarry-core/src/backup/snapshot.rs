@@ -38,6 +38,7 @@ use crate::backup::inventory::{self, Class, Selection, is_package_version};
 use crate::backup::never_back::{self, Sealed};
 use crate::backup::pager::{KeyPages, PAGE_SIZE};
 use crate::backup::report::BackupRun;
+use crate::backup::restore_avatars::{self, AvatarRestore, RestoredAvatar};
 use crate::backup::restore_blobs::{BlobReport, BlobRestore, stored};
 use crate::backup::restore_refs::{ChangedRepo, LiveRefs, ReposDiffer, repo_key};
 use crate::backup::restore_repo::{Mode, PACK_WITHOUT_IDX, REFS_CHANGED, idx_of_pack};
@@ -552,6 +553,8 @@ pub struct RestoreReport {
     /// The package blobs brought back from the replica beside the snapshot,
     /// not counted in `restored` or `bytes`.
     pub blobs: BlobReport,
+    /// The users whose avatar in the snapshot was gone, and what they get.
+    pub avatars: Vec<RestoredAvatar>,
     /// The repos the snapshot holds as deleted, and what becomes of each.
     pub deletions: Vec<RestoredDeletion>,
     /// The live repos whose refs aren't the snapshot's. The restore puts them
@@ -584,6 +587,10 @@ pub struct RestoreReport {
 /// from the replica at `snapshot`, each written before the version that
 /// needs it (see [`super::restore_blobs`]); a blob that is live is never
 /// overwritten.
+///
+/// A restored user whose avatar image the live bucket lacks gets it from there
+/// too. If it isn't there either, they keep the avatar they have now, or none
+/// ([`RestoreReport::avatars`], [`super::restore_avatars`]).
 ///
 /// A repo that the snapshot holds as deleted keeps its live state if it isn't
 /// deleted now, and otherwise starts its grace window again
@@ -649,6 +656,14 @@ pub async fn restore(
         dry_run,
         seen: HashSet::new(),
     };
+    let avatars = AvatarRestore {
+        backup: snapshot.as_ref(),
+        snapshot_prefix: &prefix,
+        snapshot_cipher,
+        live: dest,
+        live_cipher: dest_cipher,
+        dry_run,
+    };
     let deleted_index = settings::deleted_index_prefix();
     let mut present = 0;
     let mut keys = KeyPages::new(Arc::clone(snapshot), &prefix);
@@ -693,6 +708,23 @@ pub async fn restore(
         {
             report.failures.push(format!("{live_key}: {}", without_contents(&e)));
             continue;
+        }
+        if restore_avatars::is_user(live_key) {
+            match avatars
+                .restore_user(live_key, &mut report.avatars, &mut report.failures)
+                .await
+            {
+                Ok(false) => {}
+                Ok(true) => {
+                    report.restored += 1;
+                    report.bytes += size;
+                    continue;
+                }
+                Err(e) => {
+                    report.failures.push(format!("{live_key}: {}", without_contents(&e)));
+                    continue;
+                }
+            }
         }
         if let Some((uid, ".conf/config.json")) = repo {
             let uid = Uid::from(uid.to_string());

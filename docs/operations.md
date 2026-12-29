@@ -222,6 +222,12 @@ publish the same bytes again, under any version. The retention below keeps the
 replica's copy for as long as a published version names it. This doesn't count as
 a failure, so it doesn't hold retention back.
 
+Snapshots hold the user records but not the avatar images. When a user has
+changed or removed their avatar since the snapshot, restoring it copies the old
+image back from the replica at the same destination. If the replica doesn't have
+it, or the destination is `self`, the user keeps the avatar they have now, or none
+if they have none. The command and its dry run list these users.
+
 A repo that was deleted when the snapshot was taken stays live if it is live
 when restoring; otherwise it comes back deleted, with its 30-day window starting
 again, so the sweep doesn't purge it at the next start. The dry run lists them.
