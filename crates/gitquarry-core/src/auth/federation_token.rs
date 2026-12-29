@@ -13,7 +13,7 @@ use gitquarry_wire::Uid;
 use gitquarry_wire::ipc::SignedRequestBuilderExt;
 use gitquarry_wire::time::{format_unix_secs, unix_secs};
 use s3db::{Backend, Cipher, Collection, Entity, ErrorKind};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 #[derive(Serialize)]
 struct TokenResolveRequest<'a> {
@@ -86,6 +86,15 @@ struct RevokeOwnerRequest<'a> {
 struct RevokeOwnerAnswer {
     tokens: Vec<Uid>,
     copies_kept: bool,
+    /// `None` if the answer has no such field, `Some(None)` if it is `null`:
+    /// only then does federation say that no token but `tokens` may be revoked.
+    #[serde(deserialize_with = "present")]
+    unconfirmed: Option<Option<Uid>>,
+}
+
+/// Keeps a `null` apart from a field that isn't there.
+fn present<'de, D: Deserializer<'de>>(field: D) -> Result<Option<Option<Uid>>, D::Error> {
+    Option::deserialize(field).map(Some)
 }
 
 /// Whether the bucket still has an archived copy of a revoked federation token.
@@ -126,9 +135,10 @@ impl std::fmt::Display for RevocationUnconfirmed {
 ///
 /// Federation unreachable or answering anything but 200: some of `owner`'s
 /// tokens may still be live. A 200 that can't be read is an error too.
-/// [`RevocationUnconfirmed::ByFederation`] if federation may have got the request and no
-/// readable answer came: it goes on revoking without core, and only its log
-/// names those tokens.
+/// [`RevocationUnconfirmed::ByBucket`] if federation says that the one it stopped
+/// at may be gone all the same, and [`RevocationUnconfirmed::ByFederation`] if it
+/// may have got the request and never said that much: it goes on revoking
+/// without core, and only its log names those tokens.
 pub async fn revoke_tokens_of(
     federation: &FederationLink,
     owner: &str,
@@ -157,13 +167,15 @@ pub async fn revoke_tokens_of(
     let answer = resp.json::<RevokeOwnerAnswer>().await;
     if !status.is_success() {
         let refused = anyhow::anyhow!("federation answered {status}");
-        if answer.is_err() && status.is_server_error() {
-            // It failed half-way without saying at which token: its task
-            // panicked, or it is an older one, which says why in plain text.
-            return Err(refused.context(RevocationUnconfirmed::ByFederation));
-        }
-        revoked.extend(answer.unwrap_or_default().tokens);
-        return Err(refused);
+        let answer = answer.unwrap_or_default();
+        revoked.extend(answer.tokens);
+        return Err(match answer.unconfirmed {
+            Some(Some(uid)) => refused.context(RevocationUnconfirmed::ByBucket(uid)),
+            // It failed half-way without saying whether at a token that may be
+            // gone: its task panicked, or it is an older one.
+            None if status.is_server_error() => refused.context(RevocationUnconfirmed::ByFederation),
+            Some(None) | None => refused,
+        });
     }
     let answer = answer
         .context("reading federation's answer about revoked tokens")

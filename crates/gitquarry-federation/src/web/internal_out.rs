@@ -321,8 +321,8 @@ struct RevokeOwnerRequest {
     owner: String,
 }
 
-/// Core reads every field as optional and an older one reads none, so a new one
-/// needs no other wire version.
+/// Core reads every field as optional and an older one ignores those it doesn't
+/// know, so a new one needs no other wire version.
 #[derive(Serialize)]
 struct RevokeOwnerResponse {
     revoked: usize,
@@ -331,12 +331,16 @@ struct RevokeOwnerResponse {
     /// The bucket keeps an archived copy of a revoked token, of this owner or
     /// of another, and maybe its index entry.
     copies_kept: bool,
+    /// The token it stopped at, if that one may be revoked too. Sent as `null`
+    /// otherwise: core takes a 500 without it for one of an older version, which
+    /// never said.
+    unconfirmed: Option<Uid>,
 }
 
 /// `POST /_internal-out/tokens/revoke-owner {owner}` — core's account
 /// deletion or creation, which refuses to go ahead unless this answers 200: none of the
 /// owner's tokens is left ([`token::revoke_all_for_owner`]). A
-/// 500 has the same body, with the tokens it did revoke.
+/// 500 has the same body, with the tokens it did revoke and the one it may have.
 pub(crate) async fn handler_tokens_revoke_owner_post(State(state): State_, body: Bytes) -> Response {
     let Ok(req) = serde_json::from_slice::<RevokeOwnerRequest>(&body) else {
         return (StatusCode::BAD_REQUEST, "invalid JSON body").into_response();
@@ -356,6 +360,7 @@ async fn revoke_owner(state: Arc<FederationState>, req: RevokeOwnerRequest) -> R
     let backend = state.backend.as_ref();
     let mut tokens = Vec::new();
     let mut copies_kept = false;
+    let mut unconfirmed = None;
     let status = match token::revoke_all_for_owner(backend, &state.cipher, &req.owner, &mut tokens).await {
         Ok(()) => {
             // Also with nothing revoked now, to retry a purge that failed before.
@@ -367,6 +372,7 @@ async fn revoke_owner(state: Arc<FederationState>, req: RevokeOwnerRequest) -> R
         }
         Err(e) => {
             tracing::warn!(target: "gitquarry_federation::tokens", owner = %req.owner, error = %without_contents(&e), "couldn't revoke an account's tokens");
+            unconfirmed = e.downcast_ref().map(|token::RevocationUnconfirmed(uid)| uid.clone());
             StatusCode::INTERNAL_SERVER_ERROR
         }
     };
@@ -377,6 +383,7 @@ async fn revoke_owner(state: Arc<FederationState>, req: RevokeOwnerRequest) -> R
             revoked,
             tokens,
             copies_kept,
+            unconfirmed,
         },
     )
 }

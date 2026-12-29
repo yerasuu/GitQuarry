@@ -606,7 +606,10 @@ can act as them on chosen repos:
   account first revokes all its tokens (core calls `tokens/revoke-owner`; if
   federation is unreachable the account is not deleted). Its answer names the
   tokens it revoked, also when it fails, and core audits them if the account
-  stays. A sealed copy it can't purge or an index entry it can't release doesn't
+  stays. A failed one also names, in `unconfirmed`, the token whose delete the
+  bucket didn't confirm (`null` if there is none), which core audits as
+  `federation_token.unconfirmed`; without that field, as from an older
+  federation, the entry names the account. A sealed copy it can't purge or an index entry it can't release doesn't
   stop the deletion; the entry is released by a later purge, which finds it by
   the copy. Creating an
   account does the same first, for tokens an earlier account left under the

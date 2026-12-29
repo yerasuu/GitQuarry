@@ -4,6 +4,7 @@
 mod common;
 mod rate_limit;
 mod rate_limit_reads;
+mod unconfirmed_revocation;
 mod web;
 mod web_api;
 mod web_api_pulls;

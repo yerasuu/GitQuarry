@@ -143,51 +143,93 @@ fn trail_of(owner: &str, revoked: &[Uid], error: &anyhow::Error) -> Vec<String> 
         .collect()
 }
 
-/// The token is gone, so no retry finds it to audit it (#1339).
+/// `ctx` over `endpoint`, with a federation of its own if `is_federated`.
+async fn over(endpoint: &FakeS3, ctx: AppContext, is_federated: bool) -> AppContext {
+    let ctx = endpoint.serve(ctx);
+    if is_federated { with_federation(ctx).await } else { ctx }
+}
+
+/// The token is gone, so no retry finds it to audit it (#1339, #1390).
 #[tokio::test]
 async fn a_token_whose_delete_the_bucket_never_confirms_is_audited_as_unconfirmed() {
-    let dir = tempfile::tempdir().unwrap();
-    let endpoint = FakeS3::start().await;
-    let ctx = endpoint.serve(gitquarry_test_support::ctx(dir.path()));
-    gitquarry_test_support::account(&ctx, "bob", None).await;
-    let (of_alice, alices) = token_of(&ctx, "alice").await;
-    let (of_bob, bobs) = token_of(&ctx, "bob").await;
-    let mut revoked = Vec::new();
+    for is_federated in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let endpoint = FakeS3::start().await;
+        let ctx = over(&endpoint, gitquarry_test_support::ctx(dir.path()), is_federated).await;
+        gitquarry_test_support::account(&ctx, "bob", None).await;
+        let (of_alice, alices) = token_of(&ctx, "alice").await;
+        let (of_bob, bobs) = token_of(&ctx, "bob").await;
+        let mut revoked = Vec::new();
 
-    // On an endpoint without conditional deletes, a delete is a `PUT` of a marker.
-    endpoint.lose_put_reply_at(AccessToken::COLLECTION.key(of_alice.as_str()).unwrap());
-    let not_created = create_alice(&ctx, &mut revoked).await.unwrap_err();
-    endpoint.lose_put_reply_at(AccessToken::COLLECTION.key(of_bob.as_str()).unwrap());
-    let not_deleted = user::delete(&ctx, "bob").await.unwrap_err();
+        // On an endpoint without conditional deletes, a delete is a `PUT` of a marker.
+        endpoint.lose_put_reply_at(AccessToken::COLLECTION.key(of_alice.as_str()).unwrap());
+        let not_created = create_alice(&ctx, &mut revoked).await.unwrap_err();
+        endpoint.lose_put_reply_at(AccessToken::COLLECTION.key(of_bob.as_str()).unwrap());
+        let not_deleted = user::delete(&ctx, "bob").await.unwrap_err();
 
-    assert_no_alice(&ctx).await;
-    for secret in [alices, bobs] {
-        assert!(!resolves(&ctx, &secret).await);
+        assert_no_alice(&ctx).await;
+        for secret in [alices, bobs] {
+            assert!(!resolves(&ctx, &secret).await);
+        }
+        let unconfirmed = |uid, owner| {
+            let detail = format!("action=revoke, owner={owner}, no answer from the bucket");
+            [format!("federation_token.unconfirmed {uid} {detail}")]
+        };
+        assert_eq!(
+            trail_of("alice", &revoked, &not_created),
+            unconfirmed(of_alice, "alice"),
+            "federated: {is_federated}"
+        );
+        assert_eq!(
+            trail_of("bob", &[], &not_deleted),
+            unconfirmed(of_bob, "bob"),
+            "federated: {is_federated}"
+        );
     }
-    let unconfirmed = |uid, owner| {
-        let detail = format!("action=revoke, owner={owner}, no answer from the bucket");
-        [format!("federation_token.unconfirmed {uid} {detail}")]
-    };
-    assert_eq!(
-        trail_of("alice", &revoked, &not_created),
-        unconfirmed(of_alice, "alice")
-    );
-    assert_eq!(trail_of("bob", &[], &not_deleted), unconfirmed(of_bob, "bob"));
 }
 
 #[tokio::test]
 async fn a_token_whose_delete_the_bucket_denies_is_not_audited() {
+    for is_federated in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let endpoint = FakeS3::start().await;
+        let ctx = over(&endpoint, gitquarry_test_support::ctx(dir.path()), is_federated).await;
+        let (uid, secret) = token_of(&ctx, "alice").await;
+        let mut revoked = Vec::new();
+
+        endpoint.refuse_writes_from(AccessToken::COLLECTION.key(uid.as_str()).unwrap());
+        let error = create_alice(&ctx, &mut revoked).await.unwrap_err();
+
+        assert!(resolves(&ctx, &secret).await);
+        assert_eq!(
+            trail_of("alice", &revoked, &error),
+            Vec::<String>::new(),
+            "federated: {is_federated}"
+        );
+    }
+}
+
+/// During an update core may be the newer one: that federation names what it
+/// revoked, but not a token it stopped at that may be gone (#1390).
+#[tokio::test]
+async fn a_failed_answer_of_an_older_federation_is_audited_as_unconfirmed() {
     let dir = tempfile::tempdir().unwrap();
-    let endpoint = FakeS3::start().await;
-    let ctx = endpoint.serve(gitquarry_test_support::ctx(dir.path()));
-    let (uid, secret) = token_of(&ctx, "alice").await;
+    let older = axum::Router::new().fallback(|| async {
+        let body = r#"{"revoked":1,"tokens":["t1"],"copies_kept":false}"#;
+        (axum::http::StatusCode::INTERNAL_SERVER_ERROR, body)
+    });
+    let ctx = gitquarry_test_support::federation_served_by(gitquarry_test_support::ctx(dir.path()), older).await;
     let mut revoked = Vec::new();
 
-    endpoint.refuse_writes_from(AccessToken::COLLECTION.key(uid.as_str()).unwrap());
     let error = create_alice(&ctx, &mut revoked).await.unwrap_err();
 
-    assert!(resolves(&ctx, &secret).await);
-    assert_eq!(trail_of("alice", &revoked, &error), Vec::<String>::new());
+    assert_eq!(
+        trail_of("alice", &revoked, &error),
+        [
+            "federation_token.revoke t1 owner=alice",
+            "federation_token.unconfirmed alice action=revoke, owner=alice, no answer from federation",
+        ]
+    );
 }
 
 /// Asking for a name that is taken must not cost its holder their tokens.

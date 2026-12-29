@@ -178,10 +178,8 @@ pub(crate) async fn handler_tokens_post(
             Err(e) => e,
         },
         "revoke" => {
-            let (revoked, message) = revoke_token(&state, &username, &form.uid, locale).await;
-            if revoked {
-                record("federation_token.revoke", &form.uid, owner());
-            }
+            let (note, message) = revoke_token(&state, &username, &form.uid, locale).await;
+            done = note;
             message
         }
         "link_peer" => match link_peer(&state, &user_uid, &form, locale).await {
@@ -216,29 +214,28 @@ pub(crate) async fn handler_tokens_post(
     }
 }
 
-/// Whether the token is gone, and what the user is told. The two part ways
-/// when [`domain::token::revoke`] fails after its delete: the token is dead by
-/// then, and a retry finds none to report.
+/// What to audit, and what the user is told. The two part ways when
+/// [`domain::token::revoke`] fails after its delete, or without knowing whether
+/// it was done: a retry may find no token to report.
 async fn revoke_token(
     state: &crate::state::FederationState,
     username: &str,
     uid: &str,
     locale: Locale,
-) -> (bool, String) {
+) -> (Option<AuditNote>, String) {
     let (backend, cipher) = (state.backend.as_ref(), &state.cipher);
-    let held = matches!(access::get_token(backend, cipher, uid).await, Ok(Some(token)) if token.owner == username);
-    match domain::token::revoke(backend, cipher, username, uid).await {
-        Ok(true) => (true, t::token_revoked(locale)),
-        Ok(false) => (false, t::no_such_token(locale)),
-        Err(e) => {
-            let gone = held && matches!(access::get_token(backend, cipher, uid).await, Ok(None));
-            (gone, explain_in(locale, t::revoking_failed, &e))
-        }
-    }
+    let revoked = domain::token::revoke(backend, cipher, username, uid).await;
+    let note = domain::token::audit_note(backend, cipher, username, uid, &revoked).await;
+    let message = match &revoked {
+        Ok(true) => t::token_revoked(locale),
+        Ok(false) => t::no_such_token(locale),
+        Err(e) => explain_in(locale, t::revoking_failed, e),
+    };
+    (note, message)
 }
 
-/// [`revoke_token`] for a peer credential, whose delete also passes over one
-/// that isn't there.
+/// Whether the peer credential is gone, and what the user is told. Its delete
+/// also passes over one that isn't there.
 async fn unlink_peer(
     state: &crate::state::FederationState,
     user_uid: &gitquarry_wire::Uid,

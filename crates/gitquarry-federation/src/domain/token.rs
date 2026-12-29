@@ -8,7 +8,7 @@ use crate::entities::{AccessToken, AccessTokenIndexes};
 use crate::user_error::UserError;
 use anyhow::{Context, Result};
 use gitquarry_wire::time::{format_unix_secs, unix_secs};
-use gitquarry_wire::{Uid, without_contents};
+use gitquarry_wire::{AuditNote, Uid, without_contents};
 use s3db::{Backend, Cas, Cipher, Entity, ErrorKind, txn};
 use std::collections::BTreeSet;
 
@@ -99,6 +99,22 @@ impl std::fmt::Display for RevokedIncompletely {
     }
 }
 
+/// In the chain of an error of [`revoke`] or [`revoke_all_for_owner`] that may
+/// have revoked this token: the bucket didn't confirm its delete. No retry finds
+/// one that is gone, so whoever asked has to audit that.
+#[derive(Debug)]
+pub struct RevocationUnconfirmed(pub Uid);
+
+impl std::fmt::Display for RevocationUnconfirmed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the bucket didn't confirm it: token {} may be revoked already",
+            self.0
+        )
+    }
+}
+
 /// `Ok(false)` if `uid` doesn't exist or isn't owned by `owner` — never
 /// lets one user revoke another's token by guessing a uid. Deletes the
 /// token object first (fail-closed: [`access::resolve_by_token`] stops
@@ -110,7 +126,8 @@ impl std::fmt::Display for RevokedIncompletely {
 /// # Errors
 ///
 /// A failed delete means the token is still live, so the caller must not
-/// report it revoked. A failed index release after that is still an `Err`,
+/// report it revoked, unless it carries [`RevocationUnconfirmed`]:
+/// [`audit_note`] looks again. A failed index release after that is still an `Err`,
 /// worded so the owner knows the token itself is already dead; so is a
 /// failed purge of the archived copies, each holding a token's hash. Both
 /// carry [`RevokedIncompletely`].
@@ -131,18 +148,65 @@ pub async fn revoke(backend: &dyn Backend, cipher: &Cipher, owner: &str, uid: &s
     Ok(true)
 }
 
+/// What the audit trail has to say of `owner`'s token `uid` once [`revoke`]
+/// returned `outcome`: nothing if it is still there. Ask right after, since one
+/// whose delete the bucket didn't confirm is looked for again.
+pub async fn audit_note(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    owner: &str,
+    uid: &str,
+    outcome: &Result<bool>,
+) -> Option<AuditNote> {
+    let is_confirmed = match outcome {
+        Ok(true) => true,
+        Err(e) if e.is::<RevokedIncompletely>() => true,
+        Err(e) if e.is::<RevocationUnconfirmed>() => match access::get_token(backend, cipher, uid).await {
+            Ok(None) => true,
+            Ok(Some(_)) => return None,
+            // Whatever keeps it from being read, nothing says that it is there.
+            Err(_) => false,
+        },
+        _ => return None,
+    };
+    let (action, detail) = if is_confirmed {
+        ("federation_token.revoke", format!("owner={owner}"))
+    } else {
+        (
+            "federation_token.unconfirmed",
+            format!("action=revoke, owner={owner}, no answer from the bucket"),
+        )
+    };
+    Some(AuditNote {
+        action: action.to_string(),
+        target: uid.to_string(),
+        detail: Some(detail),
+    })
+}
+
 /// Deletes the token, then its index entries; its archived copy stays.
 ///
 /// # Errors
 ///
-/// As [`revoke`]: [`RevokedIncompletely`] tells whether the token is gone.
+/// As [`revoke`]: [`RevokedIncompletely`] says that the token is gone, and
+/// [`RevocationUnconfirmed`] that it may be.
 async fn delete_with_indexes(backend: &dyn Backend, cipher: &Cipher, token: &AccessToken) -> Result<()> {
-    AccessToken::COLLECTION
+    if let Err(e) = AccessToken::COLLECTION
         .delete(backend, cipher, token.uid.as_str())
         .await
-        .context(UserError::translated(
+    {
+        // Any other kind says that nothing was deleted. A lost answer has no
+        // kind of its own: the driver leaves it unclassified.
+        let may_be_gone = matches!(ErrorKind::of(&e), ErrorKind::Unconfirmed | ErrorKind::Other);
+        let e = if may_be_gone {
+            e.context(RevocationUnconfirmed(token.uid.clone()))
+        } else {
+            e
+        };
+        return Err(e.context(UserError::translated(
             gitquarry_i18n::web::federation_tokens::token_still_active,
-        ))?;
+        )));
+    }
     access::remove_owner_index(backend, cipher, &token.owner, &token.uid).await;
     token
         .release_token_hash(backend, cipher)
@@ -217,6 +281,8 @@ async fn release_hash_of(backend: &dyn Backend, cipher: &Cipher, uid: &str, vers
 /// # Errors
 ///
 /// Listing or revoking failed, so some of `owner`'s tokens may still be live.
+/// [`RevocationUnconfirmed`] names the one it stopped at if that one may be gone
+/// all the same.
 pub async fn revoke_all_for_owner(
     backend: &dyn Backend,
     cipher: &Cipher,

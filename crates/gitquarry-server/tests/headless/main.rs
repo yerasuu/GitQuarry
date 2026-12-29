@@ -12,5 +12,6 @@ mod repo;
 mod settings;
 mod ssh_mldsa;
 mod startup;
+mod unconfirmed_deletes;
 mod users;
 mod webhooks;
