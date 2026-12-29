@@ -135,6 +135,23 @@ async fn an_empty_forwarded_uid_is_refused_so_it_never_reaches_the_instance_cred
     );
 }
 
+/// Core puts there its control to confirm who is creating the token.
+#[tokio::test]
+async fn only_the_create_form_has_a_place_to_confirm_who_is_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), &fake_core().await);
+    let slot = gitquarry_wire::IDENTITY_SLOT;
+    let label = format!("action=create&label={}&repos=alice%2Fdemo", slot.replace('!', "%21"));
+    let html = post(&state, &label).await;
+    assert!(html.contains("your new token"), "{html}");
+
+    let html = page(&state).await;
+    assert_eq!(html.matches(slot).count(), 1, "{html}");
+    let (before, _) = html.split_once(slot).unwrap();
+    let form = &before[before.rfind("<form").unwrap()..];
+    assert!(form.contains(r#"value="create""#), "{html}");
+}
+
 #[tokio::test]
 async fn is_refused_without_the_user_and_uid_core_forwards() {
     let dir = tempfile::tempdir().unwrap();

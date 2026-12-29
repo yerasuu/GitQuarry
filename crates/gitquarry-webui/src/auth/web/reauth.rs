@@ -61,7 +61,7 @@ async fn require_reauth_throttled(ctx: &AppContext, me: &User, attempt: &str, lo
 /// # Errors
 ///
 /// The message to show, which says how to confirm if nothing was offered.
-pub(super) async fn confirm_credential_change(
+pub(crate) async fn confirm_credential_change(
     ctx: &AppContext,
     headers: &HeaderMap,
     me: &User,

@@ -26,6 +26,11 @@ pub mod token_limits;
 pub mod tracker;
 mod uid;
 
+/// Where federation's token form wants core's control to confirm who is asking,
+/// which only core can check. Everything typed by a user is escaped in that
+/// page, so nobody else can put one there.
+pub const IDENTITY_SLOT: &str = "<!--gitquarry:identity-->";
+
 pub use audit::{AUDIT_HEADER, AuditNote, take_audit, with_audit};
 pub use instance::InstanceInfo;
 pub use listing::{

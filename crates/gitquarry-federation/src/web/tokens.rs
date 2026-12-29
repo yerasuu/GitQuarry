@@ -1,12 +1,12 @@
 //! `/_account/tokens`: self-service fine-grained personal access tokens
 //! (federation layer 4) plus linked peer credentials — proxied from core,
-//! which already validated the caller's session and resolved their own
-//! identity before ever reaching here (see `web::session`'s own doc
-//! comment) — no username in the URL, this always operates on whichever
-//! account `X-Gitquarry-User`/`-Uid` names. One page, two entity kinds, same
-//! as the single-binary predecessor: a token is a credential *this*
-//! instance mints for someone else to use against it; a peer credential is
-//! the reverse, opaque, minted by the peer.
+//! which already validated the caller's session, resolved their own identity
+//! and, before a token is created, had them confirm it (see `web::session`'s
+//! own doc comment) — no username in the URL, this always operates on
+//! whichever account `X-Gitquarry-User`/`-Uid` names. One page, two entity
+//! kinds, same as the single-binary predecessor: a token is a credential
+//! *this* instance mints for someone else to use against it; a peer credential
+//! is the reverse, opaque, minted by the peer.
 
 use crate::entities::{AccessToken, Peer};
 use crate::state::State_;
@@ -23,7 +23,7 @@ use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::federation_tokens as t;
 use gitquarry_wire::token_limits::{DEFAULT_LIFETIME_DAYS, MAX_REPOS_PER_TOKEN, MAX_TOKEN_LABEL_LEN};
 use gitquarry_wire::without_contents;
-use gitquarry_wire::{AuditNote, with_audit};
+use gitquarry_wire::{AuditNote, IDENTITY_SLOT, with_audit};
 use serde::Deserialize;
 use std::collections::BTreeSet;
 
@@ -519,6 +519,7 @@ pub fn render_page(
          <p><label><input type=\"checkbox\" name=\"write\"> {write_box}</label></p>\
          <p><label><input type=\"checkbox\" name=\"merge\"> {merge_box}</label></p>\
          <div class=\"field\"><label for=\"token-expires\">{expires_field}</label><input id=\"token-expires\" name=\"expires_days\" type=\"number\" min=\"1\"{lifetime_max}></div>\
+         {IDENTITY_SLOT}\
          <button type=\"submit\">{create}</button></form></section>\
          <section class=\"card card-pad settings-section\"><h3>{h_credentials}</h3>\
          <div class=\"table-scroll\"><table class=\"list\"><tr><th>{h_peer}</th><th>{h_label}</th><th>{h_linked}</th><th></th></tr>{credential_rows}</table></div></section>\

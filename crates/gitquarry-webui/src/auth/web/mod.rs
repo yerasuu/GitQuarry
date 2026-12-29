@@ -29,7 +29,7 @@ pub mod login;
 pub mod passkey;
 pub mod pat;
 pub mod profile;
-mod reauth;
+pub(crate) mod reauth;
 pub mod security;
 pub mod users;
 

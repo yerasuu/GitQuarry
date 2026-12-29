@@ -34,7 +34,7 @@ use super::{
     AppError, State_, account_settings_page, admin_header, csrf_field, effective_locale, federation_ui_active,
     layout_for_viewer, require_csrf, url_encode,
 };
-use crate::auth::web::login;
+use crate::auth::web::{login, reauth};
 use crate::settings::web::require_admin_or_federation_moderator;
 use crate::validate::require_comment;
 use axum::body::Bytes;
@@ -53,6 +53,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::Duration;
 
+const TOKENS_URL: &str = "/_account/tokens";
 const USER_HEADER: &str = "x-gitquarry-user";
 const USER_UID_HEADER: &str = "x-gitquarry-user-uid";
 const CSRF_HEADER: &str = "x-gitquarry-csrf";
@@ -577,8 +578,11 @@ async fn peers_page(State(ctx): State_, req: Request) -> Result<Response, AppErr
 /// Also forwards `X-Gitquarry-User-Uid` — federation's `PeerCredential`
 /// storage is keyed by uid, not username (see `gitquarry-federation`'s own
 /// `access::peer_tokens` doc comment).
+///
+/// Federation can't ask who is there, so creating a token is confirmed here,
+/// as at `/_account/pat`, and what was typed for it goes no further.
 pub(crate) async fn proxy_tokens(State(ctx): State_, req: Request) -> Result<Response, AppError> {
-    if let Err(resp) = require_login(&ctx, req.headers(), "/_account/tokens").await {
+    if let Err(resp) = require_login(&ctx, req.headers(), TOKENS_URL).await {
         return Ok(*resp);
     }
     once_its_form_is_in(ctx, req, tokens_page).await
@@ -586,7 +590,7 @@ pub(crate) async fn proxy_tokens(State(ctx): State_, req: Request) -> Result<Res
 
 async fn tokens_page(State(ctx): State_, req: Request) -> Result<Response, AppError> {
     let headers = req.headers().clone();
-    let user = match require_login(&ctx, &headers, "/_account/tokens").await {
+    let user = match require_login(&ctx, &headers, TOKENS_URL).await {
         Ok(u) => u,
         Err(resp) => return Ok(*resp),
     };
@@ -601,7 +605,7 @@ async fn tokens_page(State(ctx): State_, req: Request) -> Result<Response, AppEr
     ];
     extra.extend(content_type_header(&headers));
     let method = reqwest::Method::from_bytes(req.method().as_str().as_bytes()).unwrap_or(reqwest::Method::GET);
-    let body = match capped_body(req).await {
+    let mut body = match capped_body(req).await {
         Ok(body) => body,
         Err(resp) => return Ok(*resp),
     };
@@ -610,8 +614,16 @@ async fn tokens_page(State(ctx): State_, req: Request) -> Result<Response, AppEr
         Ok(url) => url,
         Err(e) => return Ok(e.into_response()),
     };
+    if creates_token(&body) {
+        let locale = effective_locale(&ctx, &headers).await;
+        let (attempt, rest) = split_reauth(&body);
+        reauth::confirm_credential_change(&ctx, &headers, &user, &attempt, locale)
+            .await
+            .map_err(|message| AppError::flash_back(&headers, TOKENS_URL, anyhow::anyhow!(message)))?;
+        body = rest;
+    }
     let request = UserRequest {
-        username: user.username,
+        username: user.username.clone(),
         method,
         url,
         headers: extra,
@@ -621,8 +633,10 @@ async fn tokens_page(State(ctx): State_, req: Request) -> Result<Response, AppEr
     let answer = send_for_user(&ctx, request).await?;
     Ok(framed(answer, async |content| {
         let locale = effective_locale(&ctx, &headers).await;
+        let control = reauth::Control::of(&ctx, &headers, &user, TOKENS_URL).await;
+        let content = content.replacen(gitquarry_wire::IDENTITY_SLOT, &control.field(locale).into_string(), 1);
         // XSS-SAFETY: the federation module escapes the fragments it answers.
-        let content = maud::Html::from_already_escaped(content.to_owned());
+        let content = maud::Html::from_already_escaped(content);
         layout_for_viewer(
             &ctx,
             &headers,
@@ -635,6 +649,26 @@ async fn tokens_page(State(ctx): State_, req: Request) -> Result<Response, AppEr
         .await
     })
     .await)
+}
+
+/// Whether federation could take `body` for the creation of a token. Any
+/// `action` counts: which of several it reads is not for core to guess.
+fn creates_token(body: &Bytes) -> bool {
+    form_urlencoded::parse(body).any(|(key, value)| key == "action" && value == "create")
+}
+
+/// What was typed to confirm who is there, and the form without it.
+fn split_reauth(body: &Bytes) -> (String, Bytes) {
+    let mut attempt = String::new();
+    let mut rest = form_urlencoded::Serializer::new(String::new());
+    for (key, value) in form_urlencoded::parse(body) {
+        if key == "reauth" {
+            attempt = value.into_owned();
+        } else {
+            rest.append_pair(&key, &value);
+        }
+    }
+    (attempt, rest.finish().into())
 }
 
 /// Federation's own pages are only their content: it knows nothing of the

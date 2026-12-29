@@ -13,7 +13,7 @@ use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, Request, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use gitquarry_core::app::{AppContext, FederationLink};
-use gitquarry_test_support::{Page, Session, ctx, user};
+use gitquarry_test_support::{PASSWORD, Page, Session, ctx, user};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -549,6 +549,9 @@ async fn a_form_for_federation_is_judged_when_all_of_it_is_in() {
             let (ctx, app, mut rx) = wired(dir.path()).await;
             user(&ctx, "alice", true).await;
             let Session { cookie, csrf } = Session::login(&app, "alice").await;
+            let form = form_urlencoded::Serializer::new(String::new())
+                .extend_pairs([("action", "create"), ("csrf", &csrf), ("reauth", PASSWORD)])
+                .finish();
             let close_sessions = async move {
                 if closed {
                     let locale = gitquarry_i18n::Locale::En;
@@ -561,7 +564,7 @@ async fn a_form_for_federation_is_judged_when_all_of_it_is_in() {
             let request = Request::post(path)
                 .header(header::COOKIE, cookie)
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                .body(late(format!("action=create&csrf={csrf}"), close_sessions))
+                .body(late(form, close_sessions))
                 .unwrap();
 
             let page = send(&app, request).await;
@@ -624,6 +627,62 @@ async fn account_tokens_asserts_the_session_s_own_uid() {
     let response = post_form(&app, "/_account/tokens", Some(&session), &body).await;
     assert_eq!(response.status, StatusCode::CREATED);
     assert_eq!(&received(&mut rx).body[..], body.as_bytes());
+}
+
+/// Federation can't ask who is there, and a token outlives the session.
+#[tokio::test]
+async fn a_federation_token_is_created_only_once_its_owner_confirms() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, app, mut rx) = wired(dir.path()).await;
+    user(&ctx, "bob", false).await;
+    let bob = Session::login(&app, "bob").await;
+
+    let create = [("action", "create"), ("label", "peer A"), ("repos", "bob/demo")];
+    for refused in [
+        &create[..],
+        &[&create[..], &[("reauth", "guess")]].concat(),
+        &[&[("action", "revoke")], &create[..]].concat(),
+    ] {
+        let page = bob.post(&app, "/_account/tokens", refused).await;
+        assert_eq!(page.status, StatusCode::SEE_OTHER, "{refused:?}: {}", page.body);
+        assert_eq!(page.location(), "/_account/tokens");
+        page.cookie("gq_flash");
+        assert_nothing_forwarded(&mut rx, "an unconfirmed token");
+    }
+
+    let confirmed = [&create[..], &[("reauth", PASSWORD)]].concat();
+    let page = bob.post(&app, "/_account/tokens", &confirmed).await;
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+    let got = received(&mut rx);
+    let form: Vec<_> = form_urlencoded::parse(&got.body).collect();
+    assert!(
+        create
+            .iter()
+            .all(|(key, value)| form.contains(&((*key).into(), (*value).into()))),
+        "{form:?}"
+    );
+    assert!(
+        form.iter().all(|(key, _)| key != "reauth"),
+        "the password reached federation"
+    );
+}
+
+#[tokio::test]
+async fn the_form_of_a_federation_token_asks_who_is_there() {
+    let form = format!("<form>{}</form>", gitquarry_wire::IDENTITY_SLOT);
+    let federation = axum::Router::new().fallback(move || std::future::ready(axum::response::Html(form)));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, federation).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(federated(dir.path(), url));
+    let app = gitquarry_webui::webui::router(Arc::clone(&ctx));
+    user(&ctx, "alice", false).await;
+    let alice = Session::login(&app, "alice").await;
+
+    let page = alice.get(&app, "/_account/tokens").await;
+    assert!(page.body.contains(r#"name="reauth""#), "{}", page.body);
+    assert!(!page.body.contains(gitquarry_wire::IDENTITY_SLOT), "{}", page.body);
 }
 
 #[tokio::test]

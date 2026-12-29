@@ -158,7 +158,7 @@ finds the module's own config, fails on whatever in it would stop
 | Action | Gate (enforced in core before proxying) |
 |---|---|
 | `/_peers` (list, link, unlink, access level, ban, unban, rate limit, sister request) | session, CSRF, and `is_admin` or `is_federation_moderator` |
-| `/_account/tokens` (own tokens, own peer credentials) | any logged-in user, CSRF; answered with `Cache-Control: no-store` |
+| `/_account/tokens` (own tokens, own peer credentials) | any logged-in user, CSRF; creating a token also asks who is there, as `/_account/pat` does; answered with `Cache-Control: no-store` |
 | `POST /_remote_pulls/comment`, `POST /_remote_pulls/create` | any logged-in user, CSRF |
 | `/_api/*`, `/_federation/*` | none at core; federation applies its own rules (sections 6 to 8, 10) |
 | `/_remote/<peer>/<repo>` | core, see section 5 |
@@ -592,6 +592,9 @@ can act as them on chosen repos:
   longer merges. A token can't be changed, so create a new one where merging is
   wanted. Withholding `merge` doesn't stop a `write` token from pushing over git
   to a branch its owner may push to: protect the target branch for that.
+- Creating one in the web asks to confirm who is there first (password, 2FA
+  code, passkey or a new sign-in through OIDC). Core checks it, since
+  federation has no session, and keeps what was typed to itself.
 - Lifetime: blank means 90 days; otherwise a whole number of days from 1 to
   the operator's maximum, `[api] max_token_lifetime_days` in core's
   `gitquarry.toml` (365 when the key is left out, 3650 when it is `0`), which is
