@@ -6,7 +6,7 @@ use super::{args, operator};
 use anyhow::{Context, Result, bail, ensure};
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
-use gitquarry_core::auth::domain::pat::{self, Lifetime};
+use gitquarry_core::auth::domain::pat::{self, Edit, EditOutcome, Lifetime, Widening};
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, PersonalAccessToken, User};
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::uid::Uid;
@@ -19,12 +19,17 @@ usage:
   gitquarry token create --user NAME --label TEXT [--repo OWNER/NAME:PERMISSION]...
                          [--scope SCOPE]... [--path OWNER/NAME:PATH]...
                          [--expires-days N | --no-expiry] [--bucket NAME]
+  gitquarry token edit UID --user NAME [--label TEXT] [--repo OWNER/NAME:PERMISSION]...
+                       [--scope SCOPE]... [--path OWNER/NAME:PATH]...
+                       [--whole-repo OWNER/NAME]... [--expires-days N | --no-expiry]
+                       [--yes] [--bucket NAME]
   gitquarry token list --user NAME [--bucket NAME]
   gitquarry token revoke UID --user NAME [--bucket NAME]
 Each of them also takes [--config PATH].
 
 Manages an account's personal access tokens, as its own /_account/pat page
-does. `create` prints the token on stdout, alone and only this once.
+does. `create` prints the token on stdout, alone and only this once. `edit`
+keeps the token itself, so what uses it goes on working.
 
 Without --scope it is a git token, for clone and push over HTTP; with one or
 more, an API token, for gq, /_api/v1 and /_packages:
@@ -56,6 +61,14 @@ A token lives 90 days unless told otherwise, or 30 with admin:read or
 admin:write, and never longer than `[api] max_token_lifetime_days`;
 --no-expiry needs that set to 0.
 
+`edit` changes what is given and leaves the rest. Any --repo, or any --scope,
+takes the place of all the token has. --path takes the place of a repo's own
+paths, and --whole-repo lifts them. --expires-days counts from now, and never
+goes past the maximum after the token was created. A git token stays one, and
+an expired token can't be edited. An edit gives a token with an admin scope 30
+days at most. An edit that gives the token more than it
+has, or more time, needs --yes: whoever may have copied it gets that too.
+
 Examples:
   clone and push
     gitquarry token create --user alice --label laptop --repo alice/proj:developer
@@ -68,7 +81,10 @@ Examples:
     gitquarry token create --user alice --label docs --repo alice/proj:reporter \\
       --scope repo:read --path alice/proj:docs
   publish packages
-    gitquarry token create --user alice --label npm --scope packages:write";
+    gitquarry token create --user alice --label npm --scope packages:write
+  leave a token reading only one repo, for a week
+    gitquarry token edit UID --user alice --repo alice/proj:reporter \\
+      --expires-days 7";
 
 #[derive(Default)]
 struct Args {
@@ -77,8 +93,10 @@ struct Args {
     repos: Vec<String>,
     scopes: BTreeSet<ApiScope>,
     paths: Vec<String>,
+    whole_repos: Vec<String>,
     lifetime: Option<Lifetime>,
     uid: Option<String>,
+    confirmed: bool,
     bucket: Option<String>,
 }
 
@@ -93,31 +111,34 @@ fn parse_scope(value: &str) -> Result<ApiScope> {
 /// ignored, so a `revoke --repo` never looks like it narrowed anything.
 fn parse(command: &str, rest: &[String]) -> Result<Args> {
     let mut args = Args::default();
-    let create = command == "create";
+    let edit = command == "edit";
+    let sets = edit || command == "create";
     let mut it = rest.iter();
     while let Some(arg) = it.next() {
         let mut value = || it.next().cloned().with_context(|| format!("{arg} needs a value"));
         match arg.as_str() {
             "--user" => args.user = Some(value()?),
             "--bucket" => args.bucket = Some(value()?),
-            "--label" if create => args.label = Some(value()?.trim().to_string()),
-            "--repo" if create => args.repos.push(value()?),
-            "--path" if create => args.paths.push(value()?),
-            "--scope" if create => {
+            "--label" if sets => args.label = Some(value()?.trim().to_string()),
+            "--repo" if sets => args.repos.push(value()?),
+            "--path" if sets => args.paths.push(value()?),
+            "--scope" if sets => {
                 args.scopes.insert(parse_scope(&value()?)?);
             }
             "--expires-days" | "--no-expiry" if args.lifetime.is_some() => {
                 bail!("--expires-days and --no-expiry: give one, once")
             }
-            "--expires-days" if create => {
+            "--expires-days" if sets => {
                 let days = value()?;
                 let days = days
                     .parse()
                     .with_context(|| format!("--expires-days: '{days}' is not a number of days"))?;
                 args.lifetime = Some(Lifetime::Days(days));
             }
-            "--no-expiry" if create => args.lifetime = Some(Lifetime::NoExpiry),
-            uid if command == "revoke" && !uid.starts_with('-') && args.uid.is_none() => {
+            "--no-expiry" if sets => args.lifetime = Some(Lifetime::NoExpiry),
+            "--whole-repo" if edit => args.whole_repos.push(value()?),
+            "--yes" if edit => args.confirmed = true,
+            uid if matches!(command, "edit" | "revoke") && !uid.starts_with('-') && args.uid.is_none() => {
                 args.uid = Some(uid.to_string())
             }
             other => bail!("unexpected argument: {other}\n\n{USAGE}"),
@@ -134,7 +155,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
     let Some((command, rest)) = rest.split_first() else {
         bail!("missing subcommand\n\n{USAGE}");
     };
-    if !matches!(command.as_str(), "create" | "list" | "revoke") {
+    if !matches!(command.as_str(), "create" | "edit" | "list" | "revoke") {
         bail!("unknown subcommand: {command}\n\n{USAGE}");
     }
     let mut args = parse(command, rest)?;
@@ -151,8 +172,13 @@ pub async fn run(rest: &[String]) -> Result<()> {
         _ => {
             let uid = args
                 .uid
+                .take()
                 .context("missing the token's uid ('gitquarry token list' shows it)")?;
-            revoke(&ctx, &user, &uid).await
+            if command == "edit" {
+                edit(&ctx, &user, &uid, args).await
+            } else {
+                revoke(&ctx, &user, &uid).await
+            }
         }
     }
 }
@@ -180,18 +206,23 @@ async fn viewable_repo(ctx: &AppContext, user: &User, name: &str) -> Result<Uid>
     bail!("there is no repo '{name}' that '{}' can open", user.username)
 }
 
-async fn create(ctx: &AppContext, user: &User, args: Args) -> Result<()> {
-    let label = args.label.context("--label TEXT is required")?;
+/// What `--repo` was given, by uid.
+async fn named_repos(ctx: &AppContext, user: &User, entries: &[String]) -> Result<BTreeMap<Uid, Permission>> {
     let mut repos = BTreeMap::new();
-    for entry in &args.repos {
+    for entry in entries {
         let (name, permission) = entry
             .split_once(':')
             .with_context(|| format!("--repo '{entry}' is not OWNER/NAME:PERMISSION"))?;
         let permission = args::permission(permission)?;
         repos.insert(viewable_repo(ctx, user, name).await?, permission);
     }
+    Ok(repos)
+}
+
+/// What `--path` was given, by the uid of its repo.
+async fn named_paths(ctx: &AppContext, user: &User, entries: &[String]) -> Result<BTreeMap<Uid, BTreeSet<String>>> {
     let mut paths = BTreeMap::<Uid, BTreeSet<String>>::new();
-    for entry in &args.paths {
+    for entry in entries {
         // The first `:`, which a repo's name never holds and a path may.
         let (name, path) = entry
             .split_once(':')
@@ -200,6 +231,13 @@ async fn create(ctx: &AppContext, user: &User, args: Args) -> Result<()> {
         let uid = viewable_repo(ctx, user, name).await?;
         paths.entry(uid).or_default().insert(path.to_string());
     }
+    Ok(paths)
+}
+
+async fn create(ctx: &AppContext, user: &User, args: Args) -> Result<()> {
+    let label = args.label.context("--label TEXT is required")?;
+    let repos = named_repos(ctx, user, &args.repos).await?;
+    let paths = named_paths(ctx, user, &args.paths).await?;
     let lifetime = args.lifetime.unwrap_or(Lifetime::Default);
     let created = if args.scopes.is_empty() {
         ensure!(
@@ -215,7 +253,7 @@ async fn create(ctx: &AppContext, user: &User, args: Args) -> Result<()> {
         pat::create_api(ctx, &user.uid, &label, repos, grant, lifetime).await?
     };
     let (token, secret) = created.context("the new token's id was already in use; run the command again")?;
-    record(ctx, "pat.create", &token).await;
+    record(ctx, "pat.create", &token, named(&token)).await;
     let expires = token.expires_at.as_deref().unwrap_or("never");
     // stderr, not tracing: part of the CLI's answer, kept off stdout so a
     // script can capture the token alone.
@@ -274,21 +312,72 @@ async fn revoke(ctx: &AppContext, user: &User, uid: &str) -> Result<()> {
         .with_context(|| format!("'{}' has no token {uid}", user.username))?;
     let revoked = pat::revoke(ctx, &user.uid, uid, false).await;
     if revoked.as_ref().err().is_none_or(|e| e.is::<pat::ArchivedTokenKept>()) {
-        record(ctx, "pat.revoke", &token).await;
+        record(ctx, "pat.revoke", &token, named(&token)).await;
     }
     revoked?;
     println!("token {uid} revoked"); // stdout, not tracing, because the outcome is the CLI's answer
     Ok(())
 }
 
-async fn record(ctx: &AppContext, action: &str, token: &PersonalAccessToken) {
+/// The passphrase of the bucket is what an operator proves who they are with,
+/// so an edit that widens a token asks for `--yes`, not for a password.
+async fn edit(ctx: &AppContext, user: &User, uid: &str, args: Args) -> Result<()> {
+    let mut paths = named_paths(ctx, user, &args.paths).await?;
+    for name in &args.whole_repos {
+        let repo = viewable_repo(ctx, user, name).await?;
+        ensure!(
+            paths.insert(repo, BTreeSet::new()).is_none(),
+            "--path and --whole-repo: give one of them for '{name}'"
+        );
+    }
+    let change = Edit {
+        label: args.label,
+        repos: match args.repos.as_slice() {
+            [] => None,
+            entries => Some(named_repos(ctx, user, entries).await?),
+        },
+        scopes: Some(args.scopes).filter(|scopes| !scopes.is_empty()),
+        paths,
+        lifetime: args.lifetime,
+    };
+    let widening = if args.confirmed {
+        Widening::Confirmed
+    } else {
+        Widening::Refused
+    };
+    let edited = match pat::edit(ctx, &user.uid, uid, &change, widening).await? {
+        EditOutcome::Edited(edited) => edited,
+        EditOutcome::Widens(edited) => bail!(
+            "this gives the token more than it has, and whoever may have copied it too; nothing was changed. \
+             Add --yes to go on:\n  {}",
+            edited.changes().join("\n  ")
+        ),
+        EditOutcome::Refused(refused) => return Err(refused.into()),
+        EditOutcome::Gone => bail!("'{}' has no token {uid}", user.username),
+        EditOutcome::Conflict => bail!("the token kept changing meanwhile; run the command again"),
+    };
+    if !edited.is_change() {
+        println!("token {uid} was already so"); // stdout, not tracing, because the outcome is the CLI's answer
+        return Ok(());
+    }
+    record(ctx, "pat.edit", &edited.after, edited.audit_detail()).await;
+    // stdout, not tracing, because the outcome is the CLI's answer
+    println!("token {uid} edited:\n  {}", edited.changes().join("\n  "));
+    Ok(())
+}
+
+fn named(token: &PersonalAccessToken) -> String {
+    format!("token={} owner={}", token.uid, token.owner_uid)
+}
+
+async fn record(ctx: &AppContext, action: &str, token: &PersonalAccessToken, detail: String) {
     audit::record(
         ctx.backend().as_ref(),
         &ctx.cipher,
         &operator::actor(),
         action,
         token.uid.as_str(),
-        Some(format!("token={} owner={}", token.uid, token.owner_uid)),
+        Some(detail),
     )
     .await;
 }

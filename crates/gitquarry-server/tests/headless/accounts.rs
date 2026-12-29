@@ -247,6 +247,72 @@ async fn token_create_refuses_what_the_account_page_would() {
     assert!(error.contains("no account is called 'nobody'"), "{error}");
 }
 
+#[tokio::test]
+async fn token_edit_changes_what_is_given_and_asks_before_giving_more() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::new(dir.path(), "");
+    instance.ok(&["init"], "");
+    instance.ok(&["admin", "create", "root"], "pw");
+    let ctx = instance.ctx().await;
+    let owner = repo::resolve_owner_ref(&ctx, "root").await.unwrap();
+    repo::create(&ctx, "root/proj", None, owner, None, Visibility::Private)
+        .await
+        .unwrap()
+        .unwrap();
+    let create =
+        "token create --user root --label agent --scope repo:write --repo root/proj:developer --path root/proj:src";
+    let secret = instance.ok(&create.split(' ').collect::<Vec<_>>(), "");
+    let row = || {
+        let list = instance.ok(&["token", "list", "--user", "root"], "");
+        let row: Vec<String> = list.lines().nth(1).unwrap().split('\t').map(str::to_string).collect();
+        row
+    };
+    let uid = row()[0].clone();
+    let edit = |rest: &'static str| {
+        let mut args = vec!["token", "edit", uid.as_str(), "--user", "root"];
+        args.extend(rest.split(' '));
+        args
+    };
+
+    let done = instance.ok(&edit("--label ci --scope repo:read --repo root/proj:reporter"), "");
+    assert!(done.contains("repo:write -> repo:read"), "{done}");
+    assert_eq!(row()[2..5], ["ci", "repo:read", "root/proj:reporter"]);
+
+    for wider in ["--scope repo:write", "--whole-repo root/proj", "--expires-days 200"] {
+        let error = instance.refused(&edit(wider), "");
+        assert!(error.contains("--yes") && error.contains(" -> "), "{wider}: {error}");
+    }
+    assert_eq!(row()[3], "repo:read");
+    instance.ok(&edit("--scope repo:write --whole-repo root/proj --yes"), "");
+    assert_eq!(row()[3], "repo:write");
+
+    let ctx = instance.ctx().await;
+    let token = access::resolve_by_secret(ctx.backend().as_ref(), &ctx.cipher, secret.trim())
+        .await
+        .unwrap()
+        .expect("the same secret");
+    assert!(token.api.unwrap().paths.is_empty());
+
+    for (rest, why) in [
+        ("--expires-days 9999 --yes", "at most 365 days"),
+        ("--no-expiry --yes", "must expire"),
+        ("--repo root/none:reporter", "there is no repo"),
+        ("--path root/proj:docs --whole-repo root/proj", "one of them"),
+    ] {
+        let error = instance.refused(&edit(rest), "");
+        assert!(error.contains(why), "{rest}: {error}");
+    }
+    let error = instance.refused(&["token", "revoke", &uid, "--user", "root", "--yes"], "");
+    assert!(error.contains("unexpected argument"), "{error}");
+
+    let entries = audit_entries(&instance).await;
+    let edits: Vec<_> = entries.iter().filter(|e| e.action == "pat.edit").collect();
+    assert_eq!(edits.len(), 2);
+    let widened = |entry: &&AuditEntry| entry.detail.as_deref().unwrap().contains("widened=true");
+    assert_eq!(edits.iter().copied().filter(|e| widened(e)).count(), 1);
+    assert!(edits.iter().all(|e| e.actor == "operator" && e.target == uid));
+}
+
 /// The command has checked the name by the time it reserves it, and checks it
 /// again once the account exists: a repo that takes it in between undoes the
 /// creation. Another process can't be stopped there, so a name whose repo came
