@@ -82,13 +82,14 @@
 //!   request of a publish mirror translates into private commits, writing
 //!   nothing — see [`gitquarry_mirror_external::publish::inbound`].
 
-use anyhow::Result;
+use anyhow::{Context, Result, bail, ensure};
 use gitquarry::{serve, unsaved_refs};
 use gitquarry_core::config;
 use gitquarry_core::mirror;
 use gitquarry_domain::commands;
 use gitquarry_mirror_external::kept_objects;
 use gitquarry_wire::without_contents;
+use std::path::PathBuf;
 use std::process::ExitCode;
 use tracing::error;
 use tracing_subscriber::filter::filter_fn;
@@ -209,7 +210,15 @@ fn rotate_hook_log(log: &std::path::Path) {
 }
 
 async fn dispatch() -> Result<()> {
-    let args: Vec<String> = std::env::args().collect();
+    let mut args: Vec<String> = std::env::args().collect();
+    // The server, which starts with a flag or nothing, parses its own.
+    if args
+        .get(1)
+        .is_some_and(|command| !command.starts_with('-') && command != "pre-receive-hook")
+    {
+        let rest = args.split_off(2);
+        args.extend(take_config(rest)?);
+    }
     match args.get(1).map(String::as_str) {
         Some("pre-receive-hook") => run_hook().await,
         Some("init") => commands::init::run(&args[2..]).await,
@@ -239,6 +248,31 @@ async fn dispatch() -> Result<()> {
         Some("publish-inbound-dry-run") => gitquarry_mirror_external::publish::inbound::command::run(&args[2..]).await,
         _ => serve::run(&args[1..]).await,
     }
+}
+
+/// Records `--config PATH` and returns the other arguments, so every command
+/// that reads `gitquarry.toml` takes the flag as the server does without its
+/// own parser knowing about it.
+fn take_config(args: Vec<String>) -> Result<Vec<String>> {
+    let mut rest = Vec::with_capacity(args.len());
+    let mut config = None;
+    let mut it = args.into_iter();
+    while let Some(arg) = it.next() {
+        let path = if arg == "--config" {
+            it.next().context("--config needs a path")?
+        } else if let Some(path) = arg.strip_prefix("--config=") {
+            path.to_owned()
+        } else {
+            rest.push(arg);
+            continue;
+        };
+        if path.is_empty() {
+            bail!("--config needs a path");
+        }
+        ensure!(config.replace(PathBuf::from(path)).is_none(), "--config is given twice");
+    }
+    gitquarry_config::set_cli("GITQUARRY_CONFIG", config, Vec::new())?;
+    Ok(rest)
 }
 
 async fn run_hook() -> Result<()> {

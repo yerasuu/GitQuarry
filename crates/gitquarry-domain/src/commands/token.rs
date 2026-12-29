@@ -21,6 +21,7 @@ usage:
                          [--expires-days N | --no-expiry] [--bucket NAME]
   gitquarry token list --user NAME [--bucket NAME]
   gitquarry token revoke UID --user NAME [--bucket NAME]
+Each of them also takes [--config PATH].
 
 Manages an account's personal access tokens, as its own /_account/pat page
 does. `create` prints the token on stdout, alone and only this once.

@@ -89,6 +89,8 @@ retry the operation\" message. A second signal exits at once.
 'gitquarry healthcheck [--url URL] [--timeout SECS]' GETs /_readyz and
 exits 0 when it answers 200, 1 otherwise -- for a container HEALTHCHECK.
 
+Every command below that reads gitquarry.toml also takes `--config PATH`.
+
 'gitquarry config check [--config PATH]' validates the config, its secret
 sources and each bucket's passphrase without starting or writing anything
 -- see that command with --help.

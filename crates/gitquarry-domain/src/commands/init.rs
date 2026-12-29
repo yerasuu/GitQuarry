@@ -7,7 +7,7 @@ use gitquarry_core::{config, storage};
 
 const USAGE: &str = "\
 usage:
-  gitquarry init [--bucket NAME]
+  gitquarry init [--bucket NAME] [--config PATH]
 
 Initialises a bucket already in gitquarry.toml: creates the data key that
 encrypts everything in it, protected by that bucket's `passphrase`. Lose

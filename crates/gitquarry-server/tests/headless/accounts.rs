@@ -294,3 +294,50 @@ async fn the_tokens_an_undone_admin_create_revoked_are_audited() {
     }
     panic!("no repo took a name in time in {TRIES} tries");
 }
+
+#[tokio::test]
+async fn the_config_flag_names_the_file_for_init_admin_and_token() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::new(dir.path(), "");
+    let config = instance.config().to_string_lossy().into_owned();
+    let joined = format!("--config={config}");
+    let password = dir.path().join("password");
+    std::fs::write(&password, PASSWORD).unwrap();
+    let password = password.to_string_lossy().into_owned();
+    // Only the flag leads to the config: the variable names a file that isn't there.
+    let run = |args: &[&str]| {
+        let out = instance
+            .command(args)
+            .env("GITQUARRY_CONFIG", dir.path().join("absent.toml"))
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+
+    run(&["init", "--config", &config]);
+    run(&["admin", "create", "root", "--password-file", &password, &joined]);
+    let token = run(&[
+        "token",
+        "create",
+        "--user",
+        "root",
+        "--label",
+        "ci",
+        "--scope",
+        "account:read",
+        "--config",
+        &config,
+    ]);
+    assert!(!token.trim().is_empty());
+
+    let error = instance.refused(&["init", "--config"], "");
+    assert!(error.contains("--config needs a path"), "{error}");
+    let error = instance.refused(&["init", "--config", &config, &joined], "");
+    assert!(error.contains("given twice"), "{error}");
+}

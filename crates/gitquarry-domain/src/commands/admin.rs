@@ -13,7 +13,7 @@ use std::path::PathBuf;
 const USAGE: &str = "\
 usage:
   gitquarry admin create NAME [--email EMAIL] [--pubkey KEY | --pubkey-file FILE]
-                         [--password-file FILE] [--bucket NAME]
+                         [--password-file FILE] [--bucket NAME] [--config PATH]
 
 Creates an account that administers the instance: the first one of a new
 bucket (after 'gitquarry init'), or one more.
