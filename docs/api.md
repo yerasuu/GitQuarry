@@ -166,6 +166,7 @@ changes, and everything in a repo below it:
 | `GET /_api/v1/repos/{uid}/merges/{number}/reviews` | Its reviews, oldest first |
 | `GET /_api/v1/repos/{uid}/merges/{number}/diff` | What it changes, from the merge base, for a fork too (`?path=`) |
 | `POST /_api/v1/repos/{uid}/merges/{number}/{comments,reviews}` | Comment, review |
+| `GET`, `POST /_api/v1/repos/{uid}/merges/{number}/issues` | The issues it is linked to and those its text closes; link and unlink them, choosing which ones the merge closes (below) |
 | `POST /_api/v1/repos/{uid}/merges/{number}/merge` | Merge it (`repo:merge`) |
 | `POST /_api/v1/repos/{uid}/merges/{number}/{close,reopen,ready,draft}` | Change its state |
 | `GET`, `POST /_api/v1/repos/{uid}/releases` | List releases (drafts only for a token that could publish them), create one, creating its tag at `target` when missing |
@@ -275,6 +276,7 @@ request field can name another one.
 | `POST /_api/v1/repos/{uid}/issues/batch` | Up to 100 creates, edits, closes, reopens and comments in one request, a result each (below) |
 | `GET /_api/v1/repos/{uid}/issues/{number}/timeline` | Its comments and events merged, oldest first; each entry is `{kind: "comment"\|"event", id, created_at, actor}` plus `body`, `etag` or the event's `type` and fields (`unknown` for a type this server can't name; merge requests' as below); `partial` is `true` when the tracker left older events out, and `unreadable` counts the damaged comments and events left out (see the lists below) |
 | `GET`, `POST /_api/v1/repos/{uid}/issues/{number}/related` | The issues related to it, `{items: [{number, title, status, kind}], unreadable}`, at most 50 and never paged; relate it to others and take such links away `{add, remove}` (numbers of the same repo, each once; one already so is left alone), answering the list afterwards |
+| `GET /_api/v1/repos/{uid}/issues/{number}/merges` | The merge requests linked to it, `{items: [{number, title, status, closes}], unreadable}`, newest first, at most 50 and never paged; needs `repo:read` too |
 | `GET`, `POST /_api/v1/repos/{uid}/milestones` | List milestones (`?status=open\|closed\|all`, `open` when absent); open one `{title, description, due_date, start_date}` |
 | `GET`, `PATCH /_api/v1/repos/{uid}/milestones/{number}` | One milestone; edit its title, description and dates |
 | `POST /_api/v1/repos/{uid}/milestones/{number}/{close,reopen}` | Close or reopen it |
@@ -299,12 +301,29 @@ A token that can't read the repo's merge requests (one with only
 issue closed by one has `closed_by: null` and a `close_reason` of
 `{type: "merge_request"}` without its `number`; the timeline has
 `closed_by_merge_request` without its `number` and leaves
-`referenced_by_merge_request` out; and a `merge_request` card on the board
+`referenced_by_merge_request`, `merge_request_linked` and
+`merge_request_unlinked` out; and a `merge_request` card on the board
 has no `number`. Such a token can't put a merge request on the board
 either: that is `forbidden`, dry runs included, with the same answer
 whether or not the number exists. It can still move and remove the cards
 that are there, by `card_id`. What people wrote in an issue, a comment or a
 note is answered as it is.
+
+**The issues of a merge request** need a scope of each half: `tracker:read`
+and `repo:read` to read them, `tracker:write` and `repo:write` to edit them,
+which its author (a reporter is enough) or a developer may do until it is
+merged (`invalid_state` afterwards). `POST` takes
+`{"add": [{"number": 15, "closes": false}], "remove": [16]}`: each issue once,
+at most 50 per merge request and per issue. Without `closes`, a link that is
+there stays as it is, and a new one closes the issue unless its kind groups
+work (an epic or a feature) and the text doesn't close it either. Both answer
+`{items, target_branch_closes, will_close, partial, unreadable}`. An item has
+`number`, `title`, `status`, `kind`, `linked`, `by_keyword` (the text says
+`closes #N`), `closes`, `blocked` and `open_children` (these two `null` when
+not known). `closes` is what the link says or, without one, `by_keyword`: a
+link with `closes: false` keeps the issue open whatever the text says. Nothing
+closes on a merge into a branch that closes no issues (`target_branch_closes`,
+from the repo's settings); `will_close` is what merging now closes.
 
 `q` is the issue search syntax, at most 512 bytes and 16 terms:
 `is:open`/`is:closed`, `label:` (each one must match), `no:label`,

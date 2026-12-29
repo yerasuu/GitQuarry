@@ -154,6 +154,40 @@ At most 50 per issue. Below `Developer` both issues must be the actor's own and
 unlocked. Both histories record it. The links are people's data: backups carry
 them, and a fork doesn't take them.
 
+### Merge requests linked to issues
+
+A merge request can be linked to any number of issues, and an issue to any
+number of merge requests, at most 50 on either side. Each link says whether
+merging closes the issue:
+
+| The merge request | The merge closes the issue |
+|---|---|
+| says `closes #N`, no link | yes |
+| is linked, "close on merge" ticked | yes |
+| is linked, unticked, even if it says `closes #N` | no |
+| only mentions `#N` | no |
+| any of these, into a branch outside `close_issues_on` | no |
+
+A new link is ticked unless the issue's kind is of level 1 or 2 (an epic or a
+feature) and the text doesn't close it. Its author or a `Developer` edits the
+links on the merge request's page (`/_merges/issues/<repo>`), the API or `gq`,
+until it is merged; core checks that, since it holds the merge request. Closing
+it without merging closes nothing. An issue that is blocked or has open
+children closes all the same, after a notice on the page. The merge never waits
+for the tracker: if it is down then, nothing closes, as with `closes #N`.
+
+Each link is one object, `repos/<uid>/issue-links/merge/<mr>-<issue>`, that
+backups carry and forks don't take. A link that doesn't decrypt makes the merge
+close nothing, rather than an issue somebody chose to keep open; one that
+decrypts but can't be parsed only keeps its own issue open.
+
+The release that brings the links both reads and writes them, which rule 1 of
+[release-compat.md](release-compat.md) advises against. An older release
+neither shows nor touches them, so going back loses none, but **a merge made
+with the older release closes by `closes #N` alone**: it closes an issue that
+was unticked and leaves open one that was only linked. Its tracker shows the
+two events of the links as unknown changes.
+
 ### Issue index
 
 Derived, never authoritative: `IssueMeta` is the truth, and the index only

@@ -71,8 +71,9 @@ since it was written:
 - The merge push (core to tracker, `POST /_internal/tracker/merge-request-merged`, a
   `MergeRequestMergedNotification { repo_uid, mr_number, actor, title, description }`, `actor`
   being who merged) is sent only when core decided the merge closes issues (`closes_issues` in
-  `domain/merge_request/mod.rs`: core holds the repo config and the head); tracker applies the
-  `closes #N` parse it receives. Each issue it closes gets `closed_by = "!N"`, the close reason
+  `domain/merge_request/mod.rs`: core holds the repo config and the head); tracker closes the
+  issues of the `closes #N` it parses in the text it receives, with what the links of the merge
+  request say above it ([tracker-concept.md](tracker-concept.md#merge-requests-linked-to-issues)). Each issue it closes gets `closed_by = "!N"`, the close reason
   `MergeRequest { number }` and one `ClosedByMergeRequest` event by `actor` on its event thread;
   it no longer leaves a comment.
 - Every loopback request that changes an issue names its actor: the username core took from the

@@ -36,11 +36,13 @@ gq auth status
 | `gq group list` / `view` / `create [--parent PATH]` / `edit` / `delete [--yes]` | Groups, by path |
 | `gq group member add` / `edit` / `remove GROUP USER [--role ROLE]` | A group's members (its owners) |
 | `gq mr list` / `view` / `diff` / `create` / `comment` / `review` / `edit` / `close` / `reopen` / `ready` / `draft` / `merge` | Merge requests, by number; `merge` needs a token with `repo:merge` or `repo:admin`, not just `repo:write` |
+| `gq mr issue list` / `add` / `remove MR ISSUE...` | The issues linked to a merge request; `add` takes `--close` or `--no-close`, which stands above a `closes #N` in the text (needs `tracker:write` and `repo:write`) |
 | `gq release list` / `view` / `create` / `edit` / `delete` | Releases, by tag |
 | `gq issue list` / `view` / `create` / `edit` / `close` / `reopen` | Issues, by number (`tracker:read` to read, `tracker:write` to change). `list --q QUERY --status S` takes the tracker's search syntax; `view --timeline` adds comments and events; `create` takes `--title`, `--body`, `--priority`, `--kind` and `--parent NUMBER`, which files it under that issue in the same write; `edit` takes `--title`, `--body`, `--label`, `--assignee`, `--milestone`, `--priority`, `--kind`, `--parent NUMBER\|none` (these two refused if the levels of the issue and its parent or children don't fit) and `--if-match VERSION` |
 | `gq issue kinds` | The kinds the repo's issues may have, with their levels: a child's level number must be higher than its parent's (`tracker:read`) |
 | `gq issue comment list` / `add` / `edit` / `delete` | An issue's comments; `edit` takes `--if-match` with the comment's `etag`, `delete` asks first |
 | `gq issue related list` / `add` / `remove ISSUE OTHER...` | The issues related to one: a link both show, with no other effect |
+| `gq issue merges ISSUE` | The merge requests linked to an issue, and whether each closes it |
 | `gq issue batch --input FILE\|-` | Up to 100 creates, edits, closes, reopens and comments from a JSON file in one request (`POST .../issues/batch`); not a transaction, exits 0 when the batch ran, whatever each operation answered |
 | `gq milestone list` / `view` / `create` / `edit` / `close` / `reopen` | Milestones, by number; `--due-date` and `--start-date` as `YYYY-MM-DD` or `none`, `edit --if-match VERSION` |
 | `gq board show` / `add-card` / `move-card` / `remove-card` | The kanban board: columns by `index`, cards by `id`; `add-card --column I (--issue N \| --mr N \| --note TEXT)`, `move-card ID --column I [--position P]`; `remove-card` asks first |
