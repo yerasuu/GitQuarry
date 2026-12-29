@@ -112,10 +112,14 @@ msg!(recovery_codes_reveal_warning() {
     Locale::Es => "Guárdalos ahora: no se pueden volver a ver. Cada uno funciona una sola vez, en vez de un código TOTP, si pierdes el dispositivo.",
     Locale::En => "Save these now: they can't be shown again. Each one works exactly once, in place of a TOTP code, if you lose your device.",
 });
-msg!(recovery_codes_remaining_hint(count: usize) {
-    Locale::Es => "Te quedan {count} código(s) sin usar. Regenerar invalida los que no hayas usado.",
-    Locale::En => "{count} unused code(s) left. Regenerating invalidates any you haven't used.",
-});
+pub fn recovery_codes_remaining_hint(locale: Locale, count: usize) -> String {
+    match (locale, count) {
+        (Locale::Es, 1) => "Te queda 1 código sin usar. Regenerar invalida los que no hayas usado.".to_string(),
+        (Locale::En, 1) => "1 unused code left. Regenerating invalidates any you haven't used.".to_string(),
+        (Locale::Es, _) => format!("Te quedan {count} códigos sin usar. Regenerar invalida los que no hayas usado."),
+        (Locale::En, _) => format!("{count} unused codes left. Regenerating invalidates any you haven't used."),
+    }
+}
 msg!(regenerate_recovery_codes_placeholder() {
     Locale::Es => "contraseña o código de 6 dígitos",
     Locale::En => "password or 6-digit code",

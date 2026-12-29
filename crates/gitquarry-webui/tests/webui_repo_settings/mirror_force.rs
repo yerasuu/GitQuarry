@@ -212,7 +212,7 @@ async fn the_difference_offers_both_directions_and_the_preview_asks_to_type_the_
     let body = &page.body;
     assert!(body.contains("preview computed"), "{body}");
     assert!(body.contains("the remote is overwritten"), "{body}");
-    assert!(body.contains("1 commit(s) the overwritten side loses"), "{body}");
+    assert!(body.contains("1 commit the overwritten side loses"), "{body}");
     assert!(body.contains("remote &lt;b&gt;change&lt;/b&gt;"), "{body}");
     assert!(body.contains("default branch"), "{body}");
     assert!(body.contains(r#"name="force_confirm_ref""#), "{body}");

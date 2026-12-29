@@ -364,7 +364,7 @@ async fn the_milestones_page_shows_counts_derived_from_the_issues() {
     .unwrap();
 
     let html = view(&f, "view=milestones", None).await;
-    assert!(html.contains("1 open task(s) · 0 closed"), "{html}");
+    assert!(html.contains("1 open task · 0 closed"), "{html}");
     let healed = gitquarry_tracker::domain::milestone::get(&f.tracker, &f.target, milestone.number)
         .await
         .unwrap()
@@ -471,11 +471,8 @@ async fn two_milestones_with_an_issue_each(f: &TrackerFixture) {
 }
 
 const MILESTONES_MISSING: [(&str, &str); 2] = [
-    (
-        "locale=en",
-        "some milestones are missing from this page: 1 can't be read",
-    ),
-    ("locale=es", "faltan milestones en esta página: 1 no se pueden leer"),
+    ("locale=en", "a milestone is missing from this page: 1 can't be read"),
+    ("locale=es", "falta un milestone en esta página: 1 no se puede leer"),
 ];
 const ISSUES_MISSING: [(&str, &str); 2] = [
     ("locale=en", "a task is missing from this page: 1 can't be read"),
@@ -489,7 +486,10 @@ async fn pages_show_the_other_milestones_and_warn_of_a_damaged_one() {
     let f = tracker_fixture(&[]).await;
     two_milestones_with_an_issue_each(&f).await;
     let whole = view(&f, "view=milestones", None).await;
-    assert!(!whole.contains("milestones are missing"), "{whole}");
+    assert!(
+        !whole.contains("milestones are missing") && !whole.contains("a milestone is missing"),
+        "{whole}"
+    );
     damage(&f, "milestones", 2).await;
 
     for (cookie, warning) in MILESTONES_MISSING {
@@ -517,7 +517,10 @@ async fn pages_show_the_other_issues_and_warn_of_a_damaged_one() {
     two_milestones_with_an_issue_each(&undamaged).await;
     let whole = view(&undamaged, "view=issues", None).await;
     assert!(whole.contains("second bug"), "{whole}");
-    assert!(!whole.contains("tasks are missing"), "{whole}");
+    assert!(
+        !whole.contains("tasks are missing") && !whole.contains("a task is missing"),
+        "{whole}"
+    );
 
     let f = tracker_fixture(&[]).await;
     two_milestones_with_an_issue_each(&f).await;

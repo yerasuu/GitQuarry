@@ -119,10 +119,20 @@ msg!(commits_to_rewrite() { Locale::Es => "commits a reescribir", Locale::En => 
 msg!(commits_reused() { Locale::Es => "commits ya reescritos", Locale::En => "commits already rewritten" });
 msg!(run_epoch(epoch: u32) { Locale::Es => "epoch {epoch}", Locale::En => "epoch {epoch}" });
 msg!(run_forced() { Locale::Es => "force push", Locale::En => "force push" });
-msg!(run_history_counts(rewritten: usize, reused: usize, collapsed: usize) {
-    Locale::Es => "{rewritten} reescritos, {reused} reutilizados, {collapsed} colapsados",
-    Locale::En => "{rewritten} rewritten, {reused} reused, {collapsed} collapsed",
-});
+pub fn run_history_counts(locale: Locale, rewritten: usize, reused: usize, collapsed: usize) -> String {
+    match locale {
+        Locale::Es => {
+            let word = |count, one, many| if count == 1 { one } else { many };
+            format!(
+                "{rewritten} {}, {reused} {}, {collapsed} {}",
+                word(rewritten, "reescrito", "reescritos"),
+                word(reused, "reutilizado", "reutilizados"),
+                word(collapsed, "colapsado", "colapsados"),
+            )
+        }
+        Locale::En => format!("{rewritten} rewritten, {reused} reused, {collapsed} collapsed"),
+    }
+}
 msg!(field_publisher_name() { Locale::Es => "nombre del publicador", Locale::En => "publisher name" });
 msg!(field_publisher_email() { Locale::Es => "email del publicador", Locale::En => "publisher email" });
 msg!(field_mode() { Locale::Es => "modo", Locale::En => "mode" });
@@ -169,10 +179,19 @@ msg!(run_refs() { Locale::Es => "refs: head privado → público", Locale::En =>
 msg!(run_gates() { Locale::Es => "puertas", Locale::En => "gates" });
 msg!(run_duration() { Locale::Es => "duración", Locale::En => "duration" });
 msg!(run_duration_ms(ms: u64) { Locale::Es => "{ms} ms", Locale::En => "{ms} ms" });
-msg!(run_counts(published: usize, excluded: usize) {
-    Locale::Es => "({published} publicados, {excluded} excluidos)",
-    Locale::En => "({published} published, {excluded} excluded)",
-});
+pub fn run_counts(locale: Locale, published: usize, excluded: usize) -> String {
+    match locale {
+        Locale::Es => {
+            let word = |count, one, many| if count == 1 { one } else { many };
+            format!(
+                "({published} {}, {excluded} {})",
+                word(published, "publicado", "publicados"),
+                word(excluded, "excluido", "excluidos"),
+            )
+        }
+        Locale::En => format!("({published} published, {excluded} excluded)"),
+    }
+}
 msg!(findings_omitted(count: usize) { Locale::Es => "y {count} más", Locale::En => "and {count} more" });
 msg!(outcome_published() { Locale::Es => "publicado", Locale::En => "published" });
 msg!(outcome_unchanged() { Locale::Es => "sin cambios", Locale::En => "unchanged" });
@@ -275,18 +294,30 @@ msg!(finding_secret_scan_skipped(path: &str, sha: &str) {
     Locale::Es => "{path} ({sha}) es demasiado grande para escanearlo",
     Locale::En => "{path} ({sha}) is too large to scan",
 });
-msg!(finding_unmapped_author(email: &str, commits: usize, example: &str) {
-    Locale::Es => "autor sin mapear {email} en {commits} commit(s), p. ej. {example}",
-    Locale::En => "unmapped author {email} on {commits} commit(s), e.g. {example}",
-});
-msg!(finding_unmapped_committer(email: &str, commits: usize, example: &str) {
-    Locale::Es => "committer sin mapear {email} en {commits} commit(s), p. ej. {example}",
-    Locale::En => "unmapped committer {email} on {commits} commit(s), e.g. {example}",
-});
-msg!(finding_unmapped_tagger(email: &str, tags: usize, example: &str) {
-    Locale::Es => "autor de tag sin mapear {email} en {tags} tag(s), p. ej. {example}",
-    Locale::En => "unmapped tagger {email} on {tags} tag(s), e.g. {example}",
-});
+pub fn finding_unmapped_author(locale: Locale, email: &str, commits: usize, example: &str) -> String {
+    match (locale, commits) {
+        (Locale::Es, 1) => format!("autor sin mapear {email} en 1 commit, p. ej. {example}"),
+        (Locale::En, 1) => format!("unmapped author {email} on 1 commit, e.g. {example}"),
+        (Locale::Es, _) => format!("autor sin mapear {email} en {commits} commits, p. ej. {example}"),
+        (Locale::En, _) => format!("unmapped author {email} on {commits} commits, e.g. {example}"),
+    }
+}
+pub fn finding_unmapped_committer(locale: Locale, email: &str, commits: usize, example: &str) -> String {
+    match (locale, commits) {
+        (Locale::Es, 1) => format!("committer sin mapear {email} en 1 commit, p. ej. {example}"),
+        (Locale::En, 1) => format!("unmapped committer {email} on 1 commit, e.g. {example}"),
+        (Locale::Es, _) => format!("committer sin mapear {email} en {commits} commits, p. ej. {example}"),
+        (Locale::En, _) => format!("unmapped committer {email} on {commits} commits, e.g. {example}"),
+    }
+}
+pub fn finding_unmapped_tagger(locale: Locale, email: &str, tags: usize, example: &str) -> String {
+    match (locale, tags) {
+        (Locale::Es, 1) => format!("autor de tag sin mapear {email} en 1 tag, p. ej. {example}"),
+        (Locale::En, 1) => format!("unmapped tagger {email} on 1 tag, e.g. {example}"),
+        (Locale::Es, _) => format!("autor de tag sin mapear {email} en {tags} tags, p. ej. {example}"),
+        (Locale::En, _) => format!("unmapped tagger {email} on {tags} tags, e.g. {example}"),
+    }
+}
 msg!(finding_host_not_allowed(error: &str) { Locale::Es => "{error}", Locale::En => "{error}" });
 msg!(finding_publisher_missing() {
     Locale::Es => "el espejo no tiene identidad de publicación: un commit de snapshot necesita autor",

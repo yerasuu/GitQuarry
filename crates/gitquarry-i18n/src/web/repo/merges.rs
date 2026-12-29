@@ -144,25 +144,29 @@ msg!(merge_strategy_fast_forward_unavailable() {
     Locale::Es => "- no disponible, la rama ha divergido",
     Locale::En => "- unavailable, the branch has diverged",
 });
-msg!(
-    /// `count` stored comments or reviews of the merge request are damaged and
-    /// missing.
-    unreadable_mr_thread_warning(count: usize) {
-        Locale::Es => "faltan comentarios o revisiones de este merge request: {count} no se pueden leer porque su registro está dañado; el log del servidor dice cuáles",
-        Locale::En => "some comments or reviews of this merge request are missing: {count} can't be read because the stored record is damaged; the server log says which",
+/// `count` stored comments or reviews of the merge request are damaged and
+/// missing.
+pub fn unreadable_mr_thread_warning(locale: Locale, count: usize) -> String {
+    match (locale, count) {
+        (Locale::Es, 1) => "falta un comentario o una revisión de este merge request: 1 no se puede leer porque su registro está dañado; el log del servidor dice cuál".to_string(),
+        (Locale::En, 1) => "a comment or review of this merge request is missing: 1 can't be read because the stored record is damaged; the server log says which".to_string(),
+        (Locale::Es, _) => format!("faltan comentarios o revisiones de este merge request: {count} no se pueden leer porque su registro está dañado; el log del servidor dice cuáles"),
+        (Locale::En, _) => format!("some comments or reviews of this merge request are missing: {count} can't be read because the stored record is damaged; the server log says which"),
     }
-);
+}
 msg!(tracker_unavailable_notice() {
     Locale::Es => "los datos del tracker no están disponibles: faltan el nombre del milestone, las tareas enlazadas y las que mencionan este merge request",
     Locale::En => "tracker data is unavailable: the milestone's name, the linked tasks and those that mention this merge request are missing",
 });
-msg!(
-    /// `count` stored records are damaged and missing from the page.
-    unreadable_merges_warning(count: usize) {
-        Locale::Es => "faltan merge requests en esta página: {count} no se pueden leer porque su registro está dañado; el log del servidor dice cuáles",
-        Locale::En => "some merge requests are missing from this page: {count} can't be read because the stored record is damaged; the server log says which",
+/// `count` stored records are damaged and missing from the page.
+pub fn unreadable_merges_warning(locale: Locale, count: usize) -> String {
+    match (locale, count) {
+        (Locale::Es, 1) => "falta un merge request en esta página: 1 no se puede leer porque su registro está dañado; el log del servidor dice cuál".to_string(),
+        (Locale::En, 1) => "a merge request is missing from this page: 1 can't be read because the stored record is damaged; the server log says which".to_string(),
+        (Locale::Es, _) => format!("faltan merge requests en esta página: {count} no se pueden leer porque su registro está dañado; el log del servidor dice cuáles"),
+        (Locale::En, _) => format!("some merge requests are missing from this page: {count} can't be read because the stored record is damaged; the server log says which"),
     }
-);
+}
 
 msg!(tracker_unavailable_merge_notice() {
     Locale::Es => "mientras el tracker no responda, fusionar no cierra ninguna tarea",

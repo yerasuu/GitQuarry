@@ -428,16 +428,18 @@ msg!(
     }
 );
 
-msg!(
-    /// Deleting a group that still has subgroups — single call site
-    /// (`auth::domain::group::delete`); their names are paths under this
-    /// one, so freeing the namespace would let someone else claim it and
-    /// inherit membership over them.
-    group_still_has_subgroups(count: usize) {
-        Locale::Es => "el grupo todavía tiene {count} subgrupo(s) — elimínalos primero",
-        Locale::En => "this group still has {count} subgroup(s) — delete those first",
+/// Deleting a group that still has subgroups — single call site
+/// (`auth::domain::group::delete`); their names are paths under this
+/// one, so freeing the namespace would let someone else claim it and
+/// inherit membership over them.
+pub fn group_still_has_subgroups(locale: Locale, count: usize) -> String {
+    match (locale, count) {
+        (Locale::Es, 1) => "el grupo todavía tiene 1 subgrupo — elimínalo primero".to_string(),
+        (Locale::En, 1) => "this group still has 1 subgroup — delete it first".to_string(),
+        (Locale::Es, _) => format!("el grupo todavía tiene {count} subgrupos — elimínalos primero"),
+        (Locale::En, _) => format!("this group still has {count} subgroups — delete those first"),
     }
-);
+}
 
 msg!(
     /// A passkey route reached while passkeys are off (no public URL) —

@@ -24,16 +24,24 @@ msg!(direction_remote_wins() {
     Locale::Es => "la versión del remoto sustituye a la de este repo: se sobrescribe este repo",
     Locale::En => "the remote's version replaces this repo's: this repo is overwritten",
 });
-msg!(prose(days: u32) {
-    Locale::Es => "Sobrescribe un lado de este ref. El sha sobrescrito queda registrado y se puede restaurar con un botón durante {days} días; sus objetos se conservan en este repo durante ese plazo. Si cualquiera de los dos lados cambia antes de confirmar, no se fuerza nada.",
-    Locale::En => "Overwrites one side of this ref. The overwritten sha is recorded and can be restored with a button for {days} days; its objects are kept in this repo for that long. If either side changes before you confirm, nothing is forced.",
-});
+pub fn prose(locale: Locale, days: u32) -> String {
+    match (locale, days) {
+        (Locale::Es, 1) => "Sobrescribe un lado de este ref. El sha sobrescrito queda registrado y se puede restaurar con un botón durante 1 día; sus objetos se conservan en este repo durante ese plazo. Si cualquiera de los dos lados cambia antes de confirmar, no se fuerza nada.".to_string(),
+        (Locale::En, 1) => "Overwrites one side of this ref. The overwritten sha is recorded and can be restored with a button for 1 day; its objects are kept in this repo for that long. If either side changes before you confirm, nothing is forced.".to_string(),
+        (Locale::Es, _) => format!("Sobrescribe un lado de este ref. El sha sobrescrito queda registrado y se puede restaurar con un botón durante {days} días; sus objetos se conservan en este repo durante ese plazo. Si cualquiera de los dos lados cambia antes de confirmar, no se fuerza nada."),
+        (Locale::En, _) => format!("Overwrites one side of this ref. The overwritten sha is recorded and can be restored with a button for {days} days; its objects are kept in this repo for that long. If either side changes before you confirm, nothing is forced."),
+    }
+}
 msg!(overwritten_label() { Locale::Es => "sobrescrito", Locale::En => "overwritten" });
 msg!(written_label() { Locale::Es => "queda", Locale::En => "written" });
-msg!(lost_heading(total: u64) {
-    Locale::Es => "{total} commit(s) que pierde el lado sobrescrito",
-    Locale::En => "{total} commit(s) the overwritten side loses",
-});
+pub fn lost_heading(locale: Locale, total: u64) -> String {
+    match (locale, total) {
+        (Locale::Es, 1) => "1 commit que pierde el lado sobrescrito".to_string(),
+        (Locale::En, 1) => "1 commit the overwritten side loses".to_string(),
+        (Locale::Es, _) => format!("{total} commits que pierde el lado sobrescrito"),
+        (Locale::En, _) => format!("{total} commits the overwritten side loses"),
+    }
+}
 msg!(lost_more(more: u64) { Locale::Es => "y {more} más", Locale::En => "and {more} more" });
 msg!(lost_none() {
     Locale::Es => "el lado sobrescrito no pierde ningún commit propio",

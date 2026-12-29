@@ -15,10 +15,14 @@ msg!(header_by() { Locale::Es => "borrado por", Locale::En => "deleted by" });
 msg!(header_at() { Locale::Es => "fecha", Locale::En => "when" });
 msg!(header_cause() { Locale::Es => "causa", Locale::En => "cause" });
 msg!(header_status() { Locale::Es => "estado", Locale::En => "state" });
-msg!(kind_release(assets: usize) {
-    Locale::Es => "release completa ({assets} asset(s))",
-    Locale::En => "whole release ({assets} asset(s))",
-});
+pub fn kind_release(locale: Locale, assets: usize) -> String {
+    match (locale, assets) {
+        (Locale::Es, 1) => "release completa (1 asset)".to_string(),
+        (Locale::En, 1) => "whole release (1 asset)".to_string(),
+        (Locale::Es, _) => format!("release completa ({assets} assets)"),
+        (Locale::En, _) => format!("whole release ({assets} assets)"),
+    }
+}
 msg!(kind_asset(filename: &str) { Locale::Es => "asset {filename}", Locale::En => "asset {filename}" });
 msg!(kind_unknown() { Locale::Es => "desconocido", Locale::En => "unknown" });
 msg!(status_trashed() { Locale::Es => "en la papelera", Locale::En => "trashed" });

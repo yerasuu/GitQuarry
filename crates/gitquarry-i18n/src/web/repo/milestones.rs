@@ -8,10 +8,20 @@ msg!(no_closed_milestones_hint() { Locale::Es => "(sin milestones cerrados)", Lo
 msg!(open_milestones_heading() { Locale::Es => "abiertos", Locale::En => "open" });
 msg!(closed_milestones_heading() { Locale::Es => "cerrados", Locale::En => "closed" });
 msg!(due_date_prefix() { Locale::Es => "vence: ", Locale::En => "due: " });
-msg!(progress_summary(open: u32, closed: u32) {
-    Locale::Es => "{open} tarea(s) abierta(s) · {closed} cerrada(s)",
-    Locale::En => "{open} open task(s) · {closed} closed",
-});
+pub fn progress_summary(locale: Locale, open: u32, closed: u32) -> String {
+    let open = match (locale, open) {
+        (Locale::Es, 1) => "1 tarea abierta".to_string(),
+        (Locale::En, 1) => "1 open task".to_string(),
+        (Locale::Es, _) => format!("{open} tareas abiertas"),
+        (Locale::En, _) => format!("{open} open tasks"),
+    };
+    let closed = match (locale, closed) {
+        (Locale::Es, 1) => "1 cerrada".to_string(),
+        (Locale::Es, _) => format!("{closed} cerradas"),
+        (Locale::En, _) => format!("{closed} closed"),
+    };
+    format!("{open} · {closed}")
+}
 msg!(start_date_prefix() { Locale::Es => "inicio: ", Locale::En => "start: " });
 msg!(progress_label(percent: u32) { Locale::Es => "progreso: {percent}% completado", Locale::En => "progress: {percent}% complete" });
 msg!(percent_complete(percent: u32) { Locale::Es => "{percent}% completado", Locale::En => "{percent}% complete" });
@@ -48,10 +58,12 @@ msg!(bulk_apply_button() { Locale::Es => "aplicar a los seleccionados", Locale::
 
 msg!(bulk_action_label() { Locale::Es => "acción en lote", Locale::En => "bulk action" });
 msg!(milestone_select_label() { Locale::Es => "milestone", Locale::En => "milestone" });
-msg!(
-    /// `count` stored records are damaged and missing from the page.
-    unreadable_milestones_warning(count: usize) {
-        Locale::Es => "faltan milestones en esta página: {count} no se pueden leer porque su registro está dañado; el log del servidor dice cuáles",
-        Locale::En => "some milestones are missing from this page: {count} can't be read because the stored record is damaged; the server log says which",
+/// `count` stored records are damaged and missing from the page.
+pub fn unreadable_milestones_warning(locale: Locale, count: usize) -> String {
+    match (locale, count) {
+        (Locale::Es, 1) => "falta un milestone en esta página: 1 no se puede leer porque su registro está dañado; el log del servidor dice cuál".to_string(),
+        (Locale::En, 1) => "a milestone is missing from this page: 1 can't be read because the stored record is damaged; the server log says which".to_string(),
+        (Locale::Es, _) => format!("faltan milestones en esta página: {count} no se pueden leer porque su registro está dañado; el log del servidor dice cuáles"),
+        (Locale::En, _) => format!("some milestones are missing from this page: {count} can't be read because the stored record is damaged; the server log says which"),
     }
-);
+}

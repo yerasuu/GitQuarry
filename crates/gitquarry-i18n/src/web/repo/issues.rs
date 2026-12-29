@@ -139,14 +139,22 @@ msg!(blocked_banner() { Locale::Es => "bloqueado por", Locale::En => "blocked by
 msg!(blocked_by_label() { Locale::Es => "bloqueado por", Locale::En => "blocked by" });
 msg!(blocks_label() { Locale::Es => "bloquea a", Locale::En => "blocks" });
 msg!(subtasks_heading() { Locale::Es => "subtareas", Locale::En => "subtasks" });
-msg!(subtasks_progress(closed: usize, total: usize) {
-    Locale::Es => "{closed}/{total} cerradas",
-    Locale::En => "{closed}/{total} closed",
-});
-msg!(subtasks_points(closed: u64, total: u64) {
-    Locale::Es => "{closed}/{total} puntos",
-    Locale::En => "{closed}/{total} points",
-});
+pub fn subtasks_progress(locale: Locale, closed: usize, total: usize) -> String {
+    match (locale, total) {
+        (Locale::Es, 1) => format!("{closed}/1 cerrada"),
+        (Locale::En, 1) => format!("{closed}/1 closed"),
+        (Locale::Es, _) => format!("{closed}/{total} cerradas"),
+        (Locale::En, _) => format!("{closed}/{total} closed"),
+    }
+}
+pub fn subtasks_points(locale: Locale, closed: u64, total: u64) -> String {
+    match (locale, total) {
+        (Locale::Es, 1) => format!("{closed}/1 punto"),
+        (Locale::En, 1) => format!("{closed}/1 point"),
+        (Locale::Es, _) => format!("{closed}/{total} puntos"),
+        (Locale::En, _) => format!("{closed}/{total} points"),
+    }
+}
 msg!(subtask_blocked_badge() { Locale::Es => "bloqueada", Locale::En => "blocked" });
 msg!(subtask_title_label() { Locale::Es => "título de la subtarea", Locale::En => "subtask title" });
 msg!(subtask_create_button() { Locale::Es => "crear subtarea", Locale::En => "create subtask" });
@@ -163,7 +171,14 @@ msg!(close_open_subtasks_confirm(count: &str) {
 msg!(related_label() { Locale::Es => "relacionada con", Locale::En => "related to" });
 msg!(related_heading() { Locale::Es => "tareas relacionadas", Locale::En => "related tasks" });
 msg!(estimate_label() { Locale::Es => "estimación", Locale::En => "estimate" });
-msg!(estimate_points(points: u32) { Locale::Es => "{points} puntos", Locale::En => "{points} points" });
+pub fn estimate_points(locale: Locale, points: u32) -> String {
+    match (locale, points) {
+        (Locale::Es, 1) => "1 punto".to_string(),
+        (Locale::En, 1) => "1 point".to_string(),
+        (Locale::Es, _) => format!("{points} puntos"),
+        (Locale::En, _) => format!("{points} points"),
+    }
+}
 msg!(relations_heading() { Locale::Es => "jerarquía y dependencias", Locale::En => "hierarchy and dependencies" });
 msg!(parent_label() { Locale::Es => "tarea padre", Locale::En => "parent task" });
 msg!(parent_placeholder() { Locale::Es => "número de tarea, vacío para ninguna", Locale::En => "task number, empty for none" });
@@ -417,10 +432,14 @@ msg!(events_unavailable_hint() {
     Locale::En => "The change history could not be loaded; only comments are shown.",
 });
 
-msg!(task_progress(done: usize, total: usize) {
-    Locale::Es => "{done}/{total} tareas",
-    Locale::En => "{done}/{total} tasks",
-});
+pub fn task_progress(locale: Locale, done: usize, total: usize) -> String {
+    match (locale, total) {
+        (Locale::Es, 1) => format!("{done}/1 tarea"),
+        (Locale::En, 1) => format!("{done}/1 task"),
+        (Locale::Es, _) => format!("{done}/{total} tareas"),
+        (Locale::En, _) => format!("{done}/{total} tasks"),
+    }
+}
 msg!(task_check_label() { Locale::Es => "marcar la tarea como hecha", Locale::En => "mark the task as done" });
 msg!(task_uncheck_label() { Locale::Es => "marcar la tarea como pendiente", Locale::En => "mark the task as not done" });
 msg!(task_not_found() {

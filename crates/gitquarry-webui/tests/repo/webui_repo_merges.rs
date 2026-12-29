@@ -1070,7 +1070,10 @@ async fn the_list_warns_of_a_damaged_merge_request_in_the_viewers_language() {
     let f = fixture().await;
     open_mr(&f).await;
     let html = Session::get_as(&f.app, "/team/proj?view=merges", None).await.body;
-    assert!(!html.contains("merge requests are missing"), "{html}");
+    assert!(
+        !html.contains("merge requests are missing") && !html.contains("a merge request is missing"),
+        "{html}"
+    );
     let _ = gitquarry_core::storage::merge_requests::merges_collection(&f.repo.uid)
         .put(
             f.ctx.backend().as_ref(),
@@ -1085,9 +1088,9 @@ async fn the_list_warns_of_a_damaged_merge_request_in_the_viewers_language() {
     for (cookie, warning) in [
         (
             "locale=en",
-            "some merge requests are missing from this page: 1 can't be read",
+            "a merge request is missing from this page: 1 can't be read",
         ),
-        ("locale=es", "faltan merge requests en esta página: 1 no se pueden leer"),
+        ("locale=es", "falta un merge request en esta página: 1 no se puede leer"),
     ] {
         let page = Session::get_as(&f.app, "/team/proj?view=merges", Some(cookie)).await;
         assert_eq!(page.status, StatusCode::OK, "{}", page.body);

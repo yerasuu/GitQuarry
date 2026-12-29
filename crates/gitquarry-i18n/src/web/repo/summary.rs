@@ -30,7 +30,14 @@ msg!(recent_activity_link() { Locale::Es => "actividad reciente", Locale::En => 
 msg!(your_favorites_link() { Locale::Es => "tus favoritos", Locale::En => "your favorites" });
 msg!(no_releases() { Locale::Es => "sin lanzamientos", Locale::En => "no releases" });
 msg!(one_release() { Locale::Es => "1 lanzamiento", Locale::En => "1 release" });
-msg!(n_releases(n: usize) { Locale::Es => "{n} lanzamientos", Locale::En => "{n} releases" });
+pub fn n_releases(locale: Locale, n: usize) -> String {
+    match (locale, n) {
+        (Locale::Es, 1) => "1 lanzamiento".to_string(),
+        (Locale::En, 1) => "1 release".to_string(),
+        (Locale::Es, _) => format!("{n} lanzamientos"),
+        (Locale::En, _) => format!("{n} releases"),
+    }
+}
 
 msg!(you_suffix() { Locale::Es => "(tu)", Locale::En => "(you)" });
 msg!(name_placeholder() { Locale::Es => "nombre", Locale::En => "name" });

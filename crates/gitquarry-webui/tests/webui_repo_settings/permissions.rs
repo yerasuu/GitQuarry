@@ -240,7 +240,10 @@ async fn perm_grid_says_that_a_granted_user_cannot_be_read() {
     let root = gq.login("root").await;
     let page = settings_url("settings_permissions");
     let html = gq.get(&page, Some(&root)).await.body;
-    assert!(!html.contains("some permissions are missing"), "{html}");
+    assert!(
+        !html.contains("permissions are missing") && !html.contains("permission is missing"),
+        "{html}"
+    );
 
     let key = ".conf/users/bob.json";
     let sealed = gq
@@ -252,7 +255,7 @@ async fn perm_grid_says_that_a_granted_user_cannot_be_read() {
     let _ = gq.ctx.backend.put_cas(key, sealed, etag.as_deref()).await.unwrap();
     let html = gq.get(&page, Some(&root)).await.body;
     assert!(
-        html.contains("some permissions are missing from this list: 1 users"),
+        html.contains("a permission is missing from this list: 1 user"),
         "{html}"
     );
     row_for(&html, "carol");

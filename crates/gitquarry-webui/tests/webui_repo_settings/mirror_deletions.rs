@@ -355,7 +355,7 @@ async fn queued_deletions_show_and_the_owner_can_approve_them() {
         )
         .await;
     assert_eq!(done.status, StatusCode::OK, "{}", done.body);
-    assert!(done.body.contains("2 deletion(s) approved"), "{}", done.body);
+    assert!(done.body.contains("2 deletions approved"), "{}", done.body);
     assert!(!done.body.contains(SENTINEL));
     let stored = records(&gq, &mirror).await;
     assert!(stored.iter().all(|r| r.status == PendingStatus::Approved), "{stored:?}");
@@ -383,7 +383,7 @@ async fn discard_cancels_the_queued_deletions() {
             ],
         )
         .await;
-    assert!(done.body.contains("1 deletion(s) discarded"), "{}", done.body);
+    assert!(done.body.contains("1 deletion discarded"), "{}", done.body);
     assert_eq!(records(&gq, &mirror).await[0].status, PendingStatus::Cancelled);
 }
 
@@ -649,7 +649,7 @@ async fn queued_release_and_asset_deletions_show_and_the_owner_can_approve_them(
             ],
         )
         .await;
-    assert!(done.body.contains("3 deletion(s) approved"), "{}", done.body);
+    assert!(done.body.contains("3 deletions approved"), "{}", done.body);
     let stored = records(&gq, &mirror).await;
     assert_eq!(stored.len(), 3, "{stored:?}");
     assert!(

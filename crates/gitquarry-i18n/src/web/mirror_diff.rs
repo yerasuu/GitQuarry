@@ -27,10 +27,14 @@ msg!(not_comparable() {
     Locale::Es => "uno de los lados apunta a un árbol o un blob: no hay commits que comparar",
     Locale::En => "one side points at a tree or a blob: there are no commits to compare",
 });
-msg!(commits_heading(total: u64) {
-    Locale::Es => "{total} commit(s) solo en este lado",
-    Locale::En => "{total} commit(s) only on this side",
-});
+pub fn commits_heading(locale: Locale, total: u64) -> String {
+    match (locale, total) {
+        (Locale::Es, 1) => "1 commit solo en este lado".to_string(),
+        (Locale::En, 1) => "1 commit only on this side".to_string(),
+        (Locale::Es, _) => format!("{total} commits solo en este lado"),
+        (Locale::En, _) => format!("{total} commits only on this side"),
+    }
+}
 msg!(commits_range(from: usize, to: usize, total: u64) {
     Locale::Es => "commits {from}-{to} de {total}",
     Locale::En => "commits {from}-{to} of {total}",

@@ -42,10 +42,22 @@ msg!(type_full_name_prefix() { Locale::Es => "Escribe el nombre completo (", Loc
 msg!(to_confirm_suffix() { Locale::Es => ") para confirmar.", Locale::En => ") to confirm." });
 
 msg!(restore_repo_label() { Locale::Es => "restaurar repo", Locale::En => "restore repo" });
-msg!(deleted_repo_notice(days_left: u64) {
-    Locale::Es => "Este repo fue borrado. Se purgará de forma irreversible en {days_left} día(s) si no lo restaurás antes.",
-    Locale::En => "This repo was deleted. It will be permanently purged in {days_left} day(s) unless you restore it first.",
-});
+pub fn deleted_repo_notice(locale: Locale, days_left: u64) -> String {
+    match (locale, days_left) {
+        (Locale::Es, 1) => {
+            "Este repo fue borrado. Se purgará de forma irreversible en 1 día si no lo restaurás antes.".to_string()
+        }
+        (Locale::En, 1) => {
+            "This repo was deleted. It will be permanently purged in 1 day unless you restore it first.".to_string()
+        }
+        (Locale::Es, _) => format!(
+            "Este repo fue borrado. Se purgará de forma irreversible en {days_left} días si no lo restaurás antes."
+        ),
+        (Locale::En, _) => format!(
+            "This repo was deleted. It will be permanently purged in {days_left} days unless you restore it first."
+        ),
+    }
+}
 
 // Admin-only: skips the rest of the grace window instead of waiting for
 // `mirror::deleted_repo_sweep`. Same displayed text for heading and button
@@ -232,13 +244,15 @@ msg!(confirm_label() { Locale::Es => "confirmar", Locale::En => "confirm" });
 msg!(move_button() { Locale::Es => "mover", Locale::En => "move" });
 
 msg!(perm_grid_heading() { Locale::Es => "permisos por usuario", Locale::En => "permissions by user" });
-msg!(
-    /// `count` users with a permission of their own on the repo can't be read.
-    unreadable_grants_warning(count: usize) {
-        Locale::Es => "faltan permisos en esta lista: {count} usuarios con permiso propio en este repo no se pueden leer; el log del servidor dice cuáles",
-        Locale::En => "some permissions are missing from this list: {count} users with one of their own on this repo can't be read; the server log says which",
+/// `count` users with a permission of their own on the repo can't be read.
+pub fn unreadable_grants_warning(locale: Locale, count: usize) -> String {
+    match (locale, count) {
+        (Locale::Es, 1) => "falta un permiso en esta lista: 1 usuario con permiso propio en este repo no se puede leer; el log del servidor dice cuál".to_string(),
+        (Locale::En, 1) => "a permission is missing from this list: 1 user with one of their own on this repo can't be read; the server log says which".to_string(),
+        (Locale::Es, _) => format!("faltan permisos en esta lista: {count} usuarios con permiso propio en este repo no se pueden leer; el log del servidor dice cuáles"),
+        (Locale::En, _) => format!("some permissions are missing from this list: {count} users with one of their own on this repo can't be read; the server log says which"),
     }
-);
+}
 // Prose is split around two `<code>` elements (`*`, `visibility`) and the
 // `/_users` link text.
 msg!(perm_grid_prose_1() {
@@ -337,10 +351,22 @@ msg!(notice_release_vanished(vanished: usize, linked: usize, list: &str) {
     Locale::Es => "faltan a la vez {vanished} de los {linked} releases enlazados, no se ha borrado nada; revisa el token: {list}",
     Locale::En => "{vanished} of the {linked} linked releases are missing at once, nothing was deleted; check the token: {list}",
 });
-msg!(notice_release_capped(left: u32, list: &str) {
-    Locale::Es => "los releases superan los {left} borrados que quedaban del tope, no se ha borrado nada: {list}",
-    Locale::En => "the releases are more than the {left} deletions left of the cap, nothing was deleted: {list}",
-});
+pub fn notice_release_capped(locale: Locale, left: u32, list: &str) -> String {
+    match (locale, left) {
+        (Locale::Es, 1) => {
+            format!("los releases superan el único borrado que quedaba del tope, no se ha borrado nada: {list}")
+        }
+        (Locale::En, 1) => {
+            format!("the releases are more than the 1 deletion left of the cap, nothing was deleted: {list}")
+        }
+        (Locale::Es, _) => {
+            format!("los releases superan los {left} borrados que quedaban del tope, no se ha borrado nada: {list}")
+        }
+        (Locale::En, _) => {
+            format!("the releases are more than the {left} deletions left of the cap, nothing was deleted: {list}")
+        }
+    }
+}
 msg!(notice_release_queue_full(count: usize) {
     Locale::Es => "la cola de borrados de releases está llena, {count} sin encolar; aprueba o descarta los que esperan",
     Locale::En => "the release deletion queue is full, {count} not queued; approve or discard queued ones",
@@ -376,10 +402,34 @@ msg!(delete_mirror_purge_heading(label: &str) {
     Locale::Es => "Eliminar el espejo '{label}' y sus registros",
     Locale::En => "Delete mirror '{label}' and its records",
 });
-msg!(delete_mirror_purge_warning(deletions: usize, forces: usize, pending: usize) {
-    Locale::Es => "Este espejo aún tiene {deletions} borrado(s) aplicado(s) y {forces} sobrescritura(s) forzada(s) que se pueden restaurar, y {pending} borrado(s) en cola. Al eliminarlo se purgan todos sus registros y sus merge requests vinculados: ya no se podrá restaurar ninguno de esos refs, y gitquarry repack --apply dejará de conservar sus objetos.",
-    Locale::En => "This mirror still has {deletions} applied deletion(s) and {forces} forced overwrite(s) that can be restored, and {pending} queued deletion(s). Deleting it purges all its records and linked merge requests: none of those refs can be restored any more, and gitquarry repack --apply stops keeping their objects.",
-});
+pub fn delete_mirror_purge_warning(locale: Locale, deletions: usize, forces: usize, pending: usize) -> String {
+    let deleted = match (locale, deletions) {
+        (Locale::Es, 1) => "1 borrado aplicado".to_string(),
+        (Locale::En, 1) => "1 applied deletion".to_string(),
+        (Locale::Es, _) => format!("{deletions} borrados aplicados"),
+        (Locale::En, _) => format!("{deletions} applied deletions"),
+    };
+    let forced = match (locale, forces) {
+        (Locale::Es, 1) => "1 sobrescritura forzada".to_string(),
+        (Locale::En, 1) => "1 forced overwrite".to_string(),
+        (Locale::Es, _) => format!("{forces} sobrescrituras forzadas"),
+        (Locale::En, _) => format!("{forces} forced overwrites"),
+    };
+    let queued = match (locale, pending) {
+        (Locale::Es, 1) => "1 borrado en cola".to_string(),
+        (Locale::En, 1) => "1 queued deletion".to_string(),
+        (Locale::Es, _) => format!("{pending} borrados en cola"),
+        (Locale::En, _) => format!("{pending} queued deletions"),
+    };
+    match locale {
+        Locale::Es => format!(
+            "Este espejo aún tiene {deleted} y {forced} que se pueden restaurar, y {queued}. Al eliminarlo se purgan todos sus registros y sus merge requests vinculados: ya no se podrá restaurar ninguno de esos refs, y gitquarry repack --apply dejará de conservar sus objetos."
+        ),
+        Locale::En => format!(
+            "This mirror still has {deleted} and {forced} that can be restored, and {queued}. Deleting it purges all its records and linked merge requests: none of those refs can be restored any more, and gitquarry repack --apply stops keeping their objects."
+        ),
+    }
+}
 msg!(delete_mirror_purge_button() {
     Locale::Es => "eliminar y purgar los registros",
     Locale::En => "delete and purge the records",
@@ -392,10 +442,14 @@ msg!(unfinished_mirror_deletion(id: &str) {
     Locale::Es => "en el bucket quedan copias del espejo eliminado {id}, con su token: elimínalas y, si no se dejan, revoca el token en el forge.",
     Locale::En => "copies of the deleted mirror {id}, token included, are still in the bucket: delete them, and if they stay, revoke the token on the forge.",
 });
-msg!(mirror_removed(purged: usize) {
-    Locale::Es => "espejo eliminado; {purged} registro(s) purgado(s).",
-    Locale::En => "mirror removed; {purged} record(s) purged.",
-});
+pub fn mirror_removed(locale: Locale, purged: usize) -> String {
+    match (locale, purged) {
+        (Locale::Es, 1) => "espejo eliminado; 1 registro purgado.".to_string(),
+        (Locale::En, 1) => "mirror removed; 1 record purged.".to_string(),
+        (Locale::Es, _) => format!("espejo eliminado; {purged} registros purgados."),
+        (Locale::En, _) => format!("mirror removed; {purged} records purged."),
+    }
+}
 msg!(add_mirror_button() { Locale::Es => "agregar espejo", Locale::En => "add mirror" });
 msg!(save_mirror_button() { Locale::Es => "guardar espejo", Locale::En => "save mirror" });
 msg!(mirror_added_token_saved() {
@@ -618,14 +672,22 @@ msg!(deletions_restore_button() { Locale::Es => "restaurar", Locale::En => "rest
 msg!(deletions_restore_as_label() { Locale::Es => "con otro nombre (opcional)", Locale::En => "under another name (optional)" });
 msg!(deletions_restored_label(by: &str) { Locale::Es => "restaurado por {by}", Locale::En => "restored by {by}" });
 msg!(deletions_expired_label() { Locale::Es => "retención vencida", Locale::En => "retention over" });
-msg!(deletions_approved_flash(count: usize) {
-    Locale::Es => "{count} borrado(s) aprobado(s): se aplican en la siguiente sincronización.",
-    Locale::En => "{count} deletion(s) approved: applied on the next sync.",
-});
-msg!(deletions_discarded_flash(count: usize) {
-    Locale::Es => "{count} borrado(s) descartado(s).",
-    Locale::En => "{count} deletion(s) discarded.",
-});
+pub fn deletions_approved_flash(locale: Locale, count: usize) -> String {
+    match (locale, count) {
+        (Locale::Es, 1) => "1 borrado aprobado: se aplica en la siguiente sincronización.".to_string(),
+        (Locale::En, 1) => "1 deletion approved: applied on the next sync.".to_string(),
+        (Locale::Es, _) => format!("{count} borrados aprobados: se aplican en la siguiente sincronización."),
+        (Locale::En, _) => format!("{count} deletions approved: applied on the next sync."),
+    }
+}
+pub fn deletions_discarded_flash(locale: Locale, count: usize) -> String {
+    match (locale, count) {
+        (Locale::Es, 1) => "1 borrado descartado.".to_string(),
+        (Locale::En, 1) => "1 deletion discarded.".to_string(),
+        (Locale::Es, _) => format!("{count} borrados descartados."),
+        (Locale::En, _) => format!("{count} deletions discarded."),
+    }
+}
 msg!(deletions_nothing_selected() {
     Locale::Es => "no hay borrados pendientes que decidir.",
     Locale::En => "no pending deletion to decide on.",
@@ -728,10 +790,22 @@ msg!(deletions_preview_releases_vanished(vanished: usize, linked: usize, list: &
     Locale::Es => "faltan a la vez {vanished} de los {linked} releases enlazados, no se borraría ninguno: {list}",
     Locale::En => "{vanished} of the {linked} linked releases are missing at once, none would be deleted: {list}",
 });
-msg!(deletions_preview_releases_capped(left: u32, list: &str) {
-    Locale::Es => "los releases superan los {left} borrados que quedan del tope por ejecución, no se borraría ninguno: {list}",
-    Locale::En => "the releases are more than the {left} deletions left of the cap per run, none would be deleted: {list}",
-});
+pub fn deletions_preview_releases_capped(locale: Locale, left: u32, list: &str) -> String {
+    match (locale, left) {
+        (Locale::Es, 1) => format!(
+            "los releases superan el único borrado que queda del tope por ejecución, no se borraría ninguno: {list}"
+        ),
+        (Locale::En, 1) => {
+            format!("the releases are more than the 1 deletion left of the cap per run, none would be deleted: {list}")
+        }
+        (Locale::Es, _) => format!(
+            "los releases superan los {left} borrados que quedan del tope por ejecución, no se borraría ninguno: {list}"
+        ),
+        (Locale::En, _) => format!(
+            "the releases are more than the {left} deletions left of the cap per run, none would be deleted: {list}"
+        ),
+    }
+}
 msg!(deletions_preview_remote_empty(refs: &str) {
     Locale::Es => "el remoto no listó ningún ref, no se borraría nada: {refs}",
     Locale::En => "the remote listed no refs, nothing would be deleted: {refs}",

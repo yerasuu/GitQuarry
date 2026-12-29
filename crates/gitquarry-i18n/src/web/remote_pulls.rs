@@ -10,42 +10,79 @@ msg!(no_pulls_or_no_access_hint() {
     Locale::En => "(no pull requests, or you don't have access to see them)",
 });
 
-msg!(
-    /// `count` as the peer reports it, for records damaged in its own bucket.
-    unreadable_pull_thread_warning(count: usize) {
-        Locale::Es => "faltan comentarios o revisiones de este pull request: la instancia remota no puede leer {count} porque su registro está dañado",
-        Locale::En => "some comments or reviews of this pull request are missing: the peer can't read {count} because the stored record is damaged",
+/// `count` as the peer reports it, for records damaged in its own bucket.
+pub fn unreadable_pull_thread_warning(locale: Locale, count: usize) -> String {
+    match (locale, count) {
+        (Locale::Es, 1) => "falta un comentario o una revisión de este pull request: la instancia remota no puede leer 1 porque su registro está dañado".to_string(),
+        (Locale::En, 1) => "a comment or review of this pull request is missing: the peer can't read 1 because the stored record is damaged".to_string(),
+        (Locale::Es, _) => format!("faltan comentarios o revisiones de este pull request: la instancia remota no puede leer {count} porque su registro está dañado"),
+        (Locale::En, _) => format!("some comments or reviews of this pull request are missing: the peer can't read {count} because the stored record is damaged"),
     }
-);
-msg!(
-    /// `count` as the peer reports it, for records damaged in its own bucket.
-    unreadable_pulls_warning(count: usize) {
-        Locale::Es => "faltan pull requests en esta lista: la instancia remota no puede leer {count} porque su registro está dañado",
-        Locale::En => "some pull requests are missing from this list: the peer can't read {count} because the stored record is damaged",
+}
+/// `count` as the peer reports it, for records damaged in its own bucket.
+pub fn unreadable_pulls_warning(locale: Locale, count: usize) -> String {
+    match (locale, count) {
+        (Locale::Es, 1) => {
+            "falta un pull request en esta lista: la instancia remota no puede leer 1 porque su registro está dañado"
+                .to_string()
+        }
+        (Locale::En, 1) => {
+            "a pull request is missing from this list: the peer can't read 1 because the stored record is damaged"
+                .to_string()
+        }
+        (Locale::Es, _) => format!(
+            "faltan pull requests en esta lista: la instancia remota no puede leer {count} porque su registro está dañado"
+        ),
+        (Locale::En, _) => format!(
+            "some pull requests are missing from this list: the peer can't read {count} because the stored record is damaged"
+        ),
     }
-);
+}
 
-msg!(
-    /// `count` as the peer reports it, plus those of its answer this server dropped.
-    omitted_pulls_notice(count: usize) {
-        Locale::Es => "la lista es demasiado larga: faltan {count} pull requests, que están en la instancia remota",
-        Locale::En => "this list is too long to show whole: {count} pull requests are left out and can be read on the peer",
+/// `count` as the peer reports it, plus those of its answer this server dropped.
+pub fn omitted_pulls_notice(locale: Locale, count: usize) -> String {
+    match (locale, count) {
+        (Locale::Es, 1) => {
+            "la lista es demasiado larga: falta 1 pull request, que está en la instancia remota".to_string()
+        }
+        (Locale::En, 1) => {
+            "this list is too long to show whole: 1 pull request is left out and can be read on the peer".to_string()
+        }
+        (Locale::Es, _) => {
+            format!("la lista es demasiado larga: faltan {count} pull requests, que están en la instancia remota")
+        }
+        (Locale::En, _) => format!(
+            "this list is too long to show whole: {count} pull requests are left out and can be read on the peer"
+        ),
     }
-);
-msg!(
-    /// `count` as the peer reports it, plus those of its answer this server dropped.
-    omitted_comments_notice(count: usize) {
-        Locale::Es => "el hilo es demasiado largo: faltan {count} comentarios anteriores, que están en la instancia remota",
-        Locale::En => "this thread is too long to show whole: the oldest {count} comments are left out and can be read on the peer",
+}
+/// `count` as the peer reports it, plus those of its answer this server dropped.
+pub fn omitted_comments_notice(locale: Locale, count: usize) -> String {
+    match (locale, count) {
+        (Locale::Es, 1) => {
+            "el hilo es demasiado largo: falta 1 comentario anterior, que está en la instancia remota".to_string()
+        }
+        (Locale::En, 1) => {
+            "this thread is too long to show whole: the oldest comment is left out and can be read on the peer"
+                .to_string()
+        }
+        (Locale::Es, _) => format!(
+            "el hilo es demasiado largo: faltan {count} comentarios anteriores, que están en la instancia remota"
+        ),
+        (Locale::En, _) => format!(
+            "this thread is too long to show whole: the oldest {count} comments are left out and can be read on the peer"
+        ),
     }
-);
-msg!(
-    /// As `omitted_comments_notice`. Someone's latest review may be among them.
-    omitted_reviews_notice(count: usize) {
-        Locale::Es => "hay demasiadas revisiones: faltan {count} revisiones anteriores, que están en la instancia remota, y las aprobaciones y peticiones de cambios de aquí no las cuentan",
-        Locale::En => "there are too many reviews to show: the oldest {count} reviews are left out and can be read on the peer, and the approvals and change requests here don't count them",
+}
+/// As `omitted_comments_notice`. Someone's latest review may be among them.
+pub fn omitted_reviews_notice(locale: Locale, count: usize) -> String {
+    match (locale, count) {
+        (Locale::Es, 1) => "hay demasiadas revisiones: falta 1 revisión anterior, que está en la instancia remota, y las aprobaciones y peticiones de cambios de aquí no la cuentan".to_string(),
+        (Locale::En, 1) => "there are too many reviews to show: the oldest review is left out and can be read on the peer, and the approvals and change requests here don't count it".to_string(),
+        (Locale::Es, _) => format!("hay demasiadas revisiones: faltan {count} revisiones anteriores, que están en la instancia remota, y las aprobaciones y peticiones de cambios de aquí no las cuentan"),
+        (Locale::En, _) => format!("there are too many reviews to show: the oldest {count} reviews are left out and can be read on the peer, and the approvals and change requests here don't count them"),
     }
-);
+}
 
 msg!(invalid_before_param() {
     Locale::Es => "?before= no es válido",

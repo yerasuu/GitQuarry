@@ -1,5 +1,14 @@
 use super::super::super::{Locale, msg};
 
+fn day_count(locale: Locale, days: u32) -> String {
+    match (locale, days) {
+        (Locale::Es, 1) => "1 día".to_string(),
+        (Locale::En, 1) => "1 day".to_string(),
+        (Locale::Es, _) => format!("{days} días"),
+        (Locale::En, _) => format!("{days} days"),
+    }
+}
+
 msg!(page_intro() {
     Locale::Es => "Tokens de larga duración con un permiso explícito por repositorio: los de git clonan y hacen push por HTTPS, los de API valen solo en /_api/v1 y en el registro de paquetes (/_packages). Ninguno vale en el otro, y son distintos de los tokens de federación.",
     Locale::En => "Long-lived tokens with an explicit permission per repo: git tokens clone and push over HTTPS, API tokens work only on /_api/v1 and the package registry (/_packages). Neither works on the other, and both are separate from federation's own tokens.",
@@ -28,10 +37,14 @@ msg!(edit_intro() {
 });
 msg!(edit_save_button() { Locale::Es => "guardar cambios", Locale::En => "save changes" });
 msg!(edit_cancel() { Locale::Es => "cancelar", Locale::En => "cancel" });
-msg!(edit_drop_unseen(count: usize) {
-    Locale::Es => "quitar también los repositorios de este token que ya no puedes ver ({count}). Si no marcas esto, se quedan como están.",
-    Locale::En => "also take off this token's repos that you can no longer see ({count}). Left unticked, they stay as they are.",
-});
+pub fn edit_drop_unseen(locale: Locale, count: usize) -> String {
+    match (locale, count) {
+        (Locale::Es, 1) => "quitar también el repositorio de este token que ya no puedes ver (1). Si no marcas esto, se queda como está.".to_string(),
+        (Locale::En, 1) => "also take off this token's repo that you can no longer see (1). Left unticked, it stays as it is.".to_string(),
+        (Locale::Es, _) => format!("quitar también los repositorios de este token que ya no puedes ver ({count}). Si no marcas esto, se quedan como están."),
+        (Locale::En, _) => format!("also take off this token's repos that you can no longer see ({count}). Left unticked, they stay as they are."),
+    }
+}
 msg!(edit_identity_hint() {
     Locale::Es => "Solo hace falta para dar más permisos o más tiempo.",
     Locale::En => "Only needed to give more permissions or more time.",
@@ -93,10 +106,17 @@ msg!(edit_expired() {
     Locale::Es => "ese token ha caducado y ya no se puede editar. Crea uno nuevo.",
     Locale::En => "that token has expired and can't be edited any more. Create a new one.",
 });
-msg!(edit_past_cap(cap: &str, max: u32) {
-    Locale::Es => "duración: este token no puede pasar del {cap}, {max} días después de crearlo. Elige menos días o crea otro.",
-    Locale::En => "lifetime: this token can't last past {cap}, {max} days after it was created. Choose fewer days or create another.",
-});
+pub fn edit_past_cap(locale: Locale, cap: &str, max: u32) -> String {
+    let max = day_count(locale, max);
+    match locale {
+        Locale::Es => format!(
+            "duración: este token no puede pasar del {cap}, {max} después de crearlo. Elige menos días o crea otro."
+        ),
+        Locale::En => format!(
+            "lifetime: this token can't last past {cap}, {max} after it was created. Choose fewer days or create another."
+        ),
+    }
+}
 msg!(edit_admin_lifetime(max: u32) {
     Locale::Es => "duración: al editarlo, un token que administra la instancia dura como mucho {max} días desde hoy.",
     Locale::En => "lifetime: an edited token that administers the instance lasts at most {max} days from today.",
@@ -137,19 +157,43 @@ msg!(repos_hint() {
 });
 msg!(expires_days_placeholder() { Locale::Es => "días (a medida)", Locale::En => "days (custom)" });
 msg!(lifetime_label() { Locale::Es => "duración", Locale::En => "lifetime" });
-msg!(lifetime_default(days: u32) { Locale::Es => "por defecto ({days} días)", Locale::En => "default ({days} days)" });
-msg!(lifetime_default_admin(days: u32, admin: u32) {
-    Locale::Es => "por defecto ({days} días, {admin} con scopes de administración)",
-    Locale::En => "default ({days} days, {admin} with admin scopes)",
-});
-msg!(lifetime_days(days: u32) { Locale::Es => "{days} días", Locale::En => "{days} days" });
-msg!(lifetime_max(max: u32) { Locale::Es => "el máximo ({max} días)", Locale::En => "the maximum ({max} days)" });
+pub fn lifetime_default(locale: Locale, days: u32) -> String {
+    let days = day_count(locale, days);
+    match locale {
+        Locale::Es => format!("por defecto ({days})"),
+        Locale::En => format!("default ({days})"),
+    }
+}
+pub fn lifetime_default_admin(locale: Locale, days: u32, admin: u32) -> String {
+    let days = day_count(locale, days);
+    match locale {
+        Locale::Es => format!("por defecto ({days}, {admin} con scopes de administración)"),
+        Locale::En => format!("default ({days}, {admin} with admin scopes)"),
+    }
+}
+pub fn lifetime_days(locale: Locale, days: u32) -> String {
+    day_count(locale, days)
+}
+pub fn lifetime_max(locale: Locale, max: u32) -> String {
+    let max = day_count(locale, max);
+    match locale {
+        Locale::Es => format!("el máximo ({max})"),
+        Locale::En => format!("the maximum ({max})"),
+    }
+}
 msg!(lifetime_no_expiry() { Locale::Es => "sin caducidad", Locale::En => "no expiry" });
 msg!(lifetime_custom() { Locale::Es => "a medida (días al lado)", Locale::En => "custom (days alongside)" });
-msg!(lifetime_hint_max(max: u32) {
-    Locale::Es => "Por defecto 90 días (30 con admin:read o admin:write), o el máximo si es menor. Esta instancia no deja que un token viva más de {max} días; renovarlo por la API (/_api/v1/tokens/self/renew) lo alarga dentro de ese máximo. A medida, escribe un número entero de días.",
-    Locale::En => "90 days by default (30 with admin:read or admin:write), or the maximum if lower. This instance lets no token live longer than {max} days; renewing it through the API (/_api/v1/tokens/self/renew) extends it within that maximum. For a custom lifetime, write a whole number of days.",
-});
+pub fn lifetime_hint_max(locale: Locale, max: u32) -> String {
+    let max = day_count(locale, max);
+    match locale {
+        Locale::Es => format!(
+            "Por defecto 90 días (30 con admin:read o admin:write), o el máximo si es menor. Esta instancia no deja que un token viva más de {max}; renovarlo por la API (/_api/v1/tokens/self/renew) lo alarga dentro de ese máximo. A medida, escribe un número entero de días."
+        ),
+        Locale::En => format!(
+            "90 days by default (30 with admin:read or admin:write), or the maximum if lower. This instance lets no token live longer than {max}; renewing it through the API (/_api/v1/tokens/self/renew) extends it within that maximum. For a custom lifetime, write a whole number of days."
+        ),
+    }
+}
 msg!(lifetime_hint_open() {
     Locale::Es => "Por defecto 90 días (30 con admin:read o admin:write). Esta instancia no fija un máximo, así que un token también puede no caducar nunca. A medida, escribe un número entero de días.",
     Locale::En => "90 days by default (30 with admin:read or admin:write). This instance sets no maximum, so a token may also never expire. For a custom lifetime, write a whole number of days.",
@@ -423,14 +467,20 @@ msg!(zero_days() {
     Locale::Es => "duración: un token vive al menos 1 día.",
     Locale::En => "lifetime: a token lives at least 1 day.",
 });
-msg!(above_max(max: u32, requested: u32) {
-    Locale::Es => "duración: un token vive como mucho {max} días en esta instancia, no {requested}.",
-    Locale::En => "lifetime: a token lives at most {max} days on this instance, not {requested}.",
-});
-msg!(expiry_required(max: u32) {
-    Locale::Es => "duración: un token tiene que caducar en esta instancia, en un plazo de {max} días.",
-    Locale::En => "lifetime: a token must expire on this instance, within {max} days.",
-});
+pub fn above_max(locale: Locale, max: u32, requested: u32) -> String {
+    let max = day_count(locale, max);
+    match locale {
+        Locale::Es => format!("duración: un token vive como mucho {max} en esta instancia, no {requested}."),
+        Locale::En => format!("lifetime: a token lives at most {max} on this instance, not {requested}."),
+    }
+}
+pub fn expiry_required(locale: Locale, max: u32) -> String {
+    let max = day_count(locale, max);
+    match locale {
+        Locale::Es => format!("duración: un token tiene que caducar en esta instancia, en un plazo de {max}."),
+        Locale::En => format!("lifetime: a token must expire on this instance, within {max}."),
+    }
+}
 msg!(invalid_label(max: usize) {
     Locale::Es => "la etiqueta no puede estar vacía, pasar de {max} bytes ni llevar caracteres de control.",
     Locale::En => "a label can't be empty, longer than {max} bytes or hold control characters.",

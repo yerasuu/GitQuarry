@@ -173,7 +173,7 @@ async fn restorable_records_ask_for_confirmation_and_delete_nothing() {
     assert!(page.body.contains(r#"name="confirm_purge" value="1""#), "{}", page.body);
     assert!(
         page.body
-            .contains("1 applied deletion(s) and 1 forced overwrite(s) that can be restored"),
+            .contains("1 applied deletion and 1 forced overwrite that can be restored"),
         "{}",
         page.body
     );

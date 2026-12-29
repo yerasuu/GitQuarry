@@ -69,10 +69,18 @@ msg!(
     Locale::En => "this group still carries owners/teams from the old model: they still grant access, but a team scoped to only some repos isn't listed here. Restarting the server converts them, as does 'gitquarry migrate --apply'.",
     }
 );
-msg!(
-    /// `count` stored groups can't be read and are missing from the page.
-    unreadable_groups_warning(count: usize) {
-        Locale::Es => "faltan grupos en esta página: {count} no se pueden leer; el log del servidor dice cuáles",
-        Locale::En => "some groups are missing from this page: {count} can't be read; the server log says which",
+/// `count` stored groups can't be read and are missing from the page.
+pub fn unreadable_groups_warning(locale: Locale, count: usize) -> String {
+    match (locale, count) {
+        (Locale::Es, 1) => {
+            "falta un grupo en esta página: 1 no se puede leer; el log del servidor dice cuál".to_string()
+        }
+        (Locale::En, 1) => "a group is missing from this page: 1 can't be read; the server log says which".to_string(),
+        (Locale::Es, _) => {
+            format!("faltan grupos en esta página: {count} no se pueden leer; el log del servidor dice cuáles")
+        }
+        (Locale::En, _) => {
+            format!("some groups are missing from this page: {count} can't be read; the server log says which")
+        }
     }
-);
+}

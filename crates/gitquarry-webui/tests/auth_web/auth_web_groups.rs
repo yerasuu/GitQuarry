@@ -448,7 +448,7 @@ async fn the_groups_page_says_how_many_records_cannot_be_parsed() {
     damage(&ctx, ".conf/groups/tools.json").await;
     let html = page(&app, "/_groups", &carol).await;
     assert!(
-        html.contains("some groups are missing from this page: 1 can't be read"),
+        html.contains("a group is missing from this page: 1 can't be read"),
         "{html}"
     );
     assert!(html.contains("acme"), "{html}");

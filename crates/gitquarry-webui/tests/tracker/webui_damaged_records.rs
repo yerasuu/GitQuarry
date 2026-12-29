@@ -65,7 +65,10 @@ async fn an_issue_page_warns_of_a_damaged_comment() {
     let name = comments.list_names(f.ctx.backend().as_ref()).await.unwrap().remove(0);
     let query = format!("view=issue&number={number}");
     let whole = view(&f, &query, None).await;
-    assert!(!whole.contains("changes of this task are missing"), "{whole}");
+    assert!(
+        !whole.contains("changes of this task are missing") && !whole.contains("change of this task is missing"),
+        "{whole}"
+    );
     rewrite(&f, &comments, &name, "created_at", json!(5)).await;
 
     for (cookie, warning) in [
@@ -205,7 +208,10 @@ async fn the_board_shows_the_other_cards_beside_a_damaged_issue() {
     }
     let html = view(&f, "view=board", None).await;
     assert!(html.contains(">Damaged</a>"), "{html}");
-    assert!(!html.contains("tasks are missing"), "{html}");
+    assert!(
+        !html.contains("tasks are missing") && !html.contains("a task is missing"),
+        "{html}"
+    );
     let (issues, name) = (records(&f, "issues"), damaged.to_string());
     rewrite(&f, &issues, &name, "status", json!("Archived")).await;
 
@@ -292,7 +298,10 @@ async fn a_merge_request_page_warns_of_a_damaged_comment_or_review() {
         .unwrap();
     let query = format!("view=merge&number={mr}");
     let whole = view(&f, &query, None).await;
-    assert!(!whole.contains("of this merge request are missing"), "{whole}");
+    assert!(
+        !whole.contains("of this merge request are missing") && !whole.contains("of this merge request is missing"),
+        "{whole}"
+    );
 
     for kind in ["comments", "reviews"] {
         let thread = records(&f, &format!("merges/{mr}/{kind}"));
