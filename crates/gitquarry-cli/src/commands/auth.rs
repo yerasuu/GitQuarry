@@ -14,9 +14,19 @@ const MAX_TOKEN_INPUT: u64 = 16 * 1024;
 pub enum Command {
     /// Store an API token for a host; the token is read from stdin, never from an argument
     #[command(after_help = "\
-Mint an API token on the server's /_account/pat page (kind \"API\"), or with
-`gitquarry token create --scope ...` on the server, then pipe it in.
+gq can't mint a token itself. Do it on the server's /_account/pat page, where
+\"gq (command line)\" fills the form in, or with `gitquarry token create` on the
+server, then pipe it in. It has to be an API token; a git token is refused.
 The token is checked against /_api/v1/whoami before it is stored.
+
+What to give it:
+  repo:read, tracker:read    look at code, merge requests and issues
+  repo:write, tracker:write  change them too, except merging
+  repo:merge                 `gq mr merge`
+  repo:admin                 a repo's settings, and `gq repo create` for an instance admin
+  account:read               `gq token list`, `gq group list`
+Name each repo it needs, as reporter to read or developer to write.
+Paths are optional: a directory or file of a repo, to reach nothing else.
 
 Examples:
   gq auth login --host https://git.example.com --with-token < token.txt
