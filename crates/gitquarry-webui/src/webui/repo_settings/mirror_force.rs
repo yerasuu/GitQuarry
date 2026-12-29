@@ -14,6 +14,7 @@ use crate::webui::PreEscaped;
 use crate::webui::{AppError, repo_link};
 use anyhow::Result;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::domain::release;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::validate::short_sha;
 use gitquarry_i18n::Locale;
@@ -130,11 +131,15 @@ pub(super) async fn save_force(
         return Err(AppError::not_found(anyhow::anyhow!("no such mirror")));
     };
     if form.action == "restore_mirror_force" {
-        return Ok((restore(ctx, resolved, &mirror, form, actor, locale).await, None));
+        return Ok((restore(ctx, resolved, &mirror, form, actor, locale).await?, None));
     }
     let Some(request) = parse_request(form) else {
         return Ok((FlashOutcome::Invalid(t::invalid_request(locale)), None));
     };
+    // Overwriting the forge's side changes nothing here, so archiving doesn't cover it.
+    if request.direction.overwritten() == Side::Local {
+        release::require_unarchived(resolved, locale).await?;
+    }
     let force = ForceRequest {
         ref_name: &request.ref_name,
         direction: request.direction,
@@ -182,24 +187,27 @@ async fn restore(
     form: &RepoConfForm,
     actor: &str,
     locale: Locale,
-) -> FlashOutcome {
+) -> Result<FlashOutcome, AppError> {
     let (Ok(side), Ok(ref_name), true) = (
         form.restore_side.parse::<Side>(),
         form.restore_ref.parse::<MirrorRefName>(),
         gitquarry_core::validate::validate_sha(&form.restore_sha).is_ok(),
     ) else {
-        return FlashOutcome::Invalid(t::invalid_restore(locale));
+        return Ok(FlashOutcome::Invalid(t::invalid_restore(locale)));
     };
+    if side == Side::Local {
+        release::require_unarchived(resolved, locale).await?;
+    }
     let request = ForceRestoreRequest {
         side,
         ref_name: ref_name.as_str(),
         overwritten_sha: &form.restore_sha,
     };
-    match restore_overwritten(ctx, resolved, mirror, request, actor).await {
+    Ok(match restore_overwritten(ctx, resolved, mirror, request, actor).await {
         Ok(plan) if plan.already_there => FlashOutcome::Ok(t::restored_already_flash(locale, ref_name.as_str())),
         Ok(_) => FlashOutcome::Ok(t::restored_flash(locale, ref_name.as_str())),
         Err(e) => FlashOutcome::Invalid(restore_refused_text(&e, locale)),
-    }
+    })
 }
 
 fn on_diverge_label(level: OnDiverge, locale: Locale) -> String {

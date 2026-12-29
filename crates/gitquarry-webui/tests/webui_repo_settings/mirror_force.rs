@@ -423,3 +423,31 @@ async fn malformed_fields_never_reach_the_remote() {
     }
     assert_eq!((d.remote_main().await, d.local_main().await), d.unchanged_both());
 }
+
+/// Forcing or restoring this repo's side answers with the archived 403; the
+/// forge's side isn't this repo's to protect.
+#[tokio::test]
+async fn an_archived_repo_is_neither_forced_nor_restored_here() {
+    let d = diverged().await;
+    let alice = d.gq.login("alice").await;
+    let restore = [
+        ("conf_action", "restore_mirror_force"),
+        ("mirror_id", d.mirror_id.as_str()),
+        ("restore_side", "local"),
+        ("restore_ref", MAIN),
+        ("restore_sha", d.local.as_str()),
+    ];
+    gitquarry_test_support::set_archived(&d.gq.ctx, &d.gq.resolved().await, true).await;
+
+    let preview = d.force("preview_mirror_force", "remote_wins", &[]);
+    for fields in [preview, d.confirmed("remote_wins"), restore.to_vec()] {
+        let refused = d.gq.save(&alice, &fields).await;
+        assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
+        assert!(refused.body.contains("unarchive it first"), "{}", refused.body);
+    }
+    assert_eq!((d.remote_main().await, d.local_main().await), d.unchanged_both());
+    assert_eq!(d.records().await, 0);
+
+    let forced = d.gq.save(&alice, &d.confirmed("local_wins")).await;
+    assert!(forced.body.contains("refs/heads/main forced"), "{}", forced.body);
+}

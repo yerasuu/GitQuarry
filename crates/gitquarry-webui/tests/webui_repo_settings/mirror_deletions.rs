@@ -912,3 +912,27 @@ async fn deletions_a_breaker_held_back_show_in_the_readers_language_and_not_as_a
         );
     }
 }
+
+/// The same 403 as any other change to an archived repo, not the mirror's own
+/// policy text. A restore on the forge changes nothing here and isn't covered.
+#[tokio::test]
+async fn an_archived_repo_restores_no_deleted_ref_here() {
+    let gq = Instance::new().await;
+    let mirror = seed(&gq, RefDeletionMode::Auto).await;
+    store_applied(&gq, &mirror, "refs/heads/gone", OLD).await;
+    gitquarry_test_support::set_archived(&gq.ctx, &gq.resolved().await, true).await;
+    let root = gq.login("root").await;
+    let fields = [
+        ("conf_action", "restore_deletion"),
+        ("mirror_id", mirror.id.as_str()),
+        ("restore_side", "local"),
+        ("restore_ref", "refs/heads/gone"),
+        ("restore_sha", OLD),
+    ];
+
+    let refused = gq.save(&root, &fields).await;
+
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
+    assert!(refused.body.contains("unarchive it first"), "{}", refused.body);
+    assert_eq!(records(&gq, &mirror).await[0].status, PendingStatus::Applied);
+}

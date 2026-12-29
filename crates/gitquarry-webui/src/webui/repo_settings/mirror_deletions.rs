@@ -18,6 +18,7 @@ use crate::webui::PreEscaped;
 use crate::webui::{AppError, repo_link};
 use anyhow::Result;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::domain::release;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_mirror_external::access::{ExternalMirror, RefDeletionMode, RefStatusReason, RefSyncStatus};
 use gitquarry_mirror_external::deletion::{
@@ -307,6 +308,10 @@ pub(super) async fn save_deletions(
             ) else {
                 return Ok(FlashOutcome::Invalid(t::deletions_invalid_restore(locale)));
             };
+            // A restore on the forge changes nothing here, so archiving doesn't cover it.
+            if side == DeletionSide::Local {
+                release::require_unarchived(resolved, locale).await?;
+            }
             let new_name = match form.restore_as.trim() {
                 "" => None,
                 typed => {
