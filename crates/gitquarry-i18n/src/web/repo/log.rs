@@ -5,5 +5,5 @@ msg!(search_commit_messages_placeholder() {
     Locale::En => "search commit messages",
 });
 msg!(search_button() { Locale::Es => "buscar", Locale::En => "search" });
-msg!(newer_link() { Locale::Es => "« mas nuevo", Locale::En => "« newer" });
-msg!(older_link() { Locale::Es => "mas antiguo »", Locale::En => "older »" });
+msg!(newer_link() { Locale::Es => "« más nuevo", Locale::En => "« newer" });
+msg!(older_link() { Locale::Es => "más antiguo »", Locale::En => "older »" });

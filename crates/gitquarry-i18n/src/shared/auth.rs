@@ -111,7 +111,7 @@ msg!(
     /// duplicated verbatim across `auth::domain::group::set_member`,
     /// `auth::domain::user::parse_repos_field`.
     invalid_permission(other: &str) {
-        Locale::Es => "permiso invalido '{other}' (usar guest, reporter, developer, maintainer u owner)",
+        Locale::Es => "permiso inválido '{other}' (usar guest, reporter, developer, maintainer u owner)",
         Locale::En => "invalid permission '{other}' (use guest, reporter, developer, maintainer, or owner)",
     }
 );
@@ -121,7 +121,7 @@ msg!(
     /// duplicated verbatim across `auth::domain::user::confirm_totp`,
     /// `auth::web::login`'s post-password TOTP step.
     incorrect_code() {
-        Locale::Es => "codigo incorrecto",
+        Locale::Es => "código incorrecto",
         Locale::En => "incorrect code",
     }
 );
@@ -131,7 +131,7 @@ msg!(
     /// converted alongside its sibling [`incorrect_code`] check in the
     /// same file rather than left half-converted.
     totp_already_enabled() {
-        Locale::Es => "2FA ya esta activo — desactivalo antes de generar un secreto nuevo",
+        Locale::Es => "2FA ya está activo — desactívalo antes de generar un secreto nuevo",
         Locale::En => "2FA is already on — turn it off before generating a new secret",
     }
 );
@@ -140,7 +140,7 @@ msg!(
     /// `confirm_totp` called with no pending (unconfirmed) secret to check
     /// `code` against — single call site, same file as the two above.
     no_pending_totp_enrollment() {
-        Locale::Es => "no hay una inscripcion 2FA pendiente",
+        Locale::Es => "no hay una inscripción 2FA pendiente",
         Locale::En => "no pending 2FA enrollment",
     }
 );
@@ -150,7 +150,7 @@ msg!(
     /// call site (`auth::domain::user::parse_repos_field`), converted alongside
     /// its sibling [`invalid_permission`] check in the same function.
     invalid_entry(entry: &str) {
-        Locale::Es => "entrada invalida (esperaba 'repo:read' o 'repo:write'): {entry}",
+        Locale::Es => "entrada inválida (esperaba 'repo:read' o 'repo:write'): {entry}",
         Locale::En => "invalid entry (expected 'repo:read' or 'repo:write'): {entry}",
     }
 );
@@ -170,7 +170,7 @@ msg!(
     /// A username/group name collision at creation time — confirmed
     /// duplicated verbatim across `auth::web::groups`, `auth::web::users`.
     name_already_taken(name: &str) {
-        Locale::Es => "'{name}' ya esta en uso (usuario, grupo o repo)",
+        Locale::Es => "'{name}' ya está en uso (usuario, grupo o repo)",
         Locale::En => "'{name}' is already taken (by a user, a group or a repo)",
     }
 );
@@ -216,7 +216,7 @@ msg!(
     /// being admin-only already has: an owner shouldn't self-raise their
     /// own allowance.
     only_admin_sets_storage_quota() {
-        Locale::Es => "solo un admin puede fijar el limite de almacenamiento",
+        Locale::Es => "solo un admin puede fijar el límite de almacenamiento",
         Locale::En => "only an admin can set the storage quota",
     }
 );
@@ -256,7 +256,7 @@ msg!(
     /// `wrong_username_or_password` (login form) — different wording,
     /// different call site, not a verbatim duplicate.
     wrong_password_or_code() {
-        Locale::Es => "password o codigo incorrecto",
+        Locale::Es => "password o código incorrecto",
         Locale::En => "wrong password or code",
     }
 );
@@ -275,7 +275,7 @@ msg!(
     /// user who is neither a global admin nor `User::is_federation_moderator`
     /// hit a federation-moderation-only page.
     account_is_not_admin_or_moderator() {
-        Locale::Es => "tu usuario no es admin ni moderador de federacion",
+        Locale::Es => "tu usuario no es admin ni moderador de federación",
         Locale::En => "your account is neither an admin nor a federation moderator",
     }
 );
@@ -303,7 +303,7 @@ msg!(
     /// `auth::web::preferences::handler_preferences_post`'s `set_text_size_pref`:
     /// `TextSize::parse` rejected the submitted value.
     invalid_size(value: &str) {
-        Locale::Es => "tamaño invalido: {value}",
+        Locale::Es => "tamaño inválido: {value}",
         Locale::En => "invalid size: {value}",
     }
 );
@@ -312,7 +312,7 @@ msg!(
     /// `auth::web::preferences::handler_preferences_post`'s `set_theme_pref`: not
     /// one of the 3 accepted values (`""`/`"dark"`/`"light"`).
     invalid_theme(value: &str) {
-        Locale::Es => "tema invalido: {value}",
+        Locale::Es => "tema inválido: {value}",
         Locale::En => "invalid theme: {value}",
     }
 );
@@ -321,7 +321,7 @@ msg!(
     /// `auth::web::preferences::handler_preferences_post`'s `set_density_pref`:
     /// not one of the 3 accepted values (`""`/`"dense"`/`"airy"`).
     invalid_density(value: &str) {
-        Locale::Es => "densidad invalida: {value}",
+        Locale::Es => "densidad inválida: {value}",
         Locale::En => "invalid density: {value}",
     }
 );
@@ -332,7 +332,7 @@ msg!(
     /// `gitquarry_i18n::Locale::parse` plus the empty "no pick yet" sentinel
     /// accepts).
     invalid_locale(value: &str) {
-        Locale::Es => "idioma invalido: {value}",
+        Locale::Es => "idioma inválido: {value}",
         Locale::En => "invalid locale: {value}",
     }
 );
@@ -348,7 +348,7 @@ msg!(
 msg!(
     /// `auth::domain::user::save_filter`: the query is empty, too long or doesn't parse.
     invalid_filter_query() {
-        Locale::Es => "la consulta del filtro no es valida",
+        Locale::Es => "la consulta del filtro no es válida",
         Locale::En => "the filter query is not valid",
     }
 );
@@ -376,7 +376,7 @@ msg!(
     /// `auth::web::login::handler_login_totp_post`: no `pending-totp` cookie at
     /// all (expired, or navigated to `/_login_totp` directly).
     no_totp_login_in_progress() {
-        Locale::Es => "no hay un login en curso (cookie vencida) — volve a /_login",
+        Locale::Es => "no hay un login en curso (cookie vencida) — volvé a /_login",
         Locale::En => "no login in progress (expired cookie) — go back to /_login",
     }
 );
@@ -385,7 +385,7 @@ msg!(
     /// `auth::web::login::handler_login_totp_post`: the `pending-totp` cookie's
     /// base64 didn't decode.
     invalid_totp_cookie() {
-        Locale::Es => "cookie invalida",
+        Locale::Es => "cookie inválida",
         Locale::En => "invalid cookie",
     }
 );
@@ -405,7 +405,7 @@ msg!(
     /// `ancestor_group_names` would stop short of the new group and silently
     /// drop its members from every permission check on its repos.
     group_nesting_too_deep(max: usize) {
-        Locale::Es => "grupos anidados demasiado profundo (maximo {max} niveles)",
+        Locale::Es => "grupos anidados demasiado profundo (máximo {max} niveles)",
         Locale::En => "groups nested too deep (max {max} levels)",
     }
 );
@@ -425,7 +425,7 @@ msg!(
     /// one, so freeing the namespace would let someone else claim it and
     /// inherit membership over them.
     group_still_has_subgroups(count: usize) {
-        Locale::Es => "el grupo todavia tiene {count} subgrupo(s) — eliminalos primero",
+        Locale::Es => "el grupo todavía tiene {count} subgrupo(s) — elimínalos primero",
         Locale::En => "this group still has {count} subgroup(s) — delete those first",
     }
 );

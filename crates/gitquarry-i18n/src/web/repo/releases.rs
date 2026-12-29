@@ -3,11 +3,11 @@ use super::super::super::{Locale, msg};
 msg!(release_column() { Locale::Es => "lanzamiento", Locale::En => "release" });
 msg!(assets_column() { Locale::Es => "archivos", Locale::En => "assets" });
 msg!(created_column() { Locale::Es => "creado", Locale::En => "created" });
-msg!(no_releases_yet_hint() { Locale::Es => "(sin lanzamientos aun)", Locale::En => "(no releases yet)" });
+msg!(no_releases_yet_hint() { Locale::Es => "(sin lanzamientos aún)", Locale::En => "(no releases yet)" });
 msg!(create_release_heading() { Locale::Es => "crear lanzamiento", Locale::En => "create release" });
 msg!(tag_label() { Locale::Es => "etiqueta", Locale::En => "tag" });
 msg!(tag_placeholder() { Locale::Es => "v1.0", Locale::En => "v1.0" });
-msg!(title_label() { Locale::Es => "titulo", Locale::En => "title" });
+msg!(title_label() { Locale::Es => "título", Locale::En => "title" });
 msg!(notes_label() { Locale::Es => "notas", Locale::En => "notes" });
 msg!(prerelease_checkbox_label() { Locale::Es => "pre-lanzamiento", Locale::En => "this is a pre-release" });
 msg!(prerelease_badge() { Locale::Es => "pre-lanzamiento", Locale::En => "pre-release" });
@@ -21,7 +21,7 @@ msg!(generate_notes_button() {
 
 msg!(dangling_tag_notice_prefix() { Locale::Es => "la etiqueta ", Locale::En => "tag " });
 msg!(dangling_tag_notice_suffix() {
-    Locale::Es => " ya no existe en este repo — el lanzamiento se mantiene, no se elimina automaticamente.",
+    Locale::Es => " ya no existe en este repo — el lanzamiento se mantiene, no se elimina automáticamente.",
     Locale::En => " no longer exists on this repo — the release stays, it isn't auto-deleted.",
 });
 msg!(created_by_prefix() { Locale::Es => "creado ", Locale::En => "created " });

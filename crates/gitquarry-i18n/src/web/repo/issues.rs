@@ -3,10 +3,10 @@
 use super::super::super::{Locale, msg};
 
 msg!(number_column() { Locale::Es => "#", Locale::En => "#" });
-msg!(title_column() { Locale::Es => "titulo", Locale::En => "title" });
+msg!(title_column() { Locale::Es => "título", Locale::En => "title" });
 msg!(status_column() { Locale::Es => "estado", Locale::En => "status" });
 msg!(author_column() { Locale::Es => "autor", Locale::En => "author" });
-msg!(no_issues_yet_hint() { Locale::Es => "(sin tareas aun)", Locale::En => "(no tasks yet)" });
+msg!(no_issues_yet_hint() { Locale::Es => "(sin tareas aún)", Locale::En => "(no tasks yet)" });
 msg!(no_matches_hint() { Locale::Es => "(sin resultados)", Locale::En => "(no matches)" });
 msg!(search_button() { Locale::Es => "buscar", Locale::En => "search" });
 msg!(bulk_close_option() { Locale::Es => "cerrar", Locale::En => "close" });
@@ -17,7 +17,7 @@ msg!(bulk_remove_label_option() { Locale::Es => "quitar la etiqueta", Locale::En
 msg!(bulk_set_assignee_option() { Locale::Es => "asignar a", Locale::En => "set assignee" });
 msg!(bulk_set_milestone_option() { Locale::Es => "mover al milestone", Locale::En => "set milestone" });
 msg!(bulk_assignee_placeholder() {
-    Locale::Es => "usuario (vacio desasigna)",
+    Locale::Es => "usuario (vacío desasigna)",
     Locale::En => "user (empty unassigns)",
 });
 pub fn bulk_applied(locale: Locale, changed: usize, total: usize) -> String {
@@ -54,8 +54,8 @@ msg!(all_status_filter() { Locale::Es => "todos", Locale::En => "all" });
 msg!(new_issue_heading() { Locale::Es => "nueva tarea", Locale::En => "new task" });
 msg!(issue_template_label() { Locale::Es => "plantilla:", Locale::En => "template:" });
 msg!(new_issue_button() { Locale::Es => "nueva tarea", Locale::En => "new task" });
-msg!(title_label() { Locale::Es => "titulo", Locale::En => "title" });
-msg!(body_label() { Locale::Es => "descripcion", Locale::En => "description" });
+msg!(title_label() { Locale::Es => "título", Locale::En => "title" });
+msg!(body_label() { Locale::Es => "descripción", Locale::En => "description" });
 msg!(create_issue_button() { Locale::Es => "crear tarea", Locale::En => "create task" });
 
 msg!(opened_by_prefix() { Locale::Es => "abierto por ", Locale::En => "opened by " });
@@ -63,14 +63,14 @@ msg!(opened_by_middle() { Locale::Es => " el ", Locale::En => " on " });
 msg!(closed_by_prefix() { Locale::Es => "cerrado por ", Locale::En => "closed by " });
 msg!(close_button() { Locale::Es => "cerrar", Locale::En => "close" });
 msg!(reopen_button() { Locale::Es => "reabrir", Locale::En => "reopen" });
-msg!(lock_button() { Locale::Es => "bloquear la conversacion", Locale::En => "lock the conversation" });
-msg!(unlock_button() { Locale::Es => "desbloquear la conversacion", Locale::En => "unlock the conversation" });
+msg!(lock_button() { Locale::Es => "bloquear la conversación", Locale::En => "lock the conversation" });
+msg!(unlock_button() { Locale::Es => "desbloquear la conversación", Locale::En => "unlock the conversation" });
 msg!(pin_button() { Locale::Es => "fijar", Locale::En => "pin" });
 msg!(unpin_button() { Locale::Es => "desfijar", Locale::En => "unpin" });
 msg!(locked_badge() { Locale::Es => "bloqueado", Locale::En => "locked" });
 msg!(pinned_badge() { Locale::Es => "fijado", Locale::En => "pinned" });
 msg!(locked_comment_notice() {
-    Locale::Es => "Esta conversacion esta bloqueada: solo los developers del repo pueden comentar.",
+    Locale::Es => "Esta conversación está bloqueada: solo los developers del repo pueden comentar.",
     Locale::En => "This conversation is locked: only the repo's developers can comment.",
 });
 msg!(pinned_heading() { Locale::Es => "Fijadas", Locale::En => "Pinned" });
@@ -93,9 +93,9 @@ msg!(no_choice_option() { Locale::Es => "(ninguno)", Locale::En => "(none)" });
 msg!(any_priority_option() { Locale::Es => "cualquier prioridad", Locale::En => "any priority" });
 msg!(any_kind_option() { Locale::Es => "cualquier tipo", Locale::En => "any kind" });
 msg!(sort_label() { Locale::Es => "ordenar", Locale::En => "sort" });
-msg!(sort_newest_option() { Locale::Es => "mas recientes", Locale::En => "newest" });
+msg!(sort_newest_option() { Locale::Es => "más recientes", Locale::En => "newest" });
 msg!(sort_priority_option() { Locale::Es => "por prioridad", Locale::En => "by priority" });
-msg!(sort_oldest_option() { Locale::Es => "mas antiguos", Locale::En => "oldest" });
+msg!(sort_oldest_option() { Locale::Es => "más antiguos", Locale::En => "oldest" });
 msg!(sort_updated_option() { Locale::Es => "actualizados recientemente", Locale::En => "recently updated" });
 msg!(any_label_option() { Locale::Es => "cualquier etiqueta", Locale::En => "any label" });
 msg!(any_milestone_option() { Locale::Es => "cualquier milestone", Locale::En => "any milestone" });
@@ -115,7 +115,7 @@ pub fn issue_count(locale: Locale, count: usize) -> String {
     }
 }
 msg!(page_of(page: usize, last: usize) {
-    Locale::Es => "pagina {page} de {last}",
+    Locale::Es => "página {page} de {last}",
     Locale::En => "page {page} of {last}",
 });
 msg!(previous_page_link() { Locale::Es => "« anterior", Locale::En => "« previous" });
@@ -130,9 +130,9 @@ msg!(kind_subtask() { Locale::Es => "Subtarea", Locale::En => "Subtask" });
 msg!(kind_bug() { Locale::Es => "Error", Locale::En => "Bug" });
 msg!(kind_feature() { Locale::Es => "Funcionalidad", Locale::En => "Feature" });
 msg!(kind_task() { Locale::Es => "Tarea", Locale::En => "Task" });
-msg!(hierarchy_nav_label() { Locale::Es => "jerarquia del issue", Locale::En => "issue hierarchy" });
+msg!(hierarchy_nav_label() { Locale::Es => "jerarquía del issue", Locale::En => "issue hierarchy" });
 msg!(level_mismatch_banner() {
-    Locale::Es => "los niveles de los tipos no permiten esta jerarquia con",
+    Locale::Es => "los niveles de los tipos no permiten esta jerarquía con",
     Locale::En => "the levels of the kinds don't allow this hierarchy with",
 });
 msg!(blocked_banner() { Locale::Es => "bloqueado por", Locale::En => "blocked by" });
@@ -162,24 +162,24 @@ msg!(close_open_subtasks_confirm(count: &str) {
 });
 msg!(related_label() { Locale::Es => "relacionada con", Locale::En => "related to" });
 msg!(related_heading() { Locale::Es => "tareas relacionadas", Locale::En => "related tasks" });
-msg!(estimate_label() { Locale::Es => "estimacion", Locale::En => "estimate" });
+msg!(estimate_label() { Locale::Es => "estimación", Locale::En => "estimate" });
 msg!(estimate_points(points: u32) { Locale::Es => "{points} puntos", Locale::En => "{points} points" });
-msg!(relations_heading() { Locale::Es => "jerarquia y dependencias", Locale::En => "hierarchy and dependencies" });
+msg!(relations_heading() { Locale::Es => "jerarquía y dependencias", Locale::En => "hierarchy and dependencies" });
 msg!(parent_label() { Locale::Es => "issue padre", Locale::En => "parent issue" });
-msg!(parent_placeholder() { Locale::Es => "numero de issue, vacio para ninguno", Locale::En => "issue number, empty for none" });
-msg!(issue_numbers_placeholder() { Locale::Es => "numeros de issue separados por comas", Locale::En => "comma-separated issue numbers" });
-msg!(estimate_placeholder() { Locale::Es => "puntos de 0 a 1000, vacio para ninguno", Locale::En => "0 to 1000 points, empty for none" });
+msg!(parent_placeholder() { Locale::Es => "número de issue, vacío para ninguno", Locale::En => "issue number, empty for none" });
+msg!(issue_numbers_placeholder() { Locale::Es => "números de issue separados por comas", Locale::En => "comma-separated issue numbers" });
+msg!(estimate_placeholder() { Locale::Es => "puntos de 0 a 1000, vacío para ninguno", Locale::En => "0 to 1000 points, empty for none" });
 msg!(not_an_issue_number(raw: &str) {
-    Locale::Es => "\"{raw}\" no es un numero de issue",
+    Locale::Es => "\"{raw}\" no es un número de issue",
     Locale::En => "\"{raw}\" is not an issue number",
 });
 msg!(estimate_not_a_number(raw: &str) {
-    Locale::Es => "\"{raw}\" no es una estimacion valida (un entero de puntos)",
+    Locale::Es => "\"{raw}\" no es una estimación válida (un entero de puntos)",
     Locale::En => "\"{raw}\" is not a valid estimate (a whole number of points)",
 });
 msg!(mentioned_in_label() { Locale::Es => "mencionado en", Locale::En => "mentioned in" });
 msg!(mentions_partial_hint(max: usize) {
-    Locale::Es => "(busqueda parcial: solo se revisan los {max} issues mas recientes)",
+    Locale::Es => "(búsqueda parcial: solo se revisan los {max} issues más recientes)",
     Locale::En => "(partial search: only the {max} newest issues are checked)",
 });
 msg!(list_partial_hint() {
@@ -189,12 +189,12 @@ msg!(list_partial_hint() {
 msg!(save_button() { Locale::Es => "guardar", Locale::En => "save" });
 
 msg!(comments_heading() { Locale::Es => "comentarios", Locale::En => "comments" });
-msg!(no_comments_hint() { Locale::Es => "(sin comentarios aun)", Locale::En => "(no comments yet)" });
+msg!(no_comments_hint() { Locale::Es => "(sin comentarios aún)", Locale::En => "(no comments yet)" });
 msg!(comment_button() { Locale::Es => "comentar", Locale::En => "comment" });
 msg!(edit_comment_button() { Locale::Es => "editar", Locale::En => "edit" });
 msg!(delete_comment_button() { Locale::Es => "borrar", Locale::En => "delete" });
 msg!(delete_comment_confirm() {
-    Locale::Es => "borrar este comentario? esta accion no se puede deshacer.",
+    Locale::Es => "borrar este comentario? esta acción no se puede deshacer.",
     Locale::En => "delete this comment? this cannot be undone.",
 });
 
@@ -202,7 +202,7 @@ msg!(sidebar_label() { Locale::Es => "detalles del issue", Locale::En => "issue 
 msg!(sidebar_edit() { Locale::Es => "cambiar", Locale::En => "change" });
 msg!(sidebar_filter_placeholder() { Locale::Es => "filtrar etiquetas", Locale::En => "filter labels" });
 msg!(sidebar_no_labels_defined() {
-    Locale::Es => "(el repo aun no define etiquetas)",
+    Locale::Es => "(el repo aún no define etiquetas)",
     Locale::En => "(this repo defines no labels yet)",
 });
 msg!(sidebar_relations_none() { Locale::Es => "(sin relaciones)", Locale::En => "(no relations)" });
@@ -220,7 +220,7 @@ msg!(sidebar_blocked_by_count(count: usize) { Locale::Es => "bloqueado por {coun
 msg!(sidebar_blocks_count(count: usize) { Locale::Es => "bloquea a {count}", Locale::En => "blocks {count}" });
 msg!(sidebar_related_count(count: usize) { Locale::Es => "relacionada con {count}", Locale::En => "related to {count}" });
 msg!(assignees_picker_hint() {
-    Locale::Es => "usuarios separados por comas; vacio para dejar sin asignar",
+    Locale::Es => "usuarios separados por comas; vacío para dejar sin asignar",
     Locale::En => "comma-separated usernames; empty for unassigned",
 });
 msg!(status_tab_count(label: &str, count: usize) { Locale::Es => "{label} ({count})", Locale::En => "{label} ({count})" });
@@ -290,7 +290,7 @@ msg!(composer_suggest_too_long(max: usize) {
     Locale::En => "the query is over {max} characters",
 });
 msg!(composer_preview_too_large(max: usize) {
-    Locale::Es => "el texto supera el maximo de {max} bytes para la vista previa",
+    Locale::Es => "el texto supera el máximo de {max} bytes para la vista previa",
     Locale::En => "the text is over the {max}-byte preview limit",
 });
 
@@ -299,7 +299,7 @@ msg!(query_placeholder() {
     Locale::Es => "is:open label:bug assignee:me texto",
     Locale::En => "is:open label:bug assignee:me text",
 });
-msg!(quick_filters_label() { Locale::Es => "filtros rapidos", Locale::En => "quick filters" });
+msg!(quick_filters_label() { Locale::Es => "filtros rápidos", Locale::En => "quick filters" });
 msg!(quick_assigned_to_me() { Locale::Es => "asignadas a mi", Locale::En => "assigned to me" });
 msg!(quick_created_by_me() { Locale::Es => "creadas por mi", Locale::En => "created by me" });
 msg!(quick_clear_filters() { Locale::Es => "quitar filtros", Locale::En => "clear filters" });
@@ -311,11 +311,11 @@ msg!(filter_saved() { Locale::Es => "filtro guardado", Locale::En => "filter sav
 msg!(filter_deleted() { Locale::Es => "filtro borrado", Locale::En => "filter deleted" });
 msg!(active_filter(query: &str) { Locale::Es => "filtro activo: {query}", Locale::En => "active filter: {query}" });
 msg!(query_invalid(detail: &str) {
-    Locale::Es => "consulta no valida: {detail}",
+    Locale::Es => "consulta no válida: {detail}",
     Locale::En => "invalid query: {detail}",
 });
 msg!(query_me_needs_login() {
-    Locale::Es => "`me` solo vale con la sesion iniciada: inicia sesion o escribe el nombre de usuario",
+    Locale::Es => "`me` solo vale con la sesión iniciada: inicia sesión o escribe el nombre de usuario",
     Locale::En => "`me` only works when logged in: log in or write the username",
 });
 msg!(query_sort_unsupported(value: &str) {
@@ -323,11 +323,11 @@ msg!(query_sort_unsupported(value: &str) {
     Locale::En => "the list cannot sort by `{value}`",
 });
 msg!(query_too_long(max: usize) {
-    Locale::Es => "mas de {max} bytes",
+    Locale::Es => "más de {max} bytes",
     Locale::En => "longer than {max} bytes",
 });
 msg!(query_too_many_terms(max: usize) {
-    Locale::Es => "mas de {max} terminos",
+    Locale::Es => "más de {max} términos",
     Locale::En => "more than {max} terms",
 });
 msg!(query_unterminated_quote() { Locale::Es => "comilla sin cerrar", Locale::En => "unterminated quote" });
@@ -344,16 +344,16 @@ msg!(query_expected_space() {
     Locale::En => "expected a space after the closing quote",
 });
 msg!(query_unknown_key(key: &str) {
-    Locale::Es => "clave desconocida `{key}`; entrecomilla el termino para buscarlo como texto",
+    Locale::Es => "clave desconocida `{key}`; entrecomilla el término para buscarlo como texto",
     Locale::En => "unknown key `{key}`; quote the term to search it as text",
 });
-msg!(query_empty_value() { Locale::Es => "valor vacio", Locale::En => "empty value" });
+msg!(query_empty_value() { Locale::Es => "valor vacío", Locale::En => "empty value" });
 msg!(query_bad_value(key: &str, value: &str) {
-    Locale::Es => "`{value}` no es un valor valido para `{key}`",
+    Locale::Es => "`{value}` no es un valor válido para `{key}`",
     Locale::En => "`{value}` is not a valid value for `{key}`",
 });
 msg!(query_duplicate_key(key: &str) {
-    Locale::Es => "`{key}` aparece mas de una vez",
+    Locale::Es => "`{key}` aparece más de una vez",
     Locale::En => "`{key}` given more than once",
 });
 msg!(query_conflict(why: &str) { Locale::Es => "filtros incompatibles: {why}", Locale::En => "conflicting filters: {why}" });
@@ -364,32 +364,32 @@ msg!(query_at_byte(position: usize, detail: &str) {
 
 msg!(event_unknown_actor() { Locale::Es => "alguien", Locale::En => "someone" });
 msg!(event_none_value() { Locale::Es => "ninguno", Locale::En => "none" });
-msg!(event_renamed() { Locale::Es => "renombro el issue:", Locale::En => "renamed the issue:" });
+msg!(event_renamed() { Locale::Es => "renombró el issue:", Locale::En => "renamed the issue:" });
 msg!(event_labeled() { Locale::Es => "puso la etiqueta", Locale::En => "added the label" });
-msg!(event_unlabeled() { Locale::Es => "quito la etiqueta", Locale::En => "removed the label" });
-msg!(event_assigned() { Locale::Es => "asigno a", Locale::En => "assigned" });
-msg!(event_unassigned() { Locale::Es => "desasigno a", Locale::En => "unassigned" });
-msg!(event_milestone_changed() { Locale::Es => "cambio el milestone:", Locale::En => "changed the milestone:" });
-msg!(event_priority_changed() { Locale::Es => "cambio la prioridad:", Locale::En => "changed the priority:" });
-msg!(event_kind_changed() { Locale::Es => "cambio el tipo:", Locale::En => "changed the kind:" });
-msg!(event_estimate_changed() { Locale::Es => "cambio la estimacion:", Locale::En => "changed the estimate:" });
-msg!(event_closed() { Locale::Es => "cerro el issue como", Locale::En => "closed the issue as" });
+msg!(event_unlabeled() { Locale::Es => "quitó la etiqueta", Locale::En => "removed the label" });
+msg!(event_assigned() { Locale::Es => "asignó a", Locale::En => "assigned" });
+msg!(event_unassigned() { Locale::Es => "desasignó a", Locale::En => "unassigned" });
+msg!(event_milestone_changed() { Locale::Es => "cambió el milestone:", Locale::En => "changed the milestone:" });
+msg!(event_priority_changed() { Locale::Es => "cambió la prioridad:", Locale::En => "changed the priority:" });
+msg!(event_kind_changed() { Locale::Es => "cambió el tipo:", Locale::En => "changed the kind:" });
+msg!(event_estimate_changed() { Locale::Es => "cambió la estimación:", Locale::En => "changed the estimate:" });
+msg!(event_closed() { Locale::Es => "cerró el issue como", Locale::En => "closed the issue as" });
 msg!(event_closed_by_merge_request() {
-    Locale::Es => "cerro el issue con el merge request",
+    Locale::Es => "cerró el issue con el merge request",
     Locale::En => "closed the issue with merge request",
 });
 msg!(event_referenced_by_merge_request() {
-    Locale::Es => "menciono el issue en el merge request",
+    Locale::Es => "mencionó el issue en el merge request",
     Locale::En => "mentioned the issue in merge request",
 });
-msg!(event_reopened() { Locale::Es => "reabrio el issue en", Locale::En => "reopened the issue in" });
-msg!(event_state_changed() { Locale::Es => "cambio el estado:", Locale::En => "changed the state:" });
-msg!(event_parent_changed() { Locale::Es => "cambio el padre:", Locale::En => "changed the parent:" });
+msg!(event_reopened() { Locale::Es => "reabrió el issue en", Locale::En => "reopened the issue in" });
+msg!(event_state_changed() { Locale::Es => "cambió el estado:", Locale::En => "changed the state:" });
+msg!(event_parent_changed() { Locale::Es => "cambió el padre:", Locale::En => "changed the parent:" });
 msg!(event_blocks_added() { Locale::Es => "ahora bloquea a", Locale::En => "now blocks" });
 msg!(event_blocks_removed() { Locale::Es => "ya no bloquea a", Locale::En => "no longer blocks" });
-msg!(event_blocked_by_added() { Locale::Es => "ahora esta bloqueado por", Locale::En => "is now blocked by" });
+msg!(event_blocked_by_added() { Locale::Es => "ahora está bloqueado por", Locale::En => "is now blocked by" });
 msg!(event_blocked_by_removed() {
-    Locale::Es => "ya no esta bloqueado por",
+    Locale::Es => "ya no está bloqueado por",
     Locale::En => "is no longer blocked by",
 });
 msg!(event_related_added() { Locale::Es => "la relacionó con", Locale::En => "related it to" });
@@ -403,13 +403,13 @@ msg!(event_merge_request_linked_closing() {
     Locale::En => "(closes on merge)",
 });
 msg!(event_merge_request_unlinked() { Locale::Es => "quitó el enlace con", Locale::En => "unlinked it from" });
-msg!(event_locked() { Locale::Es => "bloqueo la conversacion", Locale::En => "locked the conversation" });
-msg!(event_unlocked() { Locale::Es => "desbloqueo la conversacion", Locale::En => "unlocked the conversation" });
-msg!(event_pinned() { Locale::Es => "fijo el issue", Locale::En => "pinned the issue" });
-msg!(event_unpinned() { Locale::Es => "desfijo el issue", Locale::En => "unpinned the issue" });
-msg!(event_changed() { Locale::Es => "cambio el issue", Locale::En => "changed the issue" });
+msg!(event_locked() { Locale::Es => "bloqueó la conversación", Locale::En => "locked the conversation" });
+msg!(event_unlocked() { Locale::Es => "desbloqueó la conversación", Locale::En => "unlocked the conversation" });
+msg!(event_pinned() { Locale::Es => "fijó el issue", Locale::En => "pinned the issue" });
+msg!(event_unpinned() { Locale::Es => "desfijó el issue", Locale::En => "unpinned the issue" });
+msg!(event_changed() { Locale::Es => "cambió el issue", Locale::En => "changed the issue" });
 msg!(events_partial_hint() {
-    Locale::Es => "(eventos mas antiguos omitidos)",
+    Locale::Es => "(eventos más antiguos omitidos)",
     Locale::En => "(older events omitted)",
 });
 msg!(events_unavailable_hint() {
@@ -437,7 +437,7 @@ msg!(shortcut_help() { Locale::Es => "mostrar esta ayuda", Locale::En => "show t
 msg!(shortcut_close() { Locale::Es => "cerrar", Locale::En => "close" });
 
 msg!(comment_body_label() { Locale::Es => "comentario", Locale::En => "comment" });
-msg!(bulk_action_label() { Locale::Es => "accion en lote", Locale::En => "bulk action" });
+msg!(bulk_action_label() { Locale::Es => "acción en lote", Locale::En => "bulk action" });
 msg!(select_column_label() { Locale::Es => "seleccionar", Locale::En => "select" });
 msg!(select_issue_label(number: u64) {
     Locale::Es => "seleccionar la tarea #{number}",
@@ -450,9 +450,9 @@ msg!(delete_filter_label(name: &str) {
 /// `count` stored records are damaged and missing from the page.
 pub fn unreadable_issues_warning(locale: Locale, count: usize) -> String {
     match (locale, count) {
-        (Locale::Es, 1) => "falta un issue en esta pagina: 1 no se puede leer porque su registro esta dañado; el log del servidor dice cual".to_string(),
+        (Locale::Es, 1) => "falta un issue en esta página: 1 no se puede leer porque su registro está dañado; el log del servidor dice cuál".to_string(),
         (Locale::En, 1) => "an issue is missing from this page: 1 can't be read because the stored record is damaged; the server log says which".to_string(),
-        (Locale::Es, _) => format!("faltan issues en esta pagina: {count} no se pueden leer porque su registro esta dañado; el log del servidor dice cuales"),
+        (Locale::Es, _) => format!("faltan issues en esta página: {count} no se pueden leer porque su registro está dañado; el log del servidor dice cuáles"),
         (Locale::En, _) => format!("some issues are missing from this page: {count} can't be read because the stored record is damaged; the server log says which"),
     }
 }
@@ -460,18 +460,18 @@ pub fn unreadable_issues_warning(locale: Locale, count: usize) -> String {
 /// missing from the page.
 pub fn unreadable_links_warning(locale: Locale, count: usize) -> String {
     match (locale, count) {
-        (Locale::Es, 1) => "puede faltar un issue relacionado en esta pagina: 1 no se puede leer porque su registro esta dañado; el log del servidor dice cual".to_string(),
+        (Locale::Es, 1) => "puede faltar un issue relacionado en esta página: 1 no se puede leer porque su registro está dañado; el log del servidor dice cuál".to_string(),
         (Locale::En, 1) => "related issues may be missing from this page: 1 can't be read because the stored record is damaged; the server log says which".to_string(),
-        (Locale::Es, _) => format!("pueden faltar issues relacionados en esta pagina: {count} no se pueden leer porque su registro esta dañado; el log del servidor dice cuales"),
+        (Locale::Es, _) => format!("pueden faltar issues relacionados en esta página: {count} no se pueden leer porque su registro está dañado; el log del servidor dice cuáles"),
         (Locale::En, _) => format!("related issues may be missing from this page: {count} can't be read because the stored record is damaged; the server log says which"),
     }
 }
 /// `count` stored comments or events of the issue are damaged and missing.
 pub fn unreadable_thread_warning(locale: Locale, count: usize) -> String {
     match (locale, count) {
-        (Locale::Es, 1) => "falta un comentario o un cambio de este issue: 1 no se puede leer porque su registro esta dañado; el log del servidor dice cual".to_string(),
+        (Locale::Es, 1) => "falta un comentario o un cambio de este issue: 1 no se puede leer porque su registro está dañado; el log del servidor dice cuál".to_string(),
         (Locale::En, 1) => "a comment or change of this issue is missing: 1 can't be read because the stored record is damaged; the server log says which".to_string(),
-        (Locale::Es, _) => format!("faltan comentarios o cambios de este issue: {count} no se pueden leer porque su registro esta dañado; el log del servidor dice cuales"),
+        (Locale::Es, _) => format!("faltan comentarios o cambios de este issue: {count} no se pueden leer porque su registro está dañado; el log del servidor dice cuáles"),
         (Locale::En, _) => format!("some comments or changes of this issue are missing: {count} can't be read because the stored record is damaged; the server log says which"),
     }
 }

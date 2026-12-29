@@ -1,12 +1,12 @@
 use super::super::super::{Locale, msg};
 
 msg!(number_column() { Locale::Es => "#", Locale::En => "#" });
-msg!(title_column() { Locale::Es => "titulo", Locale::En => "title" });
+msg!(title_column() { Locale::Es => "título", Locale::En => "title" });
 msg!(status_column() { Locale::Es => "estado", Locale::En => "status" });
 msg!(author_column() { Locale::Es => "autor", Locale::En => "author" });
-msg!(no_merges_yet_hint() { Locale::Es => "(sin merge requests aun)", Locale::En => "(no merge requests yet)" });
+msg!(no_merges_yet_hint() { Locale::Es => "(sin merge requests aún)", Locale::En => "(no merge requests yet)" });
 msg!(no_matches_hint() { Locale::Es => "(sin resultados)", Locale::En => "(no matches)" });
-msg!(search_merges_placeholder() { Locale::Es => "buscar en titulo y descripcion", Locale::En => "search title and description" });
+msg!(search_merges_placeholder() { Locale::Es => "buscar en título y descripción", Locale::En => "search title and description" });
 msg!(search_button() { Locale::Es => "buscar", Locale::En => "search" });
 msg!(bulk_close_option() { Locale::Es => "cerrar", Locale::En => "close" });
 msg!(bulk_reopen_option() { Locale::Es => "reabrir", Locale::En => "reopen" });
@@ -21,7 +21,7 @@ msg!(new_merge_heading() { Locale::Es => "nuevo merge request", Locale::En => "n
 msg!(new_merge_button() { Locale::Es => "nuevo merge request", Locale::En => "new merge request" });
 msg!(source_repo_label() { Locale::Es => "repo origen", Locale::En => "source repo" });
 msg!(source_repo_placeholder() {
-    Locale::Es => "vacio para este repo, o owner/name de tu fork",
+    Locale::Es => "vacío para este repo, o owner/name de tu fork",
     Locale::En => "blank for this repo, or owner/name of your fork",
 });
 msg!(source_branch_label() { Locale::Es => "rama origen", Locale::En => "source branch" });
@@ -40,8 +40,8 @@ msg!(
         Locale::En => "the {field} isn't a valid branch name",
     }
 );
-msg!(title_label() { Locale::Es => "titulo", Locale::En => "title" });
-msg!(description_label() { Locale::Es => "descripcion", Locale::En => "description" });
+msg!(title_label() { Locale::Es => "título", Locale::En => "title" });
+msg!(description_label() { Locale::Es => "descripción", Locale::En => "description" });
 msg!(create_merge_button() { Locale::Es => "crear merge request", Locale::En => "create merge request" });
 
 msg!(opened_by_prefix() { Locale::Es => "abierto por ", Locale::En => "opened by " });
@@ -54,7 +54,7 @@ msg!(merge_confirm(number: u64, title: &str) {
     Locale::En => "merge request !{number} '{title}'? this cannot be undone.",
 });
 msg!(merge_confirm_with_branch_delete(number: u64, title: &str) {
-    Locale::Es => "¿fusionar el merge request !{number} '{title}'? no se puede deshacer. si 'eliminar rama origen' esta marcado, esa rama tambien se borrara.",
+    Locale::Es => "¿fusionar el merge request !{number} '{title}'? no se puede deshacer. si 'eliminar rama origen' está marcado, esa rama también se borrará.",
     Locale::En => "merge request !{number} '{title}'? this cannot be undone. if 'delete source branch' is checked, that branch is deleted too.",
 });
 msg!(close_confirm(number: u64, title: &str) {
@@ -62,11 +62,11 @@ msg!(close_confirm(number: u64, title: &str) {
     Locale::En => "close merge request !{number} '{title}'?",
 });
 msg!(bulk_apply_confirm() {
-    Locale::Es => "¿aplicar esta accion a todos los merge requests seleccionados?",
+    Locale::Es => "¿aplicar esta acción a todos los merge requests seleccionados?",
     Locale::En => "apply this action to every selected merge request?",
 });
-msg!(merge_strategy_label() { Locale::Es => "estrategia de fusion", Locale::En => "merge strategy" });
-msg!(merge_strategy_merge_option() { Locale::Es => "fusion (merge commit)", Locale::En => "merge commit" });
+msg!(merge_strategy_label() { Locale::Es => "estrategia de fusión", Locale::En => "merge strategy" });
+msg!(merge_strategy_merge_option() { Locale::Es => "fusión (merge commit)", Locale::En => "merge commit" });
 msg!(merge_strategy_squash_option() { Locale::Es => "aplastar y fusionar (squash)", Locale::En => "squash and merge" });
 msg!(merge_strategy_rebase_option() { Locale::Es => "rebasar y fusionar (rebase)", Locale::En => "rebase and merge" });
 msg!(source_branch_kept(branch: &str) {
@@ -76,7 +76,7 @@ msg!(source_branch_kept(branch: &str) {
 msg!(delete_branch_checkbox_label() { Locale::Es => "eliminar rama origen", Locale::En => "delete source branch" });
 msg!(merged_by_prefix() { Locale::Es => "fusionado por ", Locale::En => "merged by " });
 msg!(merged_by_middle() { Locale::Es => " el ", Locale::En => " on " });
-msg!(merge_commit_prefix() { Locale::Es => "commit de fusion: ", Locale::En => "merge commit: " });
+msg!(merge_commit_prefix() { Locale::Es => "commit de fusión: ", Locale::En => "merge commit: " });
 msg!(no_commits_hint() { Locale::Es => "sin commits nuevos", Locale::En => "no new commits" });
 
 msg!(draft_badge() { Locale::Es => "borrador", Locale::En => "draft" });
@@ -93,17 +93,17 @@ msg!(milestone_label() { Locale::Es => "milestone", Locale::En => "milestone" })
 msg!(save_button() { Locale::Es => "guardar", Locale::En => "save" });
 
 msg!(comments_heading() { Locale::Es => "comentarios", Locale::En => "comments" });
-msg!(no_comments_hint() { Locale::Es => "(sin comentarios aun)", Locale::En => "(no comments yet)" });
+msg!(no_comments_hint() { Locale::Es => "(sin comentarios aún)", Locale::En => "(no comments yet)" });
 msg!(comment_button() { Locale::Es => "comentar", Locale::En => "comment" });
 
 msg!(comment_on_line_marker() { Locale::Es => "[+]", Locale::En => "[+]" });
 msg!(line_comment_prefix() { Locale::Es => "en ", Locale::En => "on " });
 
 msg!(reviews_heading() { Locale::Es => "revisiones", Locale::En => "reviews" });
-msg!(no_reviews_hint() { Locale::Es => "(sin revisiones aun)", Locale::En => "(no reviews yet)" });
-msg!(approved_verdict() { Locale::Es => "aprobo", Locale::En => "approved" });
-msg!(changes_requested_verdict() { Locale::Es => "pidio cambios", Locale::En => "requested changes" });
-msg!(commented_verdict() { Locale::Es => "comento", Locale::En => "commented" });
+msg!(no_reviews_hint() { Locale::Es => "(sin revisiones aún)", Locale::En => "(no reviews yet)" });
+msg!(approved_verdict() { Locale::Es => "aprobó", Locale::En => "approved" });
+msg!(changes_requested_verdict() { Locale::Es => "pidió cambios", Locale::En => "requested changes" });
+msg!(commented_verdict() { Locale::Es => "comentó", Locale::En => "commented" });
 msg!(approved_by_prefix() { Locale::Es => "aprobado por: ", Locale::En => "approved by: " });
 msg!(changes_requested_by_prefix() {
     Locale::Es => "cambios pedidos por: ",
@@ -118,9 +118,9 @@ msg!(review_without_grant_marker() {
     Locale::En => "doesn't count: no access granted on this repo, or only as guest",
 });
 msg!(review_verdict_label() { Locale::Es => "veredicto", Locale::En => "verdict" });
-msg!(submit_review_button() { Locale::Es => "enviar revision", Locale::En => "submit review" });
+msg!(submit_review_button() { Locale::Es => "enviar revisión", Locale::En => "submit review" });
 msg!(own_merge_request_review_hint() {
-    Locale::Es => "es tu merge request: solo podes dejar una revision neutral",
+    Locale::Es => "es tu merge request: solo podés dejar una revisión neutral",
     Locale::En => "this is your own merge request: you can only leave a neutral review",
 });
 
@@ -128,7 +128,7 @@ msg!(own_merge_request_review_hint() {
 // as a `400` thrown by the merge handler.
 msg!(conflicts_heading() { Locale::Es => "conflictos con la rama destino", Locale::En => "conflicts with the target branch" });
 msg!(conflicts_intro(target: &str) {
-    Locale::Es => "Esta rama no se puede fusionar automaticamente en {target}. Los siguientes ficheros cambian en ambos lados:",
+    Locale::Es => "Esta rama no se puede fusionar automáticamente en {target}. Los siguientes ficheros cambian en ambos lados:",
     Locale::En => "This branch can't be merged into {target} automatically. These files changed on both sides:",
 });
 msg!(conflicts_howto_summary() {
@@ -148,18 +148,18 @@ msg!(
     /// `count` stored comments or reviews of the merge request are damaged and
     /// missing.
     unreadable_mr_thread_warning(count: usize) {
-        Locale::Es => "faltan comentarios o revisiones de este merge request: {count} no se pueden leer porque su registro esta dañado; el log del servidor dice cuales",
+        Locale::Es => "faltan comentarios o revisiones de este merge request: {count} no se pueden leer porque su registro está dañado; el log del servidor dice cuáles",
         Locale::En => "some comments or reviews of this merge request are missing: {count} can't be read because the stored record is damaged; the server log says which",
     }
 );
 msg!(tracker_unavailable_notice() {
-    Locale::Es => "los datos del tracker no estan disponibles: faltan el nombre del milestone, las tareas enlazadas y los issues que mencionan este merge request",
+    Locale::Es => "los datos del tracker no están disponibles: faltan el nombre del milestone, las tareas enlazadas y los issues que mencionan este merge request",
     Locale::En => "tracker data is unavailable: the milestone's name, the linked tasks and the issues that mention this merge request are missing",
 });
 msg!(
     /// `count` stored records are damaged and missing from the page.
     unreadable_merges_warning(count: usize) {
-        Locale::Es => "faltan merge requests en esta pagina: {count} no se pueden leer porque su registro esta dañado; el log del servidor dice cuales",
+        Locale::Es => "faltan merge requests en esta página: {count} no se pueden leer porque su registro está dañado; el log del servidor dice cuáles",
         Locale::En => "some merge requests are missing from this page: {count} can't be read because the stored record is damaged; the server log says which",
     }
 );

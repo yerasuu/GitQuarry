@@ -26,7 +26,7 @@ msg!(
     /// allow the requested move (e.g. reopening a merged MR, closing an
     /// already-closed one).
     merge_request_wrong_status() {
-        Locale::Es => "este merge request no esta en un estado valido para esa accion",
+        Locale::Es => "este merge request no está en un estado válido para esa acción",
         Locale::En => "this merge request isn't in a valid status for that action",
     }
 );
@@ -34,7 +34,7 @@ msg!(
 msg!(
     /// Its links to issues can't change once it is merged.
     merge_request_links_frozen() {
-        Locale::Es => "este merge request ya esta fusionado: sus tareas enlazadas no cambian",
+        Locale::Es => "este merge request ya está fusionado: sus tareas enlazadas no cambian",
         Locale::En => "this merge request is already merged: the issues linked to it don't change",
     }
 );
@@ -63,7 +63,7 @@ msg!(
     /// `domain::merge_request::merge`: the MR is still a draft — flip it
     /// with `domain::merge_request::mark_ready` before merging.
     merge_request_is_draft() {
-        Locale::Es => "este merge request todavia es un borrador",
+        Locale::Es => "este merge request todavía es un borrador",
         Locale::En => "this merge request is still a draft",
     }
 );
@@ -85,7 +85,7 @@ msg!(
     /// approved but are required to, either by `RepoConfig::required_reviewers`
     /// or by `CODEOWNERS` for a path this MR touches.
     merge_request_missing_required_reviewers(names: &str) {
-        Locale::Es => "falta la aprobacion de: {names}",
+        Locale::Es => "falta la aprobación de: {names}",
         Locale::En => "still missing approval from: {names}",
     }
 );
@@ -144,7 +144,7 @@ msg!(
     /// `domain::merge_request::merge`, via `codeowners_rules`: the target
     /// branch's `CODEOWNERS` is a symlink, which is never followed.
     merge_request_codeowners_is_symlink(branch: &str) {
-        Locale::Es => "el CODEOWNERS de '{branch}' es un enlace simbolico, asi que no se sabe quien debe aprobar: reemplazalo por un archivo normal con un push a esa rama",
+        Locale::Es => "el CODEOWNERS de '{branch}' es un enlace simbólico, así que no se sabe quien debe aprobar: reemplázalo por un archivo normal con un push a esa rama",
         Locale::En => "CODEOWNERS on '{branch}' is a symlink, so its required reviewers can't be known: replace it with a regular file by pushing to that branch",
     }
 );
@@ -153,7 +153,7 @@ msg!(
     /// `domain::merge_request::merge`, via `codeowners_rules`: the target
     /// branch's `CODEOWNERS` is over the size that is read.
     merge_request_codeowners_too_large(branch: &str, max_mib: u64) {
-        Locale::Es => "el CODEOWNERS de '{branch}' supera los {max_mib} MiB, asi que no se sabe quien debe aprobar: achicalo con un push a esa rama",
+        Locale::Es => "el CODEOWNERS de '{branch}' supera los {max_mib} MiB, así que no se sabe quien debe aprobar: achicalo con un push a esa rama",
         Locale::En => "CODEOWNERS on '{branch}' is over {max_mib} MiB, so its required reviewers can't be known: shorten it by pushing to that branch",
     }
 );
@@ -183,7 +183,7 @@ msg!(
     /// path, or a line number of 0 (line numbers are 1-based) — a hand-rolled
     /// POST, since every form that offers a line comment fills both in.
     invalid_comment_anchor() {
-        Locale::Es => "el comentario no apunta a una linea valida del diff",
+        Locale::Es => "el comentario no apunta a una línea válida del diff",
         Locale::En => "the comment doesn't point at a valid diff line",
     }
 );
@@ -193,7 +193,7 @@ msg!(
     /// approval or a change request on it. Reviewing your own work isn't a
     /// signal, so only the neutral `Commented` verdict is allowed there.
     cannot_review_own_merge_request() {
-        Locale::Es => "no podes aprobar ni pedir cambios en tu propio merge request",
+        Locale::Es => "no podés aprobar ni pedir cambios en tu propio merge request",
         Locale::En => "you can't approve or request changes on your own merge request",
     }
 );
@@ -203,7 +203,7 @@ msg!(
     /// the page the reviewer submitted from was rendered, so what they
     /// reviewed is no longer what would be merged.
     review_of_outdated_head() {
-        Locale::Es => "la rama origen cambio desde que cargaste la pagina: recarga y revisa el codigo actual",
+        Locale::Es => "la rama origen cambio desde que cargaste la página: recarga y revisa el código actual",
         Locale::En => "the source branch changed since you loaded the page: reload and review the current code",
     }
 );
@@ -217,7 +217,7 @@ msg!(
     /// `domain::issue::{edit_comment, delete_comment}` and
     /// `domain::merge_request`'s own equivalents.
     not_comment_author() {
-        Locale::Es => "solo quien escribio el comentario puede editarlo o borrarlo",
+        Locale::Es => "solo quien escribió el comentario puede editarlo o borrarlo",
         Locale::En => "only the comment's own author can edit or delete it",
     }
 );
@@ -227,7 +227,7 @@ msg!(
     /// has no subject either, so there is nothing to name it with — see
     /// `gitquarry_core::domain::merge_request::resolve_title_and_description`.
     merge_request_needs_a_title() {
-        Locale::Es => "el merge request necesita un titulo, y el ultimo commit de la rama no tiene asunto",
+        Locale::Es => "el merge request necesita un título, y el último commit de la rama no tiene asunto",
         Locale::En => "the merge request needs a title, and the branch's last commit has no subject",
     }
 );

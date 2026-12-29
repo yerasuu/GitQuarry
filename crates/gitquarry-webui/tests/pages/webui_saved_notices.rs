@@ -58,8 +58,8 @@ async fn a_backup_number_that_is_not_one_is_named_in_the_readers_language() {
     let (_dir, app, session) = spanish_admin().await;
     for (field, name) in [
         ("keep", "snapshots a conservar"),
-        ("audit_keep_months", "meses de auditoria"),
-        ("delete_grace_days", "dias de gracia al borrar"),
+        ("audit_keep_months", "meses de auditoría"),
+        ("delete_grace_days", "días de gracia al borrar"),
         ("concurrency", "concurrencia"),
     ] {
         let page = session.post(&app, "/_settings/backup", &[(field, "many")]).await;

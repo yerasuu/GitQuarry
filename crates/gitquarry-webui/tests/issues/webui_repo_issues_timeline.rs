@@ -177,8 +177,8 @@ async fn events_of_a_merge_request_link_to_it_as_a_merge_request() {
         (
             "es",
             [
-                "cerro el issue con el merge request",
-                "menciono el issue en el merge request",
+                "cerró el issue con el merge request",
+                "mencionó el issue en el merge request",
             ],
         ),
     ] {

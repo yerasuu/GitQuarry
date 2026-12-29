@@ -25,7 +25,7 @@ msg!(no_closed_issues_hint() { Locale::Es => "(sin issues cerrados en este miles
 msg!(back_to_milestones() { Locale::Es => "volver a milestones", Locale::En => "back to milestones" });
 msg!(milestone_not_found(number: u64) { Locale::Es => "el milestone #{number} no existe", Locale::En => "milestone #{number} does not exist" });
 msg!(issues_number_column() { Locale::Es => "#", Locale::En => "#" });
-msg!(issues_title_column() { Locale::Es => "titulo", Locale::En => "title" });
+msg!(issues_title_column() { Locale::Es => "título", Locale::En => "title" });
 msg!(issues_author_column() { Locale::Es => "autor", Locale::En => "author" });
 msg!(start_date_label() { Locale::Es => "fecha de inicio (opcional, AAAA-MM-DD)", Locale::En => "start date (optional, YYYY-MM-DD)" });
 msg!(close_button() { Locale::Es => "cerrar", Locale::En => "close" });
@@ -34,9 +34,9 @@ msg!(edit_button() { Locale::Es => "editar", Locale::En => "edit" });
 msg!(save_button() { Locale::Es => "guardar", Locale::En => "save" });
 
 msg!(new_milestone_heading() { Locale::Es => "nuevo milestone", Locale::En => "new milestone" });
-msg!(title_label() { Locale::Es => "titulo", Locale::En => "title" });
-msg!(description_label() { Locale::Es => "descripcion", Locale::En => "description" });
-msg!(due_date_label() { Locale::Es => "fecha limite (opcional, AAAA-MM-DD)", Locale::En => "due date (optional, YYYY-MM-DD)" });
+msg!(title_label() { Locale::Es => "título", Locale::En => "title" });
+msg!(description_label() { Locale::Es => "descripción", Locale::En => "description" });
+msg!(due_date_label() { Locale::Es => "fecha límite (opcional, AAAA-MM-DD)", Locale::En => "due date (optional, YYYY-MM-DD)" });
 msg!(create_milestone_button() { Locale::Es => "crear milestone", Locale::En => "create milestone" });
 
 msg!(no_milestone_option() { Locale::Es => "(ninguno)", Locale::En => "(none)" });
@@ -46,12 +46,12 @@ msg!(bulk_close_option() { Locale::Es => "cerrar", Locale::En => "close" });
 msg!(bulk_reopen_option() { Locale::Es => "reabrir", Locale::En => "reopen" });
 msg!(bulk_apply_button() { Locale::Es => "aplicar a los seleccionados", Locale::En => "apply to selected" });
 
-msg!(bulk_action_label() { Locale::Es => "accion en lote", Locale::En => "bulk action" });
+msg!(bulk_action_label() { Locale::Es => "acción en lote", Locale::En => "bulk action" });
 msg!(milestone_select_label() { Locale::Es => "milestone", Locale::En => "milestone" });
 msg!(
     /// `count` stored records are damaged and missing from the page.
     unreadable_milestones_warning(count: usize) {
-        Locale::Es => "faltan milestones en esta pagina: {count} no se pueden leer porque su registro esta dañado; el log del servidor dice cuales",
+        Locale::Es => "faltan milestones en esta página: {count} no se pueden leer porque su registro está dañado; el log del servidor dice cuáles",
         Locale::En => "some milestones are missing from this page: {count} can't be read because the stored record is damaged; the server log says which",
     }
 );

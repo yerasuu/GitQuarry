@@ -8,7 +8,7 @@ msg!(
     /// external mirrors to target. Names the settings page rather than just
     /// refusing: the fix is an admin's, not the person who hit this.
     mirror_host_not_allowed(host: &str) {
-        Locale::Es => "el host {host} no esta permitido para mirrors externos — un admin tiene que agregarlo en /_settings.",
+        Locale::Es => "el host {host} no está permitido para mirrors externos — un admin tiene que agregarlo en /_settings.",
         Locale::En => "host {host} isn't allowed for external mirrors — an admin has to add it in /_settings.",
     }
 );
@@ -18,7 +18,7 @@ msg!(
     /// allows over `https://` only: the token would cross the network in
     /// clear. The admin's fix is the `http://` form of the allowlist entry.
     mirror_plain_http_not_allowed(host: &str) {
-        Locale::Es => "el host {host} solo esta permitido por https: por http el token viajaria en claro — usa https://, o un admin puede permitirlo agregando http://{host} en /_settings.",
+        Locale::Es => "el host {host} solo está permitido por https: por http el token viajaria en claro — usa https://, o un admin puede permitirlo agregando http://{host} en /_settings.",
         Locale::En => "host {host} is only allowed over https: over http the token would travel in clear — use https://, or an admin can allow it by adding http://{host} in /_settings.",
     }
 );
@@ -48,7 +48,7 @@ msg!(
     /// settings form that stores the list, and the mirror save that
     /// matches a URL against it.
     invalid_mirror_host_pattern(host: &str) {
-        Locale::Es => "host de mirror invalido: {host}. Solo nombres ASCII (letras, digitos, `.`, `-`), con `*.` delante opcional, y `http://` delante para permitir tambien http sin cifrar.",
+        Locale::Es => "host de mirror inválido: {host}. Solo nombres ASCII (letras, dígitos, `.`, `-`), con `*.` delante opcional, y `http://` delante para permitir también http sin cifrar.",
         Locale::En => "invalid mirror host: {host}. ASCII names only (letters, digits, `.`, `-`), optionally prefixed with `*.`, and with `http://` in front to also allow unencrypted http.",
     }
 );
@@ -67,7 +67,7 @@ msg!(
     /// has a login method: the first-boot window is over, and the token
     /// can't reopen it.
     bootstrap_already_done() {
-        Locale::Es => "esta instancia ya tiene un metodo de login configurado",
+        Locale::Es => "esta instancia ya tiene un método de login configurado",
         Locale::En => "this instance already has a login method configured",
     }
 );
@@ -76,7 +76,7 @@ msg!(
     /// `webui::bootstrap::handler_bootstrap_get` with a wrong or missing
     /// token — deliberately says nothing about which.
     bootstrap_token_invalid() {
-        Locale::Es => "token de arranque invalido",
+        Locale::Es => "token de arranque inválido",
         Locale::En => "invalid bootstrap token",
     }
 );
@@ -86,7 +86,7 @@ msg!(
     /// during the first-boot window, for a request carrying no bootstrap
     /// grant: the admin pages need the token the process printed at startup.
     bootstrap_grant_required() {
-        Locale::Es => "esta instancia todavia no tiene login configurado: abri /_bootstrap con el token que el proceso imprimio al arrancar",
+        Locale::Es => "esta instancia todavía no tiene login configurado: abrí /_bootstrap con el token que el proceso imprimió al arrancar",
         Locale::En => "this instance has no login configured yet: open /_bootstrap with the token the process printed at startup",
     }
 );

@@ -55,7 +55,7 @@ msg!(
     /// single call site, converted alongside its sibling
     /// [`release_not_found`] check in the same function.
     asset_already_exists(filename: &str) {
-        Locale::Es => "ya hay un asset llamado '{filename}' en este release — borralo antes de resubir",
+        Locale::Es => "ya hay un asset llamado '{filename}' en este release — bórralo antes de resubir",
         Locale::En => "there's already an asset named '{filename}' on this release — delete it before re-uploading",
     }
 );
@@ -74,7 +74,7 @@ msg!(
     /// syntax-highlighted HTML view's `MAX_BLOB_BYTES` (see the constant's
     /// own doc comment) but still bounded.
     file_too_large(size: u64, limit: u64) {
-        Locale::Es => "archivo de {size} bytes, demasiado grande para servir crudo (limite {limit})",
+        Locale::Es => "archivo de {size} bytes, demasiado grande para servir crudo (límite {limit})",
         Locale::En => "file is {size} bytes, too large to serve raw (limit {limit})",
     }
 );
@@ -83,7 +83,7 @@ msg!(
     /// `webui::export::snapshot`'s `fmt` arm — anything other than
     /// `tar.gz`/`zip`.
     invalid_snapshot_format(other: &str) {
-        Locale::Es => "formato de snapshot invalido: {other} (usar tar.gz o zip)",
+        Locale::Es => "formato de snapshot inválido: {other} (usar tar.gz o zip)",
         Locale::En => "invalid snapshot format: {other} (use tar.gz or zip)",
     }
 );
@@ -133,7 +133,7 @@ msg!(
     /// `webui::repo::releases::handler_upload_asset_post`: the multipart body
     /// itself failed to parse (malformed request, not a field-level error).
     invalid_multipart(error: impl std::fmt::Display) {
-        Locale::Es => "multipart invalido: {error}",
+        Locale::Es => "multipart inválido: {error}",
         Locale::En => "invalid multipart body: {error}",
     }
 );
@@ -178,7 +178,7 @@ msg!(
     /// `domain::release::check_asset_quota` and `hold_asset_room`: storing the asset would take the
     /// repo's owner past their storage quota.
     asset_over_quota(size: u64, used: u64, limit: u64) {
-        Locale::Es => "el archivo ({size} bytes) superaria la cuota de almacenamiento del propietario ({used} de {limit} bytes usados)",
+        Locale::Es => "el archivo ({size} bytes) superaría la cuota de almacenamiento del propietario ({used} de {limit} bytes usados)",
         Locale::En => "the file ({size} bytes) would exceed the owner's storage quota ({used} of {limit} bytes used)",
     }
 );

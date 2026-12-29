@@ -8,7 +8,7 @@ fn cas_conflict_differs_by_locale() {
     assert_ne!(es, en);
     assert_eq!(
         es,
-        "conflicto guardando (otra edicion concurrente) — recarga y reintenta."
+        "conflicto guardando (otra edición concurrente) — recarga y reintenta."
     );
     assert_eq!(
         en,
@@ -21,7 +21,7 @@ fn unknown_action_differs_by_locale_and_carries_the_action() {
     let es = unknown_action(Locale::Es, "delete_everything");
     let en = unknown_action(Locale::En, "delete_everything");
     assert_ne!(es, en);
-    assert_eq!(es, "accion desconocida: delete_everything");
+    assert_eq!(es, "acción desconocida: delete_everything");
     assert_eq!(en, "unknown action: delete_everything");
 }
 

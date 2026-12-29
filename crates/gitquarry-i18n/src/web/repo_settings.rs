@@ -15,11 +15,11 @@ msg!(save_general_confirm() {
     Locale::En => "save general settings? this includes visibility and archived state.",
 });
 msg!(save_protected_branches_confirm() {
-    Locale::Es => "¿guardar la lista de ramas protegidas? quitar una entrada le retira la proteccion.",
+    Locale::Es => "¿guardar la lista de ramas protegidas? quitar una entrada le retira la protección.",
     Locale::En => "save the protected branches list? removing an entry unprotects it.",
 });
 msg!(save_protected_tags_confirm() {
-    Locale::Es => "¿guardar la lista de tags protegidos? quitar una entrada le retira la proteccion.",
+    Locale::Es => "¿guardar la lista de tags protegidos? quitar una entrada le retira la protección.",
     Locale::En => "save the protected tags list? removing an entry unprotects it.",
 });
 msg!(save_required_reviewers_confirm() {
@@ -31,7 +31,7 @@ msg!(save_require_signed_commits_confirm() {
     Locale::En => "save the signed-commits-required branch list? removing an entry drops the requirement.",
 });
 msg!(save_labels_confirm() {
-    Locale::Es => "¿guardar las etiquetas? una etiqueta quitada de la lista se elimina tambien de los issues/MRs existentes.",
+    Locale::Es => "¿guardar las etiquetas? una etiqueta quitada de la lista se elimina también de los issues/MRs existentes.",
     Locale::En => "save labels? a label removed from the list is also removed from existing issues/MRs.",
 });
 
@@ -74,21 +74,21 @@ msg!(protected_tags_placeholder() { Locale::Es => "v1.0, v2.0", Locale::En => "v
 
 msg!(require_signed_commits_heading() { Locale::Es => "commits firmados", Locale::En => "signed commits" });
 msg!(require_signed_commits_prose(branches: &str) {
-    Locale::Es => "Rechaza cualquier commit que no venga firmado con una clave GPG registrada en una cuenta con permiso de push (no alcanza con cualquier firma valida). Ramas disponibles: {branches}.",
+    Locale::Es => "Rechaza cualquier commit que no venga firmado con una clave GPG registrada en una cuenta con permiso de push (no alcanza con cualquier firma válida). Ramas disponibles: {branches}.",
     Locale::En => "Rejects any commit that doesn't carry a GPG signature from a key registered to an account with push permission (any valid signature isn't enough on its own). Available branches: {branches}.",
 });
 msg!(require_signed_commits_placeholder() { Locale::Es => "main, release/1.0", Locale::En => "main, release/1.0" });
 
 msg!(topics_heading() { Locale::Es => "temas", Locale::En => "topics" });
 msg!(topics_prose() {
-    Locale::Es => "Etiquetas libres para categorizar/buscar — normalizadas a minusculas, solo letras/numeros/guion. Cada una enlaza a la busqueda del indice.",
+    Locale::Es => "Etiquetas libres para categorizar/buscar — normalizadas a minúsculas, solo letras/números/guion. Cada una enlaza a la búsqueda del índice.",
     Locale::En => "Free-form labels for categorizing/searching — normalized to lowercase, letters/numbers/hyphen only. Each one links to the index search.",
 });
 msg!(topics_placeholder() { Locale::Es => "rust, cli, git", Locale::En => "rust, cli, git" });
 
 msg!(required_reviewers_heading() { Locale::Es => "reviewers requeridos", Locale::En => "required reviewers" });
 msg!(required_reviewers_prose() {
-    Locale::Es => "Deben aprobar antes de poder mergear un MR, ademas de lo que pida un CODEOWNERS en la raiz del repo para los archivos que toque.",
+    Locale::Es => "Deben aprobar antes de poder mergear un MR, además de lo que pida un CODEOWNERS en la raíz del repo para los archivos que toque.",
     Locale::En => "Must approve before an MR can merge, on top of whatever a CODEOWNERS file at the repo root additionally requires for the files it touches.",
 });
 msg!(required_reviewers_without_grant(names: &str) {
@@ -122,7 +122,7 @@ msg!(labels_placeholder() { Locale::Es => "bug:#d73a4a, mejora:#a2eeef", Locale:
 
 msg!(workflow_heading() { Locale::Es => "flujo de issues", Locale::En => "issue workflow" });
 msg!(workflow_prose() {
-    Locale::Es => "Estados por los que pasa un issue, uno por linea y en orden: id | nombre, o id | nombre | terminal para los que lo cierran. Un issue nuevo entra en el primer estado no terminal; cerrar lleva al primer terminal. Un estado que usa algun issue no se puede borrar ni cambiar entre abierto y terminal.",
+    Locale::Es => "Estados por los que pasa un issue, uno por línea y en orden: id | nombre, o id | nombre | terminal para los que lo cierran. Un issue nuevo entra en el primer estado no terminal; cerrar lleva al primer terminal. Un estado que usa algun issue no se puede borrar ni cambiar entre abierto y terminal.",
     Locale::En => "The states an issue moves through, one per line and in order: id | name, or id | name | terminal for those that close it. A new issue starts in the first non-terminal state; closing moves it to the first terminal one. A state any issue is in can't be deleted or switched between open and terminal.",
 });
 msg!(save_workflow_confirm() {
@@ -133,7 +133,7 @@ msg!(workflow_saved() { Locale::Es => "flujo de issues actualizado.", Locale::En
 
 msg!(issue_fields_heading() { Locale::Es => "prioridades y tipos", Locale::En => "priorities and kinds" });
 msg!(issue_fields_prose() {
-    Locale::Es => "Prioridades y tipos que puede llevar un issue, uno por linea: id | nombre. Las prioridades van de mayor a menor; ordenar por prioridad sigue este orden. Vacio vuelve a los valores por defecto. Una entrada que usa algun issue no se puede borrar. Un tipo puede llevar ademas un nivel: id | nombre | nivel, con 1 como el mas alto. Una tarea solo puede colgar de otra cuyo tipo tenga un nivel mas alto; un tipo sin nivel vale en cualquier sitio. Cambiar los niveles no toca lo ya guardado.",
+    Locale::Es => "Prioridades y tipos que puede llevar un issue, uno por línea: id | nombre. Las prioridades van de mayor a menor; ordenar por prioridad sigue este orden. Vacío vuelve a los valores por defecto. Una entrada que usa algun issue no se puede borrar. Un tipo puede llevar además un nivel: id | nombre | nivel, con 1 como el más alto. Una tarea solo puede colgar de otra cuyo tipo tenga un nivel más alto; un tipo sin nivel vale en cualquier sitio. Cambiar los niveles no toca lo ya guardado.",
     Locale::En => "The priorities and kinds an issue can carry, one per line: id | name. Priorities go from highest to lowest; sorting by priority follows this order. Empty goes back to the defaults. An entry any issue uses can't be deleted. A kind can also carry a level: id | name | level, with 1 the highest. A task can only sit under one whose kind has a higher level; a kind with no level fits anywhere. Changing the levels leaves what is stored as it is.",
 });
 msg!(issue_priorities_label() { Locale::Es => "prioridades", Locale::En => "priorities" });
@@ -149,12 +149,12 @@ msg!(save_issue_kinds_confirm() {
 msg!(issue_priorities_saved() { Locale::Es => "prioridades de issues actualizadas.", Locale::En => "issue priorities updated." });
 msg!(issue_kinds_saved() { Locale::Es => "tipos de issues actualizados.", Locale::En => "issue kinds updated." });
 
-msg!(lfs_limit_heading() { Locale::Es => "limite de tamano (LFS)", Locale::En => "size limit (LFS)" });
+msg!(lfs_limit_heading() { Locale::Es => "límite de tamaño (LFS)", Locale::En => "size limit (LFS)" });
 msg!(lfs_limit_prose() {
-    Locale::Es => "Rechaza un push que introduzca un blob por encima de este tamano y no convertido a puntero LFS. Vacio: sin limite.",
+    Locale::Es => "Rechaza un push que introduzca un blob por encima de este tamaño y no convertido a puntero LFS. Vacío: sin límite.",
     Locale::En => "Rejects a push that introduces a blob over this size and not converted to an LFS pointer. Empty: no limit.",
 });
-msg!(lfs_limit_placeholder() { Locale::Es => "50M (numero + B/K/M/G)", Locale::En => "50M (number + B/K/M/G)" });
+msg!(lfs_limit_placeholder() { Locale::Es => "50M (número + B/K/M/G)", Locale::En => "50M (number + B/K/M/G)" });
 
 msg!(repo_conf_heading() { Locale::Es => "ajustes del repo", Locale::En => "repo settings" });
 // Prose is split around the `<code>repo/.conf/config.json</code>` element —
@@ -164,18 +164,18 @@ msg!(repo_conf_prose_suffix() {
     Locale::Es => " dentro del bucket. Privado: solo quien tiene permiso sobre el lo ve y lo lee, por la web, HTTP y ssh://; para los demas no existe (404).",
     Locale::En => " inside the bucket. Private: only those with a permission on it see and read it, over the web, HTTP and ssh://; to everyone else it doesn't exist (404).",
 });
-msg!(field_label_description() { Locale::Es => "descripcion", Locale::En => "description" });
+msg!(field_label_description() { Locale::Es => "descripción", Locale::En => "description" });
 msg!(field_label_owner() { Locale::Es => "propietario", Locale::En => "owner" });
 msg!(field_label_visibility() { Locale::Es => "visibilidad", Locale::En => "visibility" });
 msg!(field_label_archived() { Locale::Es => "archivado", Locale::En => "archived" });
 msg!(owner_option_none() { Locale::Es => "(ninguno)", Locale::En => "(none)" });
 msg!(owner_derived_from_namespace_hint() {
-    Locale::Es => "(segun el namespace del repo; para cambiarlo, mueve el repo mas abajo)",
+    Locale::Es => "(según el namespace del repo; para cambiarlo, mueve el repo más abajo)",
     Locale::En => "(from the repo's own namespace; to change it, move the repo below)",
 });
-msg!(visibility_public_option() { Locale::Es => "publico", Locale::En => "public" });
+msg!(visibility_public_option() { Locale::Es => "público", Locale::En => "public" });
 msg!(visibility_limited_option() {
-    Locale::Es => "limitado (solo usuarios con sesion iniciada)",
+    Locale::Es => "limitado (solo usuarios con sesión iniciada)",
     Locale::En => "limited (logged-in users only)",
 });
 msg!(visibility_private_option() { Locale::Es => "privado", Locale::En => "private" });
@@ -184,7 +184,7 @@ msg!(visibility_unlisted_option() {
     Locale::En => "unlisted (not listed; anyone with the link can open it)",
 });
 msg!(visibility_unlisted_hint() {
-    Locale::Es => "Oculto no es secreto: el nombre de un repo se puede adivinar, y quien lo conozca puede leerlo y clonarlo sin iniciar sesion. Solo evita que aparezca en el indice, la busqueda, los perfiles y la federacion. Para restringir la lectura, elige privado.",
+    Locale::Es => "Oculto no es secreto: el nombre de un repo se puede adivinar, y quien lo conozca puede leerlo y clonarlo sin iniciar sesión. Solo evita que aparezca en el índice, la búsqueda, los perfiles y la federación. Para restringir la lectura, elige privado.",
     Locale::En => "Unlisted is not secret: a repo's name can be guessed, and anyone who knows it can read and clone the repo without signing in. It only keeps the repo off the index, search, profiles and federation. To restrict reading, choose private.",
 });
 msg!(archived_checkbox_hint() {
@@ -207,7 +207,7 @@ msg!(delete_repo_prose_pack_note() {
 
 msg!(move_repo_heading() { Locale::Es => "mover repo", Locale::En => "move repo" });
 msg!(move_repo_prose_intro() {
-    Locale::Es => "Cambia el nombre/namespace publico del repo. El almacenamiento interno no se mueve (es solo un cambio de metadato, ningun objeto se recopia), pero cada URL de clonado de la ruta actual deja de resolver de inmediato. ",
+    Locale::Es => "Cambia el nombre/namespace público del repo. El almacenamiento interno no se mueve (es solo un cambio de metadato, ningún objeto se recopia), pero cada URL de clonado de la ruta actual deja de resolver de inmediato. ",
     Locale::En => "Changes the repo's public name/namespace. The internal storage doesn't move (it's just a metadata change, no object gets re-copied), but every clone URL of the current path stops resolving immediately. ",
 });
 msg!(new_namespace_label() { Locale::Es => "nuevo namespace", Locale::En => "new namespace" });
@@ -254,7 +254,7 @@ msg!(perm_grid_prose_3() {
     Locale::En => "), otherwise no access. They apply to ssh://, git over HTTP, the web UI and the API.",
 });
 msg!(no_explicit_permissions_hint() {
-    Locale::Es => "(sin permisos explicitos en este repo todavia)",
+    Locale::Es => "(sin permisos explícitos en este repo todavía)",
     Locale::En => "(no explicit permissions on this repo yet)",
 });
 msg!(table_header_user() { Locale::Es => "usuario", Locale::En => "user" });
@@ -272,17 +272,17 @@ msg!(permissions_heading() { Locale::Es => "permisos por usuario", Locale::En =>
 
 msg!(mirrors_heading() { Locale::Es => "espejos externos", Locale::En => "external mirrors" });
 msg!(mirrors_prose() {
-    Locale::Es => "Sincroniza refs (ramas/tags) con un repo en GitHub, GitLab, Gitea o Forgejo (Codeberg) via git plano — sin API de proveedor, solo push/pull por https con un token embebido en la URL. Barrido periodico, mas \"sincronizar ahora\" por mirror.",
+    Locale::Es => "Sincroniza refs (ramas/tags) con un repo en GitHub, GitLab, Gitea o Forgejo (Codeberg) vía git plano — sin API de proveedor, solo push/pull por https con un token embebido en la URL. Barrido periódico, más \"sincronizar ahora\" por mirror.",
     Locale::En => "Syncs refs (branches/tags) with a repo on GitHub, GitLab, Gitea, or Forgejo (Codeberg) over plain git — no provider API, just push/pull over https with a token embedded in the URL. Periodic sweep, plus a per-mirror \"sync now\".",
 });
 msg!(mirrors_on_replica() {
     Locale::Es => "Este bucket es la réplica de un backup (.conf/replica.json): sus espejos, tanto externos como de publicación, no se sincronizan solos. «Sincronizar ahora» y «publicar ahora» sí funcionan, y llegan al remoto real, que el origen de la réplica puede seguir sincronizando.",
     Locale::En => "This bucket is a backup's replica (.conf/replica.json): its mirrors, external and publish ones, don't sync on their own. \"Sync now\" and \"publish now\" still work, and reach the real remote, which the replica's source may still be syncing.",
 });
-msg!(no_mirrors_hint() { Locale::Es => "(sin espejos configurados todavia)", Locale::En => "(no mirrors configured yet)" });
+msg!(no_mirrors_hint() { Locale::Es => "(sin espejos configurados todavía)", Locale::En => "(no mirrors configured yet)" });
 msg!(mirror_table_header_label() { Locale::Es => "etiqueta", Locale::En => "label" });
 msg!(mirror_table_header_provider() { Locale::Es => "proveedor", Locale::En => "provider" });
-msg!(mirror_table_header_direction() { Locale::Es => "direccion", Locale::En => "direction" });
+msg!(mirror_table_header_direction() { Locale::Es => "dirección", Locale::En => "direction" });
 msg!(mirror_table_header_status() { Locale::Es => "estado por ref", Locale::En => "status by ref" });
 msg!(mirror_table_header_actions() { Locale::Es => "acciones", Locale::En => "actions" });
 msg!(mirror_field_label_url() { Locale::Es => "url remota", Locale::En => "remote url" });
@@ -304,7 +304,7 @@ msg!(direction_bidirectional_option() { Locale::Es => "bidireccional", Locale::E
 msg!(direction_push_only_label() { Locale::Es => "push", Locale::En => "push" });
 msg!(direction_pull_only_label() { Locale::Es => "pull", Locale::En => "pull" });
 msg!(direction_bidirectional_label() { Locale::Es => "push+pull", Locale::En => "push+pull" });
-msg!(ref_status_in_sync() { Locale::Es => "al dia", Locale::En => "in sync" });
+msg!(ref_status_in_sync() { Locale::Es => "al día", Locale::En => "in sync" });
 msg!(ref_status_diverged() { Locale::Es => "divergido", Locale::En => "diverged" });
 msg!(ref_status_error() { Locale::Es => "error", Locale::En => "error" });
 msg!(mirror_last_error() { Locale::Es => "sync fallido", Locale::En => "sync failed" });
@@ -421,7 +421,7 @@ msg!(mirror_field_label_branch_patterns() {
     Locale::En => "branch patterns",
 });
 msg!(mirror_branch_patterns_placeholder() {
-    Locale::Es => "release/*, main (vacio = todas las ramas)",
+    Locale::Es => "release/*, main (vacío = todas las ramas)",
     Locale::En => "release/*, main (empty = every branch)",
 });
 msg!(mirror_field_label_tag_patterns() {
@@ -497,10 +497,10 @@ msg!(mirror_invalid_sync_priority() {
     Locale::En => "priority must be a number between 0 and 100.",
 });
 msg!(linked_mrs_heading() { Locale::Es => "merge requests vinculados", Locale::En => "linked merge requests" });
-msg!(no_linked_mrs_hint() { Locale::Es => "(sin merge requests vinculados todavia)", Locale::En => "(no linked merge requests yet)" });
+msg!(no_linked_mrs_hint() { Locale::Es => "(sin merge requests vinculados todavía)", Locale::En => "(no linked merge requests yet)" });
 msg!(mr_link_table_header_local() { Locale::Es => "local", Locale::En => "local" });
 msg!(mr_link_table_header_external() { Locale::Es => "externa", Locale::En => "external" });
-msg!(mr_link_table_header_cursor() { Locale::Es => "ultimo sync", Locale::En => "last synced" });
+msg!(mr_link_table_header_cursor() { Locale::Es => "último sync", Locale::En => "last synced" });
 msg!(permission_saved() { Locale::Es => "permiso guardado.", Locale::En => "permission saved." });
 msg!(labels_saved() {
     Locale::Es => "etiquetas actualizadas.",

@@ -120,7 +120,7 @@ async fn an_invalid_query_is_reported_and_the_input_survives() {
     let es = get(&f, "&q=bogus:1", Some("locale=es")).await;
     assert!(
         es.body
-            .contains("consulta no valida: en el byte 0: clave desconocida `bogus`"),
+            .contains("consulta no válida: en el byte 0: clave desconocida `bogus`"),
         "{}",
         es.body
     );

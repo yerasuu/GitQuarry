@@ -29,7 +29,7 @@ fn key_already_associated_differs_by_locale() {
 fn invalid_permission_carries_the_bad_value() {
     assert_eq!(
         invalid_permission(Locale::Es, "delete"),
-        "permiso invalido 'delete' (usar guest, reporter, developer, maintainer u owner)"
+        "permiso inválido 'delete' (usar guest, reporter, developer, maintainer u owner)"
     );
     assert_ne!(
         invalid_permission(Locale::Es, "delete"),
@@ -39,7 +39,7 @@ fn invalid_permission_carries_the_bad_value() {
 
 #[test]
 fn incorrect_code_differs_by_locale() {
-    assert_eq!(incorrect_code(Locale::Es), "codigo incorrecto");
+    assert_eq!(incorrect_code(Locale::Es), "código incorrecto");
     assert_ne!(incorrect_code(Locale::Es), incorrect_code(Locale::En));
 }
 
@@ -53,7 +53,7 @@ fn totp_already_enabled_differs_by_locale() {
 fn no_pending_totp_enrollment_differs_by_locale() {
     assert_eq!(
         no_pending_totp_enrollment(Locale::Es),
-        "no hay una inscripcion 2FA pendiente"
+        "no hay una inscripción 2FA pendiente"
     );
 }
 
@@ -70,7 +70,7 @@ fn account_no_longer_exists_differs_by_locale() {
 fn name_already_taken_carries_the_name() {
     assert_eq!(
         name_already_taken(Locale::Es, "acme"),
-        "'acme' ya esta en uso (usuario, grupo o repo)"
+        "'acme' ya está en uso (usuario, grupo o repo)"
     );
     assert_eq!(
         name_already_taken(Locale::En, "acme"),

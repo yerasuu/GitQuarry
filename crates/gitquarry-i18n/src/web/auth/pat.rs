@@ -16,7 +16,7 @@ msg!(last_used_column_header() { Locale::Es => "último uso", Locale::En => "las
 msg!(no_tokens_yet_hint() { Locale::Es => "(sin tokens todavía)", Locale::En => "(no tokens yet)" });
 msg!(revoke_button() { Locale::Es => "revocar", Locale::En => "revoke" });
 msg!(revoke_confirm(label: &str) {
-    Locale::Es => "¿revocar el token '{label}'? cualquier cosa que lo use dejara de funcionar de inmediato.",
+    Locale::Es => "¿revocar el token '{label}'? cualquier cosa que lo use dejará de funcionar de inmediato.",
     Locale::En => "revoke token '{label}'? anything using it stops working immediately.",
 });
 

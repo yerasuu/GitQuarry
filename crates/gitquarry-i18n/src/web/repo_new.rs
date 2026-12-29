@@ -3,7 +3,7 @@ use super::super::{Locale, msg};
 msg!(repo_new_heading() { Locale::Es => "nuevo repo", Locale::En => "new repo" });
 
 msg!(repo_new_intro() {
-    Locale::Es => "Crea un repositorio vacio en tu cuenta o en un grupo. Despues puedes subirle codigo con git push.",
+    Locale::Es => "Crea un repositorio vacío en tu cuenta o en un grupo. Después puedes subirle código con git push.",
     Locale::En => "Creates an empty repository in your account or in a group. Then push code to it with git push.",
 });
 

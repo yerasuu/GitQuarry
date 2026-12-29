@@ -21,7 +21,7 @@ msg!(
     /// A comment form, of an issue or a merge request, sent with nothing but
     /// blanks, which `/_api/v1` refuses too.
     empty_comment() {
-        Locale::Es => "el comentario esta vacio",
+        Locale::Es => "el comentario está vacío",
         Locale::En => "the comment is empty",
     }
 );
@@ -32,7 +32,7 @@ msg!(
     /// (`domain::repo::rename` plus 8 web `Flash::Err` sites) — this is the
     /// first one converted; the rest follow in later commits.
     cas_conflict() {
-        Locale::Es => "conflicto guardando (otra edicion concurrente) — recarga y reintenta.",
+        Locale::Es => "conflicto guardando (otra edición concurrente) — recarga y reintenta.",
         Locale::En => "conflict saving (another edit happened concurrently) — reload and retry.",
     }
 );
@@ -98,7 +98,7 @@ msg!(
     /// duplicated verbatim across `auth::web::preferences`/`auth::web::groups`/
     /// `auth::web::favorites`/`auth::web::security`/`auth::web::users`.
     unknown_action(other: &str) {
-        Locale::Es => "accion desconocida: {other}",
+        Locale::Es => "acción desconocida: {other}",
         Locale::En => "unknown action: {other}",
     }
 );
@@ -109,7 +109,7 @@ msg!(
     /// scope here, so this only gets the cookie-override/built-in-default
     /// tiers of locale resolution, not the account-preference middle one.
     invalid_csrf() {
-        Locale::Es => "token CSRF invalido o vencido — recarga la pagina y reintenta",
+        Locale::Es => "token CSRF inválido o vencido — recarga la página y reintenta",
         Locale::En => "invalid or expired CSRF token — reload the page and try again",
     }
 );
@@ -118,7 +118,7 @@ msg!(
     /// `webui::require_own_profile`: the `{username}` URL segment of a
     /// self-service page doesn't match the logged-in session's own account.
     only_your_own_account() {
-        Locale::Es => "solo podes acceder a tu propia cuenta",
+        Locale::Es => "solo podés acceder a tu propia cuenta",
         Locale::En => "you can only access your own account",
     }
 );

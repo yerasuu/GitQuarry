@@ -2,7 +2,7 @@ use super::super::{Locale, msg};
 
 msg!(
     search_intro() {
-        Locale::Es => "Busca nombres de archivo y mensajes de commit en todos los repos que podes ver (los mismos que el indice: publicos siempre, limitados si iniciaste sesion).",
+        Locale::Es => "Busca nombres de archivo y mensajes de commit en todos los repos que podés ver (los mismos que el índice: públicos siempre, limitados si iniciaste sesión).",
         Locale::En => "Search filenames and commit messages across every repo you can see (same as the index: public always, limited if logged in).",
     }
 );
@@ -19,13 +19,13 @@ msg!(no_commit_matches() { Locale::Es => "(sin coincidencias)", Locale::En => "(
 msg!(table_header_repo() { Locale::Es => "repo", Locale::En => "repo" });
 msg!(table_header_path() { Locale::Es => "archivo", Locale::En => "file" });
 msg!(table_header_commit() { Locale::Es => "commit", Locale::En => "commit" });
-msg!(table_header_description() { Locale::Es => "descripcion", Locale::En => "description" });
+msg!(table_header_description() { Locale::Es => "descripción", Locale::En => "description" });
 
 msg!(
     /// Shown under either results table when the total across all repos
     /// exceeded `crate::webui::search::MAX_RESULTS` — never a silent cut.
     results_truncated(limit: usize) {
-        Locale::Es => "mostrando las primeras {limit} coincidencias, afina la busqueda",
+        Locale::Es => "mostrando las primeras {limit} coincidencias, afina la búsqueda",
         Locale::En => "showing the first {limit} matches, refine your search",
     }
 );
@@ -37,7 +37,7 @@ msg!(
     /// real content matches — federation layer 3: a peer repo nobody has
     /// browsed yet only ever shows up here, never in the content sections.
     remote_repos_hint() {
-        Locale::Es => "coincidencia por nombre/descripcion/topics -- el contenido de un repo remoto aparece arriba solo despues de haberlo navegado o forkeado una vez",
+        Locale::Es => "coincidencia por nombre/descripción/topics -- el contenido de un repo remoto aparece arriba solo después de haberlo navegado o forkeado una vez",
         Locale::En => "matched by name/description/topics -- a remote repo's content shows up above only after it's been browsed or forked once",
     }
 );

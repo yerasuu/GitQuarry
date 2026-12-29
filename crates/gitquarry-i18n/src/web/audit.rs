@@ -6,7 +6,7 @@ msg!(
     /// language-specific, so it stays a plain maud literal at the call
     /// site instead of living inside this catalog string.
     audit_intro_prefix(limit: usize) {
-        Locale::Es => "Ultimas {limit} entradas — creacion/eliminacion/traslados de repos, cambios de ajustes/permisos, usuarios y grupos. Guardado en ",
+        Locale::Es => "Últimas {limit} entradas — creación/eliminación/traslados de repos, cambios de ajustes/permisos, usuarios y grupos. Guardado en ",
         Locale::En => "Last {limit} entries — repo creation/deletion/moves, settings/permission changes, users and groups. Stored in ",
     }
 );
@@ -22,7 +22,7 @@ msg!(
 
 msg!(when_column() { Locale::Es => "cuando", Locale::En => "when" });
 msg!(who_column() { Locale::Es => "quien", Locale::En => "who" });
-msg!(action_column() { Locale::Es => "accion", Locale::En => "action" });
+msg!(action_column() { Locale::Es => "acción", Locale::En => "action" });
 msg!(on_column() { Locale::Es => "en", Locale::En => "on" });
 msg!(detail_column() { Locale::Es => "detalle", Locale::En => "detail" });
 
@@ -30,7 +30,7 @@ msg!(
     /// Table body placeholder when `storage::audit::list_recent`
     /// comes back empty.
     no_entries_hint() {
-        Locale::Es => "(vacio)",
+        Locale::Es => "(vacío)",
         Locale::En => "(empty)",
     }
 );

@@ -3,7 +3,7 @@
 use super::super::super::{Locale, msg};
 
 msg!(board_heading() { Locale::Es => "tablero", Locale::En => "board" });
-msg!(no_columns_hint() { Locale::Es => "(sin columnas todavia)", Locale::En => "(no columns yet)" });
+msg!(no_columns_hint() { Locale::Es => "(sin columnas todavía)", Locale::En => "(no columns yet)" });
 msg!(new_column_placeholder() { Locale::Es => "nombre de la columna", Locale::En => "column name" });
 msg!(add_column_button() { Locale::Es => "agregar columna", Locale::En => "add column" });
 msg!(rename_column_summary() { Locale::Es => "renombrar columna", Locale::En => "rename column" });
@@ -19,7 +19,7 @@ msg!(card_kind_issue() { Locale::Es => "issue", Locale::En => "issue" });
 msg!(card_kind_merge_request() { Locale::Es => "merge request", Locale::En => "merge request" });
 msg!(card_value_label() { Locale::Es => "valor", Locale::En => "value" });
 msg!(card_value_placeholder() {
-    Locale::Es => "numero de issue o merge request, o texto de la nota",
+    Locale::Es => "número de issue o merge request, o texto de la nota",
     Locale::En => "issue or merge request number, or the note's text",
 });
 msg!(add_card_button() { Locale::Es => "agregar tarjeta", Locale::En => "add card" });
@@ -28,13 +28,13 @@ msg!(move_button() { Locale::Es => "mover", Locale::En => "move" });
 msg!(column_settings_summary() { Locale::Es => "ajustes de la columna", Locale::En => "column settings" });
 msg!(bound_state_label() { Locale::Es => "estado del issue", Locale::En => "issue state" });
 msg!(bound_state_none() { Locale::Es => "(ninguno)", Locale::En => "(none)" });
-msg!(wip_limit_label() { Locale::Es => "limite WIP (vacio: sin limite)", Locale::En => "WIP limit (empty: none)" });
+msg!(wip_limit_label() { Locale::Es => "límite WIP (vacío: sin límite)", Locale::En => "WIP limit (empty: none)" });
 msg!(wip_limit_invalid() {
-    Locale::Es => "el limite WIP tiene que ser un numero entero",
+    Locale::Es => "el límite WIP tiene que ser un número entero",
     Locale::En => "the WIP limit must be a whole number",
 });
 msg!(wip_over_limit_title() {
-    Locale::Es => "esta columna supera su limite WIP",
+    Locale::Es => "esta columna supera su límite WIP",
     Locale::En => "this column is over its WIP limit",
 });
 msg!(save_column_settings_button() { Locale::Es => "guardar", Locale::En => "save" });
@@ -47,7 +47,7 @@ msg!(bound_state_missing(id: &str) {
     Locale::En => "state \"{id}\" no longer exists; this column doesn't move issues",
 });
 msg!(state_differs_badge(state: &str) {
-    Locale::Es => "el issue esta en: {state}",
+    Locale::Es => "el issue está en: {state}",
     Locale::En => "issue is in: {state}",
 });
 
@@ -91,10 +91,10 @@ msg!(move_card_down_label() { Locale::Es => "bajar la tarjeta", Locale::En => "m
 msg!(move_to_column_label() { Locale::Es => "mover a la columna", Locale::En => "move to column" });
 msg!(rename_column_label() { Locale::Es => "nombre de la columna", Locale::En => "column name" });
 
-msg!(estimate_title() { Locale::Es => "estimacion", Locale::En => "estimate" });
+msg!(estimate_title() { Locale::Es => "estimación", Locale::En => "estimate" });
 msg!(unassigned_title() { Locale::Es => "sin asignar", Locale::En => "unassigned" });
 msg!(draft_badge() { Locale::Es => "borrador", Locale::En => "draft" });
-msg!(drop_hint() { Locale::Es => "arrastra aqui una tarjeta", Locale::En => "drag a card here" });
+msg!(drop_hint() { Locale::Es => "arrastra aquí una tarjeta", Locale::En => "drag a card here" });
 msg!(no_cards_hint() { Locale::Es => "sin tarjetas", Locale::En => "no cards" });
 msg!(confirm_remove_column_button() { Locale::Es => "confirmar borrado", Locale::En => "confirm delete" });
 msg!(column_menu_label(name: &str) {
@@ -107,7 +107,7 @@ msg!(card_menu_label(name: &str) {
 });
 msg!(search_placeholder() { Locale::Es => "buscar en el tablero", Locale::En => "search the board" });
 msg!(search_invalid(max: usize) {
-    Locale::Es => "la busqueda admite hasta {max} caracteres, sin caracteres de control",
+    Locale::Es => "la búsqueda admite hasta {max} caracteres, sin caracteres de control",
     Locale::En => "a search is at most {max} characters, with no control characters",
 });
 msg!(filter_mine() { Locale::Es => "solo lo mio", Locale::En => "only mine" });

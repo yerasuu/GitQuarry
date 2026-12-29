@@ -119,7 +119,7 @@ const LINKS_MISSING: [(&str, &str); 2] = [
     ),
     (
         "locale=es",
-        "puede faltar un issue relacionado en esta pagina: 1 no se puede leer",
+        "puede faltar un issue relacionado en esta página: 1 no se puede leer",
     ),
 ];
 
@@ -218,7 +218,7 @@ async fn the_board_shows_the_other_cards_beside_a_damaged_issue() {
         (
             "locale=es",
             "#2 (no se puede leer)",
-            "falta un issue en esta pagina: 1 no se puede leer",
+            "falta un issue en esta página: 1 no se puede leer",
         ),
     ] {
         let html = view(&f, "view=board", Some(cookie)).await;

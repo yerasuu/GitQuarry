@@ -20,11 +20,11 @@ msg!(pubkey_column_header() { Locale::Es => "clave pública", Locale::En => "pub
 msg!(no_keys_yet_hint() { Locale::Es => "(sin claves todavía)", Locale::En => "(no keys yet)" });
 msg!(delete_button() { Locale::Es => "eliminar", Locale::En => "delete" });
 msg!(remove_ssh_key_confirm(fingerprint: &str) {
-    Locale::Es => "¿eliminar la clave SSH '{fingerprint}'? dejara de poder usarse para push/clone por ssh.",
+    Locale::Es => "¿eliminar la clave SSH '{fingerprint}'? dejará de poder usarse para push/clone por ssh.",
     Locale::En => "remove SSH key '{fingerprint}'? it stops working for ssh push/clone.",
 });
 msg!(remove_gpg_key_confirm(fingerprint: &str) {
-    Locale::Es => "¿eliminar la clave GPG '{fingerprint}'? los commits futuros ya no se verificaran con ella.",
+    Locale::Es => "¿eliminar la clave GPG '{fingerprint}'? los commits futuros ya no se verificarán con ella.",
     Locale::En => "remove GPG key '{fingerprint}'? future commits won't verify against it.",
 });
 msg!(add_pubkey_placeholder() {
@@ -70,7 +70,7 @@ msg!(password_not_set_placeholder() { Locale::Es => "(sin contraseña)", Locale:
 msg!(change_password_button() { Locale::Es => "cambiar contraseña", Locale::En => "change password" });
 msg!(set_password_button() { Locale::Es => "establecer contraseña", Locale::En => "set password" });
 msg!(change_password_confirm() {
-    Locale::Es => "¿cambiar la contraseña? cerrara la posibilidad de entrar con la anterior.",
+    Locale::Es => "¿cambiar la contraseña? cerrará la posibilidad de entrar con la anterior.",
     Locale::En => "change password? the old one stops working immediately.",
 });
 
@@ -122,7 +122,7 @@ msg!(regenerate_recovery_codes_placeholder() {
 });
 msg!(regenerate_recovery_codes_button() { Locale::Es => "regenerar códigos", Locale::En => "regenerate codes" });
 msg!(regenerate_recovery_codes_confirm() {
-    Locale::Es => "¿regenerar los codigos de recuperacion? los actuales dejaran de servir.",
+    Locale::Es => "¿regenerar los códigos de recuperación? los actuales dejaran de servir.",
     Locale::En => "regenerate recovery codes? the current ones stop working.",
 });
 
@@ -189,7 +189,7 @@ msg!(primary_email_admin_managed() {
 msg!(no_primary_email() { Locale::Es => "(sin correo principal)", Locale::En => "(no primary email)" });
 msg!(save_email_button() { Locale::Es => "guardar correo", Locale::En => "save email" });
 msg!(save_email_confirm() {
-    Locale::Es => "¿cambiar el correo principal? se usara para notificaciones y recuperacion de cuenta.",
+    Locale::Es => "¿cambiar el correo principal? se usará para notificaciones y recuperación de cuenta.",
     Locale::En => "change primary email? it's used for notifications and account recovery.",
 });
 msg!(remove_secondary_email_confirm(email: &str) {

@@ -25,7 +25,7 @@ msg!(watchers_label() { Locale::Es => "observadores", Locale::En => "watchers" }
 msg!(languages_heading() { Locale::Es => "lenguajes", Locale::En => "languages" });
 msg!(languages_empty_hint() { Locale::Es => "(sin lenguajes detectados)", Locale::En => "(no languages detected)" });
 msg!(not_found() { Locale::Es => "no encontrado", Locale::En => "not found" });
-msg!(see_below_link() { Locale::Es => "ver mas abajo", Locale::En => "below" });
+msg!(see_below_link() { Locale::Es => "ver más abajo", Locale::En => "below" });
 msg!(recent_activity_link() { Locale::Es => "actividad reciente", Locale::En => "recent activity" });
 msg!(your_favorites_link() { Locale::Es => "tus favoritos", Locale::En => "your favorites" });
 msg!(no_releases() { Locale::Es => "sin lanzamientos", Locale::En => "no releases" });

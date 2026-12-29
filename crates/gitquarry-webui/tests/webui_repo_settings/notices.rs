@@ -54,7 +54,7 @@ async fn the_settings_notices_are_in_the_viewers_language() {
     let page = gq.save(&spanish, &fields).await;
     assert!(
         page.body
-            .contains("el nombre tiene que tener al menos una letra o un digito."),
+            .contains("el nombre tiene que tener al menos una letra o un dígito."),
         "{}",
         page.body
     );

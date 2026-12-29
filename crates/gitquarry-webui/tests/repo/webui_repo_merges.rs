@@ -241,7 +241,7 @@ async fn the_merge_request_forms_show_on_the_issues_they_mention() {
     for (issue, actor) in [(1, "alice"), (2, "bob")] {
         for (locale, text) in [
             ("en", "mentioned the issue in merge request"),
-            ("es", "menciono el issue en el merge request"),
+            ("es", "mencionó el issue en el merge request"),
         ] {
             let uri = format!("/team/proj?view=issue&number={issue}");
             let html = Session::get_as(&f.app, &uri, Some(&format!("locale={locale}")))
@@ -1087,7 +1087,7 @@ async fn the_list_warns_of_a_damaged_merge_request_in_the_viewers_language() {
             "locale=en",
             "some merge requests are missing from this page: 1 can't be read",
         ),
-        ("locale=es", "faltan merge requests en esta pagina: 1 no se pueden leer"),
+        ("locale=es", "faltan merge requests en esta página: 1 no se pueden leer"),
     ] {
         let page = Session::get_as(&f.app, "/team/proj?view=merges", Some(cookie)).await;
         assert_eq!(page.status, StatusCode::OK, "{}", page.body);

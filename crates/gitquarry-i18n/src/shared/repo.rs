@@ -112,7 +112,7 @@ msg!(
     /// tab's own `rev` and a release's tag both link here (`repo_link(...,
     /// "snapshot", rev).fmt("tar.gz")`), same message either way.
     snapshot_tar_gz() {
-        Locale::Es => "instantanea .tar.gz",
+        Locale::Es => "instantánea .tar.gz",
         Locale::En => "snapshot .tar.gz",
     }
 );
@@ -120,7 +120,7 @@ msg!(
 msg!(
     /// Same as [`snapshot_tar_gz`], zip form.
     snapshot_zip() {
-        Locale::Es => "instantanea .zip",
+        Locale::Es => "instantánea .zip",
         Locale::En => "snapshot .zip",
     }
 );
@@ -129,7 +129,7 @@ msg!(
     /// A typed repo name that slugifies to nothing (only punctuation or
     /// whitespace), so there's no path to put the repo at.
     repo_name_needs_alnum() {
-        Locale::Es => "el nombre tiene que tener al menos una letra o un digito.",
+        Locale::Es => "el nombre tiene que tener al menos una letra o un dígito.",
         Locale::En => "name must contain at least one letter or digit.",
     }
 );
@@ -168,7 +168,7 @@ msg!(
     /// but never opted into `RepoConfig::is_template` — use `webui::fork`
     /// instead if the intent is a real fork, not a template.
     repo_not_a_template() {
-        Locale::Es => "ese repo no esta marcado como plantilla",
+        Locale::Es => "ese repo no está marcado como plantilla",
         Locale::En => "that repo isn't marked as a template",
     }
 );
@@ -201,7 +201,7 @@ msg!(
     /// `webui::fork::handler_fork_post`: the target namespace isn't the
     /// user's own username, nor a group they own/admin.
     invalid_namespace(namespace: &str) {
-        Locale::Es => "namespace invalido: '{namespace}' no es tuyo ni un grupo que administres",
+        Locale::Es => "namespace inválido: '{namespace}' no es tuyo ni un grupo que administres",
         Locale::En => "invalid namespace: '{namespace}' isn't yours nor a group you manage",
     }
 );
@@ -210,7 +210,7 @@ msg!(
     /// `webui::repo_settings::handler_repo_conf_post`'s `delete_repo`
     /// confirmation: the typed name doesn't match the repo's own.
     type_name_to_confirm_deletion(name: &str) {
-        Locale::Es => "escribi '{name}' exacto para confirmar el borrado",
+        Locale::Es => "escribí '{name}' exacto para confirmar el borrado",
         Locale::En => "type '{name}' exactly to confirm deletion",
     }
 );
@@ -222,7 +222,7 @@ msg!(
     /// each locale's own `format!` stays independent, per this module's
     /// own doc comment.
     type_name_to_confirm_move(name: &str) {
-        Locale::Es => "escribi '{name}' exacto para confirmar el movimiento",
+        Locale::Es => "escribí '{name}' exacto para confirmar el movimiento",
         Locale::En => "type '{name}' exactly to confirm the move",
     }
 );
@@ -339,7 +339,7 @@ msg!(
     /// membership) — distinct from `account_is_not_admin`, since this actor
     /// isn't necessarily lacking global admin, just this repo's tier.
     insufficient_repo_permission() {
-        Locale::Es => "tu permiso sobre este repo no alcanza para esta accion",
+        Locale::Es => "tu permiso sobre este repo no alcanza para esta acción",
         Locale::En => "your permission on this repo isn't enough for this action",
     }
 );
@@ -366,7 +366,7 @@ msg!(
     /// `webui::repo::require_number`: the `?number=` query param the `merge`
     /// view needs wasn't present, or wasn't a valid MR number.
     missing_number_param() {
-        Locale::Es => "falta o es invalido ?number=",
+        Locale::Es => "falta o es inválido ?number=",
         Locale::En => "missing or invalid ?number=",
     }
 );

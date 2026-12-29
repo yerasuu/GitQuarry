@@ -17,7 +17,7 @@ msg!(
     /// sits right below this, on the same page, now that the toggle isn't
     /// off on a separate preferences page anymore.
     visibility_description() {
-        Locale::Es => "Si es publica, cualquiera puede ver tu lista en /_profile/<usuario>/favorites (filtrado a repos que esa persona ya puede ver — no expone repos privados/limitados que no deberia ver). Privado por defecto.",
+        Locale::Es => "Si es pública, cualquiera puede ver tu lista en /_profile/<usuario>/favorites (filtrado a repos que esa persona ya puede ver — no expone repos privados/limitados que no debería ver). Privado por defecto.",
         Locale::En => "If public, anyone can see your list at /_profile/<user>/favorites (filtered to repos that person can already see — doesn't expose private/limited repos they shouldn't see). Private by default.",
     }
 );
@@ -26,7 +26,7 @@ msg!(public_checkbox_label() { Locale::Es => " lista de favoritos publica", Loca
 msg!(
     /// `render_favorites_page`'s empty-state hint: no starred repos yet.
     no_starred_repos_hint() {
-        Locale::Es => "(todavia ninguno — usa el boton \"favorito\" en la pagina de un repo)",
+        Locale::Es => "(todavía ninguno — usa el botón \"favorito\" en la página de un repo)",
         Locale::En => "(none yet — use the \"favorite\" button on a repo's page)",
     }
 );
@@ -53,7 +53,7 @@ msg!(
     /// username — split off from the username itself since that's wrapped
     /// in its own `<strong>` tag.
     public_favorites_of_prefix() {
-        Locale::Es => "Favoritos publicos de ",
+        Locale::Es => "Favoritos públicos de ",
         Locale::En => "Public favorites of ",
     }
 );

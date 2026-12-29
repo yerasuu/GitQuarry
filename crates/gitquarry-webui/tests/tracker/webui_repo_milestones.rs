@@ -475,11 +475,11 @@ const MILESTONES_MISSING: [(&str, &str); 2] = [
         "locale=en",
         "some milestones are missing from this page: 1 can't be read",
     ),
-    ("locale=es", "faltan milestones en esta pagina: 1 no se pueden leer"),
+    ("locale=es", "faltan milestones en esta página: 1 no se pueden leer"),
 ];
 const ISSUES_MISSING: [(&str, &str); 2] = [
     ("locale=en", "an issue is missing from this page: 1 can't be read"),
-    ("locale=es", "falta un issue en esta pagina: 1 no se puede leer"),
+    ("locale=es", "falta un issue en esta página: 1 no se puede leer"),
 ];
 
 /// One damaged milestone took down its own list and every page that names

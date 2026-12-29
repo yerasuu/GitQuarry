@@ -13,7 +13,7 @@ msg!(
     /// for this deploy — `ctx.tracker` is `None`. Shared across the
     /// issues/board/milestones views rather than tripled per-view.
     tracker_not_configured() {
-        Locale::Es => "el tracker no esta configurado en este servidor",
+        Locale::Es => "el tracker no está configurado en este servidor",
         Locale::En => "tracker isn't configured on this server",
     }
 );
@@ -32,7 +32,7 @@ msg!(
     /// `domain::issue::transition`: the issue's current status doesn't
     /// allow the requested move (e.g. reopening an already-open issue).
     issue_wrong_status() {
-        Locale::Es => "este issue no esta en un estado valido para esa accion",
+        Locale::Es => "este issue no está en un estado válido para esa acción",
         Locale::En => "this issue isn't in a valid status for that action",
     }
 );
@@ -53,7 +53,7 @@ msg!(
     /// by `gitquarry-tracker`, which has its own copy of this one and of the
     /// two after it.
     milestone_closed_to_issues(number: u64) {
-        Locale::Es => "el milestone #{number} esta cerrado: reabrelo para asignarle issues",
+        Locale::Es => "el milestone #{number} está cerrado: reábrelo para asignarle issues",
         Locale::En => "milestone #{number} is closed: reopen it to assign issues to it",
     }
 );
@@ -75,7 +75,7 @@ msg!(
 msg!(
     /// Of the same dry run: `gitquarry-tracker` has its own copy.
     kind_level_refused(child: u64, child_kind: &str, parent: u64, parent_kind: &str) {
-        Locale::Es => "#{child} (tipo \"{child_kind}\") no puede colgar de #{parent} (tipo \"{parent_kind}\"): el tipo de una tarea hija debe tener un nivel mas profundo que el de su padre",
+        Locale::Es => "#{child} (tipo \"{child_kind}\") no puede colgar de #{parent} (tipo \"{parent_kind}\"): el tipo de una tarea hija debe tener un nivel más profundo que el de su padre",
         Locale::En => "#{child} (kind \"{child_kind}\") can't sit under #{parent} (kind \"{parent_kind}\"): a child's kind needs a deeper level than its parent's",
     }
 );
@@ -83,7 +83,7 @@ msg!(
 msg!(
     /// [`kind_level_refused`] for an issue that has no number yet.
     new_kind_level_refused(child_kind: &str, parent: u64, parent_kind: &str) {
-        Locale::Es => "una tarea de tipo \"{child_kind}\" no puede colgar de #{parent} (tipo \"{parent_kind}\"): el tipo de una tarea hija debe tener un nivel mas profundo que el de su padre",
+        Locale::Es => "una tarea de tipo \"{child_kind}\" no puede colgar de #{parent} (tipo \"{parent_kind}\"): el tipo de una tarea hija debe tener un nivel más profundo que el de su padre",
         Locale::En => "an issue of kind \"{child_kind}\" can't sit under #{parent} (kind \"{parent_kind}\"): a child's kind needs a deeper level than its parent's",
     }
 );
@@ -112,14 +112,14 @@ msg!(
 
 msg!(
     parent_chain_too_deep(max: usize) {
-        Locale::Es => "la jerarquia por encima de ese padre pasa de {max} niveles",
+        Locale::Es => "la jerarquía por encima de ese padre pasa de {max} niveles",
         Locale::En => "the hierarchy above that parent is deeper than {max} levels",
     }
 );
 
 msg!(
     milestone_closed_to_merge_requests(number: u64) {
-        Locale::Es => "el milestone #{number} esta cerrado: reabrelo para asignarle merge requests",
+        Locale::Es => "el milestone #{number} está cerrado: reábrelo para asignarle merge requests",
         Locale::En => "milestone #{number} is closed: reopen it to assign merge requests to it",
     }
 );
@@ -128,7 +128,7 @@ msg!(
     /// `domain::milestone::transition`: the milestone's current status
     /// doesn't allow the requested move.
     milestone_wrong_status() {
-        Locale::Es => "este milestone no esta en un estado valido para esa accion",
+        Locale::Es => "este milestone no está en un estado válido para esa acción",
         Locale::En => "this milestone isn't in a valid status for that action",
     }
 );
@@ -179,7 +179,7 @@ msg!(
     /// when it was opened, refused because someone saved a change since: the
     /// page it lands back on shows the current values to start over from.
     edit_conflict() {
-        Locale::Es => "alguien ha guardado un cambio desde que abriste el formulario, asi que el tuyo no se ha guardado; abajo estan los valores actuales, vuelve a aplicar tus cambios",
+        Locale::Es => "alguien ha guardado un cambio desde que abriste el formulario, así que el tuyo no se ha guardado; abajo están los valores actuales, vuelve a aplicar tus cambios",
         Locale::En => "someone saved a change since you opened the form, so yours wasn't saved; the current values are below, apply your changes again",
     }
 );

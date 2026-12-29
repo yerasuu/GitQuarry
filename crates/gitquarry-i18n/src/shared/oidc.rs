@@ -10,7 +10,7 @@ msg!(
     /// identical-text startup error (that one has no `Locale` — discovery
     /// runs once at boot, not from a request).
     oidc_not_configured() {
-        Locale::Es => "OIDC no esta configurado en este server",
+        Locale::Es => "OIDC no está configurado en este server",
         Locale::En => "OIDC isn't configured on this server",
     }
 );
@@ -57,7 +57,7 @@ msg!(
     /// `auth::web::login::handler_callback`: the `oidc-flow` cookie's base64
     /// didn't decode.
     invalid_oidc_flow_cookie() {
-        Locale::Es => "cookie de flujo OIDC invalida",
+        Locale::Es => "cookie de flujo OIDC inválida",
         Locale::En => "invalid OIDC flow cookie",
     }
 );
@@ -104,7 +104,7 @@ msg!(
     /// `auth::web::login::handler_callback`: the token response had no
     /// `id_token` at all.
     oidc_missing_id_token() {
-        Locale::Es => "el provider OIDC no devolvio id_token",
+        Locale::Es => "el provider OIDC no devolvió id_token",
         Locale::En => "the OIDC provider didn't return an id_token",
     }
 );
@@ -122,7 +122,7 @@ msg!(
     /// `auth::web::login::handler_callback`: the IdP explicitly asserted
     /// `email_verified: false`.
     oidc_email_not_verified() {
-        Locale::Es => "el provider OIDC marco este email como no verificado",
+        Locale::Es => "el provider OIDC marcó este email como no verificado",
         Locale::En => "the OIDC provider marked this email as unverified",
     }
 );
