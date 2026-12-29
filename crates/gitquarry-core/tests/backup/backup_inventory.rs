@@ -124,6 +124,18 @@ fn which_instances_are_banned_is_worked_out_again_and_never_copied() {
     assert_eq!(classify(".conf/peers/acme.json"), Class::Entities);
 }
 
+/// They are what a sister's bans are counted by against its cap: a restore
+/// without them would let it past the cap until they are written again.
+#[test]
+fn the_count_of_a_sisters_bans_is_carried() {
+    for key in [
+        ".conf/index/sister-bans/acme/peer.json",
+        ".conf/index/sister-bans/acme.json+/peer.json",
+    ] {
+        assert_eq!(classify(key), Class::Entities, "{key}");
+    }
+}
+
 #[test]
 fn a_publish_mirrors_own_packs_classify_as_git() {
     assert_eq!(
@@ -303,6 +315,7 @@ fn placeholder_samples() -> BTreeMap<&'static str, &'static str> {
         ("format", "npm"),
         ("name", "samplepkg"),
         ("sister_name", "samplesister"),
+        ("mark", "+"),
         ("sha256_hex", "abcd"),
     ])
 }
