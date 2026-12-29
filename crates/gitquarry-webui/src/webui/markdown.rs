@@ -5,7 +5,8 @@
 //! page. Two things get stripped before handing events to pulldown-cmark's
 //! own (already-escaping) HTML writer:
 //! - raw HTML blocks/inline HTML (`Event::Html`/`Event::InlineHtml`) — the
-//!   direct stored-XSS vector.
+//!   direct stored-XSS vector. Collapsible blocks are the one exception, see
+//!   `Collapsibles`.
 //! - non-http(s)/mailto/relative link and image targets (`javascript:...`
 //!   etc) — pulldown-cmark happily emits whatever scheme the source used.
 //!
@@ -126,7 +127,7 @@ impl PeerMarkdown {
         }
         crate::webui::PreEscaped(self.budget.render(markdown, |text| {
             let parser = Parser::new_ext(text, options() - Options::ENABLE_FOOTNOTES);
-            to_html(keep_absolute_links(highlight_code_blocks(parser)))
+            to_html(keep_absolute_links(highlight_code_blocks(parser, None)))
         }))
     }
 }
@@ -226,7 +227,83 @@ fn options() -> Options {
 
 fn events<'a>(markdown: &'a str, mentions: &HashMap<(MentionKind, u64), String>) -> Vec<Event<'a>> {
     let parser = Parser::new_ext(markdown, options());
-    link_mentions(highlight_code_blocks(parser), mentions)
+    link_mentions(highlight_code_blocks(parser, Some(Collapsibles::default())), mentions)
+}
+
+/// The one exception to stripping raw HTML: `<details>`, `<summary>` and
+/// `</details>` on lines of their own, without attributes, for collapsible
+/// blocks. The tags are written here, never copied from the source, and each
+/// block is closed inside the quote, list item or other element that opened it,
+/// so the author cannot unbalance the page around the text.
+#[derive(Default)]
+struct Collapsibles {
+    nesting: usize,
+    /// The nesting at which each block still open was opened.
+    open: Vec<usize>,
+}
+
+impl Collapsibles {
+    /// Writes to `out` what `event` adds or closes, and returns `event` unless
+    /// it was raw HTML, which this consumes.
+    fn take<'a>(&mut self, event: Event<'a>, out: &mut Vec<Event<'a>>) -> Option<Event<'a>> {
+        match &event {
+            Event::Start(Tag::HtmlBlock) | Event::End(TagEnd::HtmlBlock) => {}
+            Event::Start(_) => self.nesting += 1,
+            Event::End(_) => {
+                self.nesting = self.nesting.saturating_sub(1);
+                self.close_deeper_than(self.nesting, out);
+            }
+            Event::Html(line) => {
+                self.line(line.trim(), out);
+                return None;
+            }
+            _ => {}
+        }
+        Some(event)
+    }
+
+    fn line<'a>(&mut self, line: &str, out: &mut Vec<Event<'a>>) {
+        if line == "</details>" {
+            if self.open.last() == Some(&self.nesting) {
+                self.open.pop();
+                out.push(Event::Html(CowStr::Borrowed("</details>\n")));
+            }
+            return;
+        }
+        let (opens, rest) = match line.strip_prefix("<details>") {
+            Some(rest) => (true, rest.trim_start()),
+            None => (false, line),
+        };
+        let summary = rest
+            .strip_prefix("<summary>")
+            .and_then(|text| text.strip_suffix("</summary>"))
+            .filter(|text| !text.contains('<'));
+        if opens && (rest.is_empty() || summary.is_some()) {
+            self.open.push(self.nesting);
+            out.push(Event::Html(CowStr::Borrowed("<details>\n")));
+        }
+        // A summary outside a block would show as a stray disclosure widget.
+        if let Some(text) = summary
+            && self.open.last() == Some(&self.nesting)
+        {
+            // Entities the author wrote stay as written rather than doubly escaped.
+            let text = text.replace('>', "&gt;").replace('"', "&quot;");
+            out.push(Event::Html(CowStr::from(format!("<summary>{text}</summary>\n"))));
+        }
+    }
+
+    fn close_deeper_than<'a>(&mut self, nesting: usize, out: &mut Vec<Event<'a>>) {
+        while self.open.last().is_some_and(|&opened| opened > nesting) {
+            self.open.pop();
+            out.push(Event::Html(CowStr::Borrowed("</details>\n")));
+        }
+    }
+
+    fn finish<'a>(&mut self, out: &mut Vec<Event<'a>>) {
+        for _ in self.open.drain(..) {
+            out.push(Event::Html(CowStr::Borrowed("</details>\n")));
+        }
+    }
 }
 
 fn to_html(events: Vec<Event<'_>>) -> String {
@@ -379,10 +456,20 @@ fn push_linked_text<'a>(out: &mut Vec<Event<'a>>, text: &str, mentions: &HashMap
 /// block's HTML is escaped here (`esc`), so it must NOT be run through
 /// `sanitize_event` — that strips `Event::Html` outright, on the
 /// assumption it's untrusted raw HTML from the README itself.
-fn highlight_code_blocks<'a>(parser: impl Iterator<Item = Event<'a>>) -> Vec<Event<'a>> {
+fn highlight_code_blocks<'a>(
+    parser: impl Iterator<Item = Event<'a>>,
+    mut collapsibles: Option<Collapsibles>,
+) -> Vec<Event<'a>> {
     let mut out = Vec::new();
     let mut current: Option<(String, String)> = None; // (language token, accumulated text)
     for event in parser {
+        let event = match &mut collapsibles {
+            Some(open) => match open.take(event, &mut out) {
+                Some(event) => event,
+                None => continue,
+            },
+            None => event,
+        };
         match event {
             // Only the first word is the language: the rest would be class
             // names of the author's choice.
@@ -409,6 +496,9 @@ fn highlight_code_blocks<'a>(parser: impl Iterator<Item = Event<'a>>) -> Vec<Eve
                 }
             }
         }
+    }
+    if let Some(open) = &mut collapsibles {
+        open.finish(&mut out);
     }
     out
 }

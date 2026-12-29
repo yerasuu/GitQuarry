@@ -104,3 +104,27 @@ async fn plain_blockquote_is_unaffected() {
     assert!(html.contains("<blockquote>"), "{html}");
     assert!(!html.contains("markdown-alert"), "{html}");
 }
+
+#[tokio::test]
+async fn renders_a_collapsible_block() {
+    let html = readme("<details>\n<summary>Logs \"here\"</summary>\n\n**bold**\n\n</details>").await;
+    assert!(html.contains("<details>"), "{html}");
+    assert!(html.contains("<summary>Logs &quot;here&quot;</summary>"), "{html}");
+    assert!(html.contains("<strong>bold</strong>"), "{html}");
+    assert!(html.contains("</details>"), "{html}");
+}
+
+#[tokio::test]
+async fn keeps_collapsible_blocks_balanced_and_without_attributes() {
+    let html = readme(
+        "</details>\n\n> <details>\n> <summary>q</summary>\n\nafter\n\n<details onclick=\"x\">\n\n\
+         <details>\n<summary><img src=x></summary>\n\n<details>",
+    )
+    .await;
+    assert_eq!(html.matches("<details>").count(), 3, "{html}");
+    assert_eq!(html.matches("</details>").count(), 3, "{html}");
+    let quoted = html.find("</details>").unwrap();
+    assert!(quoted < html.find("</blockquote>").unwrap(), "{html}");
+    assert!(!html.contains("onclick"), "{html}");
+    assert!(!html.contains("<img"), "{html}");
+}
