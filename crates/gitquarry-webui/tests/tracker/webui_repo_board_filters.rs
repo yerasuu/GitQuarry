@@ -46,7 +46,6 @@ async fn mixed_board(f: &TrackerFixture) -> (axum::Router, Session) {
 
 /// Which of the three cards the page shows.
 fn shown(html: &str) -> Vec<&'static str> {
-    assert!(html.contains("#content:has(.board-columns) { max-width: none; }"));
     let (_, board) = html.split_once(r#"<div class="board-columns""#).unwrap();
     ["Fix Crash", "Write docs", "buy milk"]
         .into_iter()
@@ -195,4 +194,12 @@ async fn a_merge_request_card_is_found_by_its_title_and_its_assignee() {
         "{html}"
     );
     assert!(!html.contains(&format!("#{number} Add b")), "{html}");
+}
+
+#[tokio::test]
+async fn the_board_page_is_not_held_to_the_reading_width() {
+    let f = tracker_fixture(&[]).await;
+    let (app, dev) = mixed_board(&f).await;
+    let css = dev.get(&app, "/_assets/style.css").await.body;
+    assert!(css.contains("#content:has(.board-columns) { max-width: none; }"));
 }
