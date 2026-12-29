@@ -900,13 +900,13 @@ async fn an_archived_repo_offers_no_publish_and_refuses_one() {
     let mirror = seed_on_a_host_since_disallowed(&gq).await;
     let resolved = gq.resolved().await;
     gitquarry_test_support::set_archived(&gq.ctx, &resolved, true).await;
-    let alice = gq.login("alice").await;
+    let root = gq.login("root").await;
 
-    let page = gq.get(&settings_url("settings_publish"), Some(&alice)).await;
+    let page = gq.get(&settings_url("settings_publish"), Some(&root)).await;
     assert!(!page.body.contains(r#"value="publish_mirror_now""#), "{}", page.body);
     assert!(page.body.contains(r#"value="preview_publish_mirror""#), "{}", page.body);
     let publish_now = [("conf_action", "publish_mirror_now"), ("publish_mirror_id", &mirror.id)];
-    let refused = gq.save(&alice, &publish_now).await;
+    let refused = gq.save(&root, &publish_now).await;
 
     assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
     assert!(refused.body.contains("unarchive it first"), "{}", refused.body);
