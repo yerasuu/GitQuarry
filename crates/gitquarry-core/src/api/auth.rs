@@ -16,6 +16,7 @@ use super::error::{ApiError, ErrorCode};
 use super::{idempotency, limits};
 use crate::app::{AppContext, REQUEST_BACKEND, ResolvedRepo};
 use crate::auth::access;
+use crate::auth::domain::pat::path_covers;
 use crate::auth::entities::{ApiScope, Permission, PersonalAccessToken, User};
 use crate::storage::entities::RepoConfig;
 use crate::storage::remote::{AccessLost, WriteGuard};
@@ -118,13 +119,6 @@ fn highest_tier(scopes: &BTreeSet<ApiScope>, tiers: &[(ApiScope, Permission)]) -
 pub enum Level {
     Read,
     Write,
-}
-
-/// Whether `path` is `prefix` or under it, by whole segments: `src/api`
-/// covers `src/api/v1.rs`, never `src/apis`.
-pub(super) fn path_covers(prefix: &str, path: &str) -> bool {
-    path.strip_prefix(prefix)
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 /// Who a `/_api/v1` request acts as: a live API token and its live owner.

@@ -1,10 +1,15 @@
-//! [`PersonalAccessToken`] create/revoke — mirrors
+//! [`PersonalAccessToken`] create/edit/revoke — mirrors
 //! `gitquarry-federation`'s `domain::token` module as closely as the two
 //! entities' shapes allow. See [`crate::domain::repo`]'s doc comment for
 //! the `domain`/`web` boundary this follows: transport-agnostic,
 //! `anyhow::Result`, no CSRF/session/audit concerns. Repo names are never
 //! resolved here — the caller (a web handler) resolves them to uids first,
 //! same convention federation's own `domain::token::create` follows.
+
+mod edit;
+
+pub(crate) use edit::path_covers;
+pub use edit::{Edit, EditError, EditOutcome, Edited, Widening, covers, edit, plan_edit};
 
 use crate::app::AppContext;
 use crate::auth::access;
@@ -240,7 +245,7 @@ pub fn check_grant(scopes: &BTreeMap<Uid, Permission>, api: Option<&ApiGrant>) -
 /// `asked`, as a token with `api` gets it on `ctx`: [`Lifetime::Default`] is
 /// shorter for one that administers the instance.
 pub fn lifetime_for(ctx: &AppContext, api: Option<&ApiGrant>, asked: Lifetime) -> Lifetime {
-    let administers = api.is_some_and(|grant| grant.scopes.iter().any(|scope| scope.is_instance_admin()));
+    let administers = api.is_some_and(ApiGrant::administers_instance);
     match asked {
         Lifetime::Default if administers => {
             Lifetime::Days(ADMIN_DEFAULT_LIFETIME_DAYS.min(ceiling(ctx.api_limits.max_token_lifetime_days())))
@@ -293,6 +298,7 @@ async fn insert(
         token_hash: access::hash_token(&secret),
         scopes,
         created_at: format_unix_secs(now),
+        updated_at: None,
         expires_at,
         last_used_at: None,
         api,
@@ -340,7 +346,7 @@ pub enum ScopeAddition {
 ///
 /// Storage or decryption failures.
 pub async fn created_paths(ctx: &AppContext, token_uid: &Uid, repo_uid: &Uid) -> Result<Option<BTreeSet<String>>> {
-    let entry = access::created_repo(ctx.backend().as_ref(), &ctx.cipher, token_uid, repo_uid).await?;
+    let entry = access::created_repo(ctx.latest_backend().as_ref(), &ctx.cipher, token_uid, repo_uid).await?;
     Ok(entry.map(|e| e.paths))
 }
 
@@ -354,7 +360,9 @@ pub async fn created_paths(ctx: &AppContext, token_uid: &Uid, repo_uid: &Uid) ->
 /// Read-modify-write under the token's etag, retried on a lost race (every
 /// authenticated request refreshes `last_used_at` on the same record); the
 /// repos still missing are recomputed on each attempt, so a repeat is a
-/// no-op.
+/// no-op. What the token created is asked for after the token is read, since
+/// [`edit`] takes a repo out of that before it takes it out of the token: an
+/// edit in between then fails this write instead of being undone by it.
 ///
 /// # Errors
 ///
@@ -367,19 +375,19 @@ pub async fn add_created_repos(
 ) -> Result<ScopeAddition> {
     const MAX_ATTEMPTS: u32 = 5;
     let backend = ctx.backend();
-    let mut inherited = BTreeMap::new();
-    for repo_uid in ceilings.keys() {
-        let Some(paths) = created_paths(ctx, token_uid, repo_uid).await? else {
-            return Ok(ScopeAddition::NotCreated(repo_uid.clone()));
-        };
-        inherited.insert(repo_uid, paths);
-    }
     for attempt in 1..=MAX_ATTEMPTS {
         let (Some(mut token), etag) =
             PersonalAccessToken::get(backend.as_ref(), &ctx.cipher, token_uid.as_str()).await?
         else {
             return Ok(ScopeAddition::Gone);
         };
+        let mut inherited = BTreeMap::new();
+        for repo_uid in ceilings.keys() {
+            let Some(paths) = created_paths(ctx, token_uid, repo_uid).await? else {
+                return Ok(ScopeAddition::NotCreated(repo_uid.clone()));
+            };
+            inherited.insert(repo_uid, paths);
+        }
         let missing: BTreeSet<Uid> = ceilings
             .keys()
             .filter(|uid| !token.scopes.contains_key(uid))
@@ -402,6 +410,7 @@ pub async fn add_created_repos(
                 token.scopes.insert(uid.clone(), ceiling);
             }
         }
+        token.updated_at = Some(format_unix_secs(unix_secs()));
         match token.put(backend.as_ref(), &ctx.cipher, etag.as_deref()).await? {
             Cas::Ok => return Ok(ScopeAddition::Added(missing)),
             Cas::Conflict => crate::storage::cas_retry_backoff(attempt).await,
@@ -503,8 +512,8 @@ pub enum Renewal {
 }
 
 /// Sets `token_uid`'s expiry to [`renewal_expires_at`]: `days` from now,
-/// which is shorter than what the token has left if it asks for fewer. Only
-/// `expires_at` changes, so a renewal can't raise the token's scopes, repos
+/// which is shorter than what the token has left if it asks for fewer. Of its
+/// terms only `expires_at` changes, so a renewal can't raise the token's scopes, repos
 /// or paths. Read-modify-write under the token's etag, retried on a lost
 /// race as [`add_created_repos`] is.
 ///
@@ -526,6 +535,7 @@ pub async fn renew(ctx: &AppContext, token_uid: &Uid, days: Option<u32>) -> Resu
             Err(refused) => return Ok(Renewal::Refused(refused)),
         };
         let previous = token.expires_at.replace(expires_at.clone());
+        token.updated_at = Some(format_unix_secs(unix_secs()));
         match token.put(backend.as_ref(), &ctx.cipher, etag.as_deref()).await? {
             Cas::Ok => return Ok(Renewal::Renewed { previous, expires_at }),
             Cas::Conflict => crate::storage::cas_retry_backoff(attempt).await,

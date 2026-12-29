@@ -126,6 +126,24 @@ pub(crate) async fn created_repo(
         .0)
 }
 
+/// Takes `repo_uid` out of what `token_uid` may add to its own scope, whether
+/// or not it was there.
+///
+/// # Errors
+///
+/// Storage failures; the token may then still add the repo.
+pub(crate) async fn forget_created_repo(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    token_uid: &Uid,
+    repo_uid: &Uid,
+) -> Result<()> {
+    let _ = created_index(token_uid)
+        .delete(backend, cipher, repo_uid.as_str())
+        .await?;
+    Ok(())
+}
+
 /// Best-effort, as [`remove_owner_index`]: an entry left behind names a
 /// token that no longer resolves.
 pub(crate) async fn clear_created_repos(backend: &dyn Backend, cipher: &Cipher, token_uid: &Uid) {

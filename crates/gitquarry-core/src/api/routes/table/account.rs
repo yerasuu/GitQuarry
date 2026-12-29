@@ -215,6 +215,17 @@ pub(super) fn token_uid_routes() -> Vec<Route> {
                          with `admin:read`.",
                     )
                     .needs(Scope(AccountRead)),
+                Op::patch("update_token", account::edit_token, Answer::json("Token").etag())
+                    .doc(
+                        "Edit a token, keeping its secret",
+                        "One of the owner's own, with `account:write`: its label, or less than it has now of \
+                         scopes, repos, ceilings, paths and time. Anyone's, but for the label, for an instance \
+                         admin with `admin:write`. More of any is `forbidden`, as is an expired token: the \
+                         owner widens one on `/_account/pat`.",
+                    )
+                    .needs(Scope(AccountWrite))
+                    .body(Body::Json("TokenUpdate"))
+                    .if_match(),
                 Op::delete("revoke_token_by_uid", account::revoke_token, Answer::json("Token"))
                     .doc(
                         "Revoke a token",

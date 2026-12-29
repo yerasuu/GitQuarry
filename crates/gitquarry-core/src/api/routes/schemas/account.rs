@@ -145,5 +145,36 @@ pub(super) fn account() -> Vec<(&'static str, Value)> {
             })),
         ),
         ("TokenPage", page(reference("Token"))),
+        (
+            "TokenUpdate",
+            input(
+                &[],
+                json!({
+                    "label": text(),
+                    "scopes": {
+                        "type": "array",
+                        "items": reference("Scope"),
+                        "description": "Every scope it is to keep. Refused for a git token.",
+                    },
+                    "repos": {
+                        "type": "array",
+                        "items": input(
+                            &["repo_uid", "ceiling"],
+                            json!({
+                                "repo_uid": uid(),
+                                "ceiling": reference("Permission"),
+                                "paths": {
+                                    "type": ["array", "null"],
+                                    "items": text(),
+                                    "description": "The path list it keeps; the present one when absent, the whole repo when `null`.",
+                                },
+                            }),
+                        ),
+                        "description": "Every repo it is to keep.",
+                    },
+                    "expires_days": { "type": "integer", "minimum": 1, "description": "Days from now it expires, no later than it would." },
+                }),
+            ),
+        ),
     ]
 }

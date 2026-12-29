@@ -3,17 +3,18 @@
 //! A token's secret is shown once, when `/_account/pat` mints it, and its
 //! hash never: nothing here answers either.
 
-use super::{PathUids, edit_conflict, forbidden, invalid, require_any};
+use super::{PathUids, edit_conflict, forbidden, invalid, nullable, require_any};
 use crate::api::audit;
-use crate::api::auth::{ApiPrincipal, Level, path_covers};
+use crate::api::auth::{ApiPrincipal, Level};
 use crate::api::cursor::{self, Page, PageRequest};
 use crate::api::error::{ApiError, ErrorCode};
+use crate::api::repos::parse_uid;
 use crate::api::resource::{Id, IfMatch, Resource, Stamps};
 use crate::api::token_lifetime::kept_after_revoke;
 use crate::api::write::{Mode, WriteRequest, parse};
 use crate::app::AppContext;
 use crate::auth::access;
-use crate::auth::domain::pat::{self, Renewal, RenewalError};
+use crate::auth::domain::pat::{self, Edit, EditError, EditOutcome, Lifetime, Renewal, RenewalError, Widening};
 use crate::auth::entities::{ApiScope, Permission, PersonalAccessToken};
 use crate::storage::uid::Uid;
 use axum::Json;
@@ -21,7 +22,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 /// A token's own fields, after the [`Resource`] envelope. `scopes` is
@@ -69,7 +70,7 @@ fn token_resource(headers: &HeaderMap, principal: &ApiPrincipal, token: &Persona
     };
     let stamps = Stamps {
         created: Some(token.created_at.clone()).filter(|at| !at.is_empty()),
-        updated: None,
+        updated: token.updated_at.clone(),
     };
     let id = (Id::Uid(token.uid.clone()), format!("/tokens/{}", token.uid));
     Resource::new(headers, Some(id), stamps, None, body)
@@ -256,31 +257,6 @@ struct RenewBody {
     days: Option<u32>,
 }
 
-/// Whether `other` reaches nothing `caller` doesn't: no scope it lacks, no
-/// repo it doesn't name or names at a lower ceiling, no path outside its
-/// own path list. Keeps a token from extending the life of a wider one.
-fn covers(caller: &PersonalAccessToken, other: &PersonalAccessToken) -> bool {
-    if caller.uid == other.uid {
-        return true;
-    }
-    let (Some(mine), Some(theirs)) = (caller.api.as_ref(), other.api.as_ref()) else {
-        return false;
-    };
-    theirs.scopes.is_subset(&mine.scopes)
-        && other.scopes.iter().all(|(repo, ceiling)| {
-            let within = caller.scopes.get(repo).is_some_and(|mine| mine >= ceiling);
-            let paths = match mine.paths.get(repo) {
-                None => true,
-                Some(allowed) => theirs.paths.get(repo).is_some_and(|paths| {
-                    paths
-                        .iter()
-                        .all(|path| allowed.iter().any(|prefix| path_covers(prefix, path)))
-                }),
-            };
-            within && paths
-        })
-}
-
 #[derive(Serialize)]
 struct Renewed {
     token_uid: Uid,
@@ -320,7 +296,9 @@ pub(in crate::api) async fn renew_token(
             "the token's owner renews it",
         ));
     }
-    if !covers(principal.token(), &token) {
+    // Keeps a token from extending the life of a wider one.
+    let itself = principal.token().uid == token.uid;
+    if !itself && !pat::covers(principal.token(), &token) {
         return Err(forbidden(
             "this token can't renew a token that reaches more than it does",
             "renew it with itself (`POST /tokens/self/renew`) or with a token that covers it",
@@ -356,6 +334,145 @@ pub(in crate::api) async fn renew_token(
                 max_lifetime_days: ctx.api_limits.max_token_lifetime_days(),
             };
             Ok(Json(answer).into_response())
+        })
+        .await;
+    Ok(response)
+}
+
+/// `repos` takes the place of every repo the token names; a repo there with
+/// no `paths` keeps the path list it has, and `null` opens the whole repo.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EditBody {
+    label: Option<String>,
+    scopes: Option<BTreeSet<ApiScope>>,
+    repos: Option<Vec<EditRepo>>,
+    expires_days: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EditRepo {
+    repo_uid: String,
+    ceiling: Permission,
+    #[serde(default, deserialize_with = "nullable")]
+    paths: Option<Option<BTreeSet<String>>>,
+}
+
+impl EditBody {
+    /// # Errors
+    ///
+    /// `forbidden` for a repo uid that isn't one, as for any repo the token
+    /// doesn't name, and `invalid_parameter` for one given twice.
+    fn into_edit(self) -> Result<Edit, ApiError> {
+        let mut edit = Edit {
+            label: self.label.map(|label| label.trim().to_string()),
+            scopes: self.scopes,
+            lifetime: self.expires_days.map(Lifetime::Days),
+            ..Edit::default()
+        };
+        if let Some(repos) = self.repos {
+            let mut ceilings = BTreeMap::new();
+            for repo in repos {
+                let uid = parse_uid(&repo.repo_uid).ok_or_else(would_widen)?;
+                if let Some(paths) = repo.paths {
+                    edit.paths.insert(uid.clone(), paths.unwrap_or_default());
+                }
+                if ceilings.insert(uid, repo.ceiling).is_some() {
+                    return Err(invalid("`repos` names a repo twice"));
+                }
+            }
+            edit.repos = Some(ceilings);
+        }
+        Ok(edit)
+    }
+}
+
+/// A bearer token says nothing about who sends it, so none of them can
+/// confirm an identity, as an edit that gives a secret more needs.
+fn would_widen() -> ApiError {
+    forbidden(
+        "through the API a token can only be given less: no new scope, repo, higher ceiling or path, nor a later expiry",
+        "its owner widens it on /_account/pat, confirming who they are; `POST /tokens/{token_uid}/renew` extends it",
+    )
+}
+
+fn edit_refused(refused: EditError) -> ApiError {
+    match refused {
+        EditError::Expired => forbidden(
+            "this token has expired, and an expired token can't be edited",
+            "create a new token (/_account/pat, or `gitquarry token create` on the server)",
+        ),
+        // `pat::plan_edit` gives these only to an edit that widens the token.
+        EditError::Expiry(RenewalError::PastCap { .. } | RenewalError::NoCreationTime | RenewalError::Expired)
+        | EditError::AdminLifetime { .. } => would_widen(),
+        EditError::GitToken
+        | EditError::Label(_)
+        | EditError::Path(_)
+        | EditError::Grant(_)
+        | EditError::Expiry(RenewalError::Lifetime(_)) => invalid(refused.to_string()),
+    }
+}
+
+/// `PATCH /_api/v1/tokens/{token_uid}`: gives one of the owner's own tokens
+/// another label, less reach or less time, with `account:write`, keeping its
+/// secret; answers it as it is then. An instance admin takes reach and time
+/// from anyone's with `admin:write`, and leaves its label to its owner. Never
+/// more than it has, whatever the calling token holds.
+pub(in crate::api) async fn edit_token(
+    State(ctx): State<Arc<AppContext>>,
+    principal: ApiPrincipal,
+    uids: PathUids,
+    if_match: IfMatch,
+    headers: HeaderMap,
+    write: WriteRequest,
+) -> Result<Response, ApiError> {
+    require_any(&principal, Level::Write)?;
+    let token = visible_token(&ctx, &principal, &uids).await?;
+    if !may(&principal, &token, Level::Write) {
+        return Err(forbidden(
+            "editing a token needs `account:write`, and another user's an instance admin's `admin:write`",
+            "the token's owner edits it on /_account/pat",
+        ));
+    }
+    let own = token.owner_uid == principal.user().uid;
+    let (ctx, principal, headers) = (&ctx, &principal, &headers);
+    let response = write
+        .run(ctx, principal, |mode, body| async move {
+            let change = parse::<EditBody>(&body)?.into_edit()?;
+            if !own && change.label.is_some() {
+                return Err(forbidden(
+                    "another user's token keeps its label",
+                    "leave `label` out: an instance admin only gives it less access or less time",
+                ));
+            }
+            if_match.check(&token_resource(headers, principal, &token).etag()?)?;
+            let edited = match mode {
+                Mode::DryRun => {
+                    let edited = pat::plan_edit(ctx, token, &change).map_err(edit_refused)?;
+                    if edited.widens() {
+                        return Err(would_widen());
+                    }
+                    edited
+                }
+                Mode::Apply => match pat::edit(ctx, &token.owner_uid, token.uid.as_str(), &change, Widening::Refused)
+                    .await
+                    .map_err(|e| ApiError::internal(&e))?
+                {
+                    EditOutcome::Edited(edited) => {
+                        if edited.is_change() {
+                            let detail = Some(edited.audit_detail());
+                            audit::record_account(ctx, principal, "pat.edit", token.uid.as_str(), detail).await;
+                        }
+                        *edited
+                    }
+                    EditOutcome::Widens(_) => return Err(would_widen()),
+                    EditOutcome::Refused(refused) => return Err(edit_refused(refused)),
+                    EditOutcome::Gone => return Err(no_such_token()),
+                    EditOutcome::Conflict => return Err(edit_conflict("token")),
+                },
+            };
+            token_resource(headers, principal, &edited.after).tagged(StatusCode::OK)
         })
         .await;
     Ok(response)

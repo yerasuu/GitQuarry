@@ -44,8 +44,8 @@ token that also commits, comments or reviews needs `repo:write` too.
 
 Before this scope existed `repo:write` could merge. A token created then keeps
 its scopes, so it no longer merges: that is `forbidden`, with a hint naming
-`repo:merge`. A token's scopes can't be changed, so create a new one where
-merging is wanted, and revoke the old one.
+`repo:merge`. Where merging is wanted, [edit the token](#editing-a-token) and
+give it that scope.
 
 What withholding `repo:merge` does not stop:
 
@@ -63,7 +63,8 @@ What withholding `repo:merge` does not stop:
 A token expires after 90 days, or 30 if it carries `admin:read` or
 `admin:write`, unless another lifetime is picked: 30 or 90 days, a custom
 number of days, the maximum, or (with no maximum) no expiry. The shorter
-default is for new tokens only: a renewal gives every token the same one.
+default is for new tokens, and for one that an edit makes an admin token: a
+renewal gives every token the same one.
 `[api] max_token_lifetime_days` sets the most days a token may be created or
 renewed for, 365 when the key is left out; asking for more is refused and the
 default becomes the maximum when that is lower. Only an explicit `0` lifts the
@@ -89,8 +90,9 @@ through the API too:
 | --- | --- |
 | `GET /_api/v1/tokens` | The owner's tokens, git and API, this one marked `current` (`account:read`) |
 | `GET /_api/v1/users/{user_uid}/tokens` | One user's tokens: your own with `account:read`, anyone's for an admin with `admin:read` |
+| `PATCH /_api/v1/tokens/{token_uid}` `{"label", "scopes", "repos", "expires_days"}` | Give one of your own tokens (`account:write`) another label, less access or less time; an admin with `admin:write` gives anyone's less access or time (see [Editing a token](#editing-a-token)) |
 | `GET`, `DELETE /_api/v1/tokens/{token_uid}` | One token; revoke it (your own with `account:write`, anyone's for an admin with `admin:write`) |
-| `POST /_api/v1/tokens/{token_uid}/renew` `{"days": N}` | Renew another token of yours (`account:write`), only one that reaches no further than the calling token: no scope, repo, higher ceiling or path outside its own. An expired token is never renewed |
+| `POST /_api/v1/tokens/{token_uid}/renew` `{"days": N}` | Renew another token of yours (`account:write`), only one that reaches no further than the calling token: no scope that its own don't include (`repo:write` includes `repo:read`), and no repo, higher ceiling or path outside its own. An expired token is never renewed |
 
 A token answer has `owner_uid`, `label`, `kind` (`git` or `api`), `scopes`,
 `repos` (`[{repo_uid, ceiling, paths}]`), `expires_at`, `last_used_at` and
@@ -105,6 +107,47 @@ it answers `forbidden`, and the way on is a new token from `/_account/pat` or
 With `max_token_lifetime_days = 0` (no maximum), each renewal is bounded only
 by the days it asks for, so a token that keeps renewing never expires: leave
 the key out, or set a number, to keep a ceiling on every token.
+
+### Editing a token
+
+A token's label, repos, paths, scopes and expiry can be changed without making
+a new one. The secret stays the same and is never shown again, so whatever uses
+the token goes on working with the new terms, which count from the next
+request, as a revocation does. A git token never becomes an API one, nor the
+reverse, and an expired or revoked token is never brought back.
+
+An edit that gives the token more than it has (a scope, a repo, a higher
+ceiling, a path outside its own, a later expiry) gives it to anyone who copied
+the secret too. If it may have leaked, revoke it instead.
+
+| Where | What it may change |
+| --- | --- |
+| `/_account/pat` | Everything, on your own tokens. Giving more asks for your password or a 2FA code; an account with neither isn't asked, as for its SSH keys |
+| `gitquarry token edit` on the server | Everything, on any account's. Giving more needs `--yes` |
+| `PATCH /_api/v1/tokens/{token_uid}`, `gq token edit` | The label, and less of the rest, on the owner's own. Giving more is `forbidden`, whatever the calling token holds: a bearer token doesn't prove who sends it |
+
+An instance admin gives another user's token less access or less time through
+the API with `admin:write`, never more, nor another label. In a
+`PATCH`, `scopes` and `repos` each replace the whole list. A repo there is
+`{"repo_uid", "ceiling", "paths"}`: without `paths` it keeps the list it has,
+and `null` is the whole repo. `scopes` is refused for a git token. It answers
+the token as `GET` does, and takes `If-Match`, `?dry_run=true` and
+`Idempotency-Key`.
+
+The limits of a new token hold for an edited one. A later expiry never passes
+the token's creation plus the maximum, as in a renewal. A token without an
+expiry, or with one past the maximum, gets a new one in the same edit that
+gives it more access. One that is given `admin:read` or `admin:write` keeps 30
+days at most, and an edit never extends one that has them past 30 days from
+now, whatever lifetime you choose.
+
+Editing doesn't stop a token from renewing itself (`POST /tokens/self/renew`)
+within the maximum: to cut one off for good, revoke it. A repo taken off a
+token that created it can't be added back by the token itself.
+
+`updated_at` tells when a token was last edited, renewed or given a repo it
+created. The audit log keeps each edit as `pat.edit`, with what every field was and is,
+and whether it gave the token more.
 
 ## API resources
 

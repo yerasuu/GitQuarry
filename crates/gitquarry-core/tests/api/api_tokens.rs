@@ -626,3 +626,32 @@ async fn only_post_is_taken() {
     assert_eq!(page.status, StatusCode::METHOD_NOT_ALLOWED);
     assert_eq!(code(&page), "method_not_allowed");
 }
+
+/// Otherwise the token would undo on its own what its owner took from it.
+#[tokio::test]
+async fn a_repo_the_owner_takes_off_a_token_is_not_added_back_by_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path());
+    let root = env.admin("root").await;
+    let token = env.seeded(&root.uid, "root", ADMIN).await;
+    let made = env.create(&token, "tools").await;
+    let add = json!({ "repos": [made] }).to_string();
+    let page = env.add(&token, &add).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+
+    let mut kept = env.stored(&token).await.scopes;
+    kept.remove(&made);
+    let change = domain::pat::Edit {
+        repos: Some(kept.clone()),
+        ..Default::default()
+    };
+    let refused = domain::pat::Widening::Refused;
+    let outcome = domain::pat::edit(&env.ctx, &root.uid, token.uid.as_str(), &change, refused)
+        .await
+        .unwrap();
+    assert!(matches!(outcome, domain::pat::EditOutcome::Edited(_)), "{outcome:?}");
+
+    let page = env.add(&token, &add).await;
+    assert_eq!(page.status, StatusCode::NOT_FOUND, "{}", page.body);
+    assert_eq!(env.stored(&token).await.scopes, kept);
+}

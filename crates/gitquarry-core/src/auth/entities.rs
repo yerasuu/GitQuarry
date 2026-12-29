@@ -307,7 +307,7 @@ impl User {
 /// permission — see `git::http::authorize_impl` and
 /// `api::auth::ApiPrincipal::permission_on`, which re-derive that on every
 /// request and take the lower of the two.
-#[derive(Debug, Default, Serialize, Deserialize, Entity)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, Entity)]
 #[entity(collection = ".conf/pat", without_history)]
 pub struct PersonalAccessToken {
     #[serde(default)]
@@ -339,6 +339,11 @@ pub struct PersonalAccessToken {
     /// `format_unix_secs`-formatted.
     #[serde(default)]
     pub created_at: String,
+    /// `format_unix_secs`-formatted: when its label, reach or expiry last
+    /// changed. `None` if nothing did since it was made, or only before this
+    /// was recorded. Using the token doesn't count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
     /// `format_unix_secs`-formatted; lexicographically comparable against a
     /// fresh timestamp in the same format, no date parsing needed to check
     /// expiry.
@@ -358,7 +363,7 @@ pub struct PersonalAccessToken {
 /// (decision #144). Both caps apply on top of the per-repo ceiling in
 /// [`PersonalAccessToken::scopes`] and the owner's live permission, so
 /// neither can raise anything.
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ApiGrant {
     /// Never empty for a stored token: `domain::pat::create_api` refuses one.
     pub scopes: BTreeSet<ApiScope>,
@@ -368,6 +373,13 @@ pub struct ApiGrant {
     /// every key is also a key of [`PersonalAccessToken::scopes`].
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub paths: BTreeMap<Uid, BTreeSet<String>>,
+}
+
+impl ApiGrant {
+    /// Whether any of its scopes is an instance administration one.
+    pub fn administers_instance(&self) -> bool {
+        self.scopes.iter().any(|scope| scope.is_instance_admin())
+    }
 }
 
 /// The scope names are the wire form in stored tokens and in `/_api/v1`
@@ -401,8 +413,8 @@ pub enum ApiScope {
     /// their tokens, the groups they may see.
     #[serde(rename = "account:read")]
     AccountRead,
-    /// Changes the owner's own account: preferences, revoking and renewing
-    /// their tokens, the groups they manage; implies [`Self::AccountRead`].
+    /// Changes the owner's own account: preferences, narrowing, revoking and
+    /// renewing their tokens, the groups they manage; implies [`Self::AccountRead`].
     #[serde(rename = "account:write")]
     AccountWrite,
     /// Instance administration reads (every user, group and token), only
@@ -449,6 +461,27 @@ impl ApiScope {
                 | ApiScope::TrackerRead
                 | ApiScope::TrackerWrite
         )
+    }
+
+    /// Whether a token with this scope can already do everything `other` lets
+    /// it, on the same repos.
+    pub fn implies(self, other: ApiScope) -> bool {
+        self == other
+            || match self {
+                ApiScope::RepoAdmin => {
+                    matches!(other, ApiScope::RepoRead | ApiScope::RepoWrite | ApiScope::RepoMerge)
+                }
+                ApiScope::RepoWrite | ApiScope::RepoMerge => other == ApiScope::RepoRead,
+                ApiScope::TrackerWrite => other == ApiScope::TrackerRead,
+                ApiScope::PackagesWrite => other == ApiScope::PackagesRead,
+                ApiScope::AccountWrite => other == ApiScope::AccountRead,
+                ApiScope::AdminWrite => other == ApiScope::AdminRead,
+                ApiScope::RepoRead
+                | ApiScope::TrackerRead
+                | ApiScope::PackagesRead
+                | ApiScope::AccountRead
+                | ApiScope::AdminRead => false,
+            }
     }
 
     pub fn as_str(self) -> &'static str {

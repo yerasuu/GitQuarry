@@ -18,7 +18,7 @@ mod users;
 pub(super) use groups::{
     add_member, create_group, delete_group, list_groups, remove_member, update_group, update_member, view_group,
 };
-pub(super) use tokens::{list_tokens, list_user_tokens, renew_token, revoke_token, view_token};
+pub(super) use tokens::{edit_token, list_tokens, list_user_tokens, renew_token, revoke_token, view_token};
 pub(super) use users::{create_user, delete_user, list_users, update_user, view_user};
 
 use super::auth::{ApiPrincipal, Level};

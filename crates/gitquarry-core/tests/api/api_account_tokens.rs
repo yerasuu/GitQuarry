@@ -1,7 +1,8 @@
 //! `/_api/v1/tokens` and `/_api/v1/tokens/{token_uid}…` as a client sees
 //! them, through `api::router`: the owner's own tokens under `account:*`,
 //! anyone's for an instance admin under `admin:*`, never a secret or hash,
-//! and no token renewing one that reaches more than it does.
+//! no token renewing one that reaches more than it does, and none giving
+//! itself or another more than it has.
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
@@ -462,6 +463,10 @@ async fn a_token_renews_only_a_token_it_covers() {
         .unwrap()
         .unwrap();
     assert_eq!(stored.expires_at.as_deref(), json(&renewed)["expires_at"].as_str());
+    // `account:write` includes `account:read`.
+    let implied = env.token(&alice.uid, &[ApiScope::AccountRead]).await;
+    let page = env.call(Method::POST, &renew(&implied), &renewer, None).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
 
     let whole_repo = env
         .api_token(
@@ -565,5 +570,240 @@ async fn a_revoked_token_is_audited_when_its_archived_copy_stays_in_the_bucket()
             told["hint"].as_str().unwrap().contains("--archived-credentials"),
             "{told}"
         );
+    }
+}
+
+#[tokio::test]
+async fn an_edit_narrows_each_field_at_once_and_is_audited() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path());
+    let alice = env.user("alice", false).await;
+    let one = env.repo("alice/one").await;
+    let two = env.repo("alice/two").await;
+    let writer = env.token(&alice.uid, WRITE).await;
+    let agent = env
+        .api_token(
+            &alice.uid,
+            &[ApiScope::RepoWrite],
+            BTreeMap::from([
+                (one.clone(), Permission::Developer),
+                (two.clone(), Permission::Developer),
+            ]),
+            BTreeMap::new(),
+        )
+        .await;
+    let uri = format!("/_api/v1/tokens/{}", agent.uid);
+    let view = async |repo: &Uid| {
+        let uri = format!("/_api/v1/repos/{repo}");
+        env.call(Method::GET, &uri, &agent, None).await.status
+    };
+    assert_eq!(view(&two).await, StatusCode::OK);
+
+    let body = serde_json::json!({
+        "label": "reader",
+        "scopes": ["repo:read"],
+        "repos": [{ "repo_uid": one, "ceiling": "reporter", "paths": ["docs"] }],
+        "expires_days": 7,
+    })
+    .to_string();
+    let dry = env
+        .call(Method::PATCH, &format!("{uri}?dry_run=true"), &writer, Some(&body))
+        .await;
+    assert_eq!(dry.status, StatusCode::OK, "{}", dry.body);
+    assert_eq!(env.stored(&agent).await.label, "agent");
+
+    let page = env.call(Method::PATCH, &uri, &writer, Some(&body)).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let answer = json(&page);
+    assert_eq!(answer["label"], "reader");
+    assert_eq!(answer["scopes"], serde_json::json!(["repo:read"]));
+    assert_eq!(
+        answer["repos"],
+        serde_json::json!([{ "repo_uid": one, "ceiling": "reporter", "paths": ["docs"] }])
+    );
+    let stored = env.stored(&agent).await;
+    assert_eq!(answer["expires_at"].as_str(), stored.expires_at.as_deref());
+    assert!(!page.body.contains(&stored.token_hash), "{}", page.body);
+
+    // The same secret, by the new terms from the next request on.
+    assert_eq!(view(&one).await, StatusCode::OK);
+    assert_eq!(view(&two).await, StatusCode::NOT_FOUND);
+
+    let trail = audit::list_recent(&env.ctx.backend(), &env.ctx.cipher).await.unwrap();
+    let edits: Vec<_> = trail.iter().filter(|e| e.action == "pat.edit").collect();
+    let [edit] = edits.as_slice() else { panic!("{edits:?}") };
+    assert_eq!(
+        (edit.actor.as_str(), edit.target.as_str()),
+        ("alice", agent.uid.as_str())
+    );
+    let detail = edit.detail.as_deref().unwrap();
+    for part in ["widened=false", r#""agent" -> "reader""#, "repo:write -> repo:read"] {
+        assert!(detail.contains(part), "no {part} in {detail}");
+    }
+}
+
+/// Not even with a token that could do all of it: a bearer token doesn't say
+/// who sends it.
+#[tokio::test]
+async fn no_token_gives_itself_or_another_more_than_it_has() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path());
+    let root = env.user("root", true).await;
+    let one = env.repo("root/one").await;
+    let two = env.repo("root/two").await;
+    let docs = BTreeSet::from(["docs".to_string()]);
+    let all = env
+        .api_token(
+            &root.uid,
+            &ApiScope::ALL,
+            BTreeMap::from([(one.clone(), Permission::Owner), (two.clone(), Permission::Owner)]),
+            BTreeMap::new(),
+        )
+        .await;
+    let agent = env
+        .api_token(
+            &root.uid,
+            &[ApiScope::AccountWrite, ApiScope::RepoRead],
+            BTreeMap::from([(one.clone(), Permission::Reporter)]),
+            BTreeMap::from([(one.clone(), docs)]),
+        )
+        .await;
+    let uri = format!("/_api/v1/tokens/{}", agent.uid);
+    let before = env.stored(&agent).await;
+
+    for body in [
+        serde_json::json!({ "scopes": ["account:write", "repo:read", "admin:write"] }),
+        serde_json::json!({ "scopes": ["account:write", "repo:write"] }),
+        serde_json::json!({ "repos": [{ "repo_uid": one, "ceiling": "owner" }] }),
+        serde_json::json!({ "repos": [{ "repo_uid": two, "ceiling": "reporter" }] }),
+        serde_json::json!({ "repos": [{ "repo_uid": Uid::new(), "ceiling": "reporter" }] }),
+        serde_json::json!({ "repos": [{ "repo_uid": "not-a-uid", "ceiling": "reporter" }] }),
+        serde_json::json!({ "repos": [{ "repo_uid": one, "ceiling": "reporter", "paths": null }] }),
+        serde_json::json!({ "repos": [{ "repo_uid": one, "ceiling": "reporter", "paths": ["docs", "src"] }] }),
+        serde_json::json!({ "expires_days": 365 }),
+        serde_json::json!({ "label": "x", "expires_days": 200 }),
+    ] {
+        for caller in [&agent, &all] {
+            for uri in [format!("{uri}?dry_run=true"), uri.clone()] {
+                let page = env.call(Method::PATCH, &uri, caller, Some(&body.to_string())).await;
+                refused(&page, StatusCode::FORBIDDEN, "forbidden");
+            }
+        }
+    }
+    let after = env.stored(&agent).await;
+    assert_eq!(
+        (&after.label, &after.scopes, &after.api, &after.expires_at),
+        (&before.label, &before.scopes, &before.api, &before.expires_at)
+    );
+}
+
+#[tokio::test]
+async fn a_token_is_edited_by_its_owner_and_narrowed_by_an_admin() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path());
+    let alice = env.user("alice", false).await;
+    let bob = env.user("bob", false).await;
+    let root = env.user("root", true).await;
+    let target = env.token(&alice.uid, WRITE).await;
+    let reader = env.token(&alice.uid, READ).await;
+    let bobs = env.token(&bob.uid, WRITE).await;
+    let admin = env
+        .token(&root.uid, &[ApiScope::AccountWrite, ApiScope::AdminWrite])
+        .await;
+    let uri = format!("/_api/v1/tokens/{}", target.uid);
+    let rename = Some(r#"{"label":"mine"}"#);
+
+    let page = env.call(Method::PATCH, &uri, &reader, rename).await;
+    refused(&page, StatusCode::FORBIDDEN, "forbidden");
+    let page = env.call(Method::PATCH, &uri, &bobs, rename).await;
+    refused(&page, StatusCode::NOT_FOUND, "not_found");
+    let own_only = env
+        .token(&root.uid, &[ApiScope::AccountWrite, ApiScope::AdminRead])
+        .await;
+    let sooner = Some(r#"{"expires_days":3}"#);
+    let page = env.call(Method::PATCH, &uri, &own_only, sooner).await;
+    refused(&page, StatusCode::FORBIDDEN, "forbidden");
+    let later = Some(r#"{"expires_days":200}"#);
+    let more = Some(r#"{"scopes":["account:write","admin:read"]}"#);
+    for body in [rename, later, more] {
+        let page = env.call(Method::PATCH, &uri, &admin, body).await;
+        refused(&page, StatusCode::FORBIDDEN, "forbidden");
+    }
+    let before = env.stored(&target).await;
+    assert_eq!((before.label.as_str(), &before.updated_at), ("agent", &None));
+
+    let page = env.call(Method::PATCH, &uri, &admin, sooner).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let after = env.stored(&target).await;
+    assert!(after.expires_at < before.expires_at);
+    assert_eq!(json(&page)["updated_at"].as_str(), after.updated_at.as_deref());
+    let trail = audit::list_recent(&env.ctx.backend(), &env.ctx.cipher).await.unwrap();
+    let edit = trail.iter().find(|e| e.action == "pat.edit").unwrap();
+    assert_eq!(
+        (edit.actor.as_str(), edit.target.as_str()),
+        ("root", target.uid.as_str())
+    );
+
+    // A token may narrow itself, down to one that can't do it again.
+    let narrow = Some(r#"{"scopes":["account:read"]}"#);
+    let page = env.call(Method::PATCH, &uri, &target, narrow).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let page = env.call(Method::PATCH, &uri, &target, rename).await;
+    refused(&page, StatusCode::FORBIDDEN, "forbidden");
+}
+
+#[tokio::test]
+async fn an_expired_or_revoked_token_is_not_edited() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path());
+    let alice = env.user("alice", false).await;
+    let writer = env.token(&alice.uid, WRITE).await;
+    let other = env.token(&alice.uid, READ).await;
+    let uri = format!("/_api/v1/tokens/{}", other.uid);
+    let body = Some(r#"{"label":"back","expires_days":5}"#);
+
+    env.expire(&other).await;
+    let page = env.call(Method::PATCH, &uri, &writer, body).await;
+    refused(&page, StatusCode::FORBIDDEN, "forbidden");
+    assert!(page.body.contains("expired"), "{}", page.body);
+    assert_eq!(env.stored(&other).await.label, "agent");
+
+    env.call(Method::DELETE, &uri, &writer, None).await;
+    let page = env.call(Method::PATCH, &uri, &writer, body).await;
+    refused(&page, StatusCode::NOT_FOUND, "not_found");
+    assert!(!env.exists(&other).await);
+}
+
+#[tokio::test]
+async fn a_malformed_edit_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path());
+    let alice = env.user("alice", false).await;
+    let one = env.repo("alice/one").await;
+    let writer = env.token(&alice.uid, WRITE).await;
+    let (git, _) = domain::pat::create(
+        &env.ctx,
+        &alice.uid,
+        "laptop",
+        BTreeMap::from([(one.clone(), Permission::Developer)]),
+        Lifetime::Default,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let uri = format!("/_api/v1/tokens/{}", git.uid);
+    let repo = serde_json::json!({ "repo_uid": one, "ceiling": "reporter" });
+
+    for body in [
+        serde_json::json!({ "label": "" }),
+        serde_json::json!({ "scopes": ["repo:read"] }),
+        serde_json::json!({ "scopes": ["repo:everything"] }),
+        serde_json::json!({ "repos": [] }),
+        serde_json::json!({ "repos": [repo, repo] }),
+        serde_json::json!({ "expires_days": 0 }),
+        serde_json::json!({ "secret": "gqpat_mine" }),
+    ] {
+        let page = env.call(Method::PATCH, &uri, &writer, Some(&body.to_string())).await;
+        refused(&page, StatusCode::BAD_REQUEST, "invalid_parameter");
     }
 }

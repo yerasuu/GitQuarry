@@ -15,6 +15,7 @@ mod auth_domain_group;
 mod auth_domain_group_races;
 mod auth_domain_passkey;
 mod auth_domain_pat;
+mod auth_domain_pat_edit;
 mod auth_domain_pat_lifetime;
 mod auth_domain_user;
 mod auth_domain_user_delete;
