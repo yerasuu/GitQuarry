@@ -33,8 +33,8 @@ gq auth status
 | `gq token list [--user NAME]` / `view UID` | Your tokens (`account:read`), or a user's for an admin (`admin:read`) |
 | `gq user list [--username NAME]` / `view [NAME]` / `edit [NAME]` | Look users up; your own preferences (`--theme`, `--text-size`, `--density`, `--locale`); an admin's `--admin`, `--storage-quota BYTES\|none` |
 | `gq user create NAME` / `delete NAME [--yes]` | Create or delete a user (admin, `admin:write`) |
-| `gq group list` / `view` / `create [--parent PATH]` / `edit` / `delete [--yes]` | Groups, by path |
-| `gq group member add` / `edit` / `remove GROUP USER [--role ROLE]` | A group's members (its owners) |
+| `gq group list` / `view` / `create [--parent PATH]` / `edit` / `delete [--yes]` | Groups, by path; `account:read` to read them, `groups:write` to create a subgroup or edit one of yours (see [Managing groups](api.md#managing-groups)), `admin:write` for the rest |
+| `gq group member add` / `edit` / `remove GROUP USER [--role ROLE]` | A group's members (its owners, with `groups:write`; `account:write` doesn't do it) |
 | `gq mr list` / `view` / `diff` / `create` / `comment` / `review` / `edit` / `close` / `reopen` / `ready` / `draft` / `merge` | Merge requests, by number; `merge` needs a token with `repo:merge` or `repo:admin`, not just `repo:write` |
 | `gq mr issue list` / `add` / `remove MR ISSUE...` | The issues linked to a merge request; `add` takes `--close` or `--no-close`, which stands above a `closes #N` in the text (needs `tracker:write` and `repo:write`) |
 | `gq release list` / `view` / `create` / `edit` / `delete` | Releases, by tag |

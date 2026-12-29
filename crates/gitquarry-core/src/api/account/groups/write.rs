@@ -253,7 +253,7 @@ pub(in crate::api) async fn delete_group(
     headers: HeaderMap,
     write: WriteRequest,
 ) -> Result<Response, ApiError> {
-    require_any(&principal, Subject::Groups, Subject::AdminGroups, Level::Write)?;
+    require_any(&principal, Subject::Groups, Subject::AdminGroups, Level::Read)?;
     let found = lookup(&ctx, &principal, &uids).await?;
     if !principal.may(Subject::AdminGroups, Level::Write) {
         return Err(forbidden(

@@ -309,6 +309,62 @@ async fn a_group_covers_itself_and_those_inside_it_and_nothing_else() {
     assert_eq!(env.denied(&giver, &target, &raise).await, TokenRefusal::Reach);
 }
 
+/// Condition 3, for the groups a token runs: the same, one inside it, or all.
+#[tokio::test]
+async fn a_token_gives_no_groups_to_run_but_its_own_and_those_inside_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path()).await;
+    let team = env.group("team", None).await;
+    let web = env.group("web", Some(&team)).await;
+    let api = env.group("api", Some(&web)).await;
+    let other = env.group("other", None).await;
+    let listed = |groups: &[&Group]| Within::Listed(groups.iter().map(|group| group.uid.clone()).collect());
+    let running = |groups: Within| {
+        let mut permissions = Permissions::from(BTreeSet::from([ApiScope::AccountWrite]));
+        permissions.levels.insert(Subject::Groups, Level::Write);
+        permissions.groups = Some(groups);
+        permissions
+    };
+    let run = |groups| Edit {
+        permissions: Some(running(groups)),
+        ..Edit::default()
+    };
+
+    // `account:write` alone gives none, whatever groups its owner runs.
+    let plain = env.token(&[ApiScope::AccountWrite], &[], as_is).await;
+    let target = env.token(&[ApiScope::AccountRead], &[], as_is).await;
+    assert_eq!(
+        env.denied(&plain, &target, &run(listed(&[&team]))).await,
+        TokenRefusal::Reach
+    );
+
+    for (outer, inner, covered) in [
+        (Within::Own, Within::Own, true),
+        (Within::Own, listed(&[&team]), true),
+        (listed(&[&team]), listed(&[&team]), true),
+        (listed(&[&team]), listed(&[&web, &api]), true),
+        (listed(&[&web]), listed(&[&team]), false),
+        (listed(&[&web]), listed(&[&api, &other]), false),
+        (listed(&[&team]), Within::Own, false),
+    ] {
+        let held = running(outer.clone());
+        let giver = env
+            .token(&[ApiScope::AccountWrite], &[], |token| {
+                let grant = token.api.as_mut().unwrap();
+                grant.permissions = held.levels;
+                grant.groups = held.groups;
+            })
+            .await;
+        let target = env.token(&[ApiScope::PackagesRead], &[], as_is).await;
+        if covered {
+            env.given(env.edit(&giver, &target, &run(inner)).await);
+        } else {
+            let refusal = env.denied(&giver, &target, &run(inner.clone())).await;
+            assert_eq!(refusal, TokenRefusal::Reach, "{outer:?} over {inner:?}");
+        }
+    }
+}
+
 /// Condition 3: the repo could leave the group, and only the other token would
 /// keep it. It could join the group as well, which is no better the other way.
 #[tokio::test]

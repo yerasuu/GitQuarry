@@ -1,7 +1,7 @@
 //! The catalogue of token permissions, and the ones each stored scope name is
 //! read as.
 
-use gitquarry_core::auth::entities::{ApiGrant, ApiScope};
+use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Group};
 use gitquarry_core::auth::token_permissions::{CATALOGUE, CreateIn, Level, Place, Reach, Risk, Subject, Within};
 use gitquarry_core::storage::uid::Uid;
 use std::collections::BTreeSet;
@@ -42,7 +42,7 @@ fn each_stored_scope_is_read_as_these_permissions_and_no_other() {
     let read = ["contents:read", "merge_requests:read", "releases:read"];
     let write = ["contents:write", "merge_requests:write", "releases:write", "fork:write"];
     let account_read = ["profile:read", "tokens:read", "groups:read"];
-    let account_write = ["profile:write", "tokens:write", "groups:write"];
+    let account_write = ["profile:write", "tokens:write"];
     let admin_read = ["admin_users:read", "admin_groups:read", "admin_tokens:read"];
     let admin_write = ["admin_users:write", "admin_groups:write", "admin_tokens:write"];
     for (scope, permissions) in [
@@ -58,7 +58,7 @@ fn each_stored_scope_is_read_as_these_permissions_and_no_other() {
         (ApiScope::PackagesRead, vec!["packages:read"]),
         (ApiScope::PackagesWrite, vec!["packages:read", "packages:write"]),
         (ApiScope::AccountRead, account_read.to_vec()),
-        (ApiScope::AccountWrite, [account_read, account_write].concat()),
+        (ApiScope::AccountWrite, [&account_read[..], &account_write].concat()),
         (ApiScope::AdminRead, admin_read.to_vec()),
         (ApiScope::AdminWrite, [admin_read, admin_write].concat()),
     ] {
@@ -123,8 +123,8 @@ fn a_translated_grant_is_named_by_what_it_came_from() {
     }
 }
 
-/// Until the endpoints ask where a permission is held, a token that holds it
-/// over some places only must not have it over all of them.
+/// Until the endpoints ask which namespace a permission is held over, a token
+/// that holds it over some only must not have it over all of them.
 #[test]
 fn a_permission_held_over_a_list_of_places_is_not_held_everywhere() {
     let everything = ApiGrant {
@@ -134,7 +134,7 @@ fn a_permission_held_over_a_list_of_places_is_not_held_everywhere() {
         groups: Some(Within::Own),
         ..ApiGrant::default()
     };
-    let confined = [Subject::RepoCreate, Subject::Packages, Subject::Groups];
+    let confined = [Subject::RepoCreate, Subject::Packages];
     let whole = Reach::from(&everything);
     assert!(confined.iter().all(|&subject| whole.holds(subject, Level::Write)));
 
@@ -157,4 +157,33 @@ fn a_permission_held_over_a_list_of_places_is_not_held_everywhere() {
         assert_eq!(reach.create_in(), None);
         assert!(reach.holds(Subject::Contents, Level::Write));
     }
+}
+
+#[test]
+fn a_permission_on_groups_is_over_those_listed_and_the_ones_inside_them() {
+    let group = |name: &str| Group {
+        uid: Uid::new(),
+        name: name.to_string(),
+        ..Group::default()
+    };
+    let (team, web, other) = (group("team"), group("team/web"), group("other"));
+    let over = |groups: Option<Within>| {
+        Reach::from(&ApiGrant {
+            permissions: [(Subject::Groups, Level::Write)].into(),
+            groups,
+            ..ApiGrant::default()
+        })
+    };
+    let listed = |group: &Group| over(Some(Within::Listed([group.uid.clone()].into())));
+    let chains = [vec![team.clone()], vec![team.clone(), web.clone()], vec![other]];
+    for (reach, expected) in [
+        (over(Some(Within::Own)), [true, true, true]),
+        (listed(&team), [true, true, false]),
+        (listed(&web), [false, true, false]),
+        (over(Some(Within::Listed(BTreeSet::new()))), [false, false, false]),
+        (over(None), [false, false, false]),
+    ] {
+        assert_eq!(chains.each_ref().map(|chain| reach.is_over_group(chain)), expected);
+    }
+    assert!(!over(None).holds(Subject::Groups, Level::Read));
 }

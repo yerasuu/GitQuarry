@@ -1,6 +1,7 @@
 //! What each of the twelve stored scope names lets a token do, over every
 //! operation of the route table. The table here is the contract: however the
-//! server decides, a token made before keeps this reach and gains nothing.
+//! server decides, a token made before keeps this reach and gains nothing. The
+//! one thing it lost is that `account:write` ran its owner's groups.
 
 use ApiScope::{
     AccountRead, AccountWrite, AdminRead, AdminWrite, PackagesRead, PackagesWrite, RepoAdmin, RepoMerge, RepoRead,
@@ -17,6 +18,7 @@ use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain;
 use gitquarry_core::auth::domain::pat::Lifetime;
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission};
+use gitquarry_core::auth::token_permissions::{Level, Subject, Within};
 use gitquarry_core::config::ApiSection;
 use gitquarry_core::migrations::{Mode, token_permissions};
 use gitquarry_core::storage::entities::Visibility;
@@ -217,24 +219,24 @@ const CASES: &[Case] = &[
     case("create_group", "/groups", NONE)
         .body(r#"{"name":"fresh"}"#)
         .or_admin(ADMIN_WRITE),
-    case("create_group", "/groups", ACCOUNT_WRITE)
+    case("create_group", "/groups", NONE)
         .body(r#"{"name":"sub","parent":"{group}"}"#)
         .or_admin(ADMIN_WRITE),
     case("get_group", "/groups/{group}", ACCOUNT_READ).or_admin(ADMIN_READ),
-    case("update_group", "/groups/{group}", ACCOUNT_WRITE)
+    case("update_group", "/groups/{group}", NONE)
         .body(r#"{"description":"new"}"#)
         .or_admin(ADMIN_WRITE),
     case("update_group", "/groups/{group}", NONE)
         .body(r#"{"storage_quota_bytes":1}"#)
         .or_admin(ADMIN_WRITE),
     case("delete_group", "/groups/{group}", NONE).or_admin(ADMIN_WRITE),
-    case("add_group_member", "/groups/{group}/members", ACCOUNT_WRITE)
+    case("add_group_member", "/groups/{group}/members", NONE)
         .body(r#"{"user":"{bob}","role":"owner"}"#)
         .or_admin(ADMIN_WRITE),
-    case("update_group_member", "/groups/{group}/members/{my_uid}", ACCOUNT_WRITE)
+    case("update_group_member", "/groups/{group}/members/{my_uid}", NONE)
         .body(r#"{"role":"owner"}"#)
         .or_admin(ADMIN_WRITE),
-    case("remove_group_member", "/groups/{group}/members/{my_uid}", ACCOUNT_WRITE).or_admin(ADMIN_WRITE),
+    case("remove_group_member", "/groups/{group}/members/{my_uid}", NONE).or_admin(ADMIN_WRITE),
     // An admin's reach is over anyone's tokens, not over a list of their own.
     case("list_tokens", "/tokens", ACCOUNT_READ),
     case("get_token", "/tokens/{my_token}", ACCOUNT_READ).or_admin(ADMIN_READ),
@@ -500,6 +502,70 @@ async fn a_token_an_older_release_stored_reaches_what_it_did_there() {
 async fn a_migrated_token_reaches_what_it_did_before() {
     for owner_is_admin in [false, true] {
         walk_every_operation(owner_is_admin, Form::Migrated).await;
+    }
+}
+
+/// What `account:write` was in one, each of its parts reaches alone.
+#[tokio::test]
+async fn each_account_permission_reaches_its_own_area_and_no_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path(), false, Form::Made).await;
+    let methods = fx.operations().await;
+    let requests = [
+        (
+            Subject::Profile,
+            Level::Write,
+            "update_user",
+            "/users/{my_uid}",
+            r#"{"theme":"dark"}"#,
+        ),
+        (Subject::Tokens, Level::Read, "list_tokens", "/tokens", ""),
+        (
+            Subject::Tokens,
+            Level::Write,
+            "revoke_token_by_uid",
+            "/tokens/{my_token}",
+            "",
+        ),
+        (Subject::Groups, Level::Read, "get_group", "/groups/{group}", ""),
+        (
+            Subject::Groups,
+            Level::Write,
+            "update_group",
+            "/groups/{group}",
+            r#"{"description":"new"}"#,
+        ),
+        (
+            Subject::Groups,
+            Level::Write,
+            "add_group_member",
+            "/groups/{group}/members",
+            r#"{"user":"{bob}","role":"developer"}"#,
+        ),
+    ];
+    for held in [Subject::Profile, Subject::Tokens, Subject::Groups] {
+        for level in [Level::Read, Level::Write] {
+            let grant = ApiGrant {
+                permissions: BTreeMap::from([(held, level)]),
+                groups: (held == Subject::Groups).then_some(Within::Own),
+                ..ApiGrant::default()
+            };
+            let made = domain::pat::create_api(&fx.ctx, &fx.owner, "agent", BTreeMap::new(), grant, Lifetime::Default);
+            let (token, secret) = made.await.unwrap().unwrap();
+            for (subject, needed, operation, path, body) in requests {
+                let request = case(operation, path, NONE);
+                let method = &methods[operation];
+                let query = if method == "GET" { "" } else { "?dry_run=true" };
+                let uri = format!("{}{query}", fx.fill(path, &token.uid));
+                let page = fx.call(method, &uri, &secret, fx.fill(body, &token.uid)).await;
+                assert_eq!(
+                    fx.let_through(&request, &page),
+                    subject == held && level >= needed,
+                    "{held:?} {level:?} on {operation}: {}",
+                    page.body
+                );
+            }
+        }
     }
 }
 

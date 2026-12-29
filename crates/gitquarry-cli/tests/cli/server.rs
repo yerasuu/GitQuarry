@@ -6,6 +6,7 @@ use gitquarry_core::api;
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::domain::pat::Lifetime;
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission};
+use gitquarry_core::auth::token_permissions::{Level, Subject};
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_test_support::{Work, git, serve_core_tracker_api, spawn_tracker};
@@ -190,16 +191,32 @@ impl Server {
     /// A new token of `owner`'s with `scopes` and no repo, for the account
     /// and admin commands.
     pub async fn account_token(&self, owner: &str, scopes: &[ApiScope]) -> String {
+        let grant = ApiGrant {
+            scopes: scopes.iter().copied().collect(),
+            ..ApiGrant::default()
+        };
+        self.granted(owner, grant).await
+    }
+
+    /// [`Self::account_token`] with `account:write`, that runs `owner`'s groups
+    /// too.
+    pub async fn groups_token(&self, owner: &str) -> String {
+        let account = ApiGrant {
+            scopes: [ApiScope::AccountWrite].into(),
+            ..ApiGrant::default()
+        };
+        let mut grant = account.translated().into_owned();
+        grant.permissions.insert(Subject::Groups, Level::Write);
+        self.granted(owner, grant).await
+    }
+
+    async fn granted(&self, owner: &str, grant: ApiGrant) -> String {
         let owner = gitquarry_core::auth::access::get_user(self.ctx.backend().as_ref(), &self.ctx.cipher, owner)
             .await
             .unwrap()
             .0
             .unwrap()
             .uid;
-        let grant = ApiGrant {
-            scopes: scopes.iter().copied().collect(),
-            ..ApiGrant::default()
-        };
         gitquarry_core::auth::domain::pat::create_api(
             &self.ctx,
             &owner,

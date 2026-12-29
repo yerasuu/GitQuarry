@@ -395,6 +395,7 @@ impl PersonalAccessToken {
 /// [`PersonalAccessToken::scopes`] and the owner's live permission, so
 /// neither can raise anything.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(from = "StoredGrant")]
 pub struct ApiGrant {
     /// What the token may do as releases up to 0.8.0 stored it, and as a caller
     /// may still ask for it. Where it isn't empty it is all that counts, by
@@ -418,12 +419,64 @@ pub struct ApiGrant {
     /// Where [`Subject::Packages`] is held.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub packages_in: Option<Within>,
-    /// Where [`Subject::Groups`] is held.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Where [`Subject::Groups`] is held, those inside each group included.
+    #[serde(rename = "groups_in", default, skip_serializing_if = "Option::is_none")]
     pub groups: Option<Within>,
     /// Whether the token may name, by itself, the repos it made.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub adds_created: bool,
+}
+
+/// [`ApiGrant`] as it may be in the bucket.
+#[derive(Deserialize)]
+struct StoredGrant {
+    scopes: BTreeSet<ApiScope>,
+    #[serde(default)]
+    permissions: BTreeMap<Subject, Level>,
+    #[serde(default)]
+    paths: BTreeMap<Uid, BTreeSet<String>>,
+    #[serde(default)]
+    create_in: Option<CreateIn>,
+    #[serde(default)]
+    packages_in: Option<Within>,
+    #[serde(default)]
+    groups_in: Option<Within>,
+    /// What `groups_in` was called while `account:write` was still translated
+    /// into running groups. Nothing else gave that then, so whoever has this
+    /// never asked for it, and only reads them (see #1342).
+    #[serde(default)]
+    groups: Option<Within>,
+    #[serde(default)]
+    adds_created: bool,
+}
+
+impl From<StoredGrant> for ApiGrant {
+    fn from(stored: StoredGrant) -> Self {
+        let StoredGrant {
+            scopes,
+            mut permissions,
+            paths,
+            create_in,
+            packages_in,
+            groups_in,
+            groups,
+            adds_created,
+        } = stored;
+        if groups.is_some()
+            && let Some(level) = permissions.get_mut(&Subject::Groups)
+        {
+            *level = Level::Read;
+        }
+        ApiGrant {
+            scopes,
+            permissions,
+            paths,
+            create_in,
+            packages_in,
+            groups: groups_in.or(groups),
+            adds_created,
+        }
+    }
 }
 
 /// The scope names are the wire form in stored tokens and in `/_api/v1`
@@ -457,8 +510,10 @@ pub enum ApiScope {
     /// their tokens, the groups they may see.
     #[serde(rename = "account:read")]
     AccountRead,
-    /// Changes the owner's own account: preferences, editing, revoking and
-    /// renewing their tokens, the groups they manage; implies [`Self::AccountRead`].
+    /// Changes the owner's own account: preferences, and editing, revoking and
+    /// renewing their tokens; implies [`Self::AccountRead`]. Never the groups
+    /// they run, whose members reach repos the token doesn't name: that takes
+    /// `groups:write`, which no name here says.
     #[serde(rename = "account:write")]
     AccountWrite,
     /// Instance administration reads (every user, group and token), only

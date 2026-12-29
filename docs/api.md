@@ -14,7 +14,8 @@ publishing packages), lists the repos you hold a permission on, and says what th
 token will be able to do before you create it. The read-only scopes
 (`repo:read`, `tracker:read`, `packages:read`, `account:read`, `admin:read`) are how a token is kept to
 reading. `repo:write` never merges (see [Merging](#merging) below).
-`account:*` reaches the owner's own account, tokens and groups;
+`account:*` reaches the owner's own account and tokens, and reads their groups
+without changing them (see [Managing groups](#managing-groups));
 `admin:*` every user, group and token, and only while the owner is an
 instance admin: the check is made on each request, so a demoted admin's
 tokens lose it at once. Neither needs a repo, and neither reaches into a
@@ -57,6 +58,21 @@ What withholding `repo:merge` does not stop:
 - API tokens are refused by git, but a git token or an SSH key pushes with its
   own rules, and a federation token created with "merge" merges through `/_api/pulls`.
   Don't hand those to an agent that must not merge.
+
+### Managing groups
+
+Creating a subgroup, editing a group's description and adding, changing or
+removing its members need the `groups:write` permission, and an owner of the
+group or of one it is inside. An instance admin does it with `admin:write`.
+
+No scope includes `groups:write`. `account:write` used to manage every group its
+owner runs, and so could make anybody an owner of them and reach repos the token
+doesn't name. It now only reads them, in every token, those created before
+included: the rest is `forbidden`, with a hint naming `groups:write`.
+
+A token has `groups:write` over all the groups its owner runs, or over chosen
+ones and those inside them; the others are `not_found` to it. No page or command
+gives it yet, so for now a group's owner manages it on `/_groups`.
 
 ### Lifetime
 
@@ -165,7 +181,7 @@ expiry, or with one past the maximum, gets a new one in the same edit that
 gives it more access. An edit that gives anything more to a token that can
 administer something leaves it a shorter time, counted from the edit: at most
 30 days with `admin:read` or `admin:write`, and 90 with `repo:admin` or
-`account:write`. More days than that are refused if you ask for them; if you
+`groups:write`. More days than that are refused if you ask for them; if you
 choose no lifetime, a later expiry is brought forward.
 
 An edit that brings the expiry forward also sets the latest the token can be
@@ -215,10 +231,10 @@ Users and groups, by uid, with the web UI's rules (`/_users`, `/_groups`):
 | `POST /_api/v1/users` `{username, email, is_admin, pubkey}` | Create a user, with no password (admin, `admin:write`) |
 | `GET`, `PATCH`, `DELETE /_api/v1/users/{user_uid}` | One user; your own preferences (`text_size`, `theme`, `density`, `locale`, `favorites_public`; `account:write`); `is_admin` and `storage_quota_bytes` (admin, `admin:write`); delete (admin, `admin:write`) |
 | `GET /_api/v1/groups?name=` | The groups you belong to and their subgroups (`account:read`), every group for an admin (`admin:read`); `name` looks one up by path |
-| `POST /_api/v1/groups` `{name, parent, description}` | A subgroup of a group you own (`account:write`), or a top-level group (admin, `admin:write`); you become its owner |
-| `GET`, `PATCH`, `DELETE /_api/v1/groups/{group_uid}` | One group; its description (its owners), `storage_quota_bytes` (admin, `admin:write`); delete it once it has no subgroups (admin, `admin:write`) |
-| `POST /_api/v1/groups/{group_uid}/members` `{user, role}` | Add a member, or set the role of one (the group's owners, `account:write`) |
-| `PATCH`, `DELETE /_api/v1/groups/{group_uid}/members/{user_uid}` | Change a member's role, remove a member |
+| `POST /_api/v1/groups` `{name, parent, description}` | A subgroup of a group you own ([`groups:write`](#managing-groups)), or a top-level group (admin, `admin:write`); you become its owner |
+| `GET`, `PATCH`, `DELETE /_api/v1/groups/{group_uid}` | One group (`account:read`); its description (its owners, `groups:write`), `storage_quota_bytes` (admin, `admin:write`); delete it once it has no subgroups (admin, `admin:write`) |
+| `POST /_api/v1/groups/{group_uid}/members` `{user, role}` | Add a member, or set the role of one (the group's owners, `groups:write`) |
+| `PATCH`, `DELETE /_api/v1/groups/{group_uid}/members/{user_uid}` | Change a member's role, remove a member (the group's owners, `groups:write`) |
 
 A user answer always has `username`; its `account` (email, admin flag,
 quota, preferences, whether a password and 2FA are set, never their

@@ -11,6 +11,7 @@ use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain;
 use gitquarry_core::auth::domain::pat::Lifetime;
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Group, Permission, User};
+use gitquarry_core::auth::token_permissions::{Level, Subject, Within};
 use gitquarry_core::crypto::CompressionStrategy;
 use gitquarry_core::storage::audit;
 use gitquarry_core::storage::uid::Uid;
@@ -22,7 +23,6 @@ use std::path::Path;
 use std::sync::Arc;
 
 const READ: &[ApiScope] = &[ApiScope::AccountRead];
-const WRITE: &[ApiScope] = &[ApiScope::AccountWrite];
 
 struct Env {
     ctx: Arc<AppContext>,
@@ -50,22 +50,76 @@ impl Env {
     }
 
     async fn token(&self, owner: &User, scopes: &[ApiScope]) -> String {
-        let grant = ApiGrant {
-            scopes: scopes.iter().copied().collect(),
-            ..ApiGrant::default()
-        };
-        domain::pat::create_api(
+        self.granted(
+            owner,
+            ApiGrant {
+                scopes: scopes.iter().copied().collect(),
+                ..ApiGrant::default()
+            },
+        )
+        .await
+        .1
+    }
+
+    /// The secret of a token with `groups:write` and nothing else.
+    async fn manager(&self, owner: &User) -> String {
+        self.manager_of(owner, Within::Own).await
+    }
+
+    async fn manager_of(&self, owner: &User, groups: Within) -> String {
+        self.granted(
+            owner,
+            ApiGrant {
+                permissions: BTreeMap::from([(Subject::Groups, Level::Write)]),
+                groups: Some(groups),
+                ..ApiGrant::default()
+            },
+        )
+        .await
+        .1
+    }
+
+    async fn granted(&self, owner: &User, grant: ApiGrant) -> (Uid, String) {
+        let made = domain::pat::create_api(
             &self.ctx,
             &owner.uid,
             "agent",
             BTreeMap::new(),
             grant,
             Lifetime::Default,
-        )
-        .await
-        .unwrap()
-        .unwrap()
-        .1
+        );
+        let (token, secret) = made.await.unwrap().unwrap();
+        (token.uid, secret)
+    }
+
+    /// Everything running a group is, over `group`, each with what it asks for.
+    fn runs(group: &Group, member: &User, new: &User) -> [(Method, String, Option<Value>); 5] {
+        let subgroup = json!({ "name": "infra", "parent": group.uid.as_str() });
+        let add = json!({ "user": new.uid.as_str(), "role": "developer" });
+        [
+            (Method::POST, "/_api/v1/groups".to_string(), Some(subgroup)),
+            (Method::PATCH, uri(group), Some(json!({ "description": "taken" }))),
+            (Method::POST, format!("{}/members", uri(group)), Some(add)),
+            (
+                Method::PATCH,
+                member_uri(group, member),
+                Some(json!({ "role": "developer" })),
+            ),
+            (Method::DELETE, member_uri(group, member), None),
+        ]
+    }
+
+    /// `secret` runs nothing of `group`, whose members and fields stay as they
+    /// are, and is told what it lacks.
+    async fn cannot_run(&self, secret: &str, group: &Group, member: &User, new: &User) {
+        let before = self.stored(&group.name).await;
+        for (method, uri, body) in Self::runs(group, member, new) {
+            let page = self.call(method.clone(), &uri, secret, body).await;
+            refused(&page, StatusCode::FORBIDDEN, "forbidden");
+            assert!(page.body.contains("`groups:write`"), "{method} {uri}: {}", page.body);
+        }
+        assert_eq!(self.stored(&group.name).await, before);
+        assert!(self.stored(&format!("{}/infra", group.name)).await.is_none());
     }
 
     /// `segment` under `parent`, owned by `owner`.
@@ -246,9 +300,9 @@ async fn an_owner_runs_the_members_and_never_drops_the_last_owner() {
     let carol = env.user("carol", false).await;
     let team = env.group("team", &alice, None).await;
     env.add(&team, &bob, "maintainer").await;
-    let owner = env.token(&alice, WRITE).await;
+    let owner = env.manager(&alice).await;
     let owner_reader = env.token(&alice, READ).await;
-    let maintainer = env.token(&bob, WRITE).await;
+    let maintainer = env.manager(&bob).await;
     let members = format!("{}/members", uri(&team));
 
     let add_carol = json!({ "user": carol.uid.as_str(), "role": "reporter" });
@@ -327,7 +381,7 @@ async fn an_owner_runs_the_members_and_never_drops_the_last_owner() {
     ok(&env.call(Method::DELETE, &member_uri(&team, &alice), &owner, None).await);
     let left = env.stored("team").await.unwrap();
     assert!(!left.members.contains_key(&alice.uid));
-    let bobs = env.token(&bob, WRITE).await;
+    let bobs = env.manager(&bob).await;
     refused(
         &env.call(Method::DELETE, &member_uri(&team, &bob), &bobs, None).await,
         StatusCode::CONFLICT,
@@ -378,6 +432,89 @@ async fn an_owner_runs_the_members_and_never_drops_the_last_owner() {
     }
 }
 
+/// It would reach every repo of the group, which the token need not name (#1342).
+#[tokio::test]
+async fn account_write_reads_its_owners_groups_and_runs_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path());
+    let alice = env.user("alice", false).await;
+    let bob = env.user("bob", false).await;
+    let carol = env.user("carol", false).await;
+    let team = env.group("team", &alice, None).await;
+    env.add(&team, &bob, "reporter").await;
+    let backend = env.ctx.backend();
+    let account_write = || ApiGrant {
+        scopes: [ApiScope::AccountWrite].into(),
+        ..ApiGrant::default()
+    };
+
+    let (_, made) = env.granted(&alice, account_write()).await;
+    let (older, stored_by_name) = env.granted(&alice, account_write()).await;
+    gitquarry_test_support::stored_by_names(backend.as_ref(), &env.ctx.cipher, &older, &[ApiScope::AccountWrite]).await;
+    let (develop, stored_with_groups) = env.granted(&alice, account_write()).await;
+    gitquarry_test_support::stored_running_groups(backend.as_ref(), &env.ctx.cipher, &develop).await;
+
+    for secret in [&made, &stored_by_name, &stored_with_groups] {
+        ok(&env.call(Method::GET, &uri(&team), secret, None).await);
+        env.cannot_run(secret, &team, &bob, &carol).await;
+        // Nor once it has been used, which writes it again.
+        env.cannot_run(secret, &team, &bob, &carol).await;
+    }
+    // The very requests that `groups:write` is for.
+    let manager = env.manager(&alice).await;
+    for (method, uri, body) in Env::runs(&team, &bob, &carol) {
+        ok(&env.call(method, &uri, &manager, body).await);
+    }
+}
+
+#[tokio::test]
+async fn a_token_over_some_groups_reaches_those_and_the_ones_inside_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path());
+    let alice = env.user("alice", false).await;
+    let bob = env.user("bob", false).await;
+    let carol = env.user("carol", false).await;
+    let team = env.group("team", &alice, None).await;
+    let web = env.group("web", &alice, Some(&team)).await;
+    let api = env.group("api", &alice, Some(&web)).await;
+    // Its name starts like a listed one's, and it is not inside it.
+    let website = env.group("website", &alice, Some(&team)).await;
+    let other = env.group("other", &alice, None).await;
+    let theirs = env.group("theirs", &carol, None).await;
+    for group in [&team, &web, &api, &website, &other] {
+        env.add(group, &bob, "reporter").await;
+    }
+    let listed = Within::Listed([web.uid.clone(), theirs.uid.clone(), Uid::new()].into());
+    let secret = env.manager_of(&alice, listed).await;
+
+    let page = ok(&env.call(Method::GET, "/_api/v1/groups", &secret, None).await);
+    let names: Vec<_> = page["items"].as_array().unwrap().iter().map(|g| &g["name"]).collect();
+    assert_eq!(names, ["team/web", "team/web/api"], "{page}");
+
+    // Naming a group gives nothing its owner doesn't have there.
+    for outside in [&team, &website, &other, &theirs] {
+        let before = env.stored(&outside.name).await;
+        let unseen = env.call(Method::GET, &uri(outside), &secret, None).await;
+        refused(&unseen, StatusCode::NOT_FOUND, "not_found");
+        let by_name = format!("/_api/v1/groups?name={}", outside.name);
+        assert_eq!(
+            ok(&env.call(Method::GET, &by_name, &secret, None).await)["items"],
+            json!([])
+        );
+        for (method, uri, body) in Env::runs(outside, &bob, &carol) {
+            let page = env.call(method, &uri, &secret, body).await;
+            refused(&page, StatusCode::NOT_FOUND, "not_found");
+        }
+        assert_eq!(env.stored(&outside.name).await, before);
+    }
+    for inside in [&web, &api] {
+        for (method, uri, body) in Env::runs(inside, &bob, &carol) {
+            ok(&env.call(method, &uri, &secret, body).await);
+        }
+        assert!(env.stored(&format!("{}/infra", inside.name)).await.is_some());
+    }
+}
+
 #[tokio::test]
 async fn an_owner_creates_subgroups_and_only_an_admin_creates_top_level_ones() {
     let dir = tempfile::tempdir().unwrap();
@@ -388,8 +525,8 @@ async fn an_owner_creates_subgroups_and_only_an_admin_creates_top_level_ones() {
     let team = env.group("team", &alice, None).await;
     let other = env.group("other", &root, None).await;
     env.add(&team, &bob, "developer").await;
-    let owner = env.token(&alice, WRITE).await;
-    let developer = env.token(&bob, WRITE).await;
+    let owner = env.manager(&alice).await;
+    let developer = env.manager(&bob).await;
     let pretender = env.token(&alice, &[ApiScope::AccountWrite, ApiScope::AdminWrite]).await;
     let admin = env.token(&root, &[ApiScope::AdminWrite]).await;
     let sub = json!({ "name": "sub", "parent": team.uid.as_str(), "description": "docs" });
@@ -481,7 +618,7 @@ async fn quotas_and_deletion_are_for_an_admin_and_subgroups_go_first() {
     let root = env.user("root", true).await;
     let team = env.group("team", &alice, None).await;
     let sub = env.group("sub", &alice, Some(&team)).await;
-    let owner = env.token(&alice, WRITE).await;
+    let owner = env.manager(&alice).await;
     let admin = env.token(&root, &[ApiScope::AdminWrite]).await;
     let admin_read = env.token(&root, &[ApiScope::AdminRead]).await;
 

@@ -17,8 +17,8 @@ use super::{idempotency, limits};
 use crate::app::{AppContext, REQUEST_BACKEND, ResolvedRepo};
 use crate::auth::access;
 use crate::auth::domain::pat::path_covers;
-use crate::auth::entities::{Permission, PersonalAccessToken, User};
-use crate::auth::token_permissions::{CreateIn, Level, Place, Reach, Subject};
+use crate::auth::entities::{Group, Permission, PersonalAccessToken, User};
+use crate::auth::token_permissions::{CreateIn, Level, Place, Reach, Subject, Within};
 use crate::storage::entities::RepoConfig;
 use crate::storage::remote::{AccessLost, WriteGuard};
 use crate::storage::uid::Uid;
@@ -273,9 +273,21 @@ impl ApiPrincipal {
     /// counts only while the token's owner is an instance admin, right now.
     ///
     /// Says nothing of where: on a repo, ask [`Self::permission_on`], and on
-    /// a group, whether the owner runs it.
+    /// a group, [`Self::may_on_group`].
     pub fn may(&self, subject: Subject, level: Level) -> bool {
         self.reach.holds(subject, level) && (subject.place() != Place::Instance || self.user.is_admin)
+    }
+
+    /// Whether the token holds its permission on groups, at `level`, over the
+    /// last group of `chain`, which is its whole `access::ancestor_group_chain`.
+    /// Whether its owner sees or runs that group is still to be asked.
+    pub fn may_on_group(&self, level: Level, chain: &[Group]) -> bool {
+        self.may(Subject::Groups, level) && self.reach.is_over_group(chain)
+    }
+
+    /// The groups [`Self::may_on_group`] is about; `None` for none.
+    pub fn groups(&self) -> Option<&Within> {
+        self.reach.groups()
     }
 
     /// Where the token makes repos, `None` for nowhere. Whether its owner may

@@ -47,7 +47,7 @@ more, an API token, for gq, /_api/v1 and /_packages:
   packages:read   download packages of the account's namespace and groups
   packages:write  that, and publish them
   account:read    read the account's profile, tokens (no secret) and groups
-  account:write   that, and change them
+  account:write   that, and change the profile and tokens, not the groups
   admin:read      read every user, group and token, while an instance admin
   admin:write     that, and change them
 

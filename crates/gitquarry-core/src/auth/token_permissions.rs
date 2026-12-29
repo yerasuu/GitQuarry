@@ -8,12 +8,13 @@
 //!
 //! Up to 0.8.0 tokens were stored with the twelve older [`ApiScope`] names. Each
 //! is read as the permissions that let a token do what that name always did
-//! ([`ApiGrant::translated`]), whether the record is ever rewritten or not. A
+//! ([`ApiGrant::translated`]), whether the record is ever rewritten or not, but
+//! for `account:write`, which no longer runs its owner's groups. A
 //! permission no name is translated into reaches none of those tokens, so an
 //! endpoint that asks for a new one is out of reach of every token made before
 //! it.
 
-use super::entities::{ApiGrant, ApiScope, Permission};
+use super::entities::{ApiGrant, ApiScope, Group, Permission};
 use crate::storage::uid::Uid;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -61,6 +62,8 @@ pub enum Subject {
     Profile,
     /// The owner's own tokens.
     Tokens,
+    /// The groups the owner sees: their subgroups, description and members. Of
+    /// which is [`Reach::is_over_group`]'s to say.
     Groups,
     AdminUsers,
     AdminGroups,
@@ -289,10 +292,13 @@ impl From<BTreeSet<ApiScope>> for Permissions {
 pub struct Reach {
     permissions: BTreeMap<Subject, Level>,
     create_in: Option<CreateIn>,
+    groups: Option<Within>,
     adds_created: bool,
 }
 
 impl Reach {
+    /// Whether it has the permission at all. Where is for the methods below to
+    /// say.
     pub fn holds(&self, subject: Subject, level: Level) -> bool {
         self.permissions.get(&subject) >= Some(&level)
     }
@@ -302,6 +308,24 @@ impl Reach {
         self.create_in
             .as_ref()
             .filter(|_| self.holds(Subject::RepoCreate, Level::Write))
+    }
+
+    /// The groups its permission on groups is held over, those inside each
+    /// included; `None` for none.
+    pub fn groups(&self) -> Option<&Within> {
+        self.groups
+            .as_ref()
+            .filter(|_| self.holds(Subject::Groups, Level::Read))
+    }
+
+    /// Whether [`Self::groups`] has the last group of `chain`, which is its
+    /// whole `access::ancestor_group_chain`.
+    pub fn is_over_group(&self, chain: &[Group]) -> bool {
+        match self.groups() {
+            None => false,
+            Some(Within::Own) => true,
+            Some(Within::Listed(groups)) => chain.iter().any(|group| groups.contains(&group.uid)),
+        }
     }
 
     /// Whether the token may name, by itself, the repos it made.
@@ -321,24 +345,28 @@ impl From<&ApiGrant> for Reach {
             scopes: _,
             paths: _,
         } = grant.translated().into_owned();
-        // TODO(#1312, #1342, #1344): no endpoint asks which namespace or group a
-        // permission is held over yet. Until it does, one held over anything
-        // but all of them is not held, or its list would be passed over.
+        // TODO(#1312, #1344): no endpoint asks which namespace a permission is
+        // held over yet. Until it does, one held over anything but all of them
+        // is not held, or its list would be passed over.
         permissions.retain(|subject, _| match subject.place() {
             Place::Namespaces if *subject == Subject::RepoCreate => create_in == Some(CreateIn::Instance),
             Place::Namespaces => packages_in == Some(Within::Own),
-            Place::Groups => groups == Some(Within::Own),
+            Place::Groups => groups.is_some(),
             Place::Repos | Place::Account | Place::Instance => true,
         });
         Reach {
             permissions,
             create_in,
+            groups,
             adds_created,
         }
     }
 }
 
-/// The permissions a token needs to do what `scope` always let it.
+/// The permissions a token needs to do what `scope` always let it, without
+/// the ones over groups that `account:write` had: a token with it could make
+/// anyone an owner of every group its own owner runs, and so reach repos it
+/// doesn't name.
 fn permissions_of(scope: ApiScope) -> &'static [(Subject, Level)] {
     use Level::{Read, Write};
     match scope {
@@ -377,12 +405,10 @@ fn permissions_of(scope: ApiScope) -> &'static [(Subject, Level)] {
             (Subject::Tokens, Read),
             (Subject::Groups, Read),
         ],
-        // TODO(#1342): `groups` becomes read-only here once `groups:write`
-        // can be given on its own.
         ApiScope::AccountWrite => &[
             (Subject::Profile, Write),
             (Subject::Tokens, Write),
-            (Subject::Groups, Write),
+            (Subject::Groups, Read),
         ],
         ApiScope::AdminRead => &[
             (Subject::AdminUsers, Read),
@@ -494,6 +520,17 @@ impl ApiGrant {
     /// Whether it holds every permission `inner` does, wherever `inner` holds
     /// it. Says nothing of the repos of either, nor of [`Self::paths`].
     pub(crate) fn permits_all_of(&self, inner: &ApiGrant) -> bool {
+        self.permits_wherever_groups(inner)
+            && covers_place(
+                self.translated().groups.as_ref(),
+                inner.translated().groups.as_ref(),
+                Within::covers,
+            )
+    }
+
+    /// [`Self::permits_all_of`] but for which groups the one on groups is held
+    /// over, for a caller that compares those by what is inside each.
+    pub(crate) fn permits_wherever_groups(&self, inner: &ApiGrant) -> bool {
         let (outer, inner) = (self.translated(), inner.translated());
         let permissions = inner
             .permissions
@@ -502,7 +539,6 @@ impl ApiGrant {
         permissions
             && covers_place(outer.create_in.as_ref(), inner.create_in.as_ref(), CreateIn::covers)
             && covers_place(outer.packages_in.as_ref(), inner.packages_in.as_ref(), Within::covers)
-            && covers_place(outer.groups.as_ref(), inner.groups.as_ref(), Within::covers)
             && (outer.adds_created || !inner.adds_created)
     }
 

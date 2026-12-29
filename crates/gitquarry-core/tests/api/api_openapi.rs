@@ -280,6 +280,28 @@ async fn the_document_asks_repo_merge_for_a_merge() {
 }
 
 #[tokio::test]
+async fn the_document_asks_groups_write_for_running_a_group() {
+    let dir = tempfile::tempdir().unwrap();
+    let fixture = fixture(dir.path()).await;
+    let spec = fixture.get("/_api/v1/openapi.json").await;
+    for (path, method) in [
+        ("/groups", "post"),
+        ("/groups/{group_uid}", "patch"),
+        ("/groups/{group_uid}/members", "post"),
+        ("/groups/{group_uid}/members/{user_uid}", "patch"),
+        ("/groups/{group_uid}/members/{user_uid}", "delete"),
+    ] {
+        let op = &spec["paths"][format!("/_api/v1{path}")][method];
+        assert_eq!(op["x-gitquarry-scope"], "groups:write", "{method} {path}");
+        assert_eq!(op["security"][0]["bearer"][0], "groups:write", "{method} {path}");
+        let description = op["description"].as_str().unwrap();
+        assert!(!description.contains("account:write"), "{description}");
+    }
+    let reads = &spec["paths"]["/_api/v1/groups/{group_uid}"]["get"];
+    assert_eq!(reads["x-gitquarry-scope"], "account:read");
+}
+
+#[tokio::test]
 async fn every_error_code_is_in_the_document_with_its_status() {
     let dir = tempfile::tempdir().unwrap();
     let fixture = fixture(dir.path()).await;

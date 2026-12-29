@@ -12,8 +12,8 @@ use super::{
 };
 use crate::app::AppContext;
 use crate::auth::access;
-use crate::auth::entities::{ApiGrant, Permission, PersonalAccessToken};
-use crate::auth::token_permissions::{Level, Permissions, Reach, Subject};
+use crate::auth::entities::{ApiGrant, Group, Permission, PersonalAccessToken};
+use crate::auth::token_permissions::{Level, Permissions, Reach, Subject, Within};
 use crate::storage::Cas;
 use crate::storage::audit::format_unix_secs;
 use crate::storage::uid::Uid;
@@ -242,12 +242,17 @@ pub(crate) fn path_covers(prefix: &str, path: &str) -> bool {
 /// takes reading the groups: [`covers_with_groups`] does.
 pub fn covers(outer: &PersonalAccessToken, inner: &PersonalAccessToken) -> bool {
     let within = |(namespace, ceiling)| outer.namespaces.get(namespace) >= Some(ceiling);
-    covers_but_namespaces(outer, inner) && inner.namespaces.iter().all(within)
+    let permitted = match (&outer.api, &inner.api) {
+        (Some(outer), Some(inner)) => outer.permits_all_of(inner),
+        _ => true,
+    };
+    permitted && covers_but_groups(outer, inner) && inner.namespaces.iter().all(within)
 }
 
 /// [`covers`], with a group covering those inside it, at whatever depth: for one
 /// token to renew another or give it more. The ceiling that counts over a group is
-/// that of the closest one `outer` names.
+/// that of the closest one `outer` names. The groups a permission on them is held
+/// over go by the same rule.
 ///
 /// # Errors
 ///
@@ -257,7 +262,7 @@ pub async fn covers_with_groups(
     outer: &PersonalAccessToken,
     inner: &PersonalAccessToken,
 ) -> Result<bool> {
-    if !covers_but_namespaces(outer, inner) {
+    if !covers_but_groups(outer, inner) || !covers_groups_run(ctx, outer, inner).await? {
         return Ok(false);
     }
     for (namespace, ceiling) in &inner.namespaces {
@@ -275,21 +280,45 @@ async fn ceiling_over(ctx: &AppContext, token: &PersonalAccessToken, namespace: 
     if token.namespaces.is_empty() {
         return Ok(None);
     }
-    let backend = ctx.backend();
-    let Some(group) = access::resolve_group_uid(backend.as_ref(), &ctx.cipher, namespace).await? else {
-        return Ok(None);
-    };
-    let outermost_first = access::ancestor_group_chain(backend.as_ref(), &ctx.cipher, &group.name).await?;
+    let outermost_first = chain_of(ctx, namespace).await?;
     let mut closest_first = outermost_first.iter().rev();
     Ok(closest_first
         .find_map(|group| token.namespaces.get(&group.uid))
         .copied())
 }
 
-fn covers_but_namespaces(outer: &PersonalAccessToken, inner: &PersonalAccessToken) -> bool {
+/// The group `uid` after those it is inside; empty if there is none.
+async fn chain_of(ctx: &AppContext, uid: &Uid) -> Result<Vec<Group>> {
+    let backend = ctx.backend();
+    match access::resolve_group_uid(backend.as_ref(), &ctx.cipher, uid).await? {
+        Some(group) => access::ancestor_group_chain(backend.as_ref(), &ctx.cipher, &group.name).await,
+        None => Ok(Vec::new()),
+    }
+}
+
+/// Whether every group `inner` has a permission on is one `outer` has, or is
+/// inside one.
+async fn covers_groups_run(ctx: &AppContext, outer: &PersonalAccessToken, inner: &PersonalAccessToken) -> Result<bool> {
+    let groups = |token: &PersonalAccessToken| token.api.as_ref().and_then(|grant| grant.translated().groups.clone());
+    let (outer, inner) = match (groups(outer), groups(inner)) {
+        (_, None) | (Some(Within::Own), Some(_)) => return Ok(true),
+        (None, Some(_)) | (Some(Within::Listed(_)), Some(Within::Own)) => return Ok(false),
+        (Some(Within::Listed(outer)), Some(Within::Listed(inner))) => (outer, inner),
+    };
+    for uid in inner.difference(&outer) {
+        if !chain_of(ctx, uid).await?.iter().any(|group| outer.contains(&group.uid)) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// [`covers`] in all but the namespaces and groups named, which can be inside
+/// one another.
+fn covers_but_groups(outer: &PersonalAccessToken, inner: &PersonalAccessToken) -> bool {
     let permitted = match (&outer.api, &inner.api) {
         (None, None) => true,
-        (Some(outer), Some(inner)) => outer.permits_all_of(inner),
+        (Some(outer), Some(inner)) => outer.permits_wherever_groups(inner),
         (Some(_), None) | (None, Some(_)) => false,
     };
     permitted && covers_repos(outer, inner)

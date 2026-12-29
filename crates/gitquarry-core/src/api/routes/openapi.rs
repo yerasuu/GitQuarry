@@ -22,7 +22,8 @@ permission, and each operation says the scope and the permission it needs. A rep
 answers `not_found`, never `forbidden`, so a token can't probe which repos exist. `GET /_api/v1/whoami` \
 lists the token's repos and what it may do on each.
 
-`account:read` and `account:write` reach the token owner's own account, tokens and groups; `admin:read` and \
+`account:read` and `account:write` reach the token owner's own account and tokens, and read their groups. Changing \
+a group or its members takes `groups:write`, which `account:write` doesn't include. `admin:read` and \
 `admin:write` reach every user, group and token, and only while the owner is an instance admin. A user, group or \
 token the token can't see answers `not_found`.
 
@@ -110,6 +111,7 @@ fn operation(route: &Route, op: &Op, schemas: &Map<String, Value>) -> Value {
     let (scope, permission) = match op.access {
         Access::Token => (Value::Null, Value::Null),
         Access::Scope(scope) | Access::Packages(scope) => (wire(scope), Value::Null),
+        Access::Held(name) => (wire(name), Value::Null),
         Access::Repo(scope, permission) | Access::Tracker(scope, permission) => (wire(scope), wire(permission)),
     };
     let needs = match (&scope, &permission) {
@@ -122,6 +124,11 @@ fn operation(route: &Route, op: &Op, schemas: &Map<String, Value>) -> Value {
              and its owner's permission. A repo the token can't read is `not_found`; one it reads but can't do \
              this on, `forbidden`."
         ),
+        (Value::String(held), _) if matches!(op.access, Access::Held(_)) => {
+            format!(
+                "Needs the `{held}` permission, which no scope includes; an instance admin needs `admin:write` instead."
+            )
+        }
         (Value::String(scope), _) => format!("Needs the `{scope}` scope."),
         _ => "Any API token, whatever its scopes.".to_string(),
     };

@@ -9,12 +9,12 @@ use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::pat::{self, Edit, EditOutcome, Lifetime, Renewal, Widening};
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, PersonalAccessToken};
-use gitquarry_core::auth::token_permissions::Permissions;
+use gitquarry_core::auth::token_permissions::{Level, Permissions, Subject, Within};
 use gitquarry_core::migrations::{self, TOKEN_READER_FLOOR};
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{Backend, get_json};
 use gitquarry_test_support::interrupted::{Before, Interrupted};
-use gitquarry_test_support::{account, stored_by_names};
+use gitquarry_test_support::{account, stored_by_names, stored_running_groups};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -144,6 +144,62 @@ async fn a_new_token_is_stored_by_permissions_with_the_names_left_empty() {
         "adds_created": true,
     });
     assert_eq!(env.record(&uid).await["api"], expected);
+}
+
+#[tokio::test]
+async fn groups_are_stored_under_a_name_of_their_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path()).await;
+    let team = Uid::new();
+    let grant = ApiGrant {
+        permissions: BTreeMap::from([(Subject::Groups, Level::Write)]),
+        groups: Some(Within::Listed([team.clone()].into())),
+        ..ApiGrant::default()
+    };
+    let made = pat::create_api(
+        &env.ctx,
+        &env.owner,
+        "agent",
+        BTreeMap::new(),
+        grant.clone(),
+        Lifetime::Default,
+    );
+    let (token, _) = made.await.unwrap().unwrap();
+
+    let expected = json!({
+        "scopes": [],
+        "permissions": { "groups": "write" },
+        "groups_in": { "listed": [team.as_str()] },
+    });
+    assert_eq!(env.record(&token.uid).await["api"], expected);
+    assert_eq!(env.stored(&token.uid).await.api, Some(grant));
+}
+
+/// Builds between 0.8.0 and 0.9.0 gave `groups:write` to whoever asked for
+/// `account:write`, and to nobody else (#1342).
+#[tokio::test]
+async fn a_token_stored_running_groups_only_reads_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path()).await;
+    let (uid, _) = env.api(&env.ctx, &[ApiScope::AccountWrite]).await;
+    stored_running_groups(env.ctx.backend().as_ref(), &env.ctx.cipher, &uid).await;
+    let account_write = ApiGrant {
+        scopes: [ApiScope::AccountWrite].into(),
+        ..ApiGrant::default()
+    };
+    let account_write = account_write.translated().into_owned();
+    assert_eq!(account_write.permissions[&Subject::Groups], Level::Read);
+    assert_eq!(account_write.permissions[&Subject::Tokens], Level::Write);
+
+    assert_eq!(env.stored(&uid).await.api, Some(account_write.clone()));
+
+    env.edit(&env.ctx, &uid, &rename("renamed")).await;
+
+    let record = &env.record(&uid).await["api"];
+    assert_eq!(record["permissions"]["groups"], "read");
+    assert_eq!(record["groups_in"], "own");
+    assert_eq!(record.get("groups"), None);
+    assert_eq!(env.stored(&uid).await.api, Some(account_write));
 }
 
 #[tokio::test]

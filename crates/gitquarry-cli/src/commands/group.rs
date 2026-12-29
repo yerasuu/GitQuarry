@@ -52,7 +52,7 @@ Examples:
         /// The group's path
         group: String,
     },
-    /// Create a subgroup of a group you own (account:write), or a top-level group as an admin (admin:write)
+    /// Create a subgroup of a group you own (groups:write), or a top-level group as an admin (admin:write)
     #[command(after_help = "\
 You become the new group's first owner.
 
@@ -70,7 +70,7 @@ Examples:
         #[command(flatten)]
         write: WriteArgs,
     },
-    /// Change a group's description (its owners) or storage quota (admins, admin:write)
+    /// Change a group's description (its owners, groups:write) or storage quota (admins, admin:write)
     #[command(
         after_help = "Examples:\n  gq group edit team --description \"The team\"\n  gq group edit team --storage-quota none --dry-run --json"
     )]
@@ -102,7 +102,7 @@ Examples:
         #[command(flatten)]
         write: WriteArgs,
     },
-    /// Add, change or remove a group's members (the group's owners, account:write)
+    /// Add, change or remove a group's members (the group's owners, groups:write)
     #[command(subcommand)]
     Member(MemberCommand),
 }

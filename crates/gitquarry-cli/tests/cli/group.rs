@@ -8,9 +8,7 @@ async fn an_owner_runs_a_group_and_its_members() {
     let admin = server
         .account_token("alice", &[ApiScope::AccountWrite, ApiScope::AdminWrite])
         .await;
-    let bob = server
-        .account_token("bob", &[ApiScope::AccountRead, ApiScope::AccountWrite])
-        .await;
+    let bob = server.groups_token("bob").await;
 
     server.gq_as(&bob, &["group", "create", "team"]).await.exits(3);
     let team = server
@@ -30,6 +28,17 @@ async fn an_owner_runs_a_group_and_its_members() {
         .await;
     let members = added.ok().json()["members"].clone();
     assert_eq!(members.as_array().unwrap().len(), 2);
+
+    let only_reads = server.account_token("bob", &[ApiScope::AccountWrite]).await;
+    server.gq_as(&only_reads, &["group", "view", "team"]).await.ok();
+    let refused = server
+        .gq_as(
+            &only_reads,
+            &["group", "member", "edit", "team", "bob", "--role", "developer"],
+        )
+        .await;
+    refused.exits(3);
+    assert!(refused.stderr.contains("`groups:write`"), "{}", refused.stderr);
 
     let sub = server
         .gq_as(&bob, &["group", "create", "infra", "--parent", "team", "--json"])

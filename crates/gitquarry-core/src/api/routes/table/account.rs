@@ -1,6 +1,6 @@
 use super::{CURSOR, LIMIT, PAGE_QUERY};
 use crate::api::account;
-use crate::api::routes::Access::Scope;
+use crate::api::routes::Access::{Held, Scope};
 use crate::api::routes::Kind::Text;
 use crate::api::routes::{Answer, Body, Op, Param, Route};
 use crate::auth::entities::ApiScope::{AccountRead, AccountWrite, AdminWrite};
@@ -115,9 +115,9 @@ pub(super) fn group_routes() -> Vec<Route> {
                     .doc(
                         "Create a group",
                         "Its creator becomes its first `owner`. A subgroup of a `parent` the owner runs, with \
-                         `account:write`; a top-level group only for an instance admin with `admin:write`.",
+                         `groups:write`; a top-level group only for an instance admin with `admin:write`.",
                     )
-                    .needs(Scope(AccountWrite))
+                    .needs(Held("groups:write"))
                     .body(Body::Json("GroupCreate")),
             ],
         ),
@@ -135,10 +135,10 @@ pub(super) fn group_routes() -> Vec<Route> {
                 Op::patch("update_group", account::update_group, Answer::json("Group").etag())
                     .doc(
                         "Edit a group",
-                        "`description` for an `owner` of the group or an ancestor, with `account:write`; \
+                        "`description` for an `owner` of the group or an ancestor, with `groups:write`; \
                          `storage_quota_bytes` only for an instance admin with `admin:write`.",
                     )
-                    .needs(Scope(AccountWrite))
+                    .needs(Held("groups:write"))
                     .body(Body::Json("GroupUpdate"))
                     .if_match(),
                 Op::delete("delete_group", account::delete_group, Answer::json("Group"))
@@ -158,10 +158,10 @@ pub(super) fn group_routes() -> Vec<Route> {
                 Op::post("add_group_member", account::add_member, Answer::json("Group"))
                     .doc(
                         "Add a member, or set a member's role",
-                        "For an `owner` of the group or an ancestor, with `account:write`. Taking the last \
+                        "For an `owner` of the group or an ancestor, with `groups:write`. Taking the last \
                          `owner` to another role is `last_owner`.",
                     )
-                    .needs(Scope(AccountWrite))
+                    .needs(Held("groups:write"))
                     .body(Body::Json("GroupMemberAdd")),
             ],
         ),
@@ -174,7 +174,7 @@ pub(super) fn group_routes() -> Vec<Route> {
                         "Change a member's role",
                         "As adding one; a user who isn't a member is `not_found`.",
                     )
-                    .needs(Scope(AccountWrite))
+                    .needs(Held("groups:write"))
                     .body(Body::Json("GroupMemberUpdate"))
                     .if_match(),
                 Op::delete("remove_group_member", account::remove_member, Answer::json("Group"))
@@ -182,7 +182,7 @@ pub(super) fn group_routes() -> Vec<Route> {
                         "Remove a member",
                         "Also a member whose user is gone. Removing the last `owner` is `last_owner`.",
                     )
-                    .needs(Scope(AccountWrite))
+                    .needs(Held("groups:write"))
                     .if_match(),
             ],
         ),

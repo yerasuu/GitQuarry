@@ -1,5 +1,6 @@
 //! `/_api/v1/users…`, `/_api/v1/groups…` and `/_api/v1/tokens…` (kb #439):
-//! the owner's own account through `account:*` scopes, and instance
+//! the owner's own account through `account:*` scopes, running their groups
+//! through `groups:write`, which is apart from those, and instance
 //! administration through `admin:*` scopes held by an instance admin
 //! (`ApiPrincipal::may`). Every rule about who may do what is the
 //! web UI's own (`auth::domain`, `auth::access`); this module only maps a
@@ -71,13 +72,21 @@ fn require_any(principal: &ApiPrincipal, own: Subject, everyones: Subject, level
     if principal.may(own, level) || principal.may(everyones, level) {
         return Ok(());
     }
-    let scope = match level {
-        Level::Read => "account:read",
-        Level::Write => "account:write",
+    let scope = match (own, level) {
+        (Subject::Groups, Level::Write) => return Err(needs_groups_write()),
+        (_, Level::Read) => "account:read",
+        (_, Level::Write) => "account:write",
     };
     Err(
         ApiError::new(ErrorCode::Forbidden, format!("this endpoint needs the `{scope}` scope"))
             .with_hint(format!("use a token with `{scope}`, see `GET /_api/v1/whoami`")),
+    )
+}
+
+fn needs_groups_write() -> ApiError {
+    forbidden(
+        "managing a group needs the `groups:write` permission",
+        "`account:write` only reads groups: use a token with `groups:write`, or an owner of the group does it on /_groups",
     )
 }
 

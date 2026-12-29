@@ -1,8 +1,10 @@
 //! `/_api/v1/groups…`: the groups the owner sees and runs, with the web
 //! UI's rules (`/_groups`, `/_group/<path>`): a member of a group or of one
-//! of its ancestors sees it (`account:read`), an `owner` anywhere in its
-//! chain runs it (`account:write`, `access::owns_group`), and an instance
-//! admin sees and runs every group (`admin:*`). Creating a top-level group,
+//! of its ancestors sees it (`groups:read`, which `account:*` includes), an
+//! `owner` anywhere in its chain runs it (`groups:write`, which no scope but
+//! itself does, `access::owns_group`), and an instance admin sees and runs
+//! every group (`admin:*`). A token held to some groups reaches those and the
+//! ones inside them. Creating a top-level group,
 //! deleting one and setting a storage quota stay admin-only, as there; a
 //! subgroup only extends a path its parent already holds, so whoever runs
 //! the parent may create one.
@@ -22,7 +24,7 @@ use crate::app::AppContext;
 use crate::auth::access;
 use crate::auth::domain::group as domain;
 use crate::auth::entities::{Group, Permission};
-use crate::auth::token_permissions::{Level, Subject};
+use crate::auth::token_permissions::{Level, Subject, Within};
 use crate::storage::uid::Uid;
 use crate::validate;
 use axum::Json;
@@ -31,7 +33,7 @@ use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use gitquarry_wire::PartialListing;
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// A group's own fields, after the [`Resource`] envelope.
@@ -142,10 +144,11 @@ impl Found {
     }
 
     /// Whether the request may run the group: an `owner` in its chain with
-    /// `account:write`, or an instance admin with `admin:write`.
+    /// `groups:write` over it, or an instance admin with `admin:write`.
     fn manageable(&self, principal: &ApiPrincipal) -> bool {
         principal.may(Subject::AdminGroups, Level::Write)
-            || (principal.may(Subject::Groups, Level::Write) && access::owns_group(&principal.user().uid, &self.chain))
+            || (principal.may_on_group(Level::Write, &self.chain)
+                && access::owns_group(&principal.user().uid, &self.chain))
     }
 }
 
@@ -156,7 +159,7 @@ fn no_such_group() -> ApiError {
 
 fn sees(principal: &ApiPrincipal, chain: &[Group]) -> bool {
     principal.may(Subject::AdminGroups, Level::Read)
-        || (principal.may(Subject::Groups, Level::Read) && access::is_group_member(&principal.user().uid, chain))
+        || (principal.may_on_group(Level::Read, chain) && access::is_group_member(&principal.user().uid, chain))
 }
 
 /// The group `name`, if the request may see it.
@@ -197,7 +200,7 @@ async fn lookup(ctx: &AppContext, principal: &ApiPrincipal, uids: &PathUids) -> 
 fn not_manager() -> ApiError {
     ApiError::new(
         ErrorCode::Forbidden,
-        "running this group needs its `owner` role and `account:write`",
+        "running this group needs its `owner` role and `groups:write` over it",
     )
     .with_hint("an owner of the group or an instance admin (with `admin:write`) does it")
 }
@@ -215,6 +218,26 @@ fn name_filter(query: Option<&str>) -> Result<Option<String>, ApiError> {
         }
     }
     Ok(found)
+}
+
+/// The groups the owner belongs to and their subgroups, of those the token has
+/// its permission over.
+async fn own_groups(ctx: &AppContext, principal: &ApiPrincipal) -> anyhow::Result<Vec<Group>> {
+    let mut groups = domain::member_groups(ctx, &principal.user().uid).await?;
+    if let Some(Within::Listed(listed)) = principal.groups() {
+        let backend = ctx.backend();
+        let mut names = HashSet::with_capacity(listed.len());
+        for uid in listed {
+            let group = access::resolve_group_uid(backend.as_ref(), &ctx.cipher, uid).await?;
+            names.extend(group.map(|group| group.name));
+        }
+        groups.retain(|group| {
+            access::ancestor_group_names(&group.name)
+                .iter()
+                .any(|name| names.contains(name))
+        });
+    }
+    Ok(groups)
 }
 
 /// `GET /_api/v1/groups[?name=]`: one page of the groups the request sees,
@@ -258,8 +281,8 @@ pub(in crate::api) async fn list_groups(
     let groups = if principal.may(Subject::AdminGroups, Level::Read) {
         access::list_all_groups(&ctx.backend(), &ctx.cipher).await
     } else if principal.may(Subject::Groups, Level::Read) {
-        let member_of = domain::member_groups(&ctx, &principal.user().uid).await;
-        member_of.map(|items| PartialListing { items, unreadable: 0 })
+        let seen = own_groups(&ctx, &principal).await;
+        seen.map(|items| PartialListing { items, unreadable: 0 })
     } else {
         Ok(PartialListing {
             items: Vec::new(),

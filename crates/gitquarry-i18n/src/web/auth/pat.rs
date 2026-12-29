@@ -251,8 +251,8 @@ msg!(scope_account_read() {
     Locale::En => "Reads your profile, the list of your tokens (never a secret) and your groups. Needs no repo.",
 });
 msg!(scope_account_write() {
-    Locale::Es => "Lo anterior, y además cambia tus preferencias, recorta, renueva y revoca tus tokens y gestiona los grupos que diriges. No necesita repositorio.",
-    Locale::En => "All of that, and also changes your preferences, narrows, renews and revokes your tokens and manages the groups you run. Needs no repo.",
+    Locale::Es => "Lo anterior, y además cambia tus preferencias y edita, renueva y revoca tus tokens. No gestiona tus grupos. No necesita repositorio.",
+    Locale::En => "All of that, and also changes your preferences and edits, renews and revokes your tokens. It does not manage your groups. Needs no repo.",
 });
 msg!(scope_admin_read() {
     Locale::Es => "Lee todos los usuarios, grupos y tokens de la instancia. Solo mientras eres administrador. No necesita repositorio.",

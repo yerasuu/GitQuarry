@@ -367,3 +367,24 @@ pub async fn stored_by_names(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, 
     let stored = token.put(backend, cipher, etag.as_deref()).await.unwrap();
     assert_eq!(stored, Cas::Ok);
 }
+
+/// Leaves the API token `uid` as builds between 0.8.0 and 0.9.0 stored one with
+/// `account:write`, which ran its owner's groups then.
+pub async fn stored_running_groups(backend: &dyn Backend, cipher: &Cipher, uid: &Uid) {
+    let tokens = PersonalAccessToken::COLLECTION;
+    let (token, etag) = tokens
+        .get::<serde_json::Value>(backend, cipher, uid.as_str())
+        .await
+        .unwrap();
+    let mut token = token.unwrap();
+    token["api"] = serde_json::json!({
+        "scopes": [],
+        "permissions": { "profile": "write", "tokens": "write", "groups": "write" },
+        "groups": "own",
+    });
+    let stored = tokens
+        .put(backend, cipher, uid.as_str(), &token, etag.as_deref())
+        .await
+        .unwrap();
+    assert_eq!(stored, Cas::Ok);
+}
