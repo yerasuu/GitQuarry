@@ -40,7 +40,7 @@ use gitquarry_core::auth::federation_token;
 use gitquarry_core::config::{self, BackendConfig, BucketConfig, LocalEngine, LocalParams, R2Params, S3Params};
 use gitquarry_core::crypto::Cipher;
 use gitquarry_core::shutdown::Grace;
-use gitquarry_core::storage::{self, Backend, audit, settings};
+use gitquarry_core::storage::{self, Backend, Cas, audit, settings};
 use gitquarry_domain::commands::operator;
 use gitquarry_webui::webui::{esc, layout, non_empty};
 use gitquarry_wire::shutdown::Signals;
@@ -626,7 +626,8 @@ fn backend_config_from_form(form: &WizardForm, existing: Option<&BackendConfig>)
 /// account's, or the federation tokens an earlier account left under it, which
 /// would become the admin's, couldn't be revoked: nothing is created then, so
 /// the wizard has to stay open for another try or the bucket would be left
-/// without an admin.
+/// without an admin. The same if another account's record got in first: whoever
+/// submitted would be told of an admin whose password isn't the one they typed.
 async fn seed_admin_user(
     backend: &dyn Backend,
     cipher: &Cipher,
@@ -698,17 +699,28 @@ async fn seed_admin_user(
         secondary_emails: Default::default(),
         saved_filters: Default::default(),
     };
-    if access::put_user(backend, cipher, &user, None).await? == gitquarry_core::storage::Cas::Ok {
-        let _ = user.claim_uid(backend, cipher).await;
-        // Without this the address is stored on the record but resolves to
-        // nobody — OIDC login looks it up through the index, not the field,
-        // and another account could later claim the same one.
-        let _ = user.claim_email(backend, cipher).await;
-        // Otherwise `password_login_available` would find no counter object
-        // and wrongly conclude no one can log in with a password, right
-        // after creating an admin who can.
-        access::bump_password_login_count(backend, cipher, 1).await;
+    if access::put_user(backend, cipher, &user, None).await? == Cas::Conflict {
+        // The reservation is that account's now.
+        let usernames = access::list_usernames(backend).await?;
+        ensure!(
+            usernames.iter().all(|name| name != username),
+            "'{username}' was created from elsewhere meanwhile, and the password typed here isn't its: \
+             submit again to start the server with the accounts the bucket has"
+        );
+        // S3 also refuses a write that only overlapped another one, and the next
+        // try needs the name free.
+        access::release_namespace(backend, username).await;
+        bail!("admin not created: another write to the bucket got in the way, submit again");
     }
+    let _ = user.claim_uid(backend, cipher).await;
+    // Without this the address is stored on the record but resolves to
+    // nobody — OIDC login looks it up through the index, not the field,
+    // and another account could later claim the same one.
+    let _ = user.claim_email(backend, cipher).await;
+    // Otherwise `password_login_available` would find no counter object
+    // and wrongly conclude no one can log in with a password, right
+    // after creating an admin who can.
+    access::bump_password_login_count(backend, cipher, 1).await;
     Ok(())
 }
 

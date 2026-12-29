@@ -20,6 +20,7 @@ struct Objects {
     written: u32,
     lose_next_put_reply: bool,
     hides_nested: bool,
+    rival: Option<(String, Bytes)>,
 }
 
 /// Objects by key, without range reads or multipart uploads, and with listings of a
@@ -79,6 +80,11 @@ impl FakeS3 {
     /// the answer on its way back.
     pub fn lose_next_put_reply(&self) {
         self.objects.lock().expect("the fake S3 objects").lose_next_put_reply = true;
+    }
+
+    /// Another client stores `body` at `key` right before the next `PUT` there.
+    pub fn beat_next_put(&self, key: impl Into<String>, body: impl Into<Bytes>) {
+        self.objects.lock().expect("the fake S3 objects").rival = Some((key.into(), body.into()));
     }
 }
 
@@ -150,6 +156,13 @@ async fn object(
     body: Bytes,
 ) -> Response {
     let mut objects = objects.lock().expect("the fake S3 objects");
+    if method == Method::PUT
+        && let Some((_, body)) = objects.rival.take_if(|(rival, _)| *rival == key)
+    {
+        objects.written += 1;
+        let etag = format!("\"{}\"", objects.written);
+        objects.by_key.insert(key.clone(), (etag, body));
+    }
     let etag = objects.by_key.get(&key).map(|(etag, _)| etag.clone());
     match method {
         Method::PUT => {

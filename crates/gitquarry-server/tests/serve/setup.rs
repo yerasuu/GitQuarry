@@ -3,13 +3,17 @@
 //! a 400 or completes setup and hands back the outcome.
 
 use gitquarry::setup::{self, Prefill, WizardOutcome};
+use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
+use gitquarry_core::auth::entities::User;
 use gitquarry_core::config::{BackendConfig, BucketConfig, LocalEngine, LocalParams, S3Params};
 use gitquarry_core::shutdown::Grace;
 use gitquarry_test_support::fake_s3::FakeS3;
 use gitquarry_test_support::module_process::HeldRequest;
 use gitquarry_wire::shutdown::Signals;
+use s3db::Entity;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::task::JoinHandle;
 
@@ -634,6 +638,68 @@ async fn an_admin_name_taken_by_a_repo_or_a_group_is_refused_until_another_is_ty
     assert_eq!(access::list_usernames(backend).await.unwrap(), ["admin"]);
     let (admin, _) = access::get_user(backend, &outcome.cipher, "admin").await.unwrap();
     assert!(admin.unwrap().is_admin);
+}
+
+/// Whoever submitted would otherwise be sent to log in with a password that isn't
+/// the account's.
+#[tokio::test]
+async fn an_admin_created_meanwhile_from_elsewhere_is_not_reported_as_this_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let endpoint = FakeS3::start().await;
+    let params = endpoint.params();
+    let url = params.endpoint_url.clone().unwrap();
+    let bucket_cfg = BucketConfig {
+        backend: BackendConfig::S3(params),
+        passphrase: "hunter2".to_string().into(),
+        resilience: Default::default(),
+    };
+    let key = User::COLLECTION.key("admin").unwrap();
+    let rival = {
+        let mut live = bucket_cfg.clone();
+        live.resilience.local_dir = dir.path().join("local");
+        let backend = gitquarry_core::storage::build_backend(&live).unwrap().backend;
+        let cipher = gitquarry_core::crypto::bootstrap::get_or_create_cipher(backend.as_ref(), "hunter2")
+            .await
+            .unwrap();
+        // In a bucket of its own, for the record sealed as this one keeps it.
+        let elsewhere = AppContext {
+            cipher: Arc::new(cipher),
+            ..gitquarry_test_support::ctx(&dir.path().join("elsewhere"))
+        };
+        let rival = gitquarry_test_support::account(&elsewhere, "admin", None).await;
+        let (sealed, _) = elsewhere.backend().get(&key).await.unwrap();
+        endpoint.beat_next_put(key, sealed);
+        rival
+    };
+    let prefill = Prefill {
+        name: "main".to_string(),
+        bucket_cfg,
+    };
+    let wizard = start(&dir.path().join("gitquarry.toml"), Some(prefill)).await;
+    let fields = with_admin(&[
+        ("driver", "s3"),
+        ("s3_bucket", "bucket"),
+        ("s3_region", "us-east-1"),
+        ("s3_endpoint_url", &url),
+        ("s3_access_key_id", "id"),
+        ("s3_path_style", "1"),
+    ]);
+
+    let (status, html) = wizard.post(&fields).await;
+    assert_eq!(status, 400, "{html}");
+    assert!(html.contains("was created from elsewhere meanwhile"), "{html}");
+    assert!(!wizard.handle.is_finished());
+
+    let (status, html) = wizard.post(&fields).await;
+    assert_eq!(status, 200, "{html}");
+    let outcome = wizard.handle.await.unwrap().unwrap();
+    let (backend, cipher) = (outcome.backend.as_ref(), &outcome.cipher);
+    let (stored, _) = access::get_user(backend, cipher, "admin").await.unwrap();
+    assert_eq!(stored.unwrap().uid, rival.uid);
+    let is_name_free = access::reserve_namespace(backend, cipher, "admin", "group")
+        .await
+        .unwrap();
+    assert!(!is_name_free, "a group could take the account's name");
 }
 
 #[tokio::test]
