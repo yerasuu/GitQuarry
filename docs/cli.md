@@ -49,7 +49,8 @@ gq auth status
 | `gq completion <shell>` | Shell completion script |
 
 The repo is `-R/--repo namespace/name` (nested groups allowed), or `GQ_REPO`;
-`gq repo view|fork|edit` also take it as an argument. `gq repo`, `gq code`,
+`gq repo view|fork|edit` also take it as an argument, which can't be given
+together with `-R`. `gq repo`, `gq code`,
 `gq mr` and `gq release` look its uid up with `?full_name=` first, as
 `gq search --repo` does (which never reads `GQ_REPO`, so a search stays
 across repos unless asked). Every command has

@@ -27,6 +27,32 @@ impl Visibility {
     }
 }
 
+/// The repo `view`, `fork` and `edit` act on: the argument, else `-R` as on
+/// every other command, else `GQ_REPO`. The variable is read by [`Self::name`]
+/// and not by clap, which would count it as given and refuse it beside the
+/// argument or `-R`.
+#[derive(Debug, clap::Args)]
+pub struct Target {
+    /// The repo, as namespace/name (default: GQ_REPO)
+    #[arg(value_name = "NAMESPACE/NAME", conflicts_with = "flag")]
+    repo: Option<RepoName>,
+    /// The repo, in place of the argument
+    #[arg(short = 'R', long = "repo", value_name = "NAMESPACE/NAME")]
+    flag: Option<RepoName>,
+}
+
+impl Target {
+    fn name(self) -> Result<RepoName> {
+        if let Some(repo) = self.repo.or(self.flag) {
+            return Ok(repo);
+        }
+        match std::env::var("GQ_REPO") {
+            Ok(raw) if !raw.is_empty() => raw.parse().map_err(Error::usage),
+            _ => Err(Error::usage("no repo named").with_hint("pass namespace/name or -R, or set GQ_REPO")),
+        }
+    }
+}
+
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// List the repos the token can read
@@ -39,11 +65,12 @@ pub enum Command {
         page: PageArgs,
     },
     /// Show one repo: description, visibility, default branch, your permission, clone URLs
-    #[command(after_help = "Examples:\n  gq repo view team/api\n  GQ_REPO=team/api gq repo view --json")]
+    #[command(
+        after_help = "Examples:\n  gq repo view team/api\n  gq repo view -R team/api\n  GQ_REPO=team/api gq repo view --json"
+    )]
     View {
-        /// The repo, as namespace/name
-        #[arg(env = "GQ_REPO", hide_env_values = true, value_name = "NAMESPACE/NAME")]
-        repo: RepoName,
+        #[command(flatten)]
+        repo: Target,
     },
     /// Create an empty repo (instance admins, token with repo:admin)
     #[command(after_help = "\
@@ -73,9 +100,8 @@ Examples:
         after_help = "Examples:\n  gq repo fork team/api\n  gq repo fork team/api --namespace alice --name api-experiments"
     )]
     Fork {
-        /// The repo to fork, as namespace/name
-        #[arg(env = "GQ_REPO", hide_env_values = true, value_name = "NAMESPACE/NAME")]
-        repo: RepoName,
+        #[command(flatten)]
+        repo: Target,
         /// Where the fork goes (default: your own username)
         #[arg(long)]
         namespace: Option<String>,
@@ -90,9 +116,8 @@ Examples:
         after_help = "Examples:\n  gq repo edit team/api --description \"Public API\" --visibility public\n  gq repo edit team/old --archived true"
     )]
     Edit {
-        /// The repo, as namespace/name
-        #[arg(env = "GQ_REPO", hide_env_values = true, value_name = "NAMESPACE/NAME")]
-        repo: RepoName,
+        #[command(flatten)]
+        repo: Target,
         /// New description; \"\" clears it
         #[arg(long)]
         description: Option<String>,
@@ -131,6 +156,7 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
             ctx.out.more(&body);
         }
         Command::View { repo } => {
+            let repo = repo.name()?;
             let body = client.get(client.repo_resource(&repo, &[]).await?).await?;
             ctx.out.show(&body, describe);
         }
@@ -163,7 +189,7 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
             let mut fields = Map::new();
             insert(&mut fields, "namespace", namespace.map(Value::from));
             insert(&mut fields, "name", name.map(Value::from));
-            let url = client.repo_resource(&repo, &["forks"]).await?;
+            let url = client.repo_resource(&repo.name()?, &["forks"]).await?;
             let body = client
                 .write(Method::POST, url, Some(&Value::Object(fields)), &write)
                 .await?;
@@ -187,7 +213,7 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
                     Error::usage("nothing to change").with_hint("pass --description, --visibility or --archived")
                 );
             }
-            let url = client.repo_resource(&repo, &[]).await?;
+            let url = client.repo_resource(&repo.name()?, &[]).await?;
             let body = client
                 .write(Method::PATCH, url, Some(&Value::Object(fields)), &write)
                 .await?;

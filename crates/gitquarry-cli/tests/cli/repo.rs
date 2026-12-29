@@ -141,3 +141,35 @@ async fn a_repo_is_found_by_the_name_it_had_before_a_move() {
     view.ok();
     assert_eq!(view.json()["full_name"], "alice/renamed");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn view_edit_and_fork_take_the_repo_with_the_flag_too() {
+    let server = Server::start().await;
+
+    let view = server.gq(&["repo", "view", "-R", REPO, "--json"]).await;
+    assert_eq!(view.ok().json()["full_name"], REPO);
+    let over_env = server
+        .gq_with(
+            &["repo", "view", "--repo", REPO, "--json"],
+            &[
+                ("GQ_HOST", &server.url),
+                ("GQ_TOKEN", &server.token),
+                ("GQ_REPO", "alice/nope"),
+            ],
+            None,
+        )
+        .await;
+    assert_eq!(over_env.ok().json()["full_name"], REPO);
+
+    let edited = server
+        .gq(&["repo", "edit", "-R", REPO, "--description", "by flag", "--json"])
+        .await;
+    assert_eq!(edited.ok().json()["description"], "by flag");
+    let fork = server
+        .gq(&["repo", "fork", "-R", REPO, "--name", "flagged", "--json"])
+        .await;
+    assert_eq!(fork.ok().json()["full_name"], "alice/flagged");
+
+    server.gq(&["repo", "view", REPO, "-R", REPO]).await.exits(2);
+    server.gq(&["repo", "view"]).await.exits(2);
+}
