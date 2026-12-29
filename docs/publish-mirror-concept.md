@@ -223,7 +223,7 @@ the run: it gates a branch whose snapshot it believes unchanged (the run
 skips it, but only after asking the remote), and it never passes a history
 longer than `MAX_PREVIEW_COMMITS`. Of the public side it lists the refs
 (`ls-remote`, behind the host gate) and nothing more: a ref somebody else
-moved there, a missing push token or a remote that doesn't answer keep it
+moved there, a published tag that would move within the epoch, a missing push token or a remote that doesn't answer keep it
 from passing, and a published ref deleted there is named as one a run will
 publish again.
 

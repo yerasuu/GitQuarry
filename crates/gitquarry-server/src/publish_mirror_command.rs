@@ -436,6 +436,9 @@ fn previewed(preview: &Preview) -> Result<String> {
         if let Some(sha) = &r.foreign_head {
             writeln!(out, "  {}", t::preview_foreign(Locale::En, sha))?;
         }
+        if let Some(sha) = &r.moved_tag {
+            writeln!(out, "  {}", t::preview_moved_tag(Locale::En, sha))?;
+        }
         if r.public_missing {
             writeln!(out, "  {}", t::preview_public_missing(Locale::En))?;
         }

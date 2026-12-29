@@ -7,6 +7,7 @@
 //! public remote it only lists the refs, to say what a run would refuse.
 
 use super::audit::{self, GateReport, PublishedSet};
+use super::epoch::published_epoch;
 use super::filter::{Decision, ExcludedBy, Filter, REPO_FILTER_PATH, RepoFilterFile};
 use super::log::{self, PublicHead, PublishLog};
 use super::objects::{
@@ -60,15 +61,16 @@ pub enum PublicSide {
     /// The remote didn't list its refs; the reason carries none of the
     /// mirror's tokens.
     Unreachable(String),
-    /// Listed: see [`RefPreview::foreign_head`] and
-    /// [`RefPreview::public_missing`].
+    /// Listed: see [`RefPreview::foreign_head`], [`RefPreview::moved_tag`]
+    /// and [`RefPreview::public_missing`].
     Listed,
 }
 
 impl Preview {
     /// Whether a publish run would be allowed to go ahead: every gate of
     /// every ref clean, at least one ref a run publishes, a token to push
-    /// with and no public ref moved by somebody else.
+    /// with, no public ref moved by somebody else and no published tag to
+    /// move within the epoch.
     pub fn passed(&self) -> bool {
         self.host.passed()
             && !self.epoch_bump_needed
@@ -77,6 +79,7 @@ impl Preview {
             && self.refs.iter().all(|r| {
                 r.error.is_none()
                     && r.foreign_head.is_none()
+                    && r.moved_tag.is_none()
                     && !r.history_truncated
                     && r.gates.iter().all(GateReport::passed)
             })
@@ -132,6 +135,9 @@ pub struct RefPreview {
     /// This mirror published the ref and the public remote no longer has it:
     /// a run publishes it again.
     pub public_missing: bool,
+    /// History mode: where the public tag is when a publish would have to
+    /// move it within the epoch, which a run refuses to do.
+    pub moved_tag: Option<String>,
 }
 
 /// Runs every gate in dry-run against the repo's current refs.
@@ -211,6 +217,7 @@ fn compare_public_side(
     refs: &mut [RefPreview],
     log: &PublishLog,
 ) {
+    let same_epoch = published_epoch(log) == Some(mirror.filter_epoch);
     for r in refs.iter_mut().filter(|r| !r.skipped) {
         let Some(head) = remote.get(&r.ref_name) else {
             if log.heads.contains_key(&r.ref_name) {
@@ -230,6 +237,12 @@ fn compare_public_side(
             || (mirror.mode == PublishMode::History && r.public_head.as_ref() == Some(head));
         if !ours {
             r.foreign_head = Some(head.clone());
+        } else if mirror.mode == PublishMode::History
+            && same_epoch
+            && r.ref_name.starts_with("refs/tags/")
+            && r.public_head.as_ref().is_some_and(|public| public != head)
+        {
+            r.moved_tag = Some(head.clone());
         }
     }
 }

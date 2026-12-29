@@ -745,6 +745,26 @@ async fn the_preview_shows_the_epoch_the_counts_and_the_head_a_publish_pushes() 
     assert_eq!(main.public_head, fx.public_head().await);
 }
 
+#[tokio::test]
+async fn the_preview_says_a_published_tag_would_move_within_the_epoch() {
+    let fx = Fixture::new().await;
+    start(&fx).await;
+    git(fx.work.path(), &["tag", "v1"]).await;
+    fx.publish().await.unwrap();
+    let published = public_ref(&fx.public, "refs/tags/v1").await.unwrap();
+    fx.work.commit(&[("src/lib.rs", "pub fn run() {}\n")], "lib\n").await;
+    git(fx.work.path(), &["tag", "-f", "v1"]).await;
+    fx.work.push(&fx.repo, "refs/heads/main").await;
+
+    let dry = preview(&fx.ctx, &fx.repo, &fx.mirror).await.unwrap();
+
+    let tag = dry.refs.iter().find(|r| r.ref_name == "refs/tags/v1").unwrap();
+    assert_eq!(tag.moved_tag.as_deref(), Some(published.as_str()));
+    assert!(!dry.passed(), "{dry:?}");
+    let err = fx.publish().await.unwrap_err();
+    assert!(err.to_string().contains("would move within the epoch"), "{err:#}");
+}
+
 /// The measurement behind the subprocess-`git` versus `gix` choice
 /// (`docs/publish-mirror-concept.md` §8): a full first publish of a
 /// synthetic 10,000-commit history. Ignored by default; run with

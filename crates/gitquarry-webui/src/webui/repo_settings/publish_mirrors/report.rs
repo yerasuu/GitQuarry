@@ -41,6 +41,9 @@ fn render_ref(r: &RefPreview, history: bool, locale: Locale) -> Html {
             @if let Some(sha) = &r.foreign_head {
                 p class="flash flash-err" { (t::preview_foreign(locale, sha)) }
             }
+            @if let Some(sha) = &r.moved_tag {
+                p class="flash flash-err" { (t::preview_moved_tag(locale, sha)) }
+            }
             @if r.public_missing {
                 p class="flash flash-err" { (t::preview_public_missing(locale)) }
             }
@@ -103,10 +106,12 @@ fn only_truncated(preview: &Preview) -> bool {
         && preview.public_side == PublicSide::Listed
         && !preview.refs.is_empty()
         && preview.refs.iter().any(|r| r.history_truncated)
-        && preview
-            .refs
-            .iter()
-            .all(|r| r.error.is_none() && r.foreign_head.is_none() && r.gates.iter().all(GateReport::passed))
+        && preview.refs.iter().all(|r| {
+            r.error.is_none()
+                && r.foreign_head.is_none()
+                && r.moved_tag.is_none()
+                && r.gates.iter().all(GateReport::passed)
+        })
 }
 
 /// `history` is whether the mirror publishes its history, the only mode

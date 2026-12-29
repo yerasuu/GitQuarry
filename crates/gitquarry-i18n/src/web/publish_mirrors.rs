@@ -102,6 +102,10 @@ msg!(preview_public_missing() {
     Locale::Es => "el remoto público ya no tiene esta ref: una publicación la volverá a publicar.",
     Locale::En => "the public remote no longer has this ref: a publish will publish it again.",
 });
+msg!(preview_moved_tag(sha: &str) {
+    Locale::Es => "el tag público está en {sha} y tendría que moverse dentro del epoch: la publicación fallará.",
+    Locale::En => "the public tag is at {sha} and would have to move within the epoch: a publish will fail.",
+});
 msg!(preview_epoch(epoch: u32) { Locale::Es => "epoch {epoch}", Locale::En => "epoch {epoch}" });
 msg!(preview_force_push() {
     Locale::Es => "publicar ahora haría FORCE PUSH sobre lo publicado en el epoch anterior: todo el que haya clonado o hecho fork del repo público tiene una historia que ya no coincide.",
