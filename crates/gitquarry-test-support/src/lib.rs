@@ -10,6 +10,7 @@ pub mod crossed;
 pub mod fake_gitea;
 pub mod fake_github;
 pub mod fake_gitlab;
+pub mod fake_idp;
 mod fake_proxy;
 pub mod fake_s3;
 mod git;
