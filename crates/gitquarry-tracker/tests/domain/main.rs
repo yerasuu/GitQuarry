@@ -16,6 +16,7 @@ mod domain_issue_fields;
 mod domain_issue_index;
 mod domain_issue_levels;
 mod domain_issue_moderation;
+mod domain_issue_related;
 mod domain_issue_relations;
 mod domain_issue_relations_reach;
 mod domain_issue_subtasks;

@@ -6,12 +6,13 @@
 pub mod board;
 pub mod issue_events;
 pub mod issue_index;
+pub mod issue_links;
 pub mod issues;
 pub mod milestones;
 pub(crate) mod scan;
 pub mod thread;
 
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use s3db::{Backend, Collection};
 
 /// Byte-identical to `gitquarry_core::storage::REPOS_PREFIX` — a fixed
@@ -34,6 +35,15 @@ async fn highest_number(collection: &Collection, backend: &dyn Backend) -> Resul
     let names = collection.list_names(backend).await?;
     let taken = names.iter().filter_map(|name| name.split('/').next()?.parse().ok());
     Ok(taken.max().unwrap_or(0))
+}
+
+/// Deletes `key` without the archive and tombstone `Collection::delete` leaves.
+async fn hard_delete(backend: &dyn Backend, key: &str) -> Result<()> {
+    ensure!(
+        backend.delete(key).await?.confirmed == 1,
+        "the bucket still has {key} after a delete it accepted"
+    );
+    Ok(())
 }
 
 /// Duplicated from `gitquarry_core::storage::cas_retry_backoff` — same

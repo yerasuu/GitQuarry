@@ -1,0 +1,181 @@
+//! "Related to": a link between two issues with no effect on either, stored
+//! apart from both (`storage::issue_links`).
+
+use super::may_mirror_onto;
+use super::view::{IssueRef, issue_ref};
+use crate::domain::DomainError;
+use crate::domain::issue::events;
+use crate::i18n;
+use crate::state::{TrackerState, TrackerTarget};
+use crate::storage::issue_events::IssueEventKind;
+use crate::storage::issue_links::{self, IssueLink};
+use crate::storage::issues::{self, IssueMeta};
+use anyhow::{Result, bail};
+use gitquarry_i18n::Locale;
+use gitquarry_wire::time::now_stamp;
+use std::collections::BTreeSet;
+
+/// Per issue. Two edits at once may each pass the check and go one over it.
+const MAX_RELATED: usize = 50;
+
+pub struct RelatedEdit<'a> {
+    /// Recorded on each link and on the history of both its issues.
+    pub actor: &'a str,
+    /// Whether `actor` is `Developer` or above on the repo. Without it both
+    /// issues of a link that changes must be `actor`'s own and unlocked.
+    pub is_moderator: bool,
+    pub add: &'a [u64],
+    pub remove: &'a [u64],
+    /// Checks and answers as the edit would, and writes nothing.
+    pub dry_run: bool,
+}
+
+/// The issues related to one.
+#[derive(Debug)]
+pub struct RelatedIssues {
+    /// Lowest number first.
+    pub issues: Vec<IssueRef>,
+    /// Related issues missing from `issues` because they can't be parsed.
+    pub unreadable: usize,
+}
+
+/// The issues `links` relates to `number`.
+fn others(links: &[(u64, u64)], number: u64) -> BTreeSet<u64> {
+    links
+        .iter()
+        .filter_map(|&(low, high)| match number {
+            _ if number == low => Some(high),
+            _ if number == high => Some(low),
+            _ => None,
+        })
+        .collect()
+}
+
+pub(super) async fn related_numbers(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    number: u64,
+) -> Result<BTreeSet<u64>> {
+    let links = issue_links::list_related(state.backend.as_ref(), &target.uid).await?;
+    Ok(others(&links, number))
+}
+
+async fn read_refs(state: &TrackerState, target: &TrackerTarget, numbers: &BTreeSet<u64>) -> Result<RelatedIssues> {
+    let numbers: Vec<u64> = numbers.iter().copied().collect();
+    let found = issues::get_readable_issues(state.backend.as_ref(), &state.cipher, &target.uid, &numbers).await?;
+    let states = crate::domain::issue::workflow_states(state, target).await?;
+    Ok(RelatedIssues {
+        issues: found.issues.iter().map(|issue| issue_ref(issue, &states)).collect(),
+        unreadable: found.unreadable.len(),
+    })
+}
+
+/// `None` if `number` doesn't exist.
+pub async fn related(state: &TrackerState, target: &TrackerTarget, number: u64) -> Result<Option<RelatedIssues>> {
+    let (issue, _etag) = issues::get_issue(state.backend.as_ref(), &state.cipher, &target.uid, number).await?;
+    if issue.is_none() {
+        return Ok(None);
+    }
+    let numbers = related_numbers(state, target, number).await?;
+    read_refs(state, target, &numbers).await.map(Some)
+}
+
+/// Each issue the edit names, at most once and never `number` itself.
+fn check_named(number: u64, edit: &RelatedEdit<'_>, locale: Locale) -> Result<()> {
+    if edit.add.len().max(edit.remove.len()) > MAX_RELATED {
+        bail!(DomainError::Invalid(i18n::related_too_many(
+            locale,
+            number,
+            MAX_RELATED
+        )));
+    }
+    let mut seen = BTreeSet::new();
+    for &other in edit.add.iter().chain(edit.remove) {
+        if other == number {
+            bail!(DomainError::Invalid(i18n::related_to_itself(locale)));
+        }
+        if !seen.insert(other) {
+            bail!(DomainError::Invalid(i18n::related_named_twice(locale, other)));
+        }
+    }
+    Ok(())
+}
+
+/// Relates `number` to `edit.add` and unrelates it from `edit.remove`, and
+/// answers the issues it is related to afterwards. A link already as asked for
+/// is left alone, so repeating an edit changes nothing.
+///
+/// The whole edit is checked before anything is written. Each link is then a
+/// write of its own: when one fails the ones before it stay, and repeating the
+/// edit finishes it.
+///
+/// # Errors
+///
+/// [`DomainError::NotFound`] if `number` doesn't exist;
+/// [`DomainError::Invalid`] for an issue to add that doesn't, one named twice,
+/// `number` itself, or a link that would leave either issue with more than
+/// [`MAX_RELATED`]; [`DomainError::Forbidden`] as [`RelatedEdit::is_moderator`]
+/// says.
+pub async fn edit_related(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    number: u64,
+    edit: RelatedEdit<'_>,
+    locale: Locale,
+) -> Result<RelatedIssues> {
+    check_named(number, &edit, locale)?;
+    let backend = state.backend.as_ref();
+    let (issue, _etag) = issues::get_issue(backend, &state.cipher, &target.uid, number).await?;
+    let Some(issue) = issue else {
+        bail!(DomainError::NotFound(i18n::issue_not_found(locale, number)));
+    };
+    let links = issue_links::list_related(backend, &target.uid).await?;
+    let mut related = others(&links, number);
+    let add: Vec<u64> = edit.add.iter().copied().filter(|n| !related.contains(n)).collect();
+    let remove: Vec<u64> = edit.remove.iter().copied().filter(|n| related.contains(n)).collect();
+
+    let added = issues::get_issues(backend, &state.cipher, &target.uid, &add).await?;
+    if let Some(missing) = add.iter().find(|n| !added.iter().any(|issue| issue.number == **n)) {
+        bail!(DomainError::Invalid(i18n::relation_unknown_issue(locale, *missing)));
+    }
+    if !edit.is_moderator {
+        let removed = issues::get_issues(backend, &state.cipher, &target.uid, &remove).await?;
+        let out_of_reach = |issue: &&IssueMeta| !may_mirror_onto(issue, edit.actor);
+        if let Some(refused) = std::iter::once(&issue).chain(&added).chain(&removed).find(out_of_reach) {
+            bail!(DomainError::Forbidden(i18n::related_forbidden(locale, refused.number)));
+        }
+    }
+    let full = |other: &&u64| others(&links, **other).len() >= MAX_RELATED;
+    let over = (related.len() + add.len()).saturating_sub(remove.len()) > MAX_RELATED;
+    if let Some(full) = over
+        .then_some(&number)
+        .filter(|_| !add.is_empty())
+        .or(add.iter().find(full))
+    {
+        bail!(DomainError::Invalid(i18n::related_too_many(locale, *full, MAX_RELATED)));
+    }
+
+    related.extend(&add);
+    related.retain(|other| !remove.contains(other));
+    if !edit.dry_run {
+        let link = IssueLink {
+            actor: edit.actor.to_string(),
+            created_at: now_stamp(),
+        };
+        for &other in &remove {
+            if issue_links::remove_related(backend, &state.cipher, &target.uid, number, other).await? {
+                let event = |issue| vec![IssueEventKind::RelatedRemoved { issue }];
+                events::record(state, target, number, edit.actor, event(other)).await;
+                events::record(state, target, other, edit.actor, event(number)).await;
+            }
+        }
+        for &other in &add {
+            if issue_links::add_related(backend, &state.cipher, &target.uid, number, other, &link).await? {
+                let event = |issue| vec![IssueEventKind::RelatedAdded { issue }];
+                events::record(state, target, number, edit.actor, event(other)).await;
+                events::record(state, target, other, edit.actor, event(number)).await;
+            }
+        }
+    }
+    read_refs(state, target, &related).await
+}

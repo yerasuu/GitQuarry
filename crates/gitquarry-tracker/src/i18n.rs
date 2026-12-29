@@ -175,6 +175,35 @@ gitquarry_i18n::msg!(
 );
 
 gitquarry_i18n::msg!(
+    related_to_itself() {
+        Locale::Es => "una tarea no puede estar relacionada consigo misma",
+        Locale::En => "an issue can't be related to itself",
+    }
+);
+
+gitquarry_i18n::msg!(
+    related_named_twice(number: u64) {
+        Locale::Es => "#{number} aparece dos veces entre las tareas relacionadas",
+        Locale::En => "#{number} is named twice among the related issues",
+    }
+);
+
+gitquarry_i18n::msg!(
+    related_too_many(number: u64, max: usize) {
+        Locale::Es => "#{number} pasaria del maximo de {max} tareas relacionadas",
+        Locale::En => "#{number} would go over the maximum of {max} related issues",
+    }
+);
+
+gitquarry_i18n::msg!(
+    /// See `domain::issue::RelatedEdit::is_moderator`.
+    related_forbidden(number: u64) {
+        Locale::Es => "#{number} es de otra persona o esta bloqueado: solo un developer del repo o superior puede cambiar con que se relaciona",
+        Locale::En => "#{number} was opened by someone else or is locked: only a developer of the repo or above can change what it is related to",
+    }
+);
+
+gitquarry_i18n::msg!(
     parent_cycle(number: u64) {
         Locale::Es => "#{number} ya cuelga de este issue; hacerlo su padre crearia un ciclo",
         Locale::En => "#{number} already sits under this issue; making it the parent would form a loop",

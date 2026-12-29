@@ -9,7 +9,7 @@
 //! `put` (no history), since an old version of an index entry is worth
 //! nothing.
 
-use crate::storage::REPOS_PREFIX;
+use crate::storage::{REPOS_PREFIX, hard_delete};
 use anyhow::{Result, ensure};
 use gitquarry_wire::Uid;
 use s3db::{Backend, Cas, Collection, Update};
@@ -272,14 +272,6 @@ pub async fn decrypts(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, object:
 /// restored. Only for an object that [`decrypts`].
 pub async fn delete(backend: &dyn Backend, uid: &Uid, object: IndexObject) -> Result<()> {
     hard_delete(backend, &object.key(uid)?).await
-}
-
-async fn hard_delete(backend: &dyn Backend, key: &str) -> Result<()> {
-    ensure!(
-        backend.delete(key).await?.confirmed == 1,
-        "the bucket still has {key} after a delete it accepted"
-    );
-    Ok(())
 }
 
 /// `number`'s entry and its etag, for a CAS write with [`put_issue_links`];

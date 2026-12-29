@@ -116,6 +116,8 @@ fn describe(kind: &IssueEventKindDto, repo_name: &str, locale: Locale) -> Html {
             K::BlockedByRemoved { issue } => {
                 (t::event_blocked_by_removed(locale)) " " (issue_link(repo_name, *issue))
             }
+            K::RelatedAdded { issue } => { (t::event_related_added(locale)) " " (issue_link(repo_name, *issue)) }
+            K::RelatedRemoved { issue } => { (t::event_related_removed(locale)) " " (issue_link(repo_name, *issue)) }
             K::Locked => { (t::event_locked(locale)) }
             K::Unlocked => { (t::event_unlocked(locale)) }
             K::Pinned => { (t::event_pinned(locale)) }

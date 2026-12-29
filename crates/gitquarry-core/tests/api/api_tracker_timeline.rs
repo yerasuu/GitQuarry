@@ -692,6 +692,8 @@ async fn the_openapi_document_names_every_kind_of_event() {
         BlocksRemoved { issue: 1 }
         BlockedByAdded { issue: 1 }
         BlockedByRemoved { issue: 1 }
+        RelatedAdded { issue: 1 }
+        RelatedRemoved { issue: 1 }
         Locked {}
         Unlocked {}
         Pinned {}

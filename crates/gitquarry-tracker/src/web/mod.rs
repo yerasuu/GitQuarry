@@ -119,6 +119,10 @@ pub fn router(state: Arc<TrackerState>) -> Router {
             "/_internal/issues/{number}/relations",
             get(issues::handler_issue_relations).post(issues::handler_issue_edit_relations),
         )
+        .route(
+            "/_internal/issues/{number}/related",
+            get(issues::handler_issue_related).post(issues::handler_issue_edit_related),
+        )
         .route("/_internal/issues/{number}/close", post(issues::handler_issue_close))
         .route("/_internal/issues/{number}/reopen", post(issues::handler_issue_reopen))
         .route(

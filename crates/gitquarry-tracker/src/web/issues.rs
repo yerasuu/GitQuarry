@@ -265,6 +265,7 @@ pub(super) async fn handler_issue_relations(
             children: issue_refs_dto(relations.children),
             blocked_by: relations.blocked_by.into_iter().map(issue_ref_dto).collect(),
             blocks: relations.blocks.into_iter().map(issue_ref_dto).collect(),
+            related: relations.related.into_iter().map(issue_ref_dto).collect(),
             mentioned_in: issue_refs_dto(relations.mentioned_in),
             unreadable: relations.unreadable,
         })
@@ -317,6 +318,56 @@ pub(super) async fn handler_issue_edit_relations(
     };
     match issue::edit_relations(&state, &target, number, edit, API_LOCALE).await {
         Ok(cas) => Json(cas == s3db::Cas::Ok).into_response(),
+        Err(e) => error_response(e),
+    }
+}
+
+fn related_dto(related: issue::RelatedIssues) -> RelatedIssuesDto {
+    RelatedIssuesDto {
+        issues: related.issues.into_iter().map(issue_ref_dto).collect(),
+        unreadable: related.unreadable,
+    }
+}
+
+pub(super) async fn handler_issue_related(
+    State(state): State<Arc<TrackerState>>,
+    Path(number): Path<u64>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let target = match target_from(&params) {
+        Ok(t) => t,
+        Err(resp) => return *resp,
+    };
+    match issue::related(&state, &target, number).await {
+        Ok(Some(related)) => Json(related_dto(related)).into_response(),
+        Ok(None) => json_error(StatusCode::NOT_FOUND, "no such issue"),
+        Err(e) => error_response(e),
+    }
+}
+
+pub(super) async fn handler_issue_edit_related(
+    State(state): State<Arc<TrackerState>>,
+    Path(number): Path<u64>,
+    Query(params): Query<HashMap<String, String>>,
+    Json(req): Json<EditRelatedIssuesRequest>,
+) -> Response {
+    let target = match target_from(&params) {
+        Ok(t) => t,
+        Err(resp) => return *resp,
+    };
+    let actor = match actor_from(&req.actor) {
+        Ok(actor) => actor,
+        Err(resp) => return *resp,
+    };
+    let edit = issue::RelatedEdit {
+        actor,
+        is_moderator: req.is_moderator,
+        add: &req.add,
+        remove: &req.remove,
+        dry_run: req.dry_run,
+    };
+    match issue::edit_related(&state, &target, number, edit, API_LOCALE).await {
+        Ok(related) => Json(related_dto(related)).into_response(),
         Err(e) => error_response(e),
     }
 }

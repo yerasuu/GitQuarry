@@ -94,6 +94,13 @@ pub enum IssueEventKind {
     BlockedByRemoved {
         issue: u64,
     },
+    /// This issue and `issue` are now related.
+    RelatedAdded {
+        issue: u64,
+    },
+    RelatedRemoved {
+        issue: u64,
+    },
     Locked,
     Unlocked,
     Pinned,

@@ -103,6 +103,8 @@ pub(super) fn issue_event_dto(id: String, event: IssueEvent) -> IssueEventDto {
         IssueEventKind::BlocksRemoved { issue } => IssueEventKindDto::BlocksRemoved { issue },
         IssueEventKind::BlockedByAdded { issue } => IssueEventKindDto::BlockedByAdded { issue },
         IssueEventKind::BlockedByRemoved { issue } => IssueEventKindDto::BlockedByRemoved { issue },
+        IssueEventKind::RelatedAdded { issue } => IssueEventKindDto::RelatedAdded { issue },
+        IssueEventKind::RelatedRemoved { issue } => IssueEventKindDto::RelatedRemoved { issue },
         IssueEventKind::Locked => IssueEventKindDto::Locked,
         IssueEventKind::Unlocked => IssueEventKindDto::Unlocked,
         IssueEventKind::Pinned => IssueEventKindDto::Pinned,

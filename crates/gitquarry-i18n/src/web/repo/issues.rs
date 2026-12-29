@@ -364,6 +364,11 @@ msg!(event_blocked_by_removed() {
     Locale::Es => "ya no esta bloqueado por",
     Locale::En => "is no longer blocked by",
 });
+msg!(event_related_added() { Locale::Es => "la relacionó con", Locale::En => "related it to" });
+msg!(event_related_removed() {
+    Locale::Es => "quitó la relación con",
+    Locale::En => "removed the relation to",
+});
 msg!(event_locked() { Locale::Es => "bloqueo la conversacion", Locale::En => "locked the conversation" });
 msg!(event_unlocked() { Locale::Es => "desbloqueo la conversacion", Locale::En => "unlocked the conversation" });
 msg!(event_pinned() { Locale::Es => "fijo el issue", Locale::En => "pinned the issue" });

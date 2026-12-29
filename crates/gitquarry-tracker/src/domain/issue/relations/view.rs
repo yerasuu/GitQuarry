@@ -3,6 +3,7 @@
 //! every issue of the repo when it can't.
 
 use super::Mirror;
+use super::related::related_numbers;
 use crate::domain::issue::index;
 use crate::domain::issue::mentions::{self, MAX_MENTIONS_SHOWN};
 use crate::state::{TrackerState, TrackerTarget};
@@ -71,6 +72,8 @@ pub struct IssueRelations {
     /// lowest number first.
     pub blocked_by: Vec<IssueRef>,
     pub blocks: Vec<IssueRef>,
+    /// Lowest number first.
+    pub related: Vec<IssueRef>,
     /// Issues whose body mentions `#N` for this issue, newest first (see
     /// `mentions` for what is and isn't read).
     pub mentioned_in: IssueRefs,
@@ -151,7 +154,8 @@ fn child_refs(
 /// `None` if `number` doesn't exist. With the index trusted this reads the
 /// issue, its entry, the issues the entry names (bounded by the caps above
 /// and by `MAX_DEPENDENCIES` per list), the entries of its children with the
-/// issues those name and the parent chain, whatever the size of the repo. Otherwise, or when an issue the entry names no longer
+/// issues those name and the parent chain, whatever the size of the repo; the
+/// related ones cost a listing of the repo's links besides. Otherwise, or when an issue the entry names no longer
 /// says what the entry claims, it reads every issue of the repo once, as
 /// the issue list does; a number that no longer reads is left out either
 /// way, and one that can't be parsed is counted.
@@ -160,12 +164,13 @@ pub async fn relations(state: &TrackerState, target: &TrackerTarget, number: u64
     let Some(issue) = issue else {
         return Ok(None);
     };
+    let related = related_numbers(state, target, number).await?;
     if let Some((links, unread)) = index::issue_links(state, target, &issue).await
-        && let Some(relations) = by_index(state, target, &issue, &links, unread).await?
+        && let Some(relations) = by_index(state, target, &issue, &links, &related, unread).await?
     {
         return Ok(Some(relations));
     }
-    by_scan(state, target, number).await
+    by_scan(state, target, number, &related).await
 }
 
 /// `None` when an issue the entry names doesn't say what the entry claims:
@@ -176,6 +181,7 @@ async fn by_index(
     target: &TrackerTarget,
     issue: &IssueMeta,
     links: &IssueLinks,
+    related: &BTreeSet<u64>,
     mut unreadable: BTreeSet<u64>,
 ) -> Result<Option<IssueRelations>> {
     let number = issue.number;
@@ -204,6 +210,7 @@ async fn by_index(
         .chain(&blocked_by)
         .chain(&blocks)
         .chain(&mentioned)
+        .chain(related)
         .copied()
         .filter(|other| *other != number)
         .collect::<BTreeSet<_>>()
@@ -319,6 +326,7 @@ async fn by_index(
         },
         blocked_by: refs(&mut blocked_by.iter().filter(|other| **other != number)),
         blocks: refs(&mut blocks.iter().filter(|other| **other != number)),
+        related: refs(&mut related.iter()),
         mentioned_in: IssueRefs {
             issues: refs(&mut mentioned.iter()),
             partial: links.mentioned_by.len() > MAX_MENTIONS_SHOWN,
@@ -352,7 +360,12 @@ fn nested_by_scan(children: &[&IssueMeta], all: &[IssueMeta]) -> Vec<Nested> {
     nested
 }
 
-async fn by_scan(state: &TrackerState, target: &TrackerTarget, number: u64) -> Result<Option<IssueRelations>> {
+async fn by_scan(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    number: u64,
+    related: &BTreeSet<u64>,
+) -> Result<Option<IssueRelations>> {
     let listed = issues::list_readable_issues(&state.backend, &state.cipher, &target.uid).await?;
     let all = listed.items;
     let states = crate::domain::issue::workflow_states(state, target).await?;
@@ -404,6 +417,11 @@ async fn by_scan(state: &TrackerState, target: &TrackerTarget, number: u64) -> R
         children,
         blocked_by: linked(Mirror::Blocks, &issue.blocked_by),
         blocks: linked(Mirror::BlockedBy, &issue.blocks),
+        related: related
+            .iter()
+            .filter_map(|other| by_number.get(other))
+            .map(|other| to_ref(other))
+            .collect(),
         mentioned_in: mentions::mentioned_in(&all, number, &states),
         unreadable: listed.unreadable,
     }))

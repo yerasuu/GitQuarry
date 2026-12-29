@@ -15,8 +15,10 @@ use s3db::Cas;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap};
 
+mod related;
 mod view;
 
+pub use related::{RelatedEdit, RelatedIssues, edit_related, related};
 pub(super) use view::issue_ref;
 pub use view::{ChildAround, ChildDetail, IssueRef, IssueRefs, IssueRelations, relations};
 

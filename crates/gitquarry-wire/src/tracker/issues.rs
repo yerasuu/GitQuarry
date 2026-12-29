@@ -266,6 +266,8 @@ pub struct IssueRelationsDto {
     pub blocked_by: Vec<IssueRefDto>,
     #[serde(default)]
     pub blocks: Vec<IssueRefDto>,
+    #[serde(default)]
+    pub related: Vec<IssueRefDto>,
     /// Issues whose body mentions this issue's `#N`.
     #[serde(default)]
     pub mentioned_in: IssueRefsDto,
@@ -421,6 +423,34 @@ pub struct EditIssueRelationsRequest {
     /// `false`, so an older caller gets the narrower rule.
     #[serde(default)]
     pub is_moderator: bool,
+}
+
+/// Relates an issue to others and takes such links away; the ones it names in
+/// neither list stay. Naming one that is already so changes nothing.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EditRelatedIssuesRequest {
+    pub actor: String,
+    #[serde(default)]
+    pub add: Vec<u64>,
+    #[serde(default)]
+    pub remove: Vec<u64>,
+    /// As [`EditIssueRelationsRequest::is_moderator`], here for both issues of
+    /// each link.
+    #[serde(default)]
+    pub is_moderator: bool,
+    /// Checks and answers as the edit would, and writes nothing.
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+/// The issues related to one, lowest number first.
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct RelatedIssuesDto {
+    #[serde(default)]
+    pub issues: Vec<IssueRefDto>,
+    /// Related issues missing from `issues` because they can't be parsed.
+    #[serde(default)]
+    pub unreadable: usize,
 }
 
 /// Who moved the issue is recorded as who closed it when `state` is
