@@ -1194,9 +1194,9 @@ pub async fn record_totp_step(ctx: &AppContext, username: &str, step: u64) -> Re
 /// Disables 2FA and clears the secret plus every recovery code. No re-auth
 /// check happens here — that's the caller's job: `auth::web::security`'s
 /// self-service action checks the account password or a live code before
-/// calling this; `auth::web::users`' admin action calls this directly with
-/// no re-auth at all, as the break-glass path for a user who lost their
-/// device *and* every recovery code (or never had 2FA confirmed at all).
+/// calling this; `auth::web::users`' admin action checks the admin's own, as
+/// the break-glass path for a user who lost their device *and* every recovery
+/// code (or never had 2FA confirmed at all).
 pub async fn disable_totp(ctx: &AppContext, username: &str, locale: gitquarry_i18n::Locale) -> Result<Cas> {
     let (mut user, etag) = require_user(ctx, username, locale).await?;
     user.totp_secret = None;

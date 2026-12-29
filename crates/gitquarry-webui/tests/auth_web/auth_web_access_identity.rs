@@ -159,3 +159,47 @@ async fn a_refused_account_form_keeps_what_was_typed_but_the_passwords() {
         assert!(!html.contains(secret), "{html}");
     }
 }
+
+/// Also for an owner who is no administrator.
+#[tokio::test]
+async fn a_group_role_is_given_only_once_confirmed() {
+    let env = admins().await;
+    let uid = env.user("pass").await.uid;
+    let _ = domain::group::create(&env.ctx, "acme", None, uid, None, En)
+        .await
+        .unwrap()
+        .unwrap();
+    let _ = domain::user::toggle_admin(&env.ctx, "pass", En).await.unwrap();
+    let roles = async || {
+        let (group, _etag) = access::get_group(env.ctx.backend().as_ref(), &env.ctx.cipher, "acme")
+            .await
+            .unwrap();
+        group.unwrap().members
+    };
+    let before = roles().await;
+    let give = |username| {
+        [
+            ("group_action", "set_member"),
+            ("name", "acme"),
+            ("username", username),
+            ("perm", "maintainer"),
+        ]
+    };
+
+    for name in ["pass", "code", "key", "oidc", "nothing"] {
+        let session = env.session(name, None).await;
+        for username in ["other", "pass"] {
+            let html = submit(&env, &session, "/_groups", &give(username), "").await;
+            assert!(html.contains("flash-err"), "{name}: {html}");
+            assert!(html.contains(r#"value="maintainer" selected"#), "{name}: {html}");
+            let typed = html.contains(r#"name="username" size="30" value="other""#);
+            assert_eq!(typed, username == "other", "{name}: {html}");
+            assert_eq!(roles().await, before, "{name}");
+        }
+    }
+
+    let session = env.session("pass", None).await;
+    submit(&env, &session, "/_groups", &give("other"), PASSWORD).await;
+    let other = env.user("other").await.uid;
+    assert_eq!(roles().await.get(&other), Some(&Permission::Maintainer));
+}

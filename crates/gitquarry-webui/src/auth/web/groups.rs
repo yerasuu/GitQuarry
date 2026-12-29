@@ -15,8 +15,10 @@
 //! namespace is an operator decision — but a *subgroup* only extends a path
 //! its parent already owns, so anyone who may manage that parent may create
 //! one under it.
+//!
+//! Giving somebody a role is confirmed by whoever does it ([`super::reauth`]).
 
-use super::login;
+use super::{login, reauth};
 use crate::webui::PreEscaped;
 use crate::webui::repo::components::unreadable_notice;
 use crate::webui::{
@@ -35,8 +37,10 @@ use gitquarry_core::validate::validate_repo_description;
 use maud::{Html, html};
 use std::collections::HashMap;
 
+const GROUPS_URL: &str = "/_groups";
+
 fn login_redirect() -> Response {
-    Redirect::to(&format!("/_login?return_to={}", url_encode("/_groups"))).into_response()
+    Redirect::to(&format!("/_login?return_to={}", url_encode(GROUPS_URL))).into_response()
 }
 
 pub(crate) async fn handler_groups_get(
@@ -62,11 +66,15 @@ pub(crate) async fn handler_groups_get(
         &names,
         &q,
         PageChrome {
-            csrf: &csrf_field(&headers),
+            forms: Forms {
+                csrf: &csrf_field(&headers),
+                confirm: &reauth::Control::of(&ctx, &headers, &me, GROUPS_URL).await,
+                typed: None,
+                locale,
+            },
             message: None,
             unreadable_groups,
             unreadable_users,
-            locale,
         },
     )
     .into_string();
@@ -138,6 +146,10 @@ pub(crate) struct GroupsForm {
     /// `set_storage_quota`. Empty clears the limit (unlimited).
     #[serde(default)]
     storage_quota: String,
+    /// What [`reauth::confirm_credential_change`] checks before `set_member`.
+    /// The role given outlives the session, whoever it is given to.
+    #[serde(default)]
+    reauth: String,
 }
 
 pub(crate) async fn handler_groups_post(
@@ -156,7 +168,7 @@ pub(crate) async fn handler_groups_post(
         _ => None,
     };
 
-    let action_result = apply_groups_action(&ctx, &me, &form, locale).await?;
+    let action_result = apply_groups_action(&ctx, &headers, &me, &form, locale).await?;
     let is_async = headers.contains_key(crate::webui::ASYNC_HEADER);
 
     // Async is different from the plain fallback below: every form on this
@@ -229,13 +241,21 @@ pub(crate) async fn handler_groups_post(
         groups.sort_by(|a, b| a.name.cmp(&b.name));
     }
     let (names, unreadable_users) = uid_to_username_map(&ctx.backend(), &ctx.cipher).await?;
-    // `action_result` is `Ok` past this point (both error arms above
-    // already returned) — every successful action refreshes the whole
+    let csrf = csrf_field(&headers);
+    let confirm = reauth::Control::of(&ctx, &headers, &me, GROUPS_URL).await;
+    let forms = Forms {
+        csrf: &csrf,
+        confirm: &confirm,
+        typed: (!matches!(action_result, Ok(Cas::Ok))).then_some(&form),
+        locale,
+    };
+    // `action_result` is `Ok` on the async path past this point (both error
+    // arms above already returned) — every successful action refreshes the whole
     // `#groups-list` fragment from a fresh fetch rather than trying to
     // patch just the one card/row that changed.
     if is_async {
         return Ok(axum::response::Html(
-            render_groups_list(&me.uid, me.is_admin, &groups, &names, &csrf_field(&headers), locale).into_string(),
+            render_groups_list(&me.uid, me.is_admin, &groups, &names, forms).into_string(),
         )
         .into_response());
     }
@@ -247,11 +267,10 @@ pub(crate) async fn handler_groups_post(
         &names,
         "",
         PageChrome {
-            csrf: &csrf_field(&headers),
+            forms,
             message: Some(flash),
             unreadable_groups,
             unreadable_users,
-            locale,
         },
     )
     .into_string();
@@ -283,6 +302,7 @@ pub(crate) async fn handler_groups_post(
 /// can fix, so they keep the full-page treatment.
 async fn apply_groups_action(
     ctx: &gitquarry_core::app::AppContext,
+    headers: &HeaderMap,
     me: &User,
     form: &GroupsForm,
     locale: gitquarry_i18n::Locale,
@@ -392,7 +412,7 @@ async fn apply_groups_action(
             let Some(mut group) = group else {
                 return Ok(Err(gitquarry_i18n::shared::auth::group_not_found(locale, &form.name)));
             };
-            if let Err(msg) = apply_group_action(ctx, me, &mut group, form, locale).await {
+            if let Err(msg) = apply_group_action(ctx, headers, me, &mut group, form, locale).await {
                 return Ok(Err(msg));
             }
             Ok(Ok(access::put_group(
@@ -413,6 +433,7 @@ async fn apply_groups_action(
 /// action arm.
 async fn apply_group_action(
     ctx: &gitquarry_core::app::AppContext,
+    headers: &HeaderMap,
     me: &User,
     group: &mut Group,
     form: &GroupsForm,
@@ -427,6 +448,7 @@ async fn apply_group_action(
             domain::user::check_named_user(ctx, me, &form.username, locale)
                 .await
                 .map_err(|e| e.to_string())?;
+            reauth::confirm_credential_change(ctx, headers, me, &form.reauth, locale).await?;
             domain::group::set_member(ctx, group, &form.username, &form.perm, locale)
                 .await
                 .map_err(|e| e.to_string())?;
@@ -439,21 +461,34 @@ async fn apply_group_action(
     Ok(())
 }
 
-/// `csrf`/`message`/`locale` bundled so [`render_groups_page`] doesn't
-/// cross clippy's `too_many_arguments` -- adding `locale` (needed for the
-/// "(user deleted)" placeholder down in [`render_group`]) was the 8th
-/// positional param.
-pub struct PageChrome<'a> {
-    pub csrf: &'a str,
-    pub(crate) message: Option<Flash<'a>>,
-    /// Groups missing from the page because their records can't be parsed.
-    pub unreadable_groups: usize,
-    /// Users whose names are missing for the same reason.
-    pub unreadable_users: usize,
-    pub locale: gitquarry_i18n::Locale,
+/// What the forms of the page are drawn with.
+#[derive(Clone, Copy)]
+struct Forms<'a> {
+    csrf: &'a str,
+    confirm: &'a reauth::Control,
+    /// The form just refused, to be shown as it was filled in.
+    typed: Option<&'a GroupsForm>,
+    locale: gitquarry_i18n::Locale,
 }
 
-pub fn render_groups_page(
+impl<'a> Forms<'a> {
+    /// The refused form, if it is the one of `action` on `group`'s card.
+    fn typed(&self, action: &str, group: &str) -> Option<&'a GroupsForm> {
+        self.typed.filter(|form| form.action == action && form.name == group)
+    }
+}
+
+/// What [`render_groups_page`] shows around the groups.
+struct PageChrome<'a> {
+    forms: Forms<'a>,
+    message: Option<Flash<'a>>,
+    /// Groups missing from the page because their records can't be parsed.
+    unreadable_groups: usize,
+    /// Users whose names are missing for the same reason.
+    unreadable_users: usize,
+}
+
+fn render_groups_page(
     viewer: &Uid,
     is_admin: bool,
     groups: &[Group],
@@ -462,12 +497,15 @@ pub fn render_groups_page(
     chrome: PageChrome<'_>,
 ) -> Html {
     let PageChrome {
-        csrf,
+        forms,
         message,
         unreadable_groups,
         unreadable_users,
-        locale,
     } = chrome;
+    let Forms {
+        csrf, typed, locale, ..
+    } = forms;
+    let new = typed.filter(|form| form.action == "add_group");
     // Every group this viewer may nest a subgroup under. Full paths, so the
     // `<option>` value is exactly what `full_group_path` prepends.
     let manageable = manageable_group_names(groups, viewer, is_admin);
@@ -491,7 +529,7 @@ pub fn render_groups_page(
             button type="submit" { (gitquarry_i18n::web::auth::groups::groups_search_button(locale)) }
         }
 
-        (render_groups_list(viewer, is_admin, groups, names, csrf, locale))
+        (render_groups_list(viewer, is_admin, groups, names, forms))
 
         // A non-admin still gets this form as long as they own at least one
         // group to nest under — the `<select>` below is what decides whether
@@ -507,11 +545,11 @@ pub fn render_groups_page(
                         option value="" { (gitquarry_i18n::web::auth::groups::groups_parent_none(locale)) }
                     }
                     @for name in &manageable {
-                        option value=(name) { (name) "/" }
+                        option value=(name) selected[new.is_some_and(|form| form.parent == **name)] { (name) "/" }
                     }
                 }
-                input name="name" size="30" placeholder=(gitquarry_i18n::web::auth::groups::groups_name_placeholder(locale));
-                input class="wide" name="description" size="40" placeholder=(gitquarry_i18n::web::auth::groups::groups_description_placeholder(locale));
+                input name="name" size="30" value=[new.map(|form| &form.name)] placeholder=(gitquarry_i18n::web::auth::groups::groups_name_placeholder(locale));
+                input class="wide" name="description" size="40" value=[new.map(|form| &form.description)] placeholder=(gitquarry_i18n::web::auth::groups::groups_description_placeholder(locale));
                 p class="wide" { button type="submit" { (gitquarry_i18n::web::auth::groups::groups_create_button(locale)) } }
             }
             }
@@ -586,8 +624,7 @@ fn render_groups_list(
     is_admin: bool,
     groups: &[Group],
     names: &HashMap<Uid, String>,
-    csrf: &str,
-    locale: gitquarry_i18n::Locale,
+    forms: Forms<'_>,
 ) -> Html {
     // No membership filter here: `domain::group::visible_groups` already decided what this
     // viewer may see, and a subgroup they reach through a parent's
@@ -596,28 +633,32 @@ fn render_groups_list(
     html! {
         div id="groups-list" {
             @if visible.is_empty() {
-                div class="empty-state" { div class="empty-state-title" { (gitquarry_i18n::web::auth::groups::groups_empty_hint(locale)) } }
+                div class="empty-state" { div class="empty-state-title" { (gitquarry_i18n::web::auth::groups::groups_empty_hint(forms.locale)) } }
             }
             @for group in &visible {
-                (render_group(group, viewer, is_admin, names, csrf, locale))
+                (render_group(group, viewer, is_admin, names, forms))
             }
         }
     }
 }
 
-pub fn render_group(
-    group: &Group,
-    viewer: &Uid,
-    is_admin: bool,
-    names: &HashMap<Uid, String>,
-    csrf: &str,
-    locale: gitquarry_i18n::Locale,
-) -> Html {
+fn render_group(group: &Group, viewer: &Uid, is_admin: bool, names: &HashMap<Uid, String>, forms: Forms<'_>) -> Html {
+    let Forms {
+        csrf, confirm, locale, ..
+    } = forms;
     // Same rule `access::can_manage_group` applies, re-derived here from the
     // group already in hand rather than refetched: rendering has no reason
     // to disagree with what the POST handler will accept.
     let can_manage = is_admin || group.role_of(viewer) >= Some(Permission::Owner);
     let members = group.effective_members();
+    let typed = |action: &str| forms.typed(action, &group.name);
+    // One about somebody who is a member already is shown in their row.
+    let adding = typed("set_member").filter(|form| {
+        !members
+            .keys()
+            .any(|uid| resolve_name(names, uid) == Some(form.username.as_str()))
+    });
+    let new_role = adding.map_or(permission_value(Permission::Developer), |form| form.perm.as_str());
     html! {
         div class="card card-pad user-card" {
             h4 { (group.name) }
@@ -630,7 +671,7 @@ pub fn render_group(
                 (PreEscaped(csrf))
                 input type="hidden" name="group_action" value="set_description";
                 input type="hidden" name="name" value=(group.name);
-                input name="description" value=(group.description.as_deref().unwrap_or("")) size="60"
+                input name="description" value=(typed("set_description").map_or(group.description.as_deref().unwrap_or(""), |form| &form.description)) size="60"
                     placeholder=(gitquarry_i18n::web::auth::groups::groups_description_placeholder(locale));
                 button type="submit" { (gitquarry_i18n::web::auth::groups::groups_save_button(locale)) }
             }
@@ -640,7 +681,7 @@ pub fn render_group(
                     (PreEscaped(csrf))
                     input type="hidden" name="group_action" value="set_storage_quota";
                     input type="hidden" name="name" value=(group.name);
-                    input name="storage_quota" size="12" placeholder=(gitquarry_i18n::web::auth::users::storage_quota_placeholder(locale));
+                    input name="storage_quota" size="12" value=[typed("set_storage_quota").map(|form| &form.storage_quota)] placeholder=(gitquarry_i18n::web::auth::users::storage_quota_placeholder(locale));
                     @if let Some(bytes) = group.storage_quota_bytes {
                         span class="muted" { (gitquarry_i18n::web::auth::users::storage_quota_current_prefix(locale)) (gitquarry_domain::commands::repack::human_bytes(bytes)) }
                     }
@@ -660,7 +701,7 @@ pub fn render_group(
                 }
                 @for (uid, perm) in &members {
                     @match resolve_name(names, uid) {
-                        Some(username) => (member_row(&group.name, username, *perm, can_manage, csrf, locale)),
+                        Some(username) => (member_row(&group.name, username, *perm, can_manage, forms)),
                         None => tr {
                             td { em { (gitquarry_i18n::shared::auth::user_deleted(locale)) } }
                             td { span class=(crate::webui::permission_badge_class(*perm)) { (crate::webui::permission_label(*perm, locale)) } }
@@ -674,8 +715,9 @@ pub fn render_group(
                     (PreEscaped(csrf))
                     input type="hidden" name="group_action" value="set_member";
                     input type="hidden" name="name" value=(group.name);
-                    input name="username" size="30" placeholder=(gitquarry_i18n::web::auth::groups::groups_username_placeholder(locale));
-                    (permission_select(Permission::Developer, locale))
+                    input name="username" size="30" value=[adding.map(|form| &form.username)] placeholder=(gitquarry_i18n::web::auth::groups::groups_username_placeholder(locale));
+                    (permission_select(new_role, locale))
+                    (confirm.inline(locale))
                     button type="submit" { (gitquarry_i18n::web::auth::groups::groups_add_member_button(locale)) }
                 }
             }
@@ -717,11 +759,12 @@ fn permission_value(perm: Permission) -> &'static str {
     }
 }
 
-fn permission_select(selected: Permission, locale: gitquarry_i18n::Locale) -> Html {
+/// `selected` is a wire value, as [`permission_value`] gives it.
+fn permission_select(selected: &str, locale: gitquarry_i18n::Locale) -> Html {
     html! {
         select name="perm" {
             @for tier in PERMISSION_TIERS {
-                option value=(permission_value(tier)) selected[tier == selected] { (crate::webui::permission_label(tier, locale)) }
+                option value=(permission_value(tier)) selected[permission_value(tier) == selected] { (crate::webui::permission_label(tier, locale)) }
             }
         }
     }
@@ -732,14 +775,14 @@ fn permission_select(selected: Permission, locale: gitquarry_i18n::Locale) -> Ht
 /// button. `set_member` doubles as the change-role action: it overwrites the
 /// map entry, so there's no separate "edit" state for this form to get
 /// wrong.
-fn member_row(
-    group_name: &str,
-    username: &str,
-    perm: Permission,
-    can_manage: bool,
-    csrf: &str,
-    locale: gitquarry_i18n::Locale,
-) -> Html {
+fn member_row(group_name: &str, username: &str, perm: Permission, can_manage: bool, forms: Forms<'_>) -> Html {
+    let Forms {
+        csrf, confirm, locale, ..
+    } = forms;
+    let role = forms
+        .typed("set_member", group_name)
+        .filter(|form| form.username == username)
+        .map_or(permission_value(perm), |form| form.perm.as_str());
     html! {
         tr {
             td { (username) }
@@ -750,7 +793,8 @@ fn member_row(
                         input type="hidden" name="group_action" value="set_member";
                         input type="hidden" name="name" value=(group_name);
                         input type="hidden" name="username" value=(username);
-                        (permission_select(perm, locale))
+                        (permission_select(role, locale))
+                        (confirm.inline(locale))
                         button type="submit" { (gitquarry_i18n::web::auth::groups::groups_set_role_button(locale)) }
                     }
                 } @else {
