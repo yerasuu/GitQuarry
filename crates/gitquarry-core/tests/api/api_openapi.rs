@@ -326,6 +326,31 @@ async fn the_document_offers_no_power_to_a_token() {
     }
 }
 
+/// A token confirms nobody's identity, so the instance's settings, its backups
+/// among them, are changed on the web or by the operator on the server. The
+/// document lists every route, see [`the_document_lists_exactly_the_routes_that_answer`].
+#[tokio::test]
+async fn the_document_offers_no_instance_settings_or_backups() {
+    let dir = tempfile::tempdir().unwrap();
+    let fixture = fixture(dir.path()).await;
+    let spec = fixture.get("/_api/v1/openapi.json").await;
+    let documented = operations(&spec);
+    assert!(!documented.is_empty());
+    for (path, method) in &documented {
+        for word in ["backup", "settings", "restore", "schedule"] {
+            assert!(!path.contains(word), "{method} {path}");
+        }
+    }
+    let schemas = spec["components"]["schemas"].as_object().unwrap();
+    for (name, schema) in schemas {
+        let fields = properties(&spec, schema);
+        assert!(
+            !fields.iter().any(|field| field.contains("backup")),
+            "{name}: {fields:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn every_error_code_is_in_the_document_with_its_status() {
     let dir = tempfile::tempdir().unwrap();
