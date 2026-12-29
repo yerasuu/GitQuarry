@@ -9,7 +9,7 @@ use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::fake_s3::FakeS3;
-use gitquarry_test_support::{Session, ctx, user};
+use gitquarry_test_support::{PASSWORD, Session, ctx, user};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -45,12 +45,16 @@ async fn a_token_a_group_and_a_user_are_deleted() {
             .is_none()
     );
 
-    let deleted = [("group_action", "delete_group"), ("name", "acme")];
+    let deleted = [("group_action", "delete_group"), ("name", "acme"), ("reauth", PASSWORD)];
     let page = carol.post(&app, "/_groups", &deleted).await;
     assert!(!page.status.is_server_error(), "{}", page.body);
     assert!(access::get_group(backend, cipher, "acme").await.unwrap().0.is_none());
 
-    let deleted = [("user_action", "delete_user"), ("username", "alice")];
+    let deleted = [
+        ("user_action", "delete_user"),
+        ("username", "alice"),
+        ("reauth", PASSWORD),
+    ];
     let page = carol.post(&app, "/_users", &deleted).await;
     assert!(!page.status.is_server_error(), "{}", page.body);
     assert!(access::get_user(backend, cipher, "alice").await.unwrap().0.is_none());

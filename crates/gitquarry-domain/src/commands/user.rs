@@ -1,8 +1,9 @@
 //! `gitquarry user`: what `/_users` changes in an account that exists, and
 //! what its own `/_account` pages do, through the same
 //! [`gitquarry_core::auth::domain`]. Accounts are created by
-//! `gitquarry admin create` and the API, and deleted by the API: a deletion
-//! revokes the account's tokens in every module, which only the server has.
+//! `gitquarry admin create`, `/_users` and the API, and deleted on `/_users`: a
+//! deletion revokes the account's tokens in every module, which only the
+//! server has.
 
 use super::args::{self, Args, Shape, shown_on_off};
 use super::secret_output::{self, Choice};
@@ -45,8 +46,8 @@ usage:
   gitquarry user permission set NAME OWNER/NAME|'*' PERMISSION|none
 Every one of them takes [--bucket NAME].
 
-Manages an account that exists. 'admin create' and the API make one, and the
-API deletes one.
+Manages an account that exists. 'admin create', the web page /_users and the
+API make one, and /_users deletes one.
 
 A password is typed twice on the terminal, else read from stdin, or is the
 content of FILE; it is never taken as an argument. A new password, a key or

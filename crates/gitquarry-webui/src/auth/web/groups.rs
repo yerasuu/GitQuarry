@@ -17,8 +17,8 @@
 //! one under it.
 //!
 //! Giving somebody a role is confirmed by whoever does it, and so is taking it
-//! away, which may leave them with a higher default permission
-//! ([`super::reauth`]).
+//! away, which may leave them with a higher default permission. Deleting a
+//! group, which nothing takes back, is confirmed too ([`super::reauth`]).
 
 use super::{login, reauth};
 use crate::webui::PreEscaped;
@@ -148,8 +148,8 @@ pub(crate) struct GroupsForm {
     /// `set_storage_quota`. Empty clears the limit (unlimited).
     #[serde(default)]
     storage_quota: String,
-    /// What [`reauth::confirm_credential_change`] checks before `set_member`
-    /// and `remove_member`. The change outlives the session.
+    /// What [`reauth::confirm_credential_change`] checks before `set_member`,
+    /// `remove_member` and `delete_group`. The change outlives the session.
     #[serde(default)]
     reauth: String,
 }
@@ -375,6 +375,9 @@ async fn apply_groups_action(
                     "{}",
                     gitquarry_i18n::shared::auth::only_admin_deletes_groups(locale)
                 )));
+            }
+            if let Err(message) = reauth::confirm_credential_change(ctx, headers, me, &form.reauth, locale).await {
+                return Ok(Err(message));
             }
             if let Err(e) = domain::group::delete(ctx, &form.name, locale).await {
                 return Ok(Err(e.to_string()));
@@ -744,6 +747,7 @@ fn render_group(group: &Group, viewer: &Uid, is_admin: bool, names: &HashMap<Uid
                     (PreEscaped(csrf))
                     input type="hidden" name="group_action" value="delete_group";
                     input type="hidden" name="name" value=(group.name);
+                    (confirm.inline(locale))
                     button type="submit" { (gitquarry_i18n::web::auth::groups::groups_delete_group_button(locale)) }
                 }
             }

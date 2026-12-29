@@ -44,20 +44,12 @@ async fn an_admin_creates_edits_and_deletes_a_user() {
     let human = server.gq_as(&admin, &["user", "view", "carol"]).await;
     assert!(human.ok().stdout.contains(&uid), "{}", human.stdout);
 
-    server.gq_as(&admin, &["user", "delete", "carol"]).await.exits(2);
+    // Only /_users deletes one.
     server
-        .gq_as(&admin, &["user", "delete", "carol", "--dry-run"])
+        .gq_as(&admin, &["user", "delete", "carol", "--yes"])
         .await
-        .ok();
-    gitquarry_test_support::avatar(&server.ctx, "carol").await;
-    server.gq_as(&admin, &["user", "delete", "carol", "--yes"]).await.ok();
-    let avatars = gitquarry_test_support::avatar_owners(server.ctx.backend().as_ref()).await;
-    assert!(avatars.is_empty(), "{avatars:?}");
-    server.gq_as(&admin, &["user", "view", "carol"]).await.exits(4);
-    server
-        .gq_as(&admin, &["user", "delete", "alice", "--yes"])
-        .await
-        .exits(3);
+        .exits(2);
+    server.gq_as(&admin, &["user", "view", "carol"]).await.ok();
 }
 
 #[tokio::test(flavor = "multi_thread")]

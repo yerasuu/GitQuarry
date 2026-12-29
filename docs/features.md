@@ -59,7 +59,7 @@ The full feature list of GitQuarry as published in 0.7.0. The README carries the
   with neither, with a passkey or a new sign-in through OIDC. So does an
   administrator on `/_users`, with their own, to add a user or to change
   anyone's password, 2FA, email, SSH keys, permissions or administrator and
-  moderator flags, and so does whoever gives or takes away a role in a group, changes a
+  moderator flags, or to delete a user or a group, and so does whoever gives or takes away a role in a group, changes a
   permission on a repo or changes the instance's OIDC provider. On a repo it is
   also asked to change its visibility, unarchive it or restore it once deleted (its
   mirrors resume; archiving or deleting it isn't asked), move it, add or edit a webhook, rotate its

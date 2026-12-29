@@ -781,7 +781,7 @@ need a restart are in `gitquarry settings --help`.
 
 What still needs a browser, and so the web UI on for a while (`--set
 web.enabled=true --web-bind 127.0.0.1:8080` keeps it private): giving, changing
-or removing a maintainer or an owner of a group, registering a passkey, an
+or removing a maintainer or an owner of a group, deleting a user or a group, registering a passkey, an
 avatar, and in the tracker the columns of a board, saved filters
 and locking or pinning an issue. Editing or deleting a merge request comment,
 stars, watched repos and display preferences are only in the pages too.

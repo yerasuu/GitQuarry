@@ -214,7 +214,7 @@ const CASES: &[Case] = &[
         .body(r#"{"storage_quota_bytes":1}"#)
         .or_admin(ADMIN_WRITE),
     case("update_user", "/users/{bob}", NONE).body(r#"{"is_admin":true}"#),
-    case("delete_user", "/users/{bob}", NONE).or_admin(ADMIN_WRITE),
+    case("delete_user", "/users/{bob}", NONE),
     case("list_user_tokens", "/users/{my_uid}/tokens", ACCOUNT_READ).or_admin(ADMIN_READ),
     case("list_user_tokens", "/users/{bob}/tokens", NONE).or_admin(ADMIN_READ),
     case("list_groups", "/groups", ACCOUNT_READ).or_admin(ADMIN_READ),
@@ -231,7 +231,7 @@ const CASES: &[Case] = &[
     case("update_group", "/groups/{group}", NONE)
         .body(r#"{"storage_quota_bytes":1}"#)
         .or_admin(ADMIN_WRITE),
-    case("delete_group", "/groups/{group}", NONE).or_admin(ADMIN_WRITE),
+    case("delete_group", "/groups/{group}", NONE),
     case("add_group_member", "/groups/{group}/members", NONE).body(r#"{"user":"{bob}","role":"guest"}"#),
     case("update_group_member", "/groups/{group}/members/{member}", NONE).body(r#"{"role":"guest"}"#),
     case("remove_group_member", "/groups/{group}/members/{member}", NONE),

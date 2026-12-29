@@ -32,8 +32,8 @@ gq auth status
 | `gq token renew [UID] [--days N]` / `revoke [UID] [--yes]` | Push a token's expiry to N days from now (default 90), or revoke it (asks first); this token unless a uid is given. Another token is never renewed past this one's expiry, nor can it renew itself past that date afterwards |
 | `gq token list [--user NAME]` / `view UID` | Your tokens (`account:read`), or a user's for an admin (`admin:read`) |
 | `gq user list [--username NAME]` / `view [NAME]` / `edit [NAME]` | Look users up; your own preferences (`--theme`, `--text-size`, `--density`, `--locale`); an admin's `--storage-quota BYTES\|none`. Who is an instance admin is changed on `/_users` |
-| `gq user create NAME` / `delete NAME [--yes]` | Create or delete a user (admin, `admin:write`). Nobody can sign in to a new one until an admin adds a password, a key or an email on `/_users`, where they may make it an instance admin too |
-| `gq group list` / `view` / `create [--parent PATH]` / `edit` / `delete [--yes]` | Groups, by path; `account:read` to read them, `groups:write` to create a subgroup or edit one of yours (see [Managing groups](api.md#managing-groups)), `admin:write` for the rest |
+| `gq user create NAME` | Create a user (admin, `admin:write`). Nobody can sign in to a new one until an admin adds a password, a key or an email on `/_users`, where they may make it an instance admin too, and where they delete one |
+| `gq group list` / `view` / `create [--parent PATH]` / `edit` | Groups, by path; `account:read` to read them, `groups:write` to create a subgroup or edit one of yours (see [Managing groups](api.md#managing-groups)), `admin:write` for the rest. An admin deletes one on `/_groups` |
 | `gq group member add` / `edit` / `remove GROUP USER [--role ROLE]` | A group's members (its owners, with `groups:write`; neither `account:write` nor `admin:write` does it), up to `developer`: a maintainer or an owner is given, changed or removed on `/_groups` |
 | `gq mr list` / `view` / `diff` / `create` / `comment` / `review` / `edit` / `close` / `reopen` / `ready` / `draft` / `merge` | Merge requests, by number; `merge` needs a token with `repo:merge` or `repo:admin`, not just `repo:write` |
 | `gq mr issue list` / `add` / `remove MR ISSUE...` | The issues linked to a merge request; `add` takes `--close` or `--no-close`, which stands above a `closes #N` in the text (needs `tracker:write` and `repo:write`) |
@@ -134,7 +134,7 @@ and answers what it would do, changing nothing. `release asset upload
 against the 2 GiB cap. Each run sends a fresh
 `Idempotency-Key`; pass `--idempotency-key` to make a retry of the same write
 safe. `mr merge`, `release delete`, `release asset delete`, `issue comment delete`, `board remove-card`, `token revoke`,
-`user delete`, `group delete` and `group member remove` ask y/N on a
+and `group member remove` ask y/N on a
 terminal and otherwise refuse with exit 2 unless `--yes`. A read answered
 429 with a short `Retry-After` is retried once.
 

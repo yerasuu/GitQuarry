@@ -260,7 +260,13 @@ async fn the_document_is_structurally_valid_openapi_3_1() {
             assert_eq!(named("dry_run"), writes, "{id}: dry_run");
             assert_eq!(named("Idempotency-Key"), writes, "{id}: Idempotency-Key");
             let responses = op["responses"].as_object().unwrap();
-            assert!(responses.keys().any(|s| s.starts_with('2')), "{id} has no success");
+            let refused = ["delete_user", "delete_group"].contains(&id);
+            let succeeds = responses.keys().any(|s| s.starts_with('2'));
+            assert_eq!(succeeds, !refused, "{id}: a success");
+            assert!(
+                !refused || responses.contains_key("403"),
+                "{id} doesn't say it is refused"
+            );
             for status in responses.keys() {
                 assert!(status.len() == 3 && status.parse::<u16>().is_ok(), "{id}: {status}");
             }

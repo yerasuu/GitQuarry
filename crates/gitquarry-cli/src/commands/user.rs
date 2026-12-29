@@ -1,5 +1,5 @@
 use super::Ctx;
-use crate::cli::{ConfirmArgs, PageArgs, WriteArgs, outcome};
+use crate::cli::{PageArgs, WriteArgs, outcome};
 use crate::client::Client;
 use crate::error::{Error, Result};
 use crate::{output, paging};
@@ -70,8 +70,8 @@ Examples:
     /// Create a user, with no way to sign in yet (instance admins, token with admin:write)
     #[command(after_help = "\
 Nobody can sign in to the account until an admin gives it a password, a key
-or an email on /_users. Making it an instance admin is done there too: no
-token can do either.
+or an email on /_users. Making it an instance admin and deleting it are done
+there too: no token can do any of them.
 
 Examples:
   gq user create carol
@@ -108,21 +108,6 @@ Examples:
         /// Bytes the user may store, or `none` for no limit
         #[arg(long, value_name = "BYTES|none", value_parser = quota)]
         storage_quota: Option<Value>,
-        #[command(flatten)]
-        write: WriteArgs,
-    },
-    /// Delete a user for good (instance admins, token with admin:write; asks first; --yes to skip)
-    #[command(after_help = "\
-Never your own account. --dry-run checks everything and deletes nothing,
-and needs no --yes.
-
-Examples:
-  gq user delete carol --dry-run
-  gq user delete carol --yes")]
-    Delete {
-        username: String,
-        #[command(flatten)]
-        confirm: ConfirmArgs,
         #[command(flatten)]
         write: WriteArgs,
     },
@@ -208,20 +193,6 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
                 .await?;
             ctx.out
                 .show(&body, |body| written(body, &write, ("Updated", "Would update")));
-        }
-        Command::Delete {
-            username,
-            confirm,
-            write,
-        } => {
-            let uid = user_uid(&client, &username).await?;
-            if !confirm.yes && !write.dry_run {
-                output::confirm(&format!("Delete the user {username} for good"))?;
-            }
-            let url = client.url(&["users", &uid])?;
-            let body = client.write(Method::DELETE, url, None, &write).await?;
-            ctx.out
-                .show(&body, |body| written(body, &write, ("Deleted", "Would delete")));
         }
     }
     Ok(())

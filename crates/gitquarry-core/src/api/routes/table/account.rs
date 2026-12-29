@@ -72,14 +72,10 @@ pub(super) fn user_routes() -> Vec<Route> {
                     .needs(Scope(AccountWrite))
                     .body(Body::Json("UserUpdate"))
                     .if_match(),
-                Op::delete("delete_user", account::delete_user, Answer::json("User"))
-                    .doc(
-                        "Delete a user",
-                        "For an instance admin with `admin:write`, never their own account; answers it as it \
-                         was. Their repos stay where they are.",
-                    )
-                    .needs(Scope(AdminWrite))
-                    .if_match(),
+                Op::refused_delete("delete_user", account::delete_user).doc(
+                    "Delete a user",
+                    "An instance admin deletes one on `/_users`, confirming who they are.",
+                ),
             ],
         ),
         Route::new(
@@ -143,14 +139,11 @@ pub(super) fn group_routes() -> Vec<Route> {
                     .needs(Held("groups:write"))
                     .body(Body::Json("GroupUpdate"))
                     .if_match(),
-                Op::delete("delete_group", account::delete_group, Answer::json("Group"))
+                Op::refused_delete("delete_group", account::delete_group)
                     .doc(
                         "Delete a group",
-                        "For an instance admin with `admin:write`; answers it as it was. A group with \
-                         subgroups is `invalid_state`. Its repos stay where they are.",
-                    )
-                    .needs(Scope(AdminWrite))
-                    .if_match(),
+                        "An instance admin deletes one on `/_groups`, confirming who they are.",
+                    ),
             ],
         ),
         Route::new(

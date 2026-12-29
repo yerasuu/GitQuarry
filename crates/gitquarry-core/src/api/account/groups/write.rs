@@ -230,55 +230,11 @@ pub(in crate::api) async fn update_group(
     Ok(response)
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct NoFields {}
-
-/// `DELETE /_api/v1/groups/{group_uid}`: deletes the group as `/_groups`
-/// does (`domain::group::delete`), for an instance admin with
-/// `admin:write`, and answers it as it was. A group with subgroups is
-/// `invalid_state`: those go first. Its repos are left where they are, as
-/// the web UI leaves them.
-pub(in crate::api) async fn delete_group(
-    State(ctx): State<Arc<AppContext>>,
-    principal: ApiPrincipal,
-    uids: PathUids,
-    if_match: IfMatch,
-    headers: HeaderMap,
-    write: WriteRequest,
-) -> Result<Response, ApiError> {
-    require_any(&principal, Subject::Groups, Subject::AdminGroups, Level::Read)?;
-    let found = lookup(&ctx, &principal, &uids).await?;
-    if !principal.may(Subject::AdminGroups, Level::Write) {
-        return Err(forbidden(
-            "deleting a group is for instance admins",
-            "use an admin's token with `admin:write`",
-        ));
-    }
-    let (ctx, principal, headers) = (&ctx, &principal, &headers);
-    let response = write
-        .run(ctx, principal, |mode, body| async move {
-            parse::<NoFields>(&body)?;
-            let answer = found.resource(ctx, headers, principal).await?;
-            if_match.check(&answer.etag()?)?;
-            let children = access::list_child_groups(ctx.backend().as_ref(), &ctx.cipher, &found.group.uid)
-                .await
-                .map_err(|e| ApiError::internal(&e))?;
-            if !children.is_empty() {
-                return Err(ApiError::new(
-                    ErrorCode::InvalidState,
-                    format!("the group still has {} subgroups", children.len()),
-                )
-                .with_hint("delete its subgroups first"));
-            }
-            if mode == Mode::Apply {
-                domain::delete(ctx, &found.group.name, Locale::DEFAULT)
-                    .await
-                    .map_err(|e| ApiError::internal(&e))?;
-                audit::record_account(ctx, principal, "group.delete_group", &found.group.name, None).await;
-            }
-            Ok(Json(answer).into_response())
-        })
-        .await;
-    Ok(response)
+/// `DELETE /_api/v1/groups/{group_uid}`: refused to every token alike, as
+/// deleting a user is; `/_groups` has the admin confirm who they are first.
+pub(in crate::api) async fn delete_group(_principal: ApiPrincipal) -> ApiError {
+    forbidden(
+        "a token can't delete a group",
+        "an admin does it on /_groups, confirming who they are",
+    )
 }

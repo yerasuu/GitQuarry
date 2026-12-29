@@ -113,6 +113,10 @@ enum Access {
     /// its owner. Answered through `gitquarry-artifacts`, so it may also be
     /// `artifacts_unavailable` or `artifacts_unreachable`.
     Packages(ApiScope),
+    /// Nothing a token holds is enough: the operation answers `forbidden` with
+    /// the web page that does it, where a missing route would leave a client
+    /// guessing.
+    WebOnly,
 }
 
 /// The JSON Schema type of a query parameter, with its constraints.
@@ -299,6 +303,11 @@ impl Op {
 
     fn delete<H: Handler<T, Arc<AppContext>>, T: 'static>(id: &'static str, handler: H, answer: Answer) -> Op {
         Op::new(Method::Delete, id, handler, answer)
+    }
+
+    /// A `DELETE` that no token may do ([`Access::WebOnly`]).
+    fn refused_delete<H: Handler<T, Arc<AppContext>>, T: 'static>(id: &'static str, handler: H) -> Op {
+        Op::new(Method::Delete, id, handler, Answer::json("Error")).needs(Access::WebOnly)
     }
 
     fn doc(self, summary: &'static str, description: &'static str) -> Op {

@@ -29,7 +29,7 @@ token the token can't see answers `not_found`.
 
 No token gives power: not who is an instance admin, nor a role above `developer` in a group, nor members of a \
 group its owner doesn't own. Nor does one open a repo: it may make it private or archive it, never the other way \
-round. Those are `forbidden`, with a hint naming the web page that does them once whoever \
+round. And none deletes a user or a group. Those are `forbidden`, with a hint naming the web page that does them once whoever \
 asks has confirmed who they are.
 
 A resource answer starts with `uid`, `url`, `created_at`, `updated_at`, `permission` and `can`, then \
@@ -114,7 +114,7 @@ fn wire<T: Serialize>(value: T) -> Value {
 
 fn operation(route: &Route, op: &Op, schemas: &Map<String, Value>) -> Value {
     let (scope, permission) = match op.access {
-        Access::Token => (Value::Null, Value::Null),
+        Access::Token | Access::WebOnly => (Value::Null, Value::Null),
         Access::Scope(scope) | Access::Packages(scope) => (wire(scope), Value::Null),
         Access::Held(name) => (wire(name), Value::Null),
         Access::Repo(scope, permission) | Access::Tracker(scope, permission) => (wire(scope), wire(permission)),
@@ -133,6 +133,9 @@ fn operation(route: &Route, op: &Op, schemas: &Map<String, Value>) -> Value {
             format!("Needs the `{held}` permission, which no scope includes.")
         }
         (Value::String(scope), _) => format!("Needs the `{scope}` scope."),
+        _ if matches!(op.access, Access::WebOnly) => {
+            "No token may do this, whatever its scopes: it always answers `forbidden`.".to_string()
+        }
         _ => "Any API token, whatever its scopes.".to_string(),
     };
     let mut parameters: Vec<Value> = route
@@ -277,7 +280,7 @@ fn responses(op: &Op) -> Value {
             "200".into(),
             json!({ "description": "A dry run: what the request would make. Nothing is written.", "headers": headers, "content": preview }),
         );
-    } else {
+    } else if !matches!(op.access, Access::WebOnly) {
         responses.insert(
             "200".into(),
             json!({ "description": "OK", "headers": headers, "content": content }),

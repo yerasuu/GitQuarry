@@ -102,7 +102,6 @@ async fn user_and_group_writes_say_what_they_would_do() {
         "Would update user bob",
     )
     .await;
-    says(&server, &admin, &["user", "delete", "bob"], "Would delete user bob").await;
 
     says(&server, &admin, &["group", "create", "team"], "Would create group team").await;
     server.gq_as(&admin, &["group", "create", "team"]).await.ok();
@@ -116,5 +115,4 @@ async fn user_and_group_writes_say_what_they_would_do() {
     let owner = server.groups_token("alice").await;
     let add = ["group", "member", "add", "team", "bob", "--role", "developer"];
     says(&server, &owner, &add, "Would update group team").await;
-    says(&server, &admin, &["group", "delete", "team"], "Would delete group team").await;
 }

@@ -1,7 +1,7 @@
 //! `/_api/v1/users…` as a client sees it, through `api::router`: a username
 //! is public, an account only to its owner and to an instance admin, the
-//! preferences only to their owner, and the admin fields, creating and
-//! deleting only to an instance admin holding `admin:write`.
+//! preferences only to their owner, the admin fields and creating only to an
+//! instance admin holding `admin:write`, and deleting to no token.
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
@@ -18,8 +18,7 @@ use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::audit;
 use gitquarry_core::storage::entities::{OwnerRef, Visibility};
 use gitquarry_core::storage::uid::Uid;
-use gitquarry_test_support::{Page, account, avatar, avatar_owners, send};
-use s3db::Entity;
+use gitquarry_test_support::{Page, account, send};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -450,7 +449,7 @@ async fn no_token_changes_who_is_an_instance_admin() {
 }
 
 #[tokio::test]
-async fn an_admin_creates_and_deletes_users_but_never_themselves() {
+async fn an_admin_creates_users_nobody_can_sign_in_to_yet() {
     let dir = tempfile::tempdir().unwrap();
     let env = Env::new(dir.path());
     let alice = env.user("alice", false).await;
@@ -510,34 +509,6 @@ async fn an_admin_creates_and_deletes_users_but_never_themselves() {
         );
     }
 
-    let carol_uri = format!("/_api/v1/users/{uid}");
-    refused(
-        &env.call(Method::DELETE, &carol_uri, &pretender, None).await,
-        StatusCode::FORBIDDEN,
-        "forbidden",
-    );
-    avatar(&env.ctx, "carol").await;
-    ok(&env
-        .call(Method::DELETE, &format!("{carol_uri}?dry_run=true"), &admin, None)
-        .await);
-    assert!(env.stored("carol").await.is_some());
-    assert_eq!(avatar_owners(env.ctx.backend().as_ref()).await, ["carol"]);
-    let deleted = ok(&env.call(Method::DELETE, &carol_uri, &admin, None).await);
-    assert_eq!(deleted["username"], "carol");
-    assert!(env.stored("carol").await.is_none());
-    assert!(avatar_owners(env.ctx.backend().as_ref()).await.is_empty());
-    refused(
-        &env.call(Method::DELETE, &carol_uri, &admin, None).await,
-        StatusCode::NOT_FOUND,
-        "not_found",
-    );
-    refused(
-        &env.call(Method::DELETE, &user_uri(&root), &admin, None).await,
-        StatusCode::FORBIDDEN,
-        "forbidden",
-    );
-    assert!(env.stored("root").await.is_some());
-
     let own_trail = ok(&env.call(Method::GET, "/_api/v1/tokens/self/audit", &admin, None).await);
     let actions: Vec<&str> = own_trail["items"]
         .as_array()
@@ -545,7 +516,48 @@ async fn an_admin_creates_and_deletes_users_but_never_themselves() {
         .iter()
         .map(|e| e["action"].as_str().unwrap())
         .collect();
-    assert_eq!(actions, ["user.delete_user", "user.add_user"]);
+    assert_eq!(actions, ["user.add_user"]);
+}
+
+/// The refusal is the same for a user who doesn't exist, and comes before
+/// anything else of the request is looked at.
+#[tokio::test]
+async fn no_token_deletes_a_user() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path());
+    let root = env.user("root", true).await;
+    let bob = env.user("bob", false).await;
+    let every = [ApiScope::AccountWrite, ApiScope::AdminWrite];
+    let tokens = [
+        env.token(&root, &every).await,
+        env.token(&bob, &every).await,
+        env.token(&bob, &[ApiScope::AccountRead]).await,
+    ];
+    let nobody = format!("/_api/v1/users/{}", Uid::new());
+    let mut answers = std::collections::BTreeSet::new();
+    for secret in &tokens {
+        for uri in [user_uri(&bob), user_uri(&root), nobody.clone()] {
+            for (uri, if_match) in [
+                (format!("{uri}?dry_run=true"), None),
+                (uri.clone(), None),
+                (uri, Some("\"stale\"")),
+            ] {
+                let page = env.call_with(Method::DELETE, &uri, secret, None, if_match).await;
+                refused(&page, StatusCode::FORBIDDEN, "forbidden");
+                let answer = json(&page);
+                assert!(answer["hint"].as_str().unwrap().contains("/_users"), "{answer}");
+                answers.insert(format!("{} {}", answer["message"], answer["hint"]));
+            }
+        }
+    }
+    assert_eq!(answers.len(), 1, "{answers:?}");
+    for name in ["root", "bob"] {
+        assert!(env.stored(name).await.is_some(), "{name}");
+    }
+    let page = env.call(Method::DELETE, &user_uri(&bob), "gqpat_unknown", None).await;
+    assert_eq!(page.status, StatusCode::UNAUTHORIZED, "{}", page.body);
+    let trail = audit::list_recent(&env.ctx.backend(), &env.ctx.cipher).await.unwrap();
+    assert!(trail.is_empty(), "{trail:?}");
 }
 
 /// The lookup by name stops answering an account that keeps naming users who
@@ -679,163 +691,6 @@ async fn a_user_that_cannot_be_decrypted_fails_the_whole_list() {
     assert_eq!(page.status, StatusCode::INTERNAL_SERVER_ERROR, "{}", page.body);
 }
 
-/// The account is gone, so the audit trail says so, but not all of its data is.
-#[tokio::test]
-async fn a_deleted_user_whose_avatar_the_bucket_keeps_is_not_answered_as_done() {
-    let dir = tempfile::tempdir().unwrap();
-    let ctx =
-        gitquarry_test_support::undeletable::refusing_deletes(gitquarry_test_support::ctx(dir.path()), "avatars/");
-    let env = Env { ctx: Arc::new(ctx) };
-    let alice = env.user("alice", true).await;
-    let carol = env.user("carol", false).await;
-    avatar(&env.ctx, "carol").await;
-    let admin = env.token(&alice, &[ApiScope::AdminWrite]).await;
-
-    let page = env.call(Method::DELETE, &user_uri(&carol), &admin, None).await;
-
-    refused(&page, StatusCode::INTERNAL_SERVER_ERROR, "internal");
-    let told = json(&page);
-    assert!(told["message"].as_str().unwrap().contains("avatar"), "{told}");
-    assert!(told["hint"].as_str().unwrap().contains("fsck"), "{told}");
-    assert!(env.stored("carol").await.is_none());
-    let audited = audit::list_recent(&env.ctx.backend(), &env.ctx.cipher).await.unwrap();
-    let deleted = |entry: &&audit::AuditEntry| entry.action == "user.delete_user" && entry.target == "carol";
-    assert_eq!(audited.iter().filter(deleted).count(), 1);
-}
-
-/// A copy of credentials that an earlier version archived can't be purged. The
-/// account is gone all the same, and the audit trail has to say who deleted it.
-#[tokio::test]
-async fn a_deleted_user_is_audited_when_archived_credentials_stay_in_the_bucket() {
-    let dir = tempfile::tempdir().unwrap();
-    let ctx = gitquarry_test_support::undeletable::refusing_deletes(
-        gitquarry_test_support::ctx(dir.path()),
-        ".conf/users/.history/",
-    );
-    let env = Env { ctx: Arc::new(ctx) };
-    let alice = env.user("alice", true).await;
-    let carol = env.user("carol", false).await;
-    env.user("old", false).await;
-    User::delete(env.ctx.backend().as_ref(), &env.ctx.cipher, "old")
-        .await
-        .unwrap();
-    let admin = env.token(&alice, &[ApiScope::AdminWrite]).await;
-
-    let page = env.call(Method::DELETE, &user_uri(&carol), &admin, None).await;
-
-    refused(&page, StatusCode::INTERNAL_SERVER_ERROR, "internal");
-    assert!(env.stored("carol").await.is_none());
-    let audited = audit::list_recent(&env.ctx.backend(), &env.ctx.cipher).await.unwrap();
-    let deleted = |entry: &&audit::AuditEntry| entry.action == "user.delete_user" && entry.target == "carol";
-    assert_eq!(audited.iter().filter(deleted).count(), 1, "{audited:?}");
-    let told = json(&page);
-    assert!(told["message"].as_str().unwrap().contains("credentials"), "{told}");
-    assert!(
-        told["hint"].as_str().unwrap().contains("--archived-credentials"),
-        "{told}"
-    );
-}
-
-/// The tokens open nothing any more and no retry finds them, so this is the only
-/// chance to say who revoked them.
-#[tokio::test]
-async fn the_tokens_a_failed_deletion_revoked_are_audited() {
-    let dir = tempfile::tempdir().unwrap();
-    let ctx = gitquarry_test_support::undeletable::refusing_deletes(
-        gitquarry_test_support::ctx(dir.path()),
-        ".conf/users/carol.json",
-    );
-    let env = Env { ctx: Arc::new(ctx) };
-    let alice = env.user("alice", true).await;
-    let carol = env.user("carol", false).await;
-    let admin = env.token(&alice, &[ApiScope::AdminWrite]).await;
-    let mut tokens = Vec::new();
-    for owner in ["carol", "carol", "alice"] {
-        let repos = std::collections::BTreeSet::from([Uid::new()]);
-        let (token, _) = gitquarry_federation::domain::token::create(
-            env.ctx.backend().as_ref(),
-            &env.ctx.cipher,
-            owner,
-            "ci",
-            repos,
-            false,
-            None,
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        tokens.push(token.uid.to_string());
-    }
-
-    for _ in 0..2 {
-        let page = env.call(Method::DELETE, &user_uri(&carol), &admin, None).await;
-        refused(&page, StatusCode::INTERNAL_SERVER_ERROR, "internal");
-    }
-
-    assert!(env.stored("carol").await.is_some());
-    let entries = audit::list_recent(&env.ctx.backend(), &env.ctx.cipher).await.unwrap();
-    assert!(!entries.iter().any(|e| e.action == "user.delete_user"), "{entries:?}");
-    tokens.pop();
-    tokens.sort();
-    assert_eq!(env.audited_revocations().await, tokens);
-}
-
-/// Federation revokes them, so only its answer can say which.
-#[tokio::test]
-async fn the_tokens_federation_revoked_for_a_failed_deletion_are_audited() {
-    let dir = tempfile::tempdir().unwrap();
-    let plain = gitquarry_test_support::ctx(dir.path());
-    // Before the tokens: creating the account would revoke them.
-    account(&plain, "carol", None).await;
-    let backend = plain.backend();
-    let mut tokens = Vec::new();
-    for _ in 0..3 {
-        let repos = std::collections::BTreeSet::from([Uid::new()]);
-        let created = gitquarry_federation::domain::token::create(
-            backend.as_ref(),
-            &plain.cipher,
-            "carol",
-            "ci",
-            repos,
-            false,
-            None,
-        );
-        tokens.push(created.await.unwrap().unwrap().0.uid.to_string());
-    }
-    tokens.sort();
-    let kept = tokens.pop().unwrap();
-    let mut ctx = gitquarry_test_support::undeletable::refusing_deletes(plain, &format!(".conf/tokens/{kept}"));
-    let state = gitquarry_federation::state::FederationState {
-        backend: ctx.backend(),
-        cipher: Arc::clone(&ctx.cipher),
-        ..Arc::unwrap_or_clone(gitquarry_test_support::federation_state(
-            &dir.path().join("federation"),
-            "http://127.0.0.1:1",
-        ))
-    };
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    ctx.federation = Some(gitquarry_core::app::FederationLink {
-        base_url: format!("http://{}", listener.local_addr().unwrap()),
-        internal_token: "unused".to_string(),
-        http: gitquarry_wire::ipc::loopback_client().unwrap(),
-        peer_transport: gitquarry_core::peer_guard::PeerTransport::SecureOnly,
-    });
-    let federation = gitquarry_federation::web::router(Arc::new(state));
-    tokio::spawn(async move { axum::serve(listener, federation).await.unwrap() });
-    let env = Env { ctx: Arc::new(ctx) };
-    let alice = env.user("alice", true).await;
-    let carol = env.stored("carol").await.unwrap();
-    let admin = env.token(&alice, &[ApiScope::AdminWrite]).await;
-
-    for _ in 0..2 {
-        let page = env.call(Method::DELETE, &user_uri(&carol), &admin, None).await;
-        refused(&page, StatusCode::INTERNAL_SERVER_ERROR, "internal");
-    }
-
-    assert!(env.stored("carol").await.is_some());
-    assert_eq!(env.audited_revocations().await, tokens);
-}
-
 /// The tokens are of an earlier `carol`, whose deletion left them.
 #[tokio::test]
 async fn the_tokens_an_undone_creation_revoked_are_audited() {
@@ -902,22 +757,17 @@ async fn the_tokens_revoked_before_a_creation_are_audited() {
 }
 
 /// What the trail says of federation tokens once `alice` has asked to create
-/// `dave` and to delete `carol`, and the federation of `ctx` let neither go ahead.
-async fn trail_of_refused_changes(ctx: AppContext) -> Vec<String> {
+/// `dave`, and the federation of `ctx` didn't let it go ahead.
+async fn trail_of_a_refused_creation(ctx: AppContext) -> Vec<String> {
     let env = Env { ctx: Arc::new(ctx) };
     let alice = env.user("alice", true).await;
-    let carol = env.user("carol", false).await;
     let admin = env.token(&alice, &[ApiScope::AdminWrite]).await;
 
     let body = json!({ "username": "dave" });
     let created = env.call(Method::POST, "/_api/v1/users", &admin, Some(body)).await;
-    let deleted = env.call(Method::DELETE, &user_uri(&carol), &admin, None).await;
 
-    for page in [created, deleted] {
-        refused(&page, StatusCode::INTERNAL_SERVER_ERROR, "internal");
-    }
+    refused(&created, StatusCode::INTERNAL_SERVER_ERROR, "internal");
     assert!(env.stored("dave").await.is_none());
-    assert!(env.stored("carol").await.is_some());
     let entries = audit::list_recent(&env.ctx.backend(), &env.ctx.cipher).await.unwrap();
     let mut trail: Vec<_> = entries
         .into_iter()
@@ -936,10 +786,8 @@ async fn trail_of_refused_changes(ctx: AppContext) -> Vec<String> {
     trail
 }
 
-const UNCONFIRMED: [&str; 2] = [
-    "alice federation_token.unconfirmed carol action=revoke, owner=carol, no answer from federation",
-    "alice federation_token.unconfirmed dave action=revoke, owner=dave, no answer from federation",
-];
+const UNCONFIRMED: [&str; 1] =
+    ["alice federation_token.unconfirmed dave action=revoke, owner=dave, no answer from federation"];
 
 /// The tokens may be revoked all the same, and only federation's log says so (#1334).
 #[tokio::test]
@@ -948,7 +796,7 @@ async fn a_revocation_federation_never_answers_is_audited_as_unconfirmed() {
     let mute = axum::Router::new().fallback(std::future::pending::<()>);
     let ctx = gitquarry_test_support::federation_served_by(gitquarry_test_support::ctx(dir.path()), mute).await;
 
-    assert_eq!(trail_of_refused_changes(ctx).await, UNCONFIRMED);
+    assert_eq!(trail_of_a_refused_creation(ctx).await, UNCONFIRMED);
 }
 
 /// A 200 means they are all revoked and a 500 that some may be; neither says which.
@@ -959,7 +807,7 @@ async fn a_revocation_whose_answer_names_no_tokens_is_audited_as_unconfirmed() {
         let garbled = axum::Router::new().fallback(move || async move { (status, "not JSON") });
         let ctx = gitquarry_test_support::federation_served_by(gitquarry_test_support::ctx(dir.path()), garbled).await;
 
-        assert_eq!(trail_of_refused_changes(ctx).await, UNCONFIRMED, "{status}");
+        assert_eq!(trail_of_a_refused_creation(ctx).await, UNCONFIRMED, "{status}");
     }
 }
 
@@ -968,12 +816,12 @@ async fn a_revocation_federation_never_started_is_not_audited() {
     let dir = tempfile::tempdir().unwrap();
     let refusing = axum::Router::new().fallback(|| async { (StatusCode::UNAUTHORIZED, "bad signature") });
     let ctx = gitquarry_test_support::federation_served_by(gitquarry_test_support::ctx(dir.path()), refusing).await;
-    assert_eq!(trail_of_refused_changes(ctx).await, Vec::<String>::new());
+    assert_eq!(trail_of_a_refused_creation(ctx).await, Vec::<String>::new());
 
     let dir = tempfile::tempdir().unwrap();
     // Its federation is on a port nothing listens on.
     let unreachable = gitquarry_test_support::lab_peers(dir.path());
-    assert_eq!(trail_of_refused_changes(unreachable).await, Vec::<String>::new());
+    assert_eq!(trail_of_a_refused_creation(unreachable).await, Vec::<String>::new());
 }
 
 /// Deleting a user and taking the name again would hand over their private
@@ -990,7 +838,7 @@ async fn a_token_does_not_reach_a_users_repos_by_recreating_them() {
         .await
         .unwrap()
         .unwrap();
-    ok(&env.call(Method::DELETE, &user_uri(&carol), &admin, None).await);
+    domain::user::delete(&env.ctx, "carol").await.unwrap();
 
     for (uri, body) in [
         ("/_api/v1/users", json!({ "username": "carol" })),
@@ -1034,7 +882,6 @@ async fn the_audit_trail_names_the_token_behind_each_write_once() {
             Some(json!({ "storage_quota_bytes": 1 })),
         ),
         (Method::PATCH, &user_uri(&root), Some(json!({ "theme": "dark" }))),
-        (Method::DELETE, &user_uri(&bob), None),
         (Method::POST, "/_api/v1/groups", Some(json!({ "name": "acme" }))),
         (Method::PATCH, &other_uri, Some(json!({ "label": "by=token:forged" }))),
         (Method::DELETE, &other_uri, None),
@@ -1056,7 +903,6 @@ async fn the_audit_trail_names_the_token_behind_each_write_once() {
             "pat.revoke",
             "pat.revoke",
             "user.add_user",
-            "user.delete_user",
             "user.set_preferences",
             "user.set_storage_quota",
         ]

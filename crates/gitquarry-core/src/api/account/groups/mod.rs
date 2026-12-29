@@ -3,11 +3,11 @@
 //! of its ancestors sees it (`groups:read`, which `account:*` includes), an
 //! `owner` anywhere in its chain runs it (`groups:write`, which no scope but
 //! itself does, `access::owns_group`), and an instance admin sees and runs
-//! every group (`admin:*`) but for its members, see [`members`]. A token held to some groups reaches those and the
-//! ones inside them. Creating a top-level group,
-//! deleting one and setting a storage quota stay admin-only, as there; a
-//! subgroup only extends a path its parent already holds, so whoever runs
-//! the parent may create one.
+//! every group (`admin:*`) but for its members, see [`members`]. A token held
+//! to some groups reaches those and the ones inside them. Creating a top-level
+//! group and setting a storage quota stay admin-only, as there; a subgroup
+//! only extends a path its parent already holds, so whoever runs the parent
+//! may create one. No token deletes a group.
 
 mod members;
 mod write;

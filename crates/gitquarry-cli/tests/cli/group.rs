@@ -89,18 +89,10 @@ async fn an_owner_runs_a_group_and_its_members() {
     assert!(human.ok().stdout.contains("Ours"), "{}", human.stdout);
     assert!(human.stdout.contains("bob"), "{}", human.stdout);
 
-    server
-        .gq_as(&bob, &["group", "delete", "team/infra", "--yes"])
-        .await
-        .exits(3);
-    server
-        .gq_as(&admin, &["group", "delete", "team", "--yes"])
-        .await
-        .exits(5);
+    // Only /_groups deletes one.
     server
         .gq_as(&admin, &["group", "delete", "team/infra", "--yes"])
         .await
-        .ok();
-    server.gq_as(&admin, &["group", "delete", "team", "--yes"]).await.ok();
-    server.gq_as(&admin, &["group", "view", "team"]).await.exits(4);
+        .exits(2);
+    server.gq_as(&admin, &["group", "view", "team/infra"]).await.ok();
 }

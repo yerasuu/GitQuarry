@@ -2,7 +2,7 @@
 //! the username only, as `/_profile/<name>` shows it), read and edit one's
 //! own account (`account:*`), and administer every account (`admin:*`,
 //! instance admins only) short of what `/_users` asks to confirm: no token
-//! gives an account a way in or touches who is an instance admin.
+//! gives an account a way in, touches who is an instance admin or deletes one.
 
 use super::{PathUids, check_namespace, edit_conflict, forbidden, invalid, nullable, require_any};
 use crate::api::audit;
@@ -447,62 +447,17 @@ pub(in crate::api) async fn create_user(
     Ok(response)
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct NoFields {}
-
-/// `DELETE /_api/v1/users/{user_uid}`: deletes the account as `/_users`
-/// does (`domain::user::delete`), for an instance admin with
-/// `admin:write`, and answers it as it was. Never the caller's own account,
-/// so the instance keeps the admin making the change.
-pub(in crate::api) async fn delete_user(
-    State(ctx): State<Arc<AppContext>>,
-    principal: ApiPrincipal,
-    uids: PathUids,
-    if_match: IfMatch,
-    headers: HeaderMap,
-    write: WriteRequest,
-) -> Result<Response, ApiError> {
-    require_any(&principal, Subject::Profile, Subject::AdminUsers, Level::Write)?;
-    let target = lookup(&ctx, &uids).await?;
-    if !principal.may(Subject::AdminUsers, Level::Write) {
-        return Err(forbidden(
-            "deleting a user is for instance admins",
-            "use an admin's token with `admin:write`",
-        ));
-    }
-    if target.uid == principal.user().uid {
-        return Err(forbidden(
-            "an admin can't delete their own account through the API",
-            "another admin does it, on /_users or with their own token",
-        ));
-    }
-    let (ctx, principal, headers) = (&ctx, &principal, &headers);
-    let response = write
-        .run(ctx, principal, |mode, body| async move {
-            parse::<NoFields>(&body)?;
-            let answer = user_resource(headers, principal, &target, Some(&target.uid));
-            if_match.check(&answer.etag()?)?;
-            if mode == Mode::Apply {
-                let kept = match user::delete(ctx, &target.username).await {
-                    Ok(()) => None,
-                    Err(e) => {
-                        record_revocations(ctx, principal, &target.username, &[], Some(&e)).await;
-                        Some(kept_after_delete(&e).ok_or_else(|| ApiError::internal(&e))?)
-                    }
-                };
-                audit::record_account(ctx, principal, "user.delete_user", &target.username, None).await;
-                if let Some(kept) = kept {
-                    return Err(kept);
-                }
-            }
-            Ok(Json(answer).into_response())
-        })
-        .await;
-    Ok(response)
+/// `DELETE /_api/v1/users/{user_uid}`: refused to every token alike, whoever
+/// `user_uid` is, so the refusal tells nothing of who exists. A deletion can't
+/// be taken back, and `/_users` has the admin confirm who they are first.
+pub(in crate::api) async fn delete_user(_principal: ApiPrincipal) -> ApiError {
+    forbidden(
+        "a token can't delete a user",
+        "an admin does it on /_users, confirming who they are",
+    )
 }
 
-/// Audits what creating or deleting `owner` did to their federation tokens; see
+/// Audits what creating `owner` did to their federation tokens; see
 /// [`token_revocations::to_audit`].
 async fn record_revocations(
     ctx: &AppContext,
@@ -514,23 +469,4 @@ async fn record_revocations(
     for entry in token_revocations::to_audit(owner, revoked, failure) {
         audit::record_account(ctx, principal, entry.action, &entry.target, Some(entry.detail)).await;
     }
-}
-
-/// The answer to a delete that left something behind in the bucket, `None` if
-/// the user wasn't deleted.
-fn kept_after_delete(e: &anyhow::Error) -> Option<ApiError> {
-    let (message, hint) = if e.is::<user::AvatarImageKept>() {
-        (
-            "the user was deleted, but the bucket kept their avatar image",
-            "an operator deletes it with `gitquarry fsck --apply`; the server log says why it stayed",
-        )
-    } else if e.is::<user::ArchivedCredentialsKept>() {
-        (
-            "the user was deleted, but the bucket kept a sealed copy of deleted credentials",
-            "an operator purges it with `gitquarry fsck --archived-credentials --apply`; the server log says why it stayed",
-        )
-    } else {
-        return None;
-    };
-    Some(ApiError::new(ErrorCode::Internal, message).with_hint(hint))
 }

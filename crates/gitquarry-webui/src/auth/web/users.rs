@@ -6,8 +6,8 @@
 //! admin forms" — [`crate::settings::web::require_admin`] is the shared gate
 //! all three still go through.
 //!
-//! What gives access or changes how an account is known or signs in is also
-//! confirmed by the admin asking for it ([`super::reauth`]).
+//! What gives access, changes how an account is known or signs in, or deletes
+//! it is also confirmed by the admin asking for it ([`super::reauth`]).
 
 use super::{login, reauth};
 use crate::settings::web::require_admin;
@@ -190,8 +190,9 @@ pub struct UsersForm {
 }
 
 /// Whether the admin has to confirm who they are for `action`. The others give
-/// nobody more than they had. Taking a repo permission away can: it may have
-/// been what kept the user below their default one.
+/// nobody more than they had, and can be undone, which a deletion can't. Taking
+/// a repo permission away may give more: it may have been what kept the user
+/// below their default one.
 fn needs_confirmation(action: &str) -> bool {
     matches!(
         action,
@@ -204,6 +205,7 @@ fn needs_confirmation(action: &str) -> bool {
             | "toggle_federation_moderator"
             | "add_repo_perm"
             | "remove_repo_perm"
+            | "delete_user"
     )
 }
 
@@ -711,6 +713,7 @@ fn render_user(user: &User, repo_names: &HashMap<Uid, (String, String)>, forms: 
                         (PreEscaped(csrf))
                         input type="hidden" name="user_action" value="delete_user";
                         input type="hidden" name="username" value=(user.username);
+                        (confirm.inline(locale))
                         button type="submit" { (t::delete_user_button(locale)) }
                     }
                 }

@@ -69,6 +69,7 @@ async fn no_kind_of_admin_changes_an_account_unconfirmed() {
                 ("toggle_admin", "other", "", ""),
                 ("toggle_federation_moderator", "other", "", ""),
                 ("remove_repo_perm", "other", "repo", "*"),
+                ("delete_user", "other", "", ""),
             ] {
                 let fields = [("user_action", action), ("username", username), (field, value)];
                 let html = submit(&env, &session, USERS, &fields, attempt).await;
@@ -108,6 +109,45 @@ async fn an_admin_confirms_an_account_change_with_what_they_sign_in_with() {
     let oidc = env.session("oidc", Some(recent)).await;
     submit(&env, &oidc, USERS, &toggle, "").await;
     assert!(env.user("other").await.is_federation_moderator);
+}
+
+#[tokio::test]
+async fn a_user_and_a_group_are_deleted_once_confirmed() {
+    let env = admins().await;
+    let uid = env.user("pass").await.uid;
+    let _ = domain::group::create(&env.ctx, "acme", None, uid, None, En)
+        .await
+        .unwrap()
+        .unwrap();
+    let there = async || {
+        access::get_group(env.ctx.backend().as_ref(), &env.ctx.cipher, "acme")
+            .await
+            .unwrap()
+            .0
+            .is_some()
+    };
+    let group = [("group_action", "delete_group"), ("name", "acme")];
+    for name in ["pass", "code", "key", "oidc", "nothing"] {
+        let session = env.session(name, None).await;
+        let html = submit(&env, &session, "/_groups", &group, "").await;
+        assert!(html.contains("flash-err"), "{name}: {html}");
+        assert!(there().await, "{name}");
+    }
+
+    let session = env.session("pass", None).await;
+    for (page, action) in [("/_groups", "delete_group"), (USERS, "delete_user")] {
+        let html = session.get(&env.app, page).await.body;
+        let (_, form) = html.split_once(&format!(r#"value="{action}""#)).unwrap();
+        let form = form.split("</form>").next().unwrap();
+        assert!(form.contains(r#"name="reauth""#), "{action}: {form}");
+    }
+    submit(&env, &session, "/_groups", &group, PASSWORD).await;
+    assert!(!there().await);
+
+    let user = [("user_action", "delete_user"), ("username", "other")];
+    submit(&env, &session, USERS, &user, PASSWORD).await;
+    let left = accounts(&env).await;
+    assert!(left.iter().all(|user| user["username"] != "other"), "{left:?}");
 }
 
 /// The card of `username`, which is the last one or is followed by another.

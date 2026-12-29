@@ -191,9 +191,7 @@ impl ErrorCode {
             ErrorCode::AlreadyExists => "A repo, release, branch, user or group with that name already exists.",
             ErrorCode::EditConflict => "The thing changed between the read and the write; nothing was written.",
             ErrorCode::PreconditionFailed => "`If-Match` names an older version of the resource; nothing was written.",
-            ErrorCode::InvalidState => {
-                "The merge request's status or draft state, or a group's subgroups, don't allow the action."
-            }
+            ErrorCode::InvalidState => "The merge request's status or draft state doesn't allow the action.",
             ErrorCode::StaleHead => "The review or commit names a head that is no longer the branch's head.",
             ErrorCode::MergeBlocked => {
                 "A gate refuses the merge for now: reviews, a diverged fast-forward, a gone branch."

@@ -188,6 +188,32 @@ async fn a_token_whose_delete_the_bucket_never_confirms_is_audited_as_unconfirme
     }
 }
 
+/// Federation revokes them, so only its answer can say which.
+#[tokio::test]
+async fn the_tokens_federation_revoked_for_a_failed_deletion_are_audited_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let calm = gitquarry_test_support::ctx(dir.path());
+    gitquarry_test_support::account(&calm, "bob", None).await;
+    let mut tokens = Vec::new();
+    for _ in 0..3 {
+        tokens.push(token_of(&calm, "bob").await.0.to_string());
+    }
+    tokens.sort();
+    let kept = tokens.pop().unwrap();
+    let ctx = with_federation(refusing_deletes(calm, &format!(".conf/tokens/{kept}"))).await;
+
+    let mut trail = Vec::new();
+    for _ in 0..2 {
+        let error = user::delete(&ctx, "bob").await.unwrap_err();
+        trail.extend(trail_of("bob", &[], &error));
+    }
+
+    trail.retain(|entry| entry.starts_with("federation_token.revoke "));
+    trail.sort();
+    let revoked = |uid: &String| format!("federation_token.revoke {uid} owner=bob");
+    assert_eq!(trail, tokens.iter().map(revoked).collect::<Vec<_>>());
+}
+
 #[tokio::test]
 async fn a_token_whose_delete_the_bucket_denies_is_not_audited() {
     for is_federated in [false, true] {

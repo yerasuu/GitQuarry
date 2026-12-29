@@ -1,7 +1,8 @@
 //! `/_api/v1/groups…` as a client sees it, through `api::router`: a group
 //! is seen by the members of its chain and run by its owners, an unseen
 //! one is the same `not_found` as a missing one, no token gives a role above
-//! `developer`, and top-level groups, deletion and quotas stay admin-only.
+//! `developer` nor deletes a group, and top-level groups and quotas stay
+//! admin-only.
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
@@ -653,13 +654,12 @@ async fn an_owner_creates_subgroups_and_only_an_admin_creates_top_level_ones() {
 }
 
 #[tokio::test]
-async fn quotas_and_deletion_are_for_an_admin_and_subgroups_go_first() {
+async fn quotas_are_for_an_admin() {
     let dir = tempfile::tempdir().unwrap();
     let env = Env::new(dir.path());
     let alice = env.user("alice", false).await;
     let root = env.user("root", true).await;
     let team = env.group("team", &alice, None).await;
-    let sub = env.group("sub", &alice, Some(&team)).await;
     let owner = env.manager(&alice).await;
     let admin = env.token(&root, &[ApiScope::AdminWrite]).await;
     let admin_read = env.token(&root, &[ApiScope::AdminRead]).await;
@@ -716,35 +716,48 @@ async fn quotas_and_deletion_are_for_an_admin_and_subgroups_go_first() {
     assert_eq!(stored.storage_quota_bytes, None);
     assert_eq!(stored.description.as_deref(), Some("the team"));
 
-    refused(
-        &env.call(Method::DELETE, &uri(&sub), &owner, None).await,
-        StatusCode::FORBIDDEN,
-        "forbidden",
-    );
-    refused(
-        &env.call(Method::DELETE, &uri(&team), &admin, None).await,
-        StatusCode::CONFLICT,
-        "invalid_state",
-    );
-    ok(&env
-        .call(Method::DELETE, &format!("{}?dry_run=true", uri(&sub)), &admin, None)
-        .await);
-    assert!(env.stored("team/sub").await.is_some());
-    let deleted = ok(&env.call(Method::DELETE, &uri(&sub), &admin, None).await);
-    assert_eq!(deleted["name"], "team/sub");
-    assert!(env.stored("team/sub").await.is_none());
-    ok(&env.call(Method::DELETE, &uri(&team), &admin, None).await);
-    assert!(env.stored("team").await.is_none());
-    refused(
-        &env.call(Method::GET, &uri(&team), &admin_read, None).await,
-        StatusCode::NOT_FOUND,
-        "not_found",
-    );
-
     let trail = audit::list_recent(&env.ctx.backend(), &env.ctx.cipher).await.unwrap();
-    for action in ["group.set_description", "group.set_storage_quota", "group.delete_group"] {
+    for action in ["group.set_description", "group.set_storage_quota"] {
         assert!(trail.iter().any(|e| e.action == action), "{action}: {trail:?}");
     }
+}
+
+/// The refusal is the same for a group that doesn't exist or can't be seen.
+#[tokio::test]
+async fn no_token_deletes_a_group() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path());
+    let alice = env.user("alice", false).await;
+    let bob = env.user("bob", false).await;
+    let root = env.user("root", true).await;
+    let team = env.group("team", &alice, None).await;
+    let sub = env.group("sub", &alice, Some(&team)).await;
+    let every = [ApiScope::AccountWrite, ApiScope::AdminWrite];
+    let tokens = [
+        env.token(&root, &every).await,
+        env.manager(&root).await,
+        env.manager(&alice).await,
+        env.token(&bob, &every).await,
+    ];
+    let nothing = format!("/_api/v1/groups/{}", Uid::new());
+    let mut answers = std::collections::BTreeSet::new();
+    for secret in &tokens {
+        for uri in [uri(&sub), uri(&team), nothing.clone()] {
+            for uri in [format!("{uri}?dry_run=true"), uri] {
+                let page = env.call(Method::DELETE, &uri, secret, None).await;
+                refused(&page, StatusCode::FORBIDDEN, "forbidden");
+                let answer = json(&page);
+                assert!(answer["hint"].as_str().unwrap().contains("/_groups"), "{answer}");
+                answers.insert(format!("{} {}", answer["message"], answer["hint"]));
+            }
+        }
+    }
+    assert_eq!(answers.len(), 1, "{answers:?}");
+    for name in ["team", "team/sub"] {
+        assert!(env.stored(name).await.is_some(), "{name}");
+    }
+    let trail = audit::list_recent(&env.ctx.backend(), &env.ctx.cipher).await.unwrap();
+    assert!(trail.is_empty(), "{trail:?}");
 }
 
 #[tokio::test]

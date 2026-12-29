@@ -164,7 +164,7 @@ async fn card_actions_and_delete_target_the_right_fragment() {
         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
         .header("x-gq-async", "1")
         .body(Body::from(format!(
-            "csrf={}&user_action=delete_user&username=alice",
+            "csrf={}&user_action=delete_user&username=alice&reauth={PASSWORD}",
             carol.csrf
         )))
         .unwrap();
@@ -404,7 +404,11 @@ async fn deleting_a_user_on_the_page_deletes_their_avatar() {
     avatar(&ctx, "alice").await;
     avatar(&ctx, "carol").await;
 
-    let fields = [("user_action", "delete_user"), ("username", "alice")];
+    let fields = [
+        ("user_action", "delete_user"),
+        ("username", "alice"),
+        ("reauth", PASSWORD),
+    ];
     let page = carol.post(&app, "/_users", &fields).await;
 
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
@@ -422,7 +426,11 @@ async fn a_deleted_user_whose_avatar_the_bucket_keeps_is_not_shown_as_done() {
     let app = gitquarry_webui::webui::router(Arc::clone(&ctx));
     let carol = Session::login(&app, "carol").await;
 
-    let fields = [("user_action", "delete_user"), ("username", "alice")];
+    let fields = [
+        ("user_action", "delete_user"),
+        ("username", "alice"),
+        ("reauth", PASSWORD),
+    ];
     let page = carol.post(&app, "/_users", &fields).await;
 
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
@@ -456,7 +464,11 @@ async fn a_deleted_user_is_audited_when_archived_credentials_stay_in_the_bucket(
     let app = gitquarry_webui::webui::router(Arc::clone(&ctx));
     let carol = Session::login(&app, "carol").await;
 
-    let fields = [("user_action", "delete_user"), ("username", "alice")];
+    let fields = [
+        ("user_action", "delete_user"),
+        ("username", "alice"),
+        ("reauth", PASSWORD),
+    ];
     let page = carol.post(&app, "/_users", &fields).await;
 
     let (alice, _etag) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, "alice")
@@ -496,7 +508,11 @@ async fn the_tokens_a_failed_deletion_revoked_are_audited() {
     let app = gitquarry_webui::webui::router(Arc::clone(&ctx));
     let carol = Session::login(&app, "carol").await;
 
-    let fields = [("user_action", "delete_user"), ("username", "alice")];
+    let fields = [
+        ("user_action", "delete_user"),
+        ("username", "alice"),
+        ("reauth", PASSWORD),
+    ];
     let page = carol.post(&app, "/_users", &fields).await;
 
     assert_eq!(page.status, StatusCode::INTERNAL_SERVER_ERROR, "{}", page.body);

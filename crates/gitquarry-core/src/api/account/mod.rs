@@ -4,7 +4,8 @@
 //! administration through `admin:*` scopes held by an instance admin
 //! (`ApiPrincipal::may`). Every rule about who may do what is the
 //! web UI's own (`auth::domain`, `auth::access`); this module only maps a
-//! token's scopes onto it.
+//! token's scopes onto it, short of what the web asks to confirm: a role above
+//! developer, who is an instance admin, deleting a user or a group.
 //!
 //! A user, group or token the request may not see answers the same
 //! `not_found` as one that doesn't exist, and a malformed uid the same as a

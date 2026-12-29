@@ -50,7 +50,8 @@ Examples:
     },
     /// Create a subgroup of a group you own (groups:write), or a top-level group as an admin (admin:write)
     #[command(after_help = "\
-You become the new group's first owner.
+You become the new group's first owner. No token deletes a group: an admin
+does it on /_groups.
 
 Examples:
   gq group create infra --parent team --description \"Infrastructure\"
@@ -79,22 +80,6 @@ Examples:
         /// Bytes the group may store, or `none` for no limit
         #[arg(long, value_name = "BYTES|none", value_parser = quota)]
         storage_quota: Option<Value>,
-        #[command(flatten)]
-        write: WriteArgs,
-    },
-    /// Delete a group for good (admins, admin:write; asks first; --yes to skip)
-    #[command(after_help = "\
-Its subgroups go first. Its repos are left where they are. --dry-run checks
-everything and deletes nothing, and needs no --yes.
-
-Examples:
-  gq group delete team/old --dry-run
-  gq group delete team/old --yes")]
-    Delete {
-        /// The group's path
-        group: String,
-        #[command(flatten)]
-        confirm: ConfirmArgs,
         #[command(flatten)]
         write: WriteArgs,
     },
@@ -230,16 +215,6 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
                 .await?;
             ctx.out
                 .show(&body, |body| written(body, &write, ("Updated", "Would update")));
-        }
-        Command::Delete { group, confirm, write } => {
-            let uid = group_uid(&client, &group).await?;
-            if !confirm.yes && !write.dry_run {
-                output::confirm(&format!("Delete the group {group} for good"))?;
-            }
-            let url = client.url(&["groups", &uid])?;
-            let body = client.write(Method::DELETE, url, None, &write).await?;
-            ctx.out
-                .show(&body, |body| written(body, &write, ("Deleted", "Would delete")));
         }
         Command::Member(command) => member(command, &client, ctx).await?,
     }
