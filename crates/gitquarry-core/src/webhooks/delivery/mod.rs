@@ -23,6 +23,9 @@
 //! startup, which is how deliveries survive a restart and how one process
 //! picks up what another one queued and then lost.
 //!
+//! Nothing is sent for a deleted repo: what it had pending stays queued,
+//! with the attempts it had left, until the repo is restored or purged.
+//!
 //! The limits below are v1 fixed values, not configuration.
 
 mod list;
@@ -40,7 +43,7 @@ pub use record::{DeliveryFailure, DeliveryId, DeliveryStatus, DeliverySummary, I
 pub use redeliver::{RedeliverError, redeliver};
 pub use send::{CONNECT_TIMEOUT, MAX_RESPONSE_READ, REQUEST_TIMEOUT, RESOLVE_TIMEOUT};
 
-pub(crate) use queue::{hooks_changed, purge_webhook, unmark_repo};
+pub(crate) use queue::{hooks_changed, purge_webhook, queues_released, unmark_repo};
 
 use crate::app::AppContext;
 use crate::events::{Consumer, RepoEvent};

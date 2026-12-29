@@ -229,6 +229,14 @@ due; at most `MAX_IN_FLIGHT = 8` sends per process and
 `MAX_IN_FLIGHT_PER_HOST = 2` per destination host. Nothing is claimed once the
 process drains.
 
+Deleted repo: right before claiming an attempt the worker reads the repo's config
+past the read cache (`worker::is_live`), and claims nothing if the repo is
+deleted or has none. The deliveries stay `pending` with their attempts, and the
+repo is looked at again every `RECOVERY_INTERVAL`. A restore lets them through on
+the next pass of its own process (`queues_released`) and within a minute in the
+others; a purge deletes them. An attempt already claimed when the repo is deleted
+still goes out.
+
 Claim and lease: sending an attempt first CASes the record with a random
 non-zero `claim` token and `claimed_until_ms = now + CLAIM_LEASE (30 s)`, above
 the longest attempt (`RESOLVE_TIMEOUT` + `REQUEST_TIMEOUT`). A lost CAS means

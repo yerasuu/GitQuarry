@@ -132,6 +132,7 @@ async fn set_deleted_at_over(
                     config.visibility.is_listed(),
                 )
                 .await;
+                crate::webhooks::delivery::queues_released();
             }
         }
     }

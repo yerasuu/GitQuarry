@@ -2,12 +2,15 @@ use super::queue::{self, REQUEUES};
 use super::record::{self, Delivery, DeliveryFailure, DeliveryId, DeliveryStatus};
 use super::send::{self, Attempt, Outcome};
 use super::{
-    CLAIM_LEASE, DISABLE_AFTER_FAILED_DELIVERIES, DISABLED_REASON, Inner, MAX_IN_FLIGHT_PER_HOST, retry_delay,
+    CLAIM_LEASE, DISABLE_AFTER_FAILED_DELIVERIES, DISABLED_REASON, Inner, MAX_IN_FLIGHT_PER_HOST, RECOVERY_INTERVAL,
+    retry_delay,
 };
+use crate::app::AppContext;
 use crate::domain::webhook;
 use crate::storage::uid::Uid;
 use crate::storage::{Cas, audit, cas_retry_backoff, settings};
 use crate::webhooks::{StoredWebhook, WebhookId};
+use anyhow::Context;
 use gitquarry_wire::without_contents;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -195,6 +198,14 @@ async fn pass_repo(inner: &Arc<Inner>, uid: &Uid, now: u64, sends: &mut JoinSet<
             next = now;
             break;
         };
+        // Last, so that as little as possible fits between the answer and the
+        // send, and only for what is about to go out.
+        if !is_live(ctx, uid).await? {
+            tracing::debug!(target: "gitquarry::webhooks", repo = %uid,
+                "webhook deliveries held: their repo is deleted");
+            next = now + RECOVERY_INTERVAL.as_millis() as u64;
+            break;
+        }
         let token = rand::random::<u64>().max(1);
         delivery.claim = token;
         delivery.claimed_until_ms = now + CLAIM_LEASE.as_millis() as u64;
@@ -216,6 +227,17 @@ async fn pass_repo(inner: &Arc<Inner>, uid: &Uid, now: u64, sends: &mut JoinSet<
     }
     // Every pointer dropped: the next pass finds the queue empty and tidies.
     Ok(Some(if next == u64::MAX { now } else { next }))
+}
+
+/// Whether the repo's deliveries may go out. Those of a deleted one stay as
+/// they are, for a restore to let through or a purge to delete. Asked by uid,
+/// which no other repo ever has, and past the read cache, since another process
+/// may have just deleted it.
+async fn is_live(ctx: &AppContext, uid: &Uid) -> anyhow::Result<bool> {
+    let found = settings::find_repo_config(ctx.latest_backend().as_ref(), uid.as_str(), &ctx.cipher)
+        .await
+        .context("reading whether the repo is deleted")?;
+    Ok(found.is_some_and(|(config, _etag)| config.deleted_at.is_none()))
 }
 
 async fn attempt(inner: &Inner, uid: &Uid, stored: &StoredWebhook, delivery: Delivery, token: u64) {

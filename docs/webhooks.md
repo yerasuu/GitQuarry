@@ -68,6 +68,10 @@ the reason "too many failed deliveries", audited as `webhook.disabled` by
 `system`; ticking "active" again and saving re-enables it and resets the
 count.
 
+Nothing is sent for a deleted repo, except an attempt already on its way when it
+is deleted. What was pending, retries included, waits: restoring the repo sends
+it, purging it deletes it.
+
 "Redeliver", on a finished delivery, queues it again: same id, same body, a
 fresh 6 attempts starting now, signed with the webhook's current secret and
 sent with `X-GitQuarry-Redelivery: true`. One redelivery per webhook every

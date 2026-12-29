@@ -1211,6 +1211,170 @@ async fn deliveries_go_with_their_webhook_and_their_repo_and_never_to_a_fork() {
     assert_eq!(rx.connections.load(Ordering::SeqCst), 0);
 }
 
+#[tokio::test]
+async fn a_deleted_repo_sends_nothing_until_it_is_restored() {
+    let s = setup().await;
+    let rx = Receiver::start(|n| Reply::Status(if n == 0 { 500 } else { 200 })).await;
+    let uid = &s.repo.uid;
+    let id = hook(&s.ctx, uid, rx.port(), &[WebhookEvent::Push], &s.resolver).await;
+    s.engine.enqueue(&push(uid)).await.unwrap();
+    assert_eq!(s.engine.poll().await.unwrap(), 1);
+    let retried = summaries(&s.ctx, uid, &id).await.remove(0);
+    s.engine.enqueue(&push(uid)).await.unwrap();
+
+    repo::delete(&s.ctx, &s.repo, "alice/proj").await.unwrap();
+    s.engine.enqueue(&push(uid)).await.unwrap();
+    assert_eq!(
+        drain(&s.engine, &s.clock).await,
+        0,
+        "neither a retry nor a first attempt"
+    );
+    assert_eq!(rx.count(), 1);
+    let held = summaries(&s.ctx, uid, &id).await;
+    assert_eq!(held.len(), 3);
+    assert!(held.iter().all(|d| d.status == DeliveryStatus::Pending), "{held:?}");
+    let still = held.iter().find(|d| d.id == retried.id).unwrap();
+    assert_eq!(*still, retried, "being held costs no attempt");
+
+    repo::restore(&s.ctx, &s.repo).await.unwrap();
+    assert!(s.engine.poll().await.unwrap() > 0, "on the next pass");
+    drain(&s.engine, &s.clock).await;
+
+    assert_eq!(rx.count(), 4);
+    let sent = summaries(&s.ctx, uid, &id).await;
+    assert!(sent.iter().all(|d| d.status == DeliveryStatus::Succeeded), "{sent:?}");
+    let sent_again = sent.iter().find(|d| d.id == retried.id).unwrap();
+    assert_eq!(sent_again.attempts, 2);
+}
+
+#[tokio::test]
+async fn a_repo_another_process_deleted_sends_nothing_until_that_one_restores_it() {
+    let s = setup().await;
+    let rx = Receiver::start(|_| Reply::Status(200)).await;
+    let uid = &s.repo.uid;
+    hook(&s.ctx, uid, rx.port(), &[WebhookEvent::Push], &s.resolver).await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine_with_the_webhook_cached(&s, dir.path()).await;
+
+    repo::delete(&s.ctx, &s.repo, "alice/proj").await.unwrap();
+    assert_eq!(drain(&engine, &s.clock).await, 0);
+    assert_eq!(rx.count(), 1, "only the one from before");
+
+    repo::restore(&s.ctx, &s.repo).await.unwrap();
+    s.clock.advance(delivery::RECOVERY_INTERVAL);
+    assert_eq!(engine.poll().await.unwrap(), 1);
+    assert_eq!(rx.count(), 2);
+}
+
+#[tokio::test]
+async fn a_repo_deleted_as_the_worker_reads_its_webhook_sends_nothing() {
+    let s = setup().await;
+    let rx = Receiver::start(|_| Reply::Status(200)).await;
+    let uid = &s.repo.uid;
+    let id = hook(&s.ctx, uid, rx.port(), &[WebhookEvent::Push], &s.resolver).await;
+    s.engine.enqueue(&push(uid)).await.unwrap();
+    let deleter = Arc::clone(&s.ctx);
+    let repo = ResolvedRepo {
+        remote: s.ctx.remote_for_uid(uid),
+        uid: uid.clone(),
+    };
+    let bucket = Arc::new(Interrupted::new(
+        s.ctx.backend(),
+        Before::Get,
+        format!("repos/{uid}/webhooks/{id}.json"),
+        async move { repo::delete(&deleter, &repo, "alice/proj").await.unwrap() },
+    ));
+    let dir = tempfile::tempdir().unwrap();
+    let worker = AppContext {
+        webhooks: policy(),
+        backend: bucket.clone(),
+        ..gitquarry_test_support::ctx(dir.path())
+    };
+    let engine = Engine::new(Arc::new(worker), s.resolver.clone(), s.clock.clone());
+    engine.recover().await.unwrap();
+
+    let attempts = engine.poll().await.unwrap();
+    assert!(bucket.happened().await);
+    assert_eq!(attempts, 0);
+    assert_eq!(rx.connections.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn a_redelivery_waits_while_its_repo_is_deleted() {
+    let s = setup().await;
+    let rx = Receiver::start(|_| Reply::Status(200)).await;
+    let uid = &s.repo.uid;
+    let id = hook(&s.ctx, uid, rx.port(), &[WebhookEvent::Push], &s.resolver).await;
+    s.engine.enqueue(&push(uid)).await.unwrap();
+    assert_eq!(drain(&s.engine, &s.clock).await, 1);
+    let finished = summaries(&s.ctx, uid, &id).await.remove(0);
+
+    delivery::redeliver(&s.ctx, uid, &id, &finished.id).await.unwrap();
+    repo::delete(&s.ctx, &s.repo, "alice/proj").await.unwrap();
+    assert_eq!(drain(&s.engine, &s.clock).await, 0);
+    assert_eq!(rx.count(), 1);
+
+    repo::restore(&s.ctx, &s.repo).await.unwrap();
+    assert_eq!(s.engine.poll().await.unwrap(), 1);
+    assert_eq!(rx.take()[1].header("x-gitquarry-redelivery"), Some("true"));
+}
+
+#[tokio::test]
+async fn a_new_repo_under_a_purged_name_gets_none_of_its_deliveries() {
+    let s = setup().await;
+    let (old, new) = (
+        Receiver::start(|_| Reply::Status(200)).await,
+        Receiver::start(|_| Reply::Status(200)).await,
+    );
+    hook(&s.ctx, &s.repo.uid, old.port(), &[WebhookEvent::Push], &s.resolver).await;
+    s.engine.enqueue(&push(&s.repo.uid)).await.unwrap();
+    repo::delete(&s.ctx, &s.repo, "alice/proj").await.unwrap();
+    assert_eq!(s.engine.poll().await.unwrap(), 0);
+    repo::purge(&s.ctx, &s.repo, "alice/proj").await.unwrap();
+
+    let successor = repo(&s.ctx).await;
+    assert_ne!(successor.uid, s.repo.uid);
+    hook(&s.ctx, &successor.uid, new.port(), &[WebhookEvent::Push], &s.resolver).await;
+    assert_eq!(drain(&s.engine, &s.clock).await, 0, "nothing is inherited");
+    s.engine.enqueue(&push(&successor.uid)).await.unwrap();
+    assert_eq!(drain(&s.engine, &s.clock).await, 1);
+
+    assert_eq!(old.connections.load(Ordering::SeqCst), 0);
+    let received = new.take();
+    assert_eq!(received.len(), 1);
+    assert!(
+        received[0].body.contains(successor.uid.as_str()),
+        "{}",
+        received[0].body
+    );
+}
+
+#[tokio::test]
+async fn an_attempt_under_way_as_its_repo_is_purged_writes_nothing_back() {
+    let s = setup().await;
+    let rx = Receiver::start(|_| Reply::SlowOk(Duration::from_secs(2))).await;
+    let uid = &s.repo.uid;
+    hook(&s.ctx, uid, rx.port(), &[WebhookEvent::Push], &s.resolver).await;
+    s.engine.enqueue(&push(uid)).await.unwrap();
+    let engine = s.engine.clone();
+    let sending = tokio::spawn(async move { engine.poll().await.unwrap() });
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while rx.count() == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the attempt reaches the receiver");
+
+    repo::delete(&s.ctx, &s.repo, "alice/proj").await.unwrap();
+    repo::purge(&s.ctx, &s.repo, "alice/proj").await.unwrap();
+    assert_eq!(sending.await.unwrap(), 1);
+
+    assert_eq!(drain(&s.engine, &s.clock).await, 0);
+    assert!(keys(&s.ctx, &format!("repos/{uid}/")).await.is_empty());
+    assert!(keys(&s.ctx, ".conf/index/webhook-queues/").await.is_empty());
+}
+
 /// Collects every formatted log line.
 #[derive(Clone)]
 struct Capture(Arc<Mutex<Vec<u8>>>);

@@ -21,7 +21,7 @@ use std::time::Instant;
 /// bump from another context only costs a re-read.
 static HOOKS_GENERATION: AtomicU64 = AtomicU64::new(0);
 
-/// Bumped by every redelivery in this process, which tells the worker to
+/// Bumped by every redelivery and repo restore in this process, which tells the worker to
 /// re-read the queued repos on its next pass instead of at the next
 /// recovery sweep; same reason for being process-wide.
 pub(super) static REQUEUES: AtomicU64 = AtomicU64::new(0);
@@ -31,6 +31,12 @@ const MAX_CACHED_REPOS: usize = 4096;
 
 pub(crate) fn hooks_changed() {
     HOOKS_GENERATION.fetch_add(1, Ordering::AcqRel);
+}
+
+/// Has the worker of this process look at every queue on its next pass, for a
+/// repo whose held deliveries may go out again.
+pub(crate) fn queues_released() {
+    REQUEUES.fetch_add(1, Ordering::AcqRel);
 }
 
 pub(super) struct Subscriptions {
