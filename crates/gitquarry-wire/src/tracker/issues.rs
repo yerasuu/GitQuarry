@@ -203,6 +203,10 @@ pub struct IssueRefDto {
     pub title: String,
     #[serde(default)]
     pub status: IssueStatus,
+    /// As [`IssueSummary::kind`]. An older tracker never sends it, which reads
+    /// as unset and so as fitting anywhere in the hierarchy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
 }
 
 /// A list cut at a fixed size. `partial` says the cut happened, so a page

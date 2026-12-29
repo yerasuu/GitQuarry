@@ -21,6 +21,7 @@ mod change;
 mod comments;
 pub mod events;
 mod index;
+mod levels;
 mod mentions;
 mod moderation;
 mod relations;
@@ -78,19 +79,21 @@ pub struct IssueFields<'a> {
     pub kind: Option<&'a str>,
 }
 
-/// Owned, validated [`IssueFields`]. An id equal to the one the issue
-/// already holds (`current`) passes unchecked, so an issue whose priority or
-/// kind was removed from the set can still be edited without touching it.
-/// Asks core for the sets only when there is an id to check.
+/// Owned, validated [`IssueFields`] for `issue`, `None` for one being created.
+/// An id equal to the one the issue already holds passes unchecked, so an
+/// issue whose priority or kind was removed from the set, or whose place in
+/// the hierarchy its kind no longer allows, can still be edited without
+/// touching it. Asks core for the sets only when there is an id to check.
 async fn validate_fields(
     state: &TrackerState,
     target: &TrackerTarget,
     fields: IssueFields<'_>,
-    current: IssueFields<'_>,
+    issue: Option<&IssueMeta>,
     locale: Locale,
 ) -> Result<(Option<String>, Option<String>)> {
-    let priority = fields.priority.filter(|id| current.priority != Some(*id));
-    let kind = fields.kind.filter(|id| current.kind != Some(*id));
+    let held = |field: fn(&IssueMeta) -> &Option<String>| issue.and_then(|issue| field(issue).as_deref());
+    let priority = fields.priority.filter(|id| held(|issue| &issue.priority) != Some(*id));
+    let kind = fields.kind.filter(|id| held(|issue| &issue.kind) != Some(*id));
     if priority.is_some() || kind.is_some() {
         let choices = state.core.issue_fields(target.uid.as_str()).await?;
         if let Some(id) = priority
@@ -98,10 +101,13 @@ async fn validate_fields(
         {
             bail!(DomainError::Invalid(i18n::unknown_priority(locale, id)));
         }
-        if let Some(id) = kind
-            && !choices.kinds.iter().any(|c| c.id == id)
-        {
-            bail!(DomainError::Invalid(i18n::unknown_kind(locale, id)));
+        if let Some(id) = kind {
+            if !choices.kinds.iter().any(|c| c.id == id) {
+                bail!(DomainError::Invalid(i18n::unknown_kind(locale, id)));
+            }
+            if let Some(issue) = issue {
+                levels::check_new_kind(state, target, issue, id, &choices.kinds, locale).await?;
+            }
         }
     }
     Ok((fields.priority.map(str::to_string), fields.kind.map(str::to_string)))
@@ -133,7 +139,7 @@ pub async fn create_with_fields(
 ) -> Result<IssueMeta> {
     let title = validate_issue_title(title)?;
     validate_body(body)?;
-    let (priority, kind) = validate_fields(state, target, fields, IssueFields::default(), locale).await?;
+    let (priority, kind) = validate_fields(state, target, fields, None, locale).await?;
     let states = workflow_states(state, target).await?;
     let initial = first_state(&states, false)?;
     let stamp = now_stamp();
@@ -279,7 +285,8 @@ pub struct IssueEdit<'a> {
 /// One combined edit: title, body, labels, assignees, milestone, priority
 /// and kind all change together in a single get-etag/mutate/CAS-put. A
 /// priority or kind must be in the repo's effective set unless it is the
-/// one the issue already holds, and a closed milestone is refused unless it
+/// one the issue already holds, a new kind must also fit between the issue's
+/// parent and children (`levels`), and a closed milestone is refused unless it
 /// is the one the issue already holds. Every label in
 /// `edit.labels_csv` must already exist in `target`'s label vocabulary
 /// (checked via `state.core.repo_labels`, no longer a direct `RepoConfig`
@@ -379,11 +386,7 @@ pub async fn edit(
     {
         bail!(DomainError::Invalid(i18n::milestone_closed(locale, milestone.number)));
     }
-    let current = IssueFields {
-        priority: issue.priority.as_deref(),
-        kind: issue.kind.as_deref(),
-    };
-    let (priority, kind) = validate_fields(state, target, edit.fields, current, locale).await?;
+    let (priority, kind) = validate_fields(state, target, edit.fields, Some(&issue), locale).await?;
     let indexed_before = index::own_links(&issue);
     let old_milestone = issue.milestone;
     let was_open = if old_milestone == edit.milestone {

@@ -40,7 +40,8 @@ pub enum IssueChange<'a> {
     /// `None` clears it; an id outside the repo's priorities is refused
     /// unless the issue already holds it.
     SetPriority(Option<&'a str>),
-    /// As [`Self::SetPriority`], for the repo's kinds.
+    /// As [`Self::SetPriority`], for the repo's kinds. A new one that doesn't
+    /// fit between the issue's parent and children is refused as well.
     SetKind(Option<&'a str>),
     /// `None` clears it.
     SetEstimate(Option<u32>),
@@ -54,8 +55,8 @@ pub enum IssueChange<'a> {
 /// # Errors
 ///
 /// [`DomainError::NotFound`] for a missing issue, [`DomainError::Invalid`]
-/// for an unknown label, user or milestone, a closed milestone or a full
-/// label list, or a failed core or storage call. `Ok(Cas::Conflict)` means
+/// for an unknown label, user or milestone, a closed milestone, a full label
+/// list or a kind that doesn't fit the hierarchy, or a failed core or storage call. `Ok(Cas::Conflict)` means
 /// the issue changed under the write and nothing was written.
 pub async fn change(
     state: &TrackerState,
@@ -190,30 +191,22 @@ pub async fn change(
             if issue.priority.as_deref() == wanted {
                 return Ok(Cas::Ok);
             }
-            let current = IssueFields {
-                priority: issue.priority.as_deref(),
-                kind: None,
-            };
             let fields = IssueFields {
                 priority: wanted,
                 kind: None,
             };
-            validate_fields(state, target, fields, current, locale).await?;
+            validate_fields(state, target, fields, Some(&issue), locale).await?;
             issue.priority = wanted.map(str::to_string);
         }
         IssueChange::SetKind(wanted) => {
             if issue.kind.as_deref() == wanted {
                 return Ok(Cas::Ok);
             }
-            let current = IssueFields {
-                priority: None,
-                kind: issue.kind.as_deref(),
-            };
             let fields = IssueFields {
                 priority: None,
                 kind: wanted,
             };
-            validate_fields(state, target, fields, current, locale).await?;
+            validate_fields(state, target, fields, Some(&issue), locale).await?;
             issue.kind = wanted.map(str::to_string);
         }
         IssueChange::SetEstimate(points) => {

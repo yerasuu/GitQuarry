@@ -23,6 +23,7 @@ pub struct IssueRef {
     pub number: u64,
     pub title: String,
     pub status: IssueStatus,
+    pub kind: Option<String>,
 }
 
 /// A list cut at a fixed size; `partial` says the cut happened.
@@ -58,6 +59,7 @@ pub(in crate::domain::issue) fn issue_ref(issue: &IssueMeta, states: &[WorkflowS
         number: issue.number,
         title: issue.title.clone(),
         status: issue.status(states),
+        kind: issue.kind.clone(),
     }
 }
 

@@ -52,6 +52,7 @@ pub(super) fn issue_ref_dto(issue: issue::IssueRef) -> IssueRefDto {
         number: issue.number,
         title: issue.title,
         status: status_dto(issue.status),
+        kind: issue.kind,
     }
 }
 

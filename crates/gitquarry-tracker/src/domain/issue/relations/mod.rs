@@ -357,7 +357,9 @@ async fn around_by_index(
 /// Sets `number`'s parent, dependencies and estimate. Every number named
 /// must be an issue of `target` (the only collection consulted, so another
 /// repo's issue can't be named), other than `number` itself, at most once
-/// across both dependency lists, and a parent must not close a loop.
+/// across both dependency lists, and a parent must not close a loop. A parent
+/// other than the stored one must also fit the levels of both kinds
+/// (`super::levels`).
 ///
 /// `blocks`/`blocked_by` are kept symmetric: once this issue's own CAS write
 /// lands, each issue on the other side of a pair that changed gets its
@@ -416,6 +418,11 @@ pub async fn edit_relations(
     }
     if let Some(parent) = edit.parent {
         check_parent(number, parent, by_number, locale)?;
+        if issue.parent != Some(parent)
+            && let Some(parent) = by_number.get(&parent)
+        {
+            super::levels::check_new_parent(state, target, &issue, parent, locale).await?;
+        }
     }
     check_room(number, edit.blocks, Mirror::BlockedBy, by_number, locale)?;
     check_room(number, edit.blocked_by, Mirror::Blocks, by_number, locale)?;

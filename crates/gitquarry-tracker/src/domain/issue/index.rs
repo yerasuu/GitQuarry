@@ -8,7 +8,8 @@
 //! An issue that can't be parsed doesn't stop a rebuild: the index is then
 //! marked partly built and names it, every view counts it as missing, and the
 //! first one that finds it readable again asks for a new rebuild. Nothing that
-//! writes takes an answer from a partly built index.
+//! writes takes an answer from a partly built index, except the check of a new
+//! kind (`super::levels`), which an issue left out has no kind to bear on.
 //!
 //! An object of the index that decrypts but doesn't parse asks for a rebuild
 //! too, which replaces it. One that doesn't decrypt is logged as an error and
