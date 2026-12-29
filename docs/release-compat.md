@@ -78,9 +78,12 @@ floor, data revisions per release), `gitquarry_core::migrations::compat`,
 | 2 | `repo-permission-index` (0.6.0) | Expand | Only adds index entries for grants in `User::repos`. A grant 0.5.x writes after the stamp lands without its entry, but access is decided from `User::repos`; it is only hidden from the grid, as before. |
 | 3 | `reader-floor` (0.7.0, the first release with the floor) | Expand | Raises `min_reader` to 3 only on a bucket that already holds an `Unlisted` repo (lazy). 0.6.1 ignores the field and every binary that enforces it is at revision 3 or later, so no running process is shut out. It does mark rollback to 0.6.1 as unsafe for the deploy script, which is the honest answer: 0.6.1 can't decode an `Unlisted` repo. |
 | 4 | `stored-formats` (0.8.0) | Contract | Seals again the packs, LFS objects, release files and packages that 0.7.0 and earlier stored, in the format that binds each chunk to its stream, and gives each tombstone a key of its own (`s3db::compat`). 0.7.0 can't read the new format and keeps writing the old one. Optional in effect: 0.8.0 reads both, so a bucket works the same before and without it. An object of more than 64 MiB is rewritten through two files in the temp dir, each as large as it. The contract step runs it again on a bucket already past it that has older formats, as after restoring a backup of 0.7.0. At startup only on a bucket created by 0.8.0 or later, which has nothing to rewrite. |
+| 5 | `token-permissions` (0.9.0) | Contract | Stores by permissions the API tokens that 0.8.0 and earlier stored by scope names. 0.8.0 takes such a token for one with no permissions, and writes it back without them the next time it is used. Optional in effect: 0.9.0 reads both forms, and a token may do the same before and after. Each token is one conditional write, so a pass cut short is finished by the next. At startup only on a bucket no earlier release has served, such as a new one or an empty one a backup is restored into. |
 
 A bucket that 0.7.0 has run on therefore has one contract migration pending
-after the update to 0.8.0, and a fresh one has none.
+after the update to 0.8.0, and a fresh one has none. One that 0.8.0 has run on
+has `token-permissions` pending after the update to 0.9.0, and so does a bucket
+that a backup of 0.8.0 was restored into.
 
 The floor of 0.8.0 is raised without that migration too: storing a pack, an LFS
 object or a release file in the new format records floor 4 first, and so does a
@@ -90,6 +93,15 @@ to, and the way back is a replica or a copy of the bucket made by 0.7.0. A backu
 of 0.8.0 to that replica, a scheduled one included, would raise its floor too, so
 it fails with nothing written there unless it is run with
 `gitquarry backup --raise-replica-floor`. See [Rollback blocked by the reader floor](self-update-concept.md#rollback-blocked-by-the-reader-floor).
+
+The floor of 0.9.0 is raised without its migration too: making an API token, or
+editing one, records floor 5 before the token is stored. Using or renewing a
+token of 0.8.0 leaves it in the form it had, and tokens for git over chosen
+repositories are stored as 0.8.0 does, so neither raises it. Until the first API
+token is made or edited, or the contract step runs on a bucket that has any,
+0.8.0 can be started again on the bucket; from then on it refuses to. The replica
+made by 0.8.0 is protected in the same way as above, also from a token stored
+while a backup is under way: that one is withheld and the backup reports it.
 
 ## The `compat:` declaration
 
@@ -141,6 +153,12 @@ when it rewrites those objects and misreads the records under
 v0.8.0 declares `stop-the-world` against v0.7.0: it stores packs, LFS objects,
 release files and packages in a format 0.7.0 can't read, so a fetch served by
 0.7.0 after a push to 0.8.0 would fail.
+
+v0.9.0 has to declare `stop-the-world` against v0.8.0: it stores API tokens in a
+form that 0.8.0 reads as having no permissions and destroys when the token is
+used. The reader floor stops 0.8.0 from starting on such a bucket, not a process
+of it that was already running. `PREVIOUS_RELEASE_REVISION` goes to 4 when that
+release is cut.
 
 ## `gitquarry release-compat`
 
