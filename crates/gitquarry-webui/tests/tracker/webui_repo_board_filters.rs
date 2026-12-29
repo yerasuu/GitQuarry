@@ -204,4 +204,5 @@ async fn only_the_lanes_are_wider_than_the_reading_column() {
     let css = dev.get(&app, "/_assets/style.css").await.body;
     assert!(html.contains(r#"<div class="board-columns full-bleed""#), "{html}");
     assert!(!css.contains("#content:has(.board-columns)"));
+    assert!(css.contains("html:has(.full-bleed) { overflow-x: clip; }"));
 }

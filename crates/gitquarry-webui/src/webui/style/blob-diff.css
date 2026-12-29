@@ -13,6 +13,10 @@ pre.blob, pre.diff { background: var(--code-bg); border: 1px solid var(--code-bo
    view on this project that actually benefits from more room before its
    own `overflow-x: auto` fallback has to kick in) — `.scroll-x` alone
    (blob view, unified diff, stat charts) stays within the normal column. */
+/* `100vw` counts the vertical scrollbar, so a full-bleed block sticks out by
+   half of it on each side; its own padding covers that, and clipping keeps the
+   page from growing a horizontal scrollbar for it. */
+html:has(.full-bleed) { overflow-x: clip; }
 .full-bleed { width: 100vw; max-width: 100vw; margin-left: calc(50% - 50vw); margin-right: calc(50% - 50vw);
               padding-left: 1rem; padding-right: 1rem; box-sizing: border-box; }
 table.blob { width: 100%; border-collapse: collapse; background: var(--code-bg); border: 1px solid var(--code-border);
