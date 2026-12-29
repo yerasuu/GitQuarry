@@ -193,31 +193,24 @@ pub async fn create(
     scopes: BTreeMap<Uid, Permission>,
     lifetime: Lifetime,
 ) -> Result<Option<(PersonalAccessToken, String)>> {
-    if scopes.is_empty() {
-        return Err(GrantError::NoRepoScope.into());
-    }
+    check_grant(&scopes, None)?;
     insert(ctx, owner_uid, label, scopes, None, lifetime).await
 }
 
-/// [`create`] for a `/_api/v1` and `/_packages/*` token, which git-smart-HTTP
-/// refuses. `grant` needs at least one scope, `scopes` at least one repo
-/// unless no scope is repo-bound (`packages:*` caps a namespace,
-/// `account:*` and `admin:*` an account, not a repo), and each of its path lists has to name a repo in `scopes` and
-/// hold only non-root paths `validate::validate_tree_path` accepts: a path is matched against request paths by whole segments, so
-/// anything else would either never match or match more than it says.
+/// What [`create`] (`api` is `None`) and [`create_api`] refuse about what a
+/// token covers, for a caller that shows the token before making it. Whether
+/// the owner reaches the repos is not checked, here or there.
 ///
 /// # Errors
 ///
-/// An invalid label or path, a [`GrantError`] or a [`LifetimeError`];
-/// storage failures.
-pub async fn create_api(
-    ctx: &AppContext,
-    owner_uid: &Uid,
-    label: &str,
-    scopes: BTreeMap<Uid, Permission>,
-    grant: ApiGrant,
-    lifetime: Lifetime,
-) -> Result<Option<(PersonalAccessToken, String)>> {
+/// A [`GrantError`], or an invalid path.
+pub fn check_grant(scopes: &BTreeMap<Uid, Permission>, api: Option<&ApiGrant>) -> Result<()> {
+    let Some(grant) = api else {
+        if scopes.is_empty() {
+            return Err(GrantError::NoRepoScope.into());
+        }
+        return Ok(());
+    };
     if grant.scopes.is_empty() {
         return Err(GrantError::NoApiScope.into());
     }
@@ -241,12 +234,42 @@ pub async fn create_api(
             validate::validate_tree_path(path)?;
         }
     }
-    let lifetime = match lifetime {
-        Lifetime::Default if grant.scopes.iter().any(|scope| scope.is_instance_admin()) => {
+    Ok(())
+}
+
+/// `asked`, as a token with `api` gets it on `ctx`: [`Lifetime::Default`] is
+/// shorter for one that administers the instance.
+pub fn lifetime_for(ctx: &AppContext, api: Option<&ApiGrant>, asked: Lifetime) -> Lifetime {
+    let administers = api.is_some_and(|grant| grant.scopes.iter().any(|scope| scope.is_instance_admin()));
+    match asked {
+        Lifetime::Default if administers => {
             Lifetime::Days(ADMIN_DEFAULT_LIFETIME_DAYS.min(ceiling(ctx.api_limits.max_token_lifetime_days())))
         }
         asked => asked,
-    };
+    }
+}
+
+/// [`create`] for a `/_api/v1` and `/_packages/*` token, which git-smart-HTTP
+/// refuses. `grant` needs at least one scope, `scopes` at least one repo
+/// unless no scope is repo-bound (`packages:*` caps a namespace,
+/// `account:*` and `admin:*` an account, not a repo), and each of its path lists has to name a repo in `scopes` and
+/// hold only non-root paths `validate::validate_tree_path` accepts: a path is matched against request paths by whole segments, so
+/// anything else would either never match or match more than it says.
+///
+/// # Errors
+///
+/// An invalid label or path, a [`GrantError`] or a [`LifetimeError`];
+/// storage failures.
+pub async fn create_api(
+    ctx: &AppContext,
+    owner_uid: &Uid,
+    label: &str,
+    scopes: BTreeMap<Uid, Permission>,
+    grant: ApiGrant,
+    lifetime: Lifetime,
+) -> Result<Option<(PersonalAccessToken, String)>> {
+    check_grant(&scopes, Some(&grant))?;
+    let lifetime = lifetime_for(ctx, Some(&grant), lifetime);
     insert(ctx, owner_uid, label, scopes, Some(grant), lifetime).await
 }
 
