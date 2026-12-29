@@ -1,0 +1,374 @@
+//! The page's markup. Everything in it works without JavaScript; what
+//! `style/pat.js` adds (the filter, more path rows, the summary as one types)
+//! is marked with `data-pat-*`.
+
+use super::Shown;
+use super::form::{Access, FILE, PATH, PATH_KIND, PATH_REPO, PatForm, PathRow, Preset, REPO_ACCESS};
+use super::repos::{RepoChoice, RepoChoices};
+use crate::webui::{PreEscaped, copy_button, field, render_flash, settings_section};
+use gitquarry_core::auth::access;
+use gitquarry_core::auth::domain::pat::{ADMIN_DEFAULT_LIFETIME_DAYS, DEFAULT_LIFETIME_DAYS, MAX_LIFETIME_DAYS};
+use gitquarry_core::auth::entities::{ApiScope, PersonalAccessToken};
+use gitquarry_core::storage::uid::Uid;
+use gitquarry_i18n::Locale;
+use gitquarry_i18n::web::auth::pat as t;
+use maud::{Html, html};
+use std::collections::HashMap;
+
+const URL: &str = "/_account/pat";
+
+/// The path rows of an untouched form; without JavaScript there are no more
+/// than one past those filled in.
+const PATH_ROWS: usize = 2;
+
+pub(super) struct Page<'a> {
+    pub(super) tokens: &'a [PersonalAccessToken],
+    pub(super) repo_names: &'a HashMap<Uid, String>,
+    pub(super) choices: &'a RepoChoices,
+    pub(super) csrf: &'a str,
+    pub(super) max_lifetime_days: Option<u32>,
+    pub(super) shown: Shown<'a>,
+    pub(super) locale: Locale,
+}
+
+/// What one scope lets a token do, in one sentence.
+pub(super) fn scope_sentence(scope: ApiScope, locale: Locale) -> String {
+    match scope {
+        ApiScope::RepoRead => t::scope_repo_read(locale),
+        ApiScope::RepoWrite => t::scope_repo_write(locale),
+        ApiScope::RepoMerge => t::scope_repo_merge(locale),
+        ApiScope::RepoAdmin => t::scope_repo_admin(locale),
+        ApiScope::TrackerRead => t::scope_tracker_read(locale),
+        ApiScope::TrackerWrite => t::scope_tracker_write(locale),
+        ApiScope::PackagesRead => t::scope_packages_read(locale),
+        ApiScope::PackagesWrite => t::scope_packages_write(locale),
+        ApiScope::AccountRead => t::scope_account_read(locale),
+        ApiScope::AccountWrite => t::scope_account_write(locale),
+        ApiScope::AdminRead => t::scope_admin_read(locale),
+        ApiScope::AdminWrite => t::scope_admin_write(locale),
+    }
+}
+
+fn preset_name(preset: Preset, locale: Locale) -> String {
+    match preset {
+        Preset::Clone => t::preset_clone(locale),
+        Preset::Ci => t::preset_ci(locale),
+        Preset::Gq => t::preset_gq(locale),
+        Preset::Packages => t::preset_packages(locale),
+    }
+}
+
+fn shown(value: &str) -> Option<&str> {
+    (!value.is_empty()).then_some(value)
+}
+
+/// The create form's lifetime choice: 30 and 90 days where the maximum
+/// allows them, then the maximum itself or, with none, no expiry, then a
+/// custom number of days. The preselected default is an option of its own, sent
+/// empty: which default applies depends on the scopes ticked, and an explicit
+/// number of days always wins over it. `form`'s own choice is selected again.
+fn lifetime_field(form: &PatForm, max: Option<u32>, locale: Locale) -> Html {
+    let capped = |days: u32| max.map_or(days, |max| max.min(days));
+    let (default, admin) = (capped(DEFAULT_LIFETIME_DAYS), capped(ADMIN_DEFAULT_LIFETIME_DAYS));
+    let default_label = if admin < default {
+        t::lifetime_default_admin(locale, default, admin)
+    } else {
+        t::lifetime_default(locale, default)
+    };
+    let presets = [30, DEFAULT_LIFETIME_DAYS];
+    let hint = match max {
+        Some(max) => t::lifetime_hint_max(locale, max),
+        None => t::lifetime_hint_open(locale),
+    };
+    html! {
+        (field(&t::lifetime_label(locale), Some(&hint), html! {
+            select name="lifetime" {
+                option value="" selected[form.lifetime.is_empty()] { (default_label) }
+                @for days in presets {
+                    @if max.is_none_or(|max| days <= max) {
+                        option value=(days) selected[form.lifetime == days.to_string()] { (t::lifetime_days(locale, days)) }
+                    }
+                }
+                @match max {
+                    Some(max) if !presets.contains(&max) => {
+                        option value="max" selected[form.lifetime == "max"] { (t::lifetime_max(locale, max)) }
+                    }
+                    Some(_) => {}
+                    None => { option value="never" selected[form.lifetime == "never"] { (t::lifetime_no_expiry(locale)) } }
+                }
+                option value="custom" selected[form.lifetime == "custom"] { (t::lifetime_custom(locale)) }
+            }
+            " "
+            input name="expires_days" type="number" min="1" max=(max.unwrap_or(MAX_LIFETIME_DAYS)) size="6" value=[shown(&form.expires_days)] placeholder=(t::expires_days_placeholder(locale));
+        }))
+    }
+}
+
+impl Page<'_> {
+    /// Both forms below (revoke, create) target this one `#pat-body` wrapper:
+    /// revoking changes the table, creating adds a row *and* shows the
+    /// one-time secret banner above it — either way the whole thing has to
+    /// refresh, not just the form that submitted, same reasoning
+    /// `render_appearance_page`'s own doc comment gives.
+    pub(super) fn render(mut self) -> Html {
+        let locale = self.locale;
+        html! {
+            div id="pat-body" {
+                (PreEscaped(render_flash(self.shown.message.take(), locale)))
+
+                @if let Some(new) = self.shown.created {
+                    div class="alert alert-warn" { span class="alert-body" { (t::secret_reveal_warning(locale)) } }
+                    p { pre { (new.secret) } " " (copy_button(&new.secret, locale)) }
+                    @if new.administers_instance() {
+                        div class="alert alert-warn" {
+                            span class="alert-body" {
+                                @match &new.token.expires_at {
+                                    Some(expires) => { (t::admin_token_expires(locale, expires)) }
+                                    None => { (t::admin_token_never_expires(locale)) }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                (self.token_table())
+                (settings_section(&t::create_heading(locale), None, self.create_form()))
+            }
+        }
+    }
+
+    fn token_table(&self) -> Html {
+        let locale = self.locale;
+        html! {
+            (settings_section(&t::tokens_heading(locale), Some(&t::page_intro(locale)), html! {
+                table class="list" {
+                    tr {
+                        th { (t::label_column_header(locale)) }
+                        th { (t::kind_column_header(locale)) }
+                        th { (t::repos_label(locale)) }
+                        th { (t::expires_column_header(locale)) }
+                        th { (t::last_used_column_header(locale)) }
+                        th {}
+                    }
+                    @if self.tokens.is_empty() {
+                        tr { td colspan="6" { em { (t::no_tokens_yet_hint(locale)) } } }
+                    }
+                    @for token in self.tokens {
+                        tr {
+                            td { (token.label) }
+                            td {
+                                @match &token.api {
+                                    None => { (t::kind_git(locale)) }
+                                    Some(grant) => {
+                                        (t::kind_api(locale))
+                                        @for scope in &grant.scopes { " " code { (scope.as_str()) } }
+                                    }
+                                }
+                            }
+                            td {
+                                @for (i, (repo_uid, perm)) in token.scopes.iter().enumerate() {
+                                    @if i > 0 { ", " }
+                                    code { (self.repo_names.get(repo_uid).map(String::as_str).unwrap_or("?")) ":" (format!("{perm:?}").to_lowercase()) }
+                                    @if let Some(paths) = token.api.as_ref().and_then(|grant| grant.paths.get(repo_uid)) {
+                                        " ("
+                                        @for (j, path) in paths.iter().enumerate() {
+                                            @if j > 0 { ", " }
+                                            code { (path) }
+                                        }
+                                        ")"
+                                    }
+                                }
+                            }
+                            td { (token.expires_at.as_deref().unwrap_or("—")) }
+                            td { (token.last_used_at.as_deref().unwrap_or("—")) }
+                            td {
+                                form method="post" action=(URL) class="inline-form" data-async data-async-target="#pat-body" data-confirm=(t::revoke_confirm(locale, &token.label)) {
+                                    (PreEscaped(self.csrf))
+                                    input type="hidden" name="pat_action" value="revoke";
+                                    input type="hidden" name="uid" value=(token.uid.as_str());
+                                    button type="submit" { (t::revoke_button(locale)) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }))
+        }
+    }
+
+    fn create_form(&self) -> Html {
+        let (locale, form) = (self.locale, self.shown.form);
+        html! {
+            (self.presets())
+            form id="create-token" method="post" action=(URL) class="form-grid pat-form" data-async data-async-target="#pat-body" {
+                (PreEscaped(self.csrf))
+                input type="hidden" name="pat_action" value="create";
+                (field(&t::label_column_header(locale), Some(&t::label_hint(locale, access::MAX_PAT_LABEL_LEN)), html! {
+                    input name="label" size="30" value=[shown(&form.label)] placeholder=(t::label_placeholder(locale));
+                }))
+                (lifetime_field(form, self.max_lifetime_days, locale))
+                (self.kinds())
+                (self.scopes())
+                (self.repos())
+                (self.paths())
+                p class="alert alert-warn wide admin-scopes-warning api-only" { (t::admin_scopes_warning(locale)) }
+                (self.shown.summary.render(locale))
+                div class="wide pat-actions" {
+                    // First, because it is the button Enter presses.
+                    button type="submit" { (t::create_button(locale)) }
+                    button type="submit" name="preview" value="page" class="secondary" data-pat-preview { (t::preview_button(locale)) }
+                }
+            }
+        }
+    }
+
+    fn presets(&self) -> Html {
+        let locale = self.locale;
+        html! {
+            nav class="pat-presets" aria-label=(t::presets_label(locale)) {
+                strong { (t::presets_label(locale)) }
+                @for preset in Preset::ALL {
+                    a class="btn secondary" href={ (URL) "?use=" (preset.as_str()) "#create-token" }
+                        aria-current=[(self.shown.preset == Some(preset)).then_some("true")] { (preset_name(preset, locale)) }
+                }
+                span class="hint" { (t::presets_hint(locale)) }
+            }
+        }
+    }
+
+    fn kinds(&self) -> Html {
+        let locale = self.locale;
+        let api = self.shown.form.is_api();
+        html! {
+            fieldset class="wide pat-choices" {
+                legend { (t::kind_column_header(locale)) }
+                label {
+                    input type="radio" name="kind" value="git" checked[!api];
+                    span { strong { (t::kind_git(locale)) } " " span class="hint" { (t::kind_git_hint(locale)) } }
+                }
+                label {
+                    input type="radio" name="kind" value="api" checked[api];
+                    span { strong { (t::kind_api(locale)) } " " span class="hint" { (t::kind_api_hint(locale)) } }
+                }
+            }
+        }
+    }
+
+    fn scopes(&self) -> Html {
+        let locale = self.locale;
+        html! {
+            fieldset class="wide pat-choices api-only" {
+                legend { (t::api_scopes_label(locale)) }
+                span class="hint" { (t::api_scopes_hint(locale)) }
+                @for scope in ApiScope::ALL {
+                    label {
+                        input type="checkbox" name=(scope.as_str()) value="1" checked[self.shown.form.has_scope(scope)];
+                        span { code { (scope.as_str()) } " " span class="hint" { (scope_sentence(scope, locale)) } }
+                    }
+                }
+            }
+        }
+    }
+
+    fn repos(&self) -> Html {
+        let (locale, form) = (self.locale, self.shown.form);
+        let mut by_hand = self.choices.unlisted_picks(form);
+        by_hand.extend(shown(&form.scopes).map(str::to_string));
+        let by_hand = by_hand.join(", ");
+        html! {
+            fieldset class="wide" {
+                legend { (t::repo_picker_label(locale)) }
+                span class="hint" { (t::repo_picker_hint(locale)) }
+                @if let Some(preset) = self.shown.preset {
+                    p {
+                        @match preset.access() {
+                            Some(Access::Read) => (t::preset_wants_read(locale)),
+                            Some(Access::Write) => (t::preset_wants_write(locale)),
+                            None => (t::preset_wants_none(locale)),
+                        }
+                    }
+                }
+                @if self.choices.listed.is_empty() {
+                    p { em { (t::repo_picker_empty(locale)) } }
+                } @else {
+                    input type="search" aria-label=(t::repo_filter(locale)) placeholder=(t::repo_filter(locale)) data-pat-filter hidden;
+                    ul class="pat-repos" {
+                        @for repo in &self.choices.listed { (repo_row(repo, form.access_to(&repo.name), locale)) }
+                    }
+                }
+                @if self.choices.truncated {
+                    span class="hint" { (t::repo_picker_truncated(locale, self.choices.listed.len())) }
+                }
+                details open[!by_hand.is_empty()] {
+                    summary { (t::repos_by_hand(locale)) }
+                    (field(&t::repos_label(locale), Some(&t::repos_hint(locale)), html! {
+                        input name="scopes" size="60" value=[shown(&by_hand)] placeholder=(t::repos_placeholder(locale));
+                    }))
+                }
+            }
+        }
+    }
+
+    fn paths(&self) -> Html {
+        let (locale, form) = (self.locale, self.shown.form);
+        let mut rows: Vec<PathRow<'_>> = form.path_rows().collect();
+        rows.resize(PATH_ROWS.max(rows.len() + 1), PathRow::default());
+        // Paths left on a git token are refused, so they have to be in sight.
+        let api_only = form.is_api() || !form.names_paths();
+        html! {
+            fieldset class={ "wide" @if api_only { " api-only" } } {
+                legend { (t::path_picker_label(locale)) }
+                span class="hint" { (t::path_picker_hint(locale)) }
+                @for (number, row) in rows.iter().enumerate() { (self.path_row(number, *row)) }
+                button type="button" class="secondary" data-pat-add-path hidden { (t::path_add(locale)) }
+                details open[!form.paths.trim().is_empty()] {
+                    summary { (t::paths_by_hand(locale)) }
+                    (field(&t::paths_label(locale), Some(&t::paths_hint(locale)), html! {
+                        textarea name="paths" rows="3" cols="60" placeholder=(t::paths_placeholder(locale)) { (form.paths) }
+                    }))
+                }
+            }
+        }
+    }
+
+    fn path_row(&self, number: usize, row: PathRow<'_>) -> Html {
+        let locale = self.locale;
+        let listed = |name: &str| self.choices.listed.iter().any(|repo| repo.name == name);
+        html! {
+            div class="pat-path" {
+                select name={ (PATH_KIND) (number) } aria-label=(t::path_kind_label(locale)) {
+                    option value="directory" { (t::path_kind_directory(locale)) }
+                    option value=(FILE) selected[row.kind == FILE] { (t::path_kind_file(locale)) }
+                }
+                select name={ (PATH_REPO) (number) } aria-label=(t::path_repo_label(locale)) {
+                    option value="" { (t::path_repo_choose(locale)) }
+                    @if !row.repo.is_empty() && !listed(row.repo) {
+                        option value=(row.repo) selected { (row.repo) }
+                    }
+                    @for repo in &self.choices.listed {
+                        option value=(repo.name) selected[row.repo == repo.name] { (repo.label) }
+                    }
+                }
+                input name={ (PATH) (number) } value=[shown(row.path)] aria-label=(t::path_label(locale)) placeholder=(t::path_example(locale));
+            }
+        }
+    }
+}
+
+fn repo_row(repo: &RepoChoice, access: &str, locale: Locale) -> Html {
+    let option = |offered: Access, label: String| {
+        html! { option value=(offered.as_str()) selected[access == offered.as_str()] { (label) } }
+    };
+    html! {
+        li data-pat-repo=(format!("{} {}", repo.name, repo.label).to_lowercase()) {
+            label {
+                span { (repo.label) }
+                select name={ (REPO_ACCESS) (repo.name) } {
+                    option value="" { (t::access_none(locale)) }
+                    (option(Access::Read, t::access_read(locale)))
+                    @if repo.writable { (option(Access::Write, t::access_write(locale))) }
+                }
+            }
+        }
+    }
+}

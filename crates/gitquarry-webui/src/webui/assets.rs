@@ -213,6 +213,21 @@ pub(crate) fn passkey_js_url() -> &'static str {
     &URL
 }
 
+/// `GET /_assets/pat.js` — what the token form does besides working as plain
+/// HTML (see that file's own comment); only that page loads it.
+async fn handler_pat_js(headers: axum::http::HeaderMap) -> Response {
+    static ETAG: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| asset_etag(PAT_JS));
+    static_asset_response(&headers, "text/javascript; charset=utf-8", PAT_JS, &ETAG, true)
+}
+const PAT_JS: &str = include_str!("style/pat.js");
+
+/// The `<script src>` for [`handler_pat_js`] — see [`versioned_asset_url`].
+pub(crate) fn pat_js_url() -> &'static str {
+    static URL: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| versioned_asset_url("/_assets/pat.js", PAT_JS));
+    &URL
+}
+
 /// `GET /_assets/hljs.js` — `highlight.js`, vendored the same way
 /// [`handler_styler_js`] is (`scripts/vendor-hljs.sh` re-runs the fetch on a
 /// version bump). Client-side syntax highlighting for the blob view and
@@ -270,6 +285,7 @@ pub fn asset_routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
         .route("/_assets/favicon.svg", get(handler_favicon_svg))
         .route("/_assets/styler.js", get(handler_styler_js))
         .route("/_assets/passkey.js", get(handler_passkey_js))
+        .route("/_assets/pat.js", get(handler_pat_js))
         .route("/_assets/board.js", get(handler_board_js))
         .route("/_assets/composer.js", get(handler_composer_js))
         .route("/_assets/hljs.js", get(handler_hljs_js))

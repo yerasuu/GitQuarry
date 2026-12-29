@@ -911,3 +911,287 @@ async fn a_copy_left_in_the_bucket_is_not_said_to_be_of_the_token_just_revoked()
 
     assert!(html.contains("or of another revoked token's"), "{html}");
 }
+
+/// `page`'s text between `start` and the first `end` after it.
+fn between<'a>(page: &'a str, start: &str, end: &str) -> &'a str {
+    let from = page.find(start).unwrap_or_else(|| panic!("no {start} in {page}"));
+    &page[from..from
+        + page[from..]
+            .find(end)
+            .unwrap_or_else(|| panic!("no {end} after {start}"))]
+}
+
+#[tokio::test]
+async fn a_refused_form_keeps_what_was_typed_and_a_created_one_starts_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, session) = app_with_alice(dir.path()).await;
+
+    let mut fields = vec![
+        ("pat_action", "create"),
+        ("label", "my \"agent\""),
+        ("kind", "api"),
+        ("scopes", "alice/proj:maintainer"),
+        ("repo:read", "1"),
+        ("tracker:write", "1"),
+        ("lifetime", "custom"),
+        ("expires_days", "9999"),
+        ("path_kind:0", "file"),
+        ("path_repo:0", "alice/proj"),
+        ("path:0", "docs/index.md"),
+        ("paths", "alice/proj:src"),
+    ];
+    let html = session.post(&app, "/_account/pat", &fields).await.body;
+    assert!(html.contains("flash-err"), "{html}");
+    for kept in [
+        r#"value="my &quot;agent&quot;""#,
+        r#"name="kind" value="api" checked"#,
+        r#"name="repo:read" value="1" checked"#,
+        r#"name="tracker:write" value="1" checked"#,
+        r#"name="scopes" size="60" value="alice/proj:maintainer""#,
+        r#"<option value="custom" selected>"#,
+        r#"value="9999""#,
+        r#"<option value="file" selected>"#,
+        r#"<option value="alice/proj" selected>"#,
+        r#"value="docs/index.md""#,
+        ">alice/proj:src</textarea>",
+    ] {
+        assert!(html.contains(kept), "no {kept} in {html}");
+    }
+    assert!(!html.contains(r#"name="repo:write" value="1" checked"#), "{html}");
+
+    fields.retain(|(name, _)| *name != "expires_days");
+    fields.push(("expires_days", "7"));
+    let html = session.post(&app, "/_account/pat", &fields).await.body;
+    assert!(html.contains("flash-ok"), "{html}");
+    let form = between(&html, r#"id="create-token""#, "</form>");
+    assert!(!form.contains("my &quot;"), "{form}");
+    assert!(!form.contains("maintainer\""), "{form}");
+    assert!(!html.contains(r#"name="repo:read" value="1" checked"#), "{html}");
+}
+
+/// alice's own repo, one of a group she is in, one granted to her read-only,
+/// and three of bob's that a token of hers would do nothing in.
+#[tokio::test]
+async fn only_repos_the_account_holds_a_permission_on_are_offered() {
+    use gitquarry_core::auth::entities::Permission;
+    use gitquarry_core::storage::entities::Visibility;
+    let dir = tempfile::tempdir().unwrap();
+    let (app, session, ctx) = app_with_bobs_repos(dir.path()).await;
+    for name in ["bob/granted", "bob/placeholder"] {
+        gitquarry_core::domain::repo::create(&ctx, name, None, None, None, Visibility::Private)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    for (name, tier) in [
+        ("bob/granted", Permission::Reporter),
+        ("bob/placeholder", Permission::Guest),
+    ] {
+        let uid = ctx.resolve_repo(name).await.unwrap().unwrap().uid;
+        let _ =
+            gitquarry_core::domain::repo::set_permission(&ctx, &uid, "alice", Some(tier), gitquarry_i18n::Locale::En)
+                .await
+                .unwrap();
+    }
+
+    let html = pat_page(&app, &session).await;
+    let own = between(&html, r#"name="repo_access:alice/proj""#, "</select>");
+    assert!(
+        own.contains(r#"value="read""#) && own.contains(r#"value="write""#),
+        "{own}"
+    );
+    let granted = between(&html, r#"name="repo_access:bob/granted""#, "</select>");
+    assert!(granted.contains(r#"value="read""#), "{granted}");
+    assert!(!granted.contains(r#"value="write""#), "{granted}");
+    for hidden in ["bob/secret", "bob/open", "bob/by-link", "bob/placeholder"] {
+        assert!(!html.contains(hidden), "{hidden} in {html}");
+    }
+}
+
+#[tokio::test]
+async fn repos_and_paths_picked_from_the_lists_make_the_token() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, session) = app_with_alice(dir.path()).await;
+
+    let fields = [
+        ("pat_action", "create"),
+        ("label", "agent"),
+        ("kind", "api"),
+        ("repo:write", "1"),
+        ("repo_access:alice/proj", "write"),
+        ("path_kind:0", "directory"),
+        ("path_repo:0", "alice/proj"),
+        ("path:0", "services/api/"),
+        ("path_kind:1", "directory"),
+        ("path_repo:1", ""),
+        ("path:1", ""),
+    ];
+    let html = session.post(&app, "/_account/pat", &fields).await.body;
+    assert!(
+        html.contains("<code>alice/proj:developer</code> (<code>services/api</code>)"),
+        "{html}"
+    );
+
+    // Written by hand, a repo counts as written, whatever the list says.
+    let both = [
+        ("pat_action", "create"),
+        ("label", "reader"),
+        ("repo_access:alice/proj", "write"),
+        ("scopes", "alice/proj:reporter"),
+    ];
+    let html = session.post(&app, "/_account/pat", &both).await.body;
+    assert!(html.contains("<code>alice/proj:reporter</code>"), "{html}");
+}
+
+#[tokio::test]
+async fn a_path_row_is_refused_by_what_is_wrong_with_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, session, _ctx) = app_with_bobs_repos(dir.path()).await;
+
+    for (kind, repo, path, answer) in [
+        ("directory", "alice/proj", "", "each row needs both"),
+        ("directory", "", "src", "each row needs both"),
+        ("directory", "alice/proj", "/src", "invalid path: /src"),
+        ("directory", "alice/proj", "../src", "invalid path: ../src"),
+        ("file", "alice/proj", "src/", "is a directory and not a file"),
+        ("directory", "bob/open", "src", "a line names a repo the token does not"),
+        ("directory", "bob/secret", "src", "doesn't exist"),
+    ] {
+        let fields = [
+            ("pat_action", "create"),
+            ("label", "agent"),
+            ("kind", "api"),
+            ("repo:read", "1"),
+            ("repo_access:alice/proj", "read"),
+            ("path_kind:0", kind),
+            ("path_repo:0", repo),
+            ("path:0", path),
+        ];
+        let html = session.post(&app, "/_account/pat", &fields).await.body;
+        assert!(html.contains("flash-err"), "{repo}:{path}: {html}");
+        assert!(html.contains(answer), "{repo}:{path}: {html}");
+    }
+}
+
+/// A repo picked and then no longer offered moves to the by-hand field,
+/// rather than vanishing from a form that was refused.
+#[tokio::test]
+async fn a_picked_repo_that_is_not_listed_is_kept_by_hand() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, session, _ctx) = app_with_bobs_repos(dir.path()).await;
+    let fields = [
+        ("pat_action", "create"),
+        ("label", ""),
+        ("repo_access:bob/open", "read"),
+    ];
+    let html = session.post(&app, "/_account/pat", &fields).await.body;
+    assert!(
+        html.contains(r#"name="scopes" size="60" value="bob/open:reporter""#),
+        "{html}"
+    );
+}
+
+#[tokio::test]
+async fn each_use_fills_the_form_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, session) = app_with_alice(dir.path()).await;
+
+    for (preset, kind, scopes) in [
+        ("clone", "git", &[][..]),
+        ("ci", "git", &[]),
+        ("gq", "api", &["repo:write", "tracker:write"]),
+        ("packages", "api", &["packages:write"]),
+        ("nonsense", "git", &[]),
+    ] {
+        let page = session.get(&app, &format!("/_account/pat?use={preset}")).await;
+        assert_eq!(page.status, StatusCode::OK, "{preset}");
+        let html = page.body;
+        assert!(
+            html.contains(&format!(r#"name="kind" value="{kind}" checked"#)),
+            "{preset}: {html}"
+        );
+        for scope in gitquarry_core::auth::entities::ApiScope::ALL {
+            let ticked = html.contains(&format!(r#"name="{}" value="1" checked"#, scope.as_str()));
+            assert_eq!(ticked, scopes.contains(&scope.as_str()), "{preset}: {}", scope.as_str());
+        }
+        assert_eq!(html.contains("aria-current=\"true\""), preset != "nonsense", "{preset}");
+    }
+}
+
+#[tokio::test]
+async fn the_summary_says_what_the_token_would_do_and_creates_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, session, ctx) = app_with_bobs_repos(dir.path()).await;
+    let summary = async |extra: &[(&str, &str)]| {
+        let mut fields = vec![("pat_action", "create"), ("label", "x"), ("preview", "summary")];
+        fields.extend_from_slice(extra);
+        session.post(&app, "/_account/pat", &fields).await.body
+    };
+
+    let git = summary(&[("repo_access:alice/proj", "read")]).await;
+    assert!(git.starts_with(r#"<div id="pat-summary""#), "{git}");
+    assert!(git.contains("Uses git over HTTPS"), "{git}");
+    assert!(git.contains("<code>alice/proj</code>: at most, read."), "{git}");
+    assert!(git.contains(&day_in(90)), "{git}");
+
+    let api = summary(&[
+        ("kind", "api"),
+        ("repo:write", "1"),
+        ("repo_access:alice/proj", "write"),
+        ("path_repo:0", "alice/proj"),
+        ("path:0", "docs"),
+    ])
+    .await;
+    assert!(api.contains("It does not merge."), "{api}");
+    assert!(
+        api.contains("at most, read and write, only inside <code>docs</code>"),
+        "{api}"
+    );
+    assert!(!api.contains("can't here"), "{api}");
+
+    // A scope that only reads isn't raised by the repo's permission, and one
+    // that writes isn't served by a permission to read.
+    let reads = summary(&[("kind", "api"), ("repo:read", "1"), ("scopes", "alice/proj:owner")]).await;
+    assert!(reads.contains(": at most, read."), "{reads}");
+    let low = summary(&[("kind", "api"), ("repo:write", "1"), ("repo_access:alice/proj", "read")]).await;
+    assert!(low.contains("can't here"), "{low}");
+    // Public, but alice holds no permission there for a token to pass on.
+    let foreign = summary(&[("scopes", "bob/open:owner")]).await;
+    assert!(foreign.contains("<code>bob/open</code>: nothing"), "{foreign}");
+
+    let packages = summary(&[("kind", "api"), ("packages:write", "1")]).await;
+    assert!(packages.contains("It reaches no repo."), "{packages}");
+    let admin = summary(&[("kind", "api"), ("admin:read", "1")]).await;
+    assert!(admin.contains(&day_in(30)), "{admin}");
+
+    let missing = summary(&[]).await;
+    assert!(missing.contains("needs at least one repo"), "{missing}");
+    let secret = summary(&[("scopes", "bob/secret:reporter")]).await;
+    let nothing = summary(&[("scopes", "bob/nothing:reporter")]).await;
+    assert_eq!(secret.replace("bob/secret", "R"), nothing.replace("bob/nothing", "R"));
+
+    assert!(expiries(&ctx).await.is_empty());
+}
+
+/// The button of a browser without JavaScript: the whole page again, with the
+/// summary filled in and the form as it was.
+#[tokio::test]
+async fn the_summary_button_answers_the_page_with_the_form_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, session) = app_with_alice(dir.path()).await;
+    let fields = [
+        ("pat_action", "create"),
+        ("label", "laptop"),
+        ("repo_access:alice/proj", "write"),
+        ("preview", "page"),
+    ];
+    let html = session.post(&app, "/_account/pat", &fields).await.body;
+    assert!(html.contains("<html"), "{html}");
+    assert!(
+        html.contains("<code>alice/proj</code>: at most, read and write."),
+        "{html}"
+    );
+    assert!(html.contains(r#"value="laptop""#), "{html}");
+    assert!(html.contains(r#"<option value="write" selected>"#), "{html}");
+    assert!(html.contains("no tokens yet"), "{html}");
+}

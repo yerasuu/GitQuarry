@@ -31,8 +31,8 @@ msg!(repos_placeholder() {
     Locale::En => "alice/proj:developer, team/web:reporter",
 });
 msg!(repos_hint() {
-    Locale::Es => "Formato: propietario/repositorio:permiso, separados por comas. El permiso es guest, reporter, developer, maintainer u owner, y es lo máximo que el token puede hacer ahí.",
-    Locale::En => "Format: owner/repo:permission, separated by commas. The permission is guest, reporter, developer, maintainer or owner, and is the most the token may do there.",
+    Locale::Es => "Formato: propietario/repositorio:permiso, separados por comas. El permiso es guest, reporter, developer, maintainer u owner, y es lo máximo que el token puede hacer ahí. Para un repositorio que también esté en la lista, vale lo escrito aquí.",
+    Locale::En => "Format: owner/repo:permission, separated by commas. The permission is guest, reporter, developer, maintainer or owner, and is the most the token may do there. For a repo also set in the list, what is written here counts.",
 });
 msg!(expires_days_placeholder() { Locale::Es => "días (a medida)", Locale::En => "days (custom)" });
 msg!(lifetime_label() { Locale::Es => "duración", Locale::En => "lifetime" });
@@ -61,8 +61,56 @@ msg!(kind_git() { Locale::Es => "git (HTTPS)", Locale::En => "git (HTTPS)" });
 msg!(kind_api() { Locale::Es => "API", Locale::En => "API" });
 msg!(api_scopes_label() { Locale::Es => "scopes de la API", Locale::En => "API scopes" });
 msg!(api_scopes_hint() {
-    Locale::Es => "Solo para tokens de API. Nunca dan más de lo que tú puedes hacer ni más que el permiso puesto a cada repositorio. repo:write hace commits y abre merge requests, pero no los fusiona: para eso hace falta repo:merge (o repo:admin). packages:read y packages:write valen para los paquetes de los namespaces donde tienes permiso, no para repositorios: un token solo con ellos no necesita repositorio. account:read y account:write valen para tu cuenta, tus tokens y tus grupos; admin:read y admin:write para administrar la instancia, y solo mientras eres administrador. Ninguno de los cuatro necesita repositorio.",
-    Locale::En => "API tokens only. They never give more than you can do, nor more than the permission set on each repo. repo:write commits and opens merge requests but does not merge them: that takes repo:merge (or repo:admin). packages:read and packages:write cover the packages of the namespaces you have access to, not repos: a token with only those needs no repo. account:read and account:write cover your account, your tokens and your groups; admin:read and admin:write cover instance administration, and only while you are an admin. None of the four needs a repo.",
+    Locale::Es => "Marca solo lo que vaya a usar. Nunca dan más de lo que tú puedes hacer, ni más que el acceso puesto a cada repositorio.",
+    Locale::En => "Tick only what it will use. They never give more than you can do, nor more than the access set on each repo.",
+});
+msg!(scope_repo_read() {
+    Locale::Es => "Lee código, historial, merge requests y releases.",
+    Locale::En => "Reads code, history, merge requests and releases.",
+});
+msg!(scope_repo_write() {
+    Locale::Es => "Lo anterior, y además hace commits (salvo en la rama por defecto y las protegidas), abre merge requests, comenta, revisa, hace forks y publica releases. No fusiona.",
+    Locale::En => "All of that, and also commits (except to the default branch and protected ones), opens merge requests, comments, reviews, forks and publishes releases. It does not merge.",
+});
+msg!(scope_repo_merge() {
+    Locale::Es => "Lee el repositorio y fusiona merge requests. No hace commits ni comenta.",
+    Locale::En => "Reads the repo and merges merge requests. It does not commit or comment.",
+});
+msg!(scope_repo_admin() {
+    Locale::Es => "Todo lo del repositorio: leer, escribir, fusionar, crear repositorios y cambiar sus ajustes. Para los ajustes, da al repositorio maintainer u owner escribiéndolo a mano.",
+    Locale::En => "Everything in the repo: reading, writing, merging, creating repos and changing their settings. For settings, give the repo maintainer or owner by writing it by hand.",
+});
+msg!(scope_tracker_read() {
+    Locale::Es => "Lee tareas, tablero e hitos.",
+    Locale::En => "Reads issues, the board and milestones.",
+});
+msg!(scope_tracker_write() {
+    Locale::Es => "Lo anterior, y además crea, edita, comenta y mueve tareas.",
+    Locale::En => "All of that, and also creates, edits, comments on and moves issues.",
+});
+msg!(scope_packages_read() {
+    Locale::Es => "Descarga paquetes de tu namespace y de tus grupos. No necesita repositorio.",
+    Locale::En => "Downloads packages of your namespace and your groups. Needs no repo.",
+});
+msg!(scope_packages_write() {
+    Locale::Es => "Descarga y publica paquetes donde tengas permiso para escribir. No necesita repositorio.",
+    Locale::En => "Downloads and publishes packages wherever you may write. Needs no repo.",
+});
+msg!(scope_account_read() {
+    Locale::Es => "Lee tu perfil, la lista de tus tokens (nunca su secreto) y tus grupos. No necesita repositorio.",
+    Locale::En => "Reads your profile, the list of your tokens (never a secret) and your groups. Needs no repo.",
+});
+msg!(scope_account_write() {
+    Locale::Es => "Lo anterior, y además cambia tus preferencias, renueva y revoca tus tokens y gestiona los grupos que diriges. No necesita repositorio.",
+    Locale::En => "All of that, and also changes your preferences, renews and revokes your tokens and manages the groups you run. Needs no repo.",
+});
+msg!(scope_admin_read() {
+    Locale::Es => "Lee todos los usuarios, grupos y tokens de la instancia. Solo mientras eres administrador. No necesita repositorio.",
+    Locale::En => "Reads every user, group and token of the instance. Only while you are an admin. Needs no repo.",
+});
+msg!(scope_admin_write() {
+    Locale::Es => "Lo anterior, y además crea, cambia y borra usuarios y grupos, y revoca tokens. Solo mientras eres administrador. No necesita repositorio.",
+    Locale::En => "All of that, and also creates, changes and deletes users and groups, and revokes tokens. Only while you are an admin. Needs no repo.",
 });
 msg!(admin_scopes_warning() {
     Locale::Es => "Con admin:read o admin:write, quien tenga este token llega a todos los usuarios, grupos y tokens de la instancia mientras seas administrador. Dale la duración más corta que te sirva.",
@@ -84,6 +132,126 @@ msg!(paths_placeholder() {
 msg!(paths_hint() {
     Locale::Es => "Formato: propietario/repositorio:directorio, una por línea. Solo para tokens de API: limita a esos directorios un repositorio que ya esté en el campo de repositorios. Un repositorio sin rutas queda entero.",
     Locale::En => "Format: owner/repo:directory, one per line. API tokens only: confines a repo already named in the repositories field to those directories. A repo with no paths stays open in full.",
+});
+
+msg!(presets_label() { Locale::Es => "¿para qué lo quieres?", Locale::En => "what is it for?" });
+msg!(presets_hint() {
+    Locale::Es => "Rellena el formulario por ti; después puedes cambiarlo. Pulsar uno empieza de nuevo.",
+    Locale::En => "Fills the form in for you; you can change it afterwards. Picking one starts over.",
+});
+msg!(preset_clone() { Locale::Es => "clonar y hacer push", Locale::En => "clone and push" });
+msg!(preset_ci() { Locale::Es => "CI de solo lectura", Locale::En => "read-only CI" });
+msg!(preset_gq() { Locale::Es => "gq (línea de comandos)", Locale::En => "gq (command line)" });
+msg!(preset_packages() { Locale::Es => "publicar paquetes", Locale::En => "publish packages" });
+msg!(preset_wants_read() {
+    Locale::Es => "Para este uso basta con dar «leer» a cada repositorio que necesite.",
+    Locale::En => "For this use, \"read\" on each repo it needs is enough.",
+});
+msg!(preset_wants_write() {
+    Locale::Es => "Para este uso, da «leer y escribir» a cada repositorio que necesite.",
+    Locale::En => "For this use, give \"read and write\" on each repo it needs.",
+});
+msg!(preset_wants_none() {
+    Locale::Es => "Para este uso no hace falta ningún repositorio.",
+    Locale::En => "This use needs no repo.",
+});
+
+msg!(kind_git_hint() {
+    Locale::Es => "Clonar, hacer pull y push con git. Se escribe donde git pide la contraseña.",
+    Locale::En => "Clone, pull and push with git. Type it where git asks for a password.",
+});
+msg!(kind_api_hint() {
+    Locale::Es => "Para gq, scripts, agentes y el registro de paquetes. No vale para clonar.",
+    Locale::En => "For gq, scripts, agents and the package registry. It can't clone.",
+});
+
+msg!(repo_picker_label() { Locale::Es => "elegir repositorios", Locale::En => "choose repositories" });
+msg!(repo_picker_hint() {
+    Locale::Es => "Da acceso solo a los que necesite. Los tokens de paquetes, cuenta y administración no necesitan ninguno.",
+    Locale::En => "Give access only to the ones it needs. Package, account and admin tokens need none.",
+});
+msg!(repo_picker_empty() {
+    Locale::Es => "No tienes permiso propio en ningún repositorio todavía.",
+    Locale::En => "You hold no permission of your own on any repo yet.",
+});
+msg!(repo_picker_truncated(shown: usize) {
+    Locale::Es => "Solo se muestran {shown}. Los demás se escriben a mano, debajo.",
+    Locale::En => "Only {shown} are shown. Write any other by hand, below.",
+});
+msg!(repo_filter() { Locale::Es => "buscar un repositorio", Locale::En => "search for a repo" });
+msg!(access_none() { Locale::Es => "sin acceso", Locale::En => "no access" });
+msg!(access_read() { Locale::Es => "leer", Locale::En => "read" });
+msg!(access_write() { Locale::Es => "leer y escribir", Locale::En => "read and write" });
+msg!(repos_by_hand() {
+    Locale::Es => "escribir repositorios a mano (otros permisos, o uno que no sale en la lista)",
+    Locale::En => "write repositories by hand (other permissions, or one not in the list)",
+});
+
+msg!(path_picker_label() {
+    Locale::Es => "limitar a una parte de un repositorio (opcional)",
+    Locale::En => "confine to part of a repo (optional)",
+});
+msg!(path_picker_hint() {
+    Locale::Es => "Elige un repositorio al que ya hayas dado acceso y escribe la ruta desde su raíz, sin / al principio. Directorio: servicios/api (con todo lo que contiene). Archivo: docs/index.md (solo ese). Sin rutas, el token llega al repositorio entero.",
+    Locale::En => "Pick a repo you already gave access to and write the path from its root, with no leading /. Directory: services/api (and all it holds). File: docs/index.md (only that one). With no paths, the token reaches the whole repo.",
+});
+msg!(path_kind_label() { Locale::Es => "tipo de ruta", Locale::En => "kind of path" });
+msg!(path_kind_directory() { Locale::Es => "directorio", Locale::En => "directory" });
+msg!(path_kind_file() { Locale::Es => "archivo", Locale::En => "file" });
+msg!(path_repo_label() { Locale::Es => "repositorio de la ruta", Locale::En => "repo of the path" });
+msg!(path_repo_choose() { Locale::Es => "(repositorio)", Locale::En => "(repo)" });
+msg!(path_label() { Locale::Es => "ruta", Locale::En => "path" });
+msg!(path_example() { Locale::Es => "servicios/api", Locale::En => "services/api" });
+msg!(path_add() { Locale::Es => "añadir otra ruta", Locale::En => "add another path" });
+msg!(paths_by_hand() { Locale::Es => "escribir rutas a mano", Locale::En => "write paths by hand" });
+msg!(path_row_incomplete() {
+    Locale::Es => "rutas: cada fila necesita un repositorio y una ruta. Rellena los dos o deja los dos vacíos.",
+    Locale::En => "paths: each row needs both a repo and a path. Fill in both or leave both empty.",
+});
+msg!(path_is_directory(path: &str) {
+    Locale::Es => "rutas: {path} termina en /, así que es un directorio y no un archivo. Elige directorio o quita la /.",
+    Locale::En => "paths: {path} ends in /, so it is a directory and not a file. Choose directory or remove the /.",
+});
+
+msg!(preview_button() { Locale::Es => "ver qué podrá hacer", Locale::En => "see what it will do" });
+msg!(summary_heading() { Locale::Es => "lo que podrá hacer este token", Locale::En => "what this token will be able to do" });
+msg!(summary_empty() {
+    Locale::Es => "Aquí se explica antes de crearlo, según lo que elijas.",
+    Locale::En => "It is spelled out here before you create it, from what you choose.",
+});
+msg!(summary_incomplete(reason: &str) {
+    Locale::Es => "Falta algo o no es válido. {reason}",
+    Locale::En => "Something is missing or not valid. {reason}",
+});
+msg!(summary_git() {
+    Locale::Es => "Usa git por HTTPS. No vale para gq, la API ni los paquetes.",
+    Locale::En => "Uses git over HTTPS. It doesn't work for gq, the API or packages.",
+});
+msg!(summary_api() {
+    Locale::Es => "Usa la API, gq y el registro de paquetes. No clona ni hace push con git.",
+    Locale::En => "Uses the API, gq and the package registry. It can't clone or push with git.",
+});
+msg!(summary_repos() { Locale::Es => "Solo en estos repositorios:", Locale::En => "Only in these repos:" });
+msg!(summary_no_repos() { Locale::Es => "No llega a ningún repositorio.", Locale::En => "It reaches no repo." });
+msg!(summary_level_none() {
+    Locale::Es => "nada, porque ese permiso, o el que tienes tú ahí, no da acceso",
+    Locale::En => "nothing, because that permission, or the one you hold there, gives no access",
+});
+msg!(summary_level_read() { Locale::Es => "como mucho, leer", Locale::En => "at most, read" });
+msg!(summary_level_write() { Locale::Es => "como mucho, leer y escribir", Locale::En => "at most, read and write" });
+msg!(summary_level_maintain() {
+    Locale::Es => "como mucho, leer, escribir y cambiar ajustes",
+    Locale::En => "at most, read, write and change settings",
+});
+msg!(summary_only_paths() { Locale::Es => "solo dentro de", Locale::En => "only inside" });
+msg!(summary_level_too_low() {
+    Locale::Es => "Hay permisos marcados que piden escribir y aquí no podrán.",
+    Locale::En => "Some of the ticked permissions need to write, and can't here.",
+});
+msg!(summary_expires(at: &str) { Locale::Es => "Deja de funcionar el {at}.", Locale::En => "Stops working on {at}." });
+msg!(summary_never_expires() {
+    Locale::Es => "No caduca nunca: vale hasta que lo revoques.",
+    Locale::En => "Never expires: it works until you revoke it.",
 });
 
 msg!(token_created() {

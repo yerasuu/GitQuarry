@@ -73,11 +73,28 @@
 }
 .ref-switch-cell details.ref-switch > summary:focus { outline: none; }
 .ref-switch-cell details.ref-switch > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.pat-form > .field:nth-of-type(n+3):nth-of-type(-n+5), .pat-form > button { grid-column: 1 / -1; justify-self: start; }
-.pat-form > .field:nth-of-type(n+3):nth-of-type(-n+5) { justify-self: stretch; }
-.pat-form .field:nth-of-type(4) { display: grid; grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr)); gap: .3em 1em; }
-.pat-form .field:nth-of-type(4) > label:first-child, .pat-form .field:nth-of-type(4) > .hint { grid-column: 1 / -1; }
-.pat-form .field:nth-of-type(4) > label { display: inline-flex; align-items: center; }
+.pat-presets { display: flex; flex-wrap: wrap; align-items: center; gap: .5em; margin-bottom: var(--gap); }
+.pat-presets .hint { flex-basis: 100%; }
+.pat-presets a[aria-current] { border-color: var(--accent); }
+.pat-presets .hint, .pat-form .hint { color: var(--muted); font-size: .85em; }
+.pat-form fieldset { min-width: 0; margin: 0; padding: var(--gap); border: 1px solid var(--border); border-radius: var(--radius); }
+.pat-form legend { padding: 0 .4em; font-weight: 600; }
+.pat-form details { margin-top: .6em; }
+.pat-form summary { cursor: pointer; color: var(--fg2); }
+.pat-choices label { display: flex; align-items: baseline; gap: .3em; margin-top: .4em; }
+.pat-repos { max-height: 18rem; overflow-y: auto; margin: .5em 0 0; padding: 0; list-style: none; }
+.pat-repos label { display: flex; align-items: center; justify-content: space-between; gap: 1em; padding: .2em 0; }
+.pat-repos label > span { min-width: 0; overflow-wrap: anywhere; }
+#content form.pat-form .pat-repos select { width: auto; flex: none; }
+.pat-repos li[hidden] { display: none; }
+.pat-path { display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr); gap: .5em; margin: .5em 0; }
+@media (max-width: 800px) { .pat-path { grid-template-columns: minmax(0, 1fr); } }
+.pat-summary { padding: var(--gap); border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-3); }
+.pat-summary p, .pat-summary ul { margin: .4em 0 0; }
+.pat-actions { display: flex; flex-wrap: wrap; gap: .5em; }
+.pat-form button[hidden], .pat-form input[hidden] { display: none; }
+/* Both kinds stay in sight in a browser without :has(), which drops the rule. */
+.pat-form:has(input[name="kind"][value="git"]:checked) .api-only { display: none; }
 /* Hidden by what is ticked rather than shown by it, so that a browser without
    :has() drops the rule and always warns. */
 .pat-form:not(:has(input[name^="admin:"]:checked)) > .admin-scopes-warning { display: none; }

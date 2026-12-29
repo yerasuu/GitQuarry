@@ -1,0 +1,199 @@
+//! What a token will be able to do, in words, before it is made.
+
+use super::form::PatForm;
+use super::plan::{Plan, plan, refusal};
+use super::{failed, view};
+use axum::http::HeaderMap;
+use gitquarry_core::app::AppContext;
+use gitquarry_core::auth::access;
+use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, User};
+use gitquarry_i18n::Locale;
+use gitquarry_i18n::web::auth::pat as t;
+use maud::{Html, html};
+
+pub(super) enum Summary {
+    /// Nothing asked for yet.
+    Empty,
+    /// The form can't make a token as it is; holds the message a submit
+    /// would get.
+    Refused(String),
+    Ready(Reach),
+}
+
+/// What one token reaches.
+pub(super) struct Reach {
+    /// `None` for a git token.
+    scopes: Option<Vec<ApiScope>>,
+    repos: Vec<RepoReach>,
+    expires_at: Option<String>,
+}
+
+struct RepoReach {
+    name: String,
+    level: Level,
+    /// A ticked scope needs more than the token gets here.
+    too_low: bool,
+    paths: Vec<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Level {
+    None,
+    Read,
+    Write,
+    Maintain,
+}
+
+impl Summary {
+    pub(super) async fn of(ctx: &AppContext, headers: &HeaderMap, me: &User, form: &PatForm, locale: Locale) -> Self {
+        let reach = match plan(ctx, headers, form, locale).await {
+            Ok(plan) => Reach::of(ctx, me, plan, locale).await,
+            Err(message) => Err(message),
+        };
+        match reach {
+            Ok(reach) => Summary::Ready(reach),
+            Err(message) => Summary::Refused(message),
+        }
+    }
+
+    pub(super) fn refusal(&self) -> Option<&str> {
+        match self {
+            Summary::Refused(message) => Some(message),
+            Summary::Empty | Summary::Ready(_) => None,
+        }
+    }
+
+    /// `style/pat.js` puts this in the place of the `#pat-summary` before it.
+    pub(super) fn render(&self, locale: Locale) -> Html {
+        html! {
+            div id="pat-summary" class="wide pat-summary" aria-live="polite" {
+                strong { (t::summary_heading(locale)) }
+                @match self {
+                    Summary::Empty => p class="hint" { (t::summary_empty(locale)) },
+                    Summary::Refused(message) => p { (t::summary_incomplete(locale, message)) },
+                    Summary::Ready(reach) => (reach.render(locale)),
+                }
+            }
+        }
+    }
+}
+
+impl Reach {
+    async fn of(ctx: &AppContext, me: &User, mut plan: Plan, locale: Locale) -> Result<Self, String> {
+        let expires_at = plan.lifetime.expires_at(ctx).map_err(|e| refusal(&e.into(), locale))?;
+        let mut repos = Vec::new();
+        // Package, account and admin scopes never reach into a repo, even one
+        // the token names.
+        let reaches_repos = plan
+            .api
+            .as_ref()
+            .is_none_or(|grant| grant.scopes.iter().any(|scope| scope.is_repo_bound()));
+        if reaches_repos {
+            for (uid, ceiling) in &plan.repos {
+                let name = plan.names.remove(uid).unwrap_or_default();
+                let held = access::effective_permission_for_user(ctx.backend().as_ref(), &ctx.cipher, me, &name)
+                    .await
+                    .map_err(|e| failed(&e, locale))?;
+                let tier = held.map(|held| held.min(*ceiling));
+                let paths = plan.api.as_ref().and_then(|grant| grant.paths.get(uid));
+                repos.push(RepoReach {
+                    level: level(tier, plan.api.as_ref()),
+                    too_low: plan.api.as_ref().is_some_and(|grant| tier < needed(grant)),
+                    paths: paths.into_iter().flatten().cloned().collect(),
+                    name,
+                });
+            }
+            repos.sort_by(|a, b| a.name.cmp(&b.name));
+        }
+        Ok(Reach {
+            scopes: plan.api.map(|grant| grant.scopes.into_iter().collect()),
+            repos,
+            expires_at,
+        })
+    }
+
+    fn render(&self, locale: Locale) -> Html {
+        html! {
+            @match &self.scopes {
+                None => p { (t::summary_git(locale)) },
+                Some(scopes) => {
+                    p { (t::summary_api(locale)) }
+                    ul {
+                        @for scope in scopes {
+                            li { code { (scope.as_str()) } " " (view::scope_sentence(*scope, locale)) }
+                        }
+                    }
+                }
+            }
+            @if self.repos.is_empty() {
+                p { (t::summary_no_repos(locale)) }
+            } @else {
+                p { (t::summary_repos(locale)) }
+                ul {
+                    @for repo in &self.repos {
+                        li {
+                            code { (repo.name) } ": " (repo.level.words(locale))
+                            @if !repo.paths.is_empty() {
+                                ", " (t::summary_only_paths(locale))
+                                @for path in &repo.paths { " " code { (path) } }
+                            }
+                            "."
+                            @if repo.too_low && repo.level != Level::None { " " (t::summary_level_too_low(locale)) }
+                        }
+                    }
+                }
+            }
+            p {
+                @match &self.expires_at {
+                    Some(at) => (t::summary_expires(locale, at)),
+                    None => (t::summary_never_expires(locale)),
+                }
+            }
+        }
+    }
+}
+
+/// The highest permission a scope of `grant` asks for on a repo.
+fn needed(grant: &ApiGrant) -> Option<Permission> {
+    grant
+        .scopes
+        .iter()
+        .filter_map(|scope| match scope {
+            ApiScope::RepoAdmin => Some(Permission::Maintainer),
+            ApiScope::RepoWrite | ApiScope::RepoMerge | ApiScope::TrackerWrite => Some(Permission::Developer),
+            ApiScope::RepoRead | ApiScope::TrackerRead => Some(Permission::Reporter),
+            ApiScope::PackagesRead
+            | ApiScope::PackagesWrite
+            | ApiScope::AccountRead
+            | ApiScope::AccountWrite
+            | ApiScope::AdminRead
+            | ApiScope::AdminWrite => None,
+        })
+        .max()
+}
+
+/// What `tier` on a repo comes to for a token with `api`: a scope that only
+/// reads makes nothing of a higher tier, and git has no settings to change.
+fn level(tier: Option<Permission>, api: Option<&ApiGrant>) -> Level {
+    let most = match api.map(needed) {
+        None => Some(Permission::Developer),
+        Some(needed) => needed,
+    };
+    match tier.min(most) {
+        None | Some(Permission::Guest) => Level::None,
+        Some(Permission::Reporter) => Level::Read,
+        Some(Permission::Developer) => Level::Write,
+        Some(Permission::Maintainer | Permission::Owner) => Level::Maintain,
+    }
+}
+
+impl Level {
+    fn words(self, locale: Locale) -> String {
+        match self {
+            Level::None => t::summary_level_none(locale),
+            Level::Read => t::summary_level_read(locale),
+            Level::Write => t::summary_level_write(locale),
+            Level::Maintain => t::summary_level_maintain(locale),
+        }
+    }
+}

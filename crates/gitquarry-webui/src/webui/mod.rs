@@ -155,7 +155,7 @@ pub(crate) mod tracker_client;
 pub(crate) use actions::{render_repo_action_buttons, star_button_html, watch_button_html};
 pub use assets::asset_routes;
 pub(crate) use assets::{
-    app_js_url, hljs_js_url, hljs_line_numbers_js_url, passkey_js_url, style_css_url, styler_js_url,
+    app_js_url, hljs_js_url, hljs_line_numbers_js_url, passkey_js_url, pat_js_url, style_css_url, styler_js_url,
 };
 #[cfg(feature = "tracker")]
 pub(crate) use assets::{board_js_url, composer_js_url};

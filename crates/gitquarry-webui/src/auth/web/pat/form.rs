@@ -1,0 +1,215 @@
+//! What the create form posts, and the uses it can start filled in for.
+
+use gitquarry_core::auth::entities::{ApiScope, Permission};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The prefix of a listed repo's access control, followed by its name.
+pub(super) const REPO_ACCESS: &str = "repo_access:";
+/// The prefixes of the three controls of a path row, followed by its number.
+pub(super) const PATH_KIND: &str = "path_kind:";
+pub(super) const PATH_REPO: &str = "path_repo:";
+pub(super) const PATH: &str = "path:";
+
+/// The [`PATH_KIND`] of a single file; any other value is a directory.
+pub(super) const FILE: &str = "file";
+
+#[derive(Default, serde::Deserialize)]
+pub(crate) struct PatForm {
+    /// Not `action` on the wire: a control named `action` shadows the
+    /// `data-async` form's own `.action` property, so `style/app.js` would
+    /// post to `[object HTMLInputElement]` (see `webui::actions`).
+    #[serde(rename = "pat_action")]
+    pub(super) action: String,
+    #[serde(default)]
+    pub(super) csrf: String,
+    #[serde(default)]
+    pub(super) uid: String,
+    /// Which part of the page to answer with, without creating anything; see
+    /// [`PatForm::preview`]. Its own field, since a form without JavaScript
+    /// sends the hidden `pat_action` whichever button was pressed.
+    #[serde(default)]
+    preview: String,
+    #[serde(default)]
+    pub(super) label: String,
+    #[serde(default)]
+    pub(super) scopes: String,
+    /// Empty for the default, or `30`, `90`, `max`, `never` or `custom`
+    /// (then `expires_days`); see `requested_lifetime`.
+    #[serde(default)]
+    pub(super) lifetime: String,
+    #[serde(default)]
+    pub(super) expires_days: String,
+    /// `git` or `api`; anything else is a git token, the kind every token
+    /// was before API tokens existed.
+    #[serde(default)]
+    kind: String,
+    #[serde(default)]
+    pub(super) paths: String,
+    /// The controls whose names aren't fixed: a box per API scope, named
+    /// after it, a [`REPO_ACCESS`] per listed repo and the path rows.
+    #[serde(flatten)]
+    named: BTreeMap<String, String>,
+}
+
+/// What a listed repo can be given.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Access {
+    Read,
+    Write,
+}
+
+impl Access {
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Access::Read => "read",
+            Access::Write => "write",
+        }
+    }
+
+    pub(super) fn ceiling(self) -> Permission {
+        match self {
+            Access::Read => Permission::Reporter,
+            Access::Write => Permission::Developer,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Preview {
+    /// The whole page, with the summary filled in: the button.
+    Page,
+    /// The summary alone, which `style/pat.js` asks for as the form changes.
+    Summary,
+}
+
+/// One row of the path builder, as typed.
+#[derive(Clone, Copy, Default)]
+pub(super) struct PathRow<'a> {
+    pub(super) kind: &'a str,
+    pub(super) repo: &'a str,
+    pub(super) path: &'a str,
+}
+
+impl PatForm {
+    pub(super) fn preview(&self) -> Option<Preview> {
+        match self.preview.as_str() {
+            "" => None,
+            "summary" => Some(Preview::Summary),
+            // Any other value still means that nothing is to be created.
+            _ => Some(Preview::Page),
+        }
+    }
+
+    pub(super) fn is_api(&self) -> bool {
+        self.kind == "api"
+    }
+
+    pub(super) fn has_scope(&self, scope: ApiScope) -> bool {
+        self.named.contains_key(scope.as_str())
+    }
+
+    pub(super) fn api_scopes(&self) -> BTreeSet<ApiScope> {
+        ApiScope::ALL
+            .into_iter()
+            .filter(|scope| self.has_scope(*scope))
+            .collect()
+    }
+
+    /// The listed repos given some access, by name, each with the value
+    /// posted for it.
+    pub(super) fn picked_repos(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.named
+            .iter()
+            .filter_map(|(name, access)| Some((name.strip_prefix(REPO_ACCESS)?, access.as_str())))
+            .filter(|(_, access)| !access.is_empty())
+    }
+
+    pub(super) fn access_to(&self, repo: &str) -> &str {
+        self.named
+            .get(&format!("{REPO_ACCESS}{repo}"))
+            .map_or("", String::as_str)
+    }
+
+    /// The path rows with something in them, in the order of the form. The
+    /// kind alone is nothing: it always has a value.
+    pub(super) fn path_rows(&self) -> impl Iterator<Item = PathRow<'_>> {
+        let mut rows = BTreeMap::<u16, PathRow<'_>>::new();
+        for (name, value) in &self.named {
+            // Not a row's control, or a number no form of ours has.
+            let Some((control, Ok(row))) = name.split_once(':').map(|(control, row)| (control, row.parse())) else {
+                continue;
+            };
+            let value = value.trim();
+            match format!("{control}:").as_str() {
+                PATH_KIND => rows.entry(row).or_default().kind = value,
+                PATH_REPO => rows.entry(row).or_default().repo = value,
+                PATH => rows.entry(row).or_default().path = value,
+                _ => {}
+            }
+        }
+        rows.into_values()
+            .filter(|row| !row.repo.is_empty() || !row.path.is_empty())
+    }
+
+    pub(super) fn names_paths(&self) -> bool {
+        !self.paths.trim().is_empty() || self.path_rows().next().is_some()
+    }
+}
+
+/// A use the page can start the form filled in for, as `?use=` in its URL.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Preset {
+    Clone,
+    Ci,
+    Gq,
+    Packages,
+}
+
+impl Preset {
+    pub(super) const ALL: [Preset; 4] = [Preset::Clone, Preset::Ci, Preset::Gq, Preset::Packages];
+
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Preset::Clone => "clone",
+            Preset::Ci => "ci",
+            Preset::Gq => "gq",
+            Preset::Packages => "packages",
+        }
+    }
+
+    pub(super) fn find(name: &str) -> Option<Preset> {
+        Preset::ALL.into_iter().find(|preset| preset.as_str() == name)
+    }
+
+    /// The access its repos want; `None` for a use that needs no repo.
+    pub(super) fn access(self) -> Option<Access> {
+        match self {
+            Preset::Ci => Some(Access::Read),
+            Preset::Clone | Preset::Gq => Some(Access::Write),
+            Preset::Packages => None,
+        }
+    }
+
+    /// The scopes of its API token, or none for a git one. `gq mcp` refuses a
+    /// token with `repo:merge`, `repo:admin`, `account:*` or `admin:*`, so the
+    /// one for `gq` leaves them for its owner to add.
+    fn scopes(self) -> &'static [ApiScope] {
+        match self {
+            Preset::Clone | Preset::Ci => &[],
+            Preset::Gq => &[ApiScope::RepoWrite, ApiScope::TrackerWrite],
+            Preset::Packages => &[ApiScope::PackagesWrite],
+        }
+    }
+
+    pub(super) fn form(self) -> PatForm {
+        let scopes = self.scopes();
+        PatForm {
+            kind: if scopes.is_empty() { "git" } else { "api" }.to_string(),
+            named: scopes
+                .iter()
+                .map(|scope| (scope.as_str().to_string(), "1".to_string()))
+                .collect(),
+            ..PatForm::default()
+        }
+    }
+}

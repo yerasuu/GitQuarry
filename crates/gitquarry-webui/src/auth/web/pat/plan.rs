@@ -1,0 +1,225 @@
+//! What the create form asks for, resolved and checked but not created: what
+//! both creating a token and showing it beforehand start from.
+
+use super::failed;
+use super::form::{Access, FILE, PatForm};
+use crate::webui::repo::can_view_repo;
+use axum::http::HeaderMap;
+use gitquarry_core::app::AppContext;
+use gitquarry_core::auth::domain::pat::{self, GrantError, Lifetime, LifetimeError};
+use gitquarry_core::auth::entities::{ApiGrant, Permission};
+use gitquarry_core::storage::settings;
+use gitquarry_core::storage::uid::Uid;
+use gitquarry_core::validate::validate_tree_path;
+use gitquarry_i18n::Locale;
+use gitquarry_i18n::web::auth::pat as t;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub(super) struct Plan {
+    pub(super) repos: BTreeMap<Uid, Permission>,
+    /// The name of every repo in `repos`.
+    pub(super) names: BTreeMap<Uid, String>,
+    /// `None` for a git token.
+    pub(super) api: Option<ApiGrant>,
+    pub(super) lifetime: Lifetime,
+}
+
+/// The token `form` asks for, its label aside.
+///
+/// # Errors
+///
+/// The message to show, naming the field at fault.
+pub(super) async fn plan(
+    ctx: &AppContext,
+    headers: &HeaderMap,
+    form: &PatForm,
+    locale: Locale,
+) -> Result<Plan, String> {
+    let mut repos = BTreeMap::new();
+    let mut names = BTreeMap::new();
+    let picked = form
+        .picked_repos()
+        .map(|(repo, access)| Ok((repo.to_string(), access_ceiling(access, locale)?)))
+        .collect::<Result<Vec<_>, String>>()?;
+    // What was written by hand goes last, to win over the list: it can say
+    // more than read or write.
+    for (repo, ceiling) in picked.into_iter().chain(parse_scopes_field(&form.scopes, locale)?) {
+        let (uid, name) = resolve_repo(ctx, headers, &repo, t::repo_not_found, locale).await?;
+        repos.insert(uid.clone(), ceiling);
+        names.insert(uid, name);
+    }
+    let max = ctx.api_limits.max_token_lifetime_days();
+    let asked = requested_lifetime(form, max, locale)?;
+    let api = if form.is_api() {
+        Some(ApiGrant {
+            scopes: form.api_scopes(),
+            paths: resolve_paths(ctx, headers, form, locale).await?,
+        })
+    } else if form.names_paths() {
+        return Err(t::paths_on_git_token(locale));
+    } else {
+        None
+    };
+    pat::check_grant(&repos, api.as_ref()).map_err(|e| refusal(&e, locale))?;
+    let lifetime = pat::lifetime_for(ctx, api.as_ref(), asked);
+    lifetime.days(max).map_err(|e| refusal(&e.into(), locale))?;
+    Ok(Plan {
+        repos,
+        names,
+        api,
+        lifetime,
+    })
+}
+
+fn access_ceiling(access: &str, locale: Locale) -> Result<Permission, String> {
+    [Access::Read, Access::Write]
+        .into_iter()
+        .find(|known| known.as_str() == access)
+        .map(Access::ceiling)
+        .ok_or_else(|| t::invalid_permission(locale, access))
+}
+
+/// Parses the create form's `repo:permission, repo2:permission2` text —
+/// same syntax `/_users`' bulk per-repo grants already use
+/// (`auth::domain::user::parse_repos_field`) — into a scope map. `"*"` is
+/// rejected explicitly rather than failing as a repo that doesn't exist: a PAT
+/// can never scope to "every repo", same rule federation's own fine-grained
+/// tokens follow.
+fn parse_scopes_field(entry_list: &str, locale: Locale) -> Result<Vec<(String, Permission)>, String> {
+    let mut entries = Vec::new();
+    for entry in entry_list.split(',') {
+        let entry = entry.trim();
+        if entry.is_empty() {
+            continue;
+        }
+        let (repo, perm) = entry.split_once(':').ok_or_else(|| t::invalid_entry(locale, entry))?;
+        let repo = repo.trim();
+        if repo == "*" {
+            return Err(t::no_wildcard(locale));
+        }
+        let perm = match perm.trim() {
+            "guest" => Permission::Guest,
+            "reporter" => Permission::Reporter,
+            "developer" => Permission::Developer,
+            "maintainer" => Permission::Maintainer,
+            "owner" => Permission::Owner,
+            other => return Err(t::invalid_permission(locale, other)),
+        };
+        entries.push((repo.to_string(), perm));
+    }
+    Ok(entries)
+}
+
+/// The uid and present name of the repo the form calls `name`. One this session can't open
+/// gets the very answer of one that doesn't exist: the form would otherwise
+/// tell any account which private repos there are. `not_found` words that
+/// answer, so that it names the field `name` was typed in.
+///
+/// # Errors
+///
+/// The message to show, for a repo that isn't there or can't be opened, and
+/// for a storage failure.
+async fn resolve_repo(
+    ctx: &AppContext,
+    headers: &HeaderMap,
+    name: &str,
+    not_found: fn(Locale, &str) -> String,
+    locale: Locale,
+) -> Result<(Uid, String), String> {
+    let backend = ctx.backend();
+    if let Some(uid) = settings::resolve_repo_name(backend.as_ref(), &ctx.cipher, name)
+        .await
+        .map_err(|e| failed(&e, locale))?
+        && let Some((config, _etag)) = settings::find_repo_config(backend.as_ref(), uid.as_str(), &ctx.cipher)
+            .await
+            .map_err(|e| failed(&e, locale))?
+    {
+        let viewable = can_view_repo(ctx, headers, name, &config)
+            .await
+            .map_err(|error| failed(error.cause(), locale))?;
+        if viewable {
+            return Ok((uid, config.full_name));
+        }
+    }
+    Err(not_found(locale, name))
+}
+
+/// The path rows and then the by-hand list, one `repo:path` per line, into
+/// each named repo's uid and its paths. A line is split at the first `:`,
+/// which a repo name never holds and a path may. `domain::pat` refuses a repo
+/// the token doesn't name.
+async fn resolve_paths(
+    ctx: &AppContext,
+    headers: &HeaderMap,
+    form: &PatForm,
+    locale: Locale,
+) -> Result<BTreeMap<Uid, BTreeSet<String>>, String> {
+    let mut entries = Vec::new();
+    for row in form.path_rows() {
+        let path = if row.kind == FILE {
+            if row.path.ends_with('/') {
+                return Err(t::path_is_directory(locale, row.path));
+            }
+            row.path
+        } else {
+            // How a directory is usually written; the stored form has none.
+            row.path.strip_suffix('/').unwrap_or(row.path)
+        };
+        if row.repo.is_empty() || path.is_empty() {
+            return Err(t::path_row_incomplete(locale));
+        }
+        entries.push((row.repo, path));
+    }
+    for line in form.paths.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        let (repo, path) = line
+            .split_once(':')
+            .ok_or_else(|| t::invalid_path_entry(locale, line))?;
+        entries.push((repo.trim(), path.trim()));
+    }
+    let mut paths = BTreeMap::<Uid, BTreeSet<String>>::new();
+    for (repo, path) in entries {
+        validate_tree_path(path).map_err(|_| t::invalid_path(locale, path))?;
+        let (uid, _) = resolve_repo(ctx, headers, repo, t::path_repo_not_found, locale).await?;
+        paths.entry(uid).or_default().insert(path.to_string());
+    }
+    Ok(paths)
+}
+
+pub(super) fn refusal(error: &anyhow::Error, locale: Locale) -> String {
+    if let Some(&refused) = error.downcast_ref::<LifetimeError>() {
+        return match refused {
+            LifetimeError::ZeroDays => t::zero_days(locale),
+            LifetimeError::AboveMax { requested, max } => t::above_max(locale, max, requested),
+            LifetimeError::ExpiryRequired { max } => t::expiry_required(locale, max),
+        };
+    }
+    match error.downcast_ref::<GrantError>() {
+        Some(GrantError::NoRepoScope) => t::no_repo_scope(locale),
+        Some(GrantError::NoApiScope) => t::no_api_scope(locale),
+        Some(GrantError::NoRepoForScope) => t::no_repo_for_scope(locale),
+        Some(GrantError::PathRepoNotNamed) => t::path_repo_not_named(locale),
+        Some(&GrantError::PathCount { max }) => t::path_count(locale, max),
+        Some(GrantError::RootPath) => t::root_path(locale),
+        None => failed(error, locale),
+    }
+}
+
+/// The lifetime the create form asks for. A number in `expires_days` wins
+/// over the `lifetime` choice, since a browser keeps the preselected choice
+/// when only the number was filled in; with neither, the default applies.
+/// The operator maximum is enforced by `domain::pat`, not here.
+fn requested_lifetime(form: &PatForm, max: Option<u32>, locale: Locale) -> Result<Lifetime, String> {
+    let days = |raw: &str| {
+        raw.parse()
+            .map(Lifetime::Days)
+            .map_err(|_| t::invalid_days(locale, raw))
+    };
+    match (form.lifetime.as_str(), form.expires_days.trim()) {
+        (_, typed) if !typed.is_empty() => days(typed),
+        ("", _) => Ok(Lifetime::Default),
+        ("custom", _) => Err(t::enter_days(locale)),
+        ("never", _) => Ok(Lifetime::NoExpiry),
+        ("max", _) => max.map(Lifetime::Days).ok_or_else(|| t::no_maximum(locale)),
+        (preset, _) => days(preset),
+    }
+}
