@@ -4,11 +4,13 @@
 
 use super::auth_web_pat_identity::{Env, email, sign_in_link};
 use axum::http::StatusCode;
+use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::domain;
 use gitquarry_test_support::authenticator::live_code;
-use gitquarry_test_support::{PASSWORD, Session};
+use gitquarry_test_support::{PASSWORD, Session, ctx};
 use gitquarry_wire::time::unix_secs;
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 const SECURITY: &str = "/_account/security";
 const KEYS: &str = "/_account/keys";
@@ -137,6 +139,59 @@ async fn an_oidc_account_gets_its_first_password_by_signing_in_again() {
     let session = env.open(env.seal("web-session", &session)).await;
     submit(&env, &session, SECURITY, &SET_PASSWORD, "").await;
     assert_eq!(env.user("oidc").await.password_hash, password);
+}
+
+/// Another process of the instance, as during a blue/green update: only the
+/// bucket is shared.
+fn another_process(env: &Env, dir: &std::path::Path) -> axum::Router {
+    gitquarry_webui::webui::router(Arc::new(AppContext {
+        backend: Arc::clone(&env.ctx.backend),
+        cipher: Arc::clone(&env.ctx.cipher),
+        ..ctx(dir)
+    }))
+}
+
+#[tokio::test]
+async fn a_code_confirms_one_change_whichever_process_it_is_sent_to() {
+    let env = Env::new().await;
+    let secret = env.set_totp("code", true).await;
+    let session = env.session("code", None).await;
+    let code = live_code(&secret);
+    let html = submit(&env, &session, KEYS, &ADD_KEY, &code).await;
+    assert!(html.contains("flash-ok"), "{html}");
+
+    let dir = tempfile::tempdir().unwrap();
+    let elsewhere = another_process(&env, dir.path());
+    for app in [&env.app, &elsewhere] {
+        let fields = [("security_action", "disable_totp"), ("totp_code", &code)];
+        let html = session.post(app, SECURITY, &fields).await.body;
+        assert!(html.contains("already been used"), "{html}");
+        assert!(env.user("code").await.totp_enabled);
+    }
+}
+
+#[tokio::test]
+async fn a_code_sent_to_two_processes_at_once_confirms_one_of_them() {
+    let env = Env::new().await;
+    let secret = env.set_totp("code", true).await;
+    let session = env.session("code", None).await;
+    let dir = tempfile::tempdir().unwrap();
+    let elsewhere = another_process(&env, dir.path());
+    let code = live_code(&secret);
+    let fields = [
+        ("pat_action", "create"),
+        ("label", "ci"),
+        ("kind", "api"),
+        ("packages:read", "1"),
+        ("reauth", &code),
+    ];
+
+    tokio::join!(
+        session.post(&env.app, "/_account/pat", &fields),
+        session.post(&elsewhere, "/_account/pat", &fields),
+    );
+
+    assert_eq!(env.tokens("code").await.len(), 1);
 }
 
 #[tokio::test]

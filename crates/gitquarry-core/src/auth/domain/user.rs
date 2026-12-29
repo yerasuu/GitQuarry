@@ -1106,11 +1106,13 @@ pub async fn confirm_totp(
         .totp_secret
         .as_deref()
         .with_context(|| gitquarry_i18n::shared::auth::no_pending_totp_enrollment(locale))?;
-    if !totp::verify_code(secret, code) {
+    let Some(step) = totp::matching_step(secret, code) else {
         bail!("{}", gitquarry_i18n::shared::auth::incorrect_code(locale));
-    }
+    };
     let (plaintext, hashed) = fresh_recovery_codes()?;
     user.totp_enabled = true;
+    // This code is spent too: it must not sign in or confirm anything next.
+    user.totp_last_step = step;
     user.totp_recovery_codes = hashed;
     // Turning 2FA on is a statement about who may hold this account, so
     // every session that predates it goes — same reasoning as
@@ -1171,13 +1173,13 @@ pub async fn consume_recovery_code(ctx: &AppContext, username: &str, code: &str)
     Ok(access::put_user(ctx.backend().as_ref(), &ctx.cipher, &user, etag.as_deref()).await? == Cas::Ok)
 }
 
-/// Records `step` as the newest TOTP step spent by a successful login, so
-/// the same code can't be presented twice inside its validity window.
-/// `Ok(false)` if the stored record moved underneath us (another login
-/// racing this one) or already sits at or past `step` — either way the
-/// caller must treat this attempt as failed rather than issue a session,
-/// which is what makes the check a real one-shot rather than an advisory
-/// note.
+/// Records `step` as the newest TOTP step spent, by a sign-in or by whoever
+/// confirmed who they are with its code, so the same code can't be presented
+/// twice inside its validity window, to this process or to another on the same
+/// bucket. `Ok(false)` if the stored record moved underneath us (another
+/// attempt racing this one) or already sits at or past `step` — either way the
+/// caller must treat this attempt as failed, which is what makes the check a
+/// real one-shot rather than an advisory note.
 pub async fn record_totp_step(ctx: &AppContext, username: &str, step: u64) -> Result<bool> {
     let (Some(mut user), etag) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, username).await? else {
         return Ok(false);

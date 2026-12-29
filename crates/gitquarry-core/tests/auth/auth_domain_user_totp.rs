@@ -177,6 +177,21 @@ async fn record_totp_step_spends_a_step_exactly_once() {
 }
 
 #[tokio::test]
+async fn the_code_that_turns_2fa_on_is_spent() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+    account(&ctx, "alice", None).await;
+    let _ = user::enable_totp(&ctx, "alice", Locale::En).await.unwrap();
+    let secret = current_secret(&ctx, "alice").await;
+    let code = live_code(&secret);
+    let step = gitquarry_auth_crypto::totp::matching_step(&secret, &code).unwrap();
+    let _ = user::confirm_totp(&ctx, "alice", &code, Locale::En).await.unwrap();
+
+    assert!(!user::record_totp_step(&ctx, "alice", step).await.unwrap());
+    assert!(user::record_totp_step(&ctx, "alice", step + 1).await.unwrap());
+}
+
+#[tokio::test]
 async fn record_totp_step_is_false_for_an_unknown_user() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = gitquarry_test_support::ctx(dir.path());

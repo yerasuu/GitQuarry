@@ -10,6 +10,7 @@ use axum::http::HeaderMap;
 use gitquarry_auth_crypto::totp;
 use gitquarry_core::app::AppContext;
 use gitquarry_core::app::Attempt;
+use gitquarry_core::auth::domain;
 use gitquarry_core::auth::entities::User;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::auth::{pat, security};
@@ -18,18 +19,26 @@ use maud::{Html, html};
 
 /// The account password or a live code of a finished 2FA enrolment, whichever
 /// the user has handy. A pending enrolment's secret proves nothing: whoever
-/// started it has read it.
-async fn require_reauth(me: &User, attempt: &str, locale: Locale) -> Result<(), String> {
-    let password_ok = match me.password_hash.as_deref() {
-        Some(hash) if !attempt.is_empty() => gitquarry_core::auth::password::verify_password(attempt, hash).await,
-        _ => false,
-    };
-    let secret = me.totp_secret.as_deref().filter(|_| me.totp_enabled);
-    let code_ok = secret.is_some_and(|s| totp::verify_code(s, attempt));
-    if !password_ok && !code_ok {
-        return Err(gitquarry_i18n::shared::auth::wrong_password_or_code(locale));
+/// started it has read it. A code is spent by this, as it is by a sign-in.
+async fn require_reauth(ctx: &AppContext, me: &User, attempt: &str, locale: Locale) -> Result<(), String> {
+    if let Some(hash) = me.password_hash.as_deref()
+        && !attempt.is_empty()
+        && gitquarry_core::auth::password::verify_password(attempt, hash).await
+    {
+        return Ok(());
     }
-    Ok(())
+    let secret = me.totp_secret.as_deref().filter(|_| me.totp_enabled);
+    let Some(step) = secret.and_then(|s| totp::matching_step(s, attempt)) else {
+        return Err(gitquarry_i18n::shared::auth::wrong_password_or_code(locale));
+    };
+    match domain::user::record_totp_step(ctx, &me.username, step).await {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(gitquarry_i18n::shared::auth::code_already_used(locale)),
+        Err(e) => {
+            tracing::error!(target: "webui::reauth", error = %without_contents(&e), "couldn't spend a 2FA code");
+            Err(gitquarry_i18n::shared::internal_error(locale))
+        }
+    }
 }
 
 /// [`require_reauth`] plus the same per-username lockout `/_login` applies
@@ -46,7 +55,7 @@ async fn require_reauth_throttled(ctx: &AppContext, me: &User, attempt: &str, lo
         Attempt::After(wait) => tokio::time::sleep(wait).await,
         Attempt::Refused => return Err(gitquarry_i18n::shared::auth::too_many_failed_attempts(locale)),
     }
-    require_reauth(me, attempt, locale).await?;
+    require_reauth(ctx, me, attempt, locale).await?;
     ctx.login_attempts.succeeded(None, &me.username);
     Ok(())
 }

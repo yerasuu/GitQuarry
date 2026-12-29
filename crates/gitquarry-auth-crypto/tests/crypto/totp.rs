@@ -70,21 +70,20 @@ fn generate_recovery_code_is_not_obviously_repeated() {
 }
 
 #[test]
-fn verify_code_accepts_the_current_step_and_rejects_a_wrong_one() {
+fn matching_step_accepts_the_current_step_and_rejects_a_wrong_one() {
     let secret = generate_secret();
     let counter = settled_counter();
     let code = code_at(&secret, counter);
 
-    assert!(verify_code(&secret, &code));
     assert_eq!(matching_step(&secret, &code), Some(counter));
     let window: Vec<String> = (counter - 1..=counter + 1).map(|c| code_at(&secret, c)).collect();
     if !window.iter().any(|c| c == "000000") {
-        assert!(!verify_code(&secret, "000000"));
+        assert_eq!(matching_step(&secret, "000000"), None);
     }
 }
 
 #[test]
-fn verify_code_tolerates_one_step_of_skew_but_not_two() {
+fn matching_step_tolerates_one_step_of_skew_but_not_two() {
     let secret = generate_secret();
     let counter = settled_counter();
     let window: Vec<String> = (counter - 1..=counter + 1).map(|c| code_at(&secret, c)).collect();
@@ -97,17 +96,17 @@ fn verify_code_tolerates_one_step_of_skew_but_not_two() {
     for outside in [counter - 2, counter + 2] {
         let code = code_at(&secret, outside);
         if !window.contains(&code) {
-            assert!(!verify_code(&secret, &code));
+            assert_eq!(matching_step(&secret, &code), None);
         }
     }
 }
 
 #[test]
-fn verify_code_rejects_malformed_input_without_panicking() {
-    assert!(!verify_code("not-base32!!", "123456"));
-    assert!(!verify_code(&generate_secret(), "12345"));
-    assert!(!verify_code(&generate_secret(), "abcdef"));
-    assert!(!verify_code(&generate_secret(), ""));
+fn matching_step_rejects_malformed_input_without_panicking() {
+    assert_eq!(matching_step("not-base32!!", "123456"), None);
+    assert_eq!(matching_step(&generate_secret(), "12345"), None);
+    assert_eq!(matching_step(&generate_secret(), "abcdef"), None);
+    assert_eq!(matching_step(&generate_secret(), ""), None);
 }
 
 #[test]

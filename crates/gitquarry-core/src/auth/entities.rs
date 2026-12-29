@@ -219,8 +219,8 @@ pub struct User {
     /// `consume_recovery_code` accepts it — one-time use, never replayable.
     #[serde(default)]
     pub totp_recovery_codes: Vec<String>,
-    /// Highest 30s TOTP step already spent on a login, so the same code
-    /// can't be used twice. A code is valid across its own step and one
+    /// Highest 30s TOTP step already spent, on a login or on confirming who is
+    /// there, so the same code can't be used twice. A code is valid across its own step and one
     /// either side (`totp::SKEW_STEPS`), which without this leaves an
     /// observed code replayable for as long as that window lasts.
     /// `#[serde(default)]` — `0` for every account stored before this

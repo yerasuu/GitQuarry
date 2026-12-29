@@ -262,6 +262,15 @@ msg!(
 );
 
 msg!(
+    /// `auth::web::reauth`: the 2FA code is right, but it already signed in or
+    /// confirmed something.
+    code_already_used() {
+        Locale::Es => "ese código 2FA ya se ha usado y cada uno vale una sola vez: espera al siguiente",
+        Locale::En => "that 2FA code has already been used and each one works only once: wait for the next one",
+    }
+);
+
+msg!(
     /// `settings::web::require_admin`: a logged-in non-admin hit an
     /// admin-only page (`/_settings`, `/_users`, a repo's settings tab).
     account_is_not_admin() {

@@ -142,7 +142,7 @@ impl Env {
         }
     }
 
-    async fn tokens(&self, name: &str) -> Vec<PersonalAccessToken> {
+    pub(super) async fn tokens(&self, name: &str) -> Vec<PersonalAccessToken> {
         let owner = self.user(name).await.uid;
         access::list_tokens_for_owner(self.ctx.backend().as_ref(), &self.ctx.cipher, &owner)
             .await

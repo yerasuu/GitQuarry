@@ -59,20 +59,15 @@ fn hotp(secret_raw: &[u8], counter: u64) -> Option<u32> {
     Some(code % 10u32.pow(DIGITS))
 }
 
-/// `true` if `code` (as typed by the user) matches `secret_b32` at the
-/// current 30s step or one step either side. `false` (never panics or
-/// errors) for a malformed code or secret — same "syntactically broken
-/// input behaves like a wrong answer" doctrine as
-/// [`super::password::verify_password`].
-pub fn verify_code(secret_b32: &str, code: &str) -> bool {
-    matching_step(secret_b32, code).is_some()
-}
-
-/// Which 30s step `code` matched, if any — [`verify_code`] with the answer
-/// kept instead of thrown away. A caller that persists the last step it
-/// accepted can then refuse to accept the same one twice: a code stays
-/// mathematically valid for its whole ±1-step window, so an observed code
-/// is replayable for up to 90s unless somebody remembers it was used.
+/// Which 30s step `code` (as typed by the user) matches `secret_b32` at: the
+/// current one or one either side. `None` (never panics or errors) for a
+/// malformed code or secret — same "syntactically broken input behaves like a
+/// wrong answer" doctrine as [`super::password::verify_password`].
+///
+/// A match alone must not be taken for an answer: a code stays mathematically
+/// valid for its whole ±1-step window, so an observed one is replayable for up
+/// to 90s. The caller has to store the step it accepts and refuse that one and
+/// any earlier from then on.
 pub fn matching_step(secret_b32: &str, code: &str) -> Option<u64> {
     matching_step_at(secret_b32, code, SystemTime::now())
 }
