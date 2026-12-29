@@ -122,6 +122,11 @@ struct CreateIssueArgs {
     title: String,
     /// Markdown (default: empty)
     body: Option<String>,
+    /// One of the ids list_issue_kinds answers (default: none)
+    kind: Option<String>,
+    /// The number of the issue to file it under, in the same repo (default: none)
+    #[schemars(range(min = 1))]
+    parent: Option<u64>,
     /// Check the call and answer what it would do, writing nothing (default false)
     dry_run: Option<bool>,
 }
@@ -201,7 +206,7 @@ impl WriteTool {
             )
             .with_input_schema::<CommentArgs>(),
             WriteTool::CreateIssue => tool(
-                "File an issue in a repo, as the token's owner. Everyone who can read the repo sees it, and no tool here can edit its text, close or delete it: look for an existing one with list_issues first.",
+                "File an issue in a repo, as the token's owner. Everyone who can read the repo sees it, and no tool here can edit its text, close or delete it: look for an existing one with list_issues first. With `parent` it is filed under that issue, whose kind needs a higher level than `kind`: see list_issue_kinds.",
             )
             .with_input_schema::<CreateIssueArgs>(),
             WriteTool::CommentIssue => tool(
@@ -284,7 +289,14 @@ impl WriteTool {
             }
             WriteTool::CreateIssue => {
                 let args: CreateIssueArgs = parse(args)?;
-                let body = json!({ "title": args.title, "body": args.body.unwrap_or_default() });
+                let mut body = json!({ "title": args.title, "body": args.body.unwrap_or_default() });
+                // Only when given: a server older than `parent` refuses it even as null.
+                if let Some(kind) = args.kind {
+                    body["kind"] = json!(kind);
+                }
+                if let Some(parent) = args.parent {
+                    body["parent"] = json!(parent);
+                }
                 (repos.issues_url(client, &args.repo, &[]).await?, body, args.dry_run)
             }
             WriteTool::CommentIssue => {

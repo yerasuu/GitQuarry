@@ -466,6 +466,38 @@ async fn an_issue_is_put_under_another_as_far_as_their_kinds_allow() {
     session.close().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn an_issue_is_filed_with_its_kind_and_parent() {
+    let server = Server::start_tracker().await;
+    let token = server.token_with(&[REPO], &[ApiScope::TrackerWrite], &[]).await;
+    let mut session = Session::spawn(&server, &token, &["--allow-write"]);
+    let top = session
+        .ok("create_issue", json!({"repo": REPO, "title": "top", "kind": "feature"}))
+        .await;
+    assert_eq!((&top["kind"], &top["parent"]), (&json!("feature"), &Value::Null));
+
+    let mut below = json!({"repo": REPO, "title": "below", "kind": "epic", "parent": 1});
+    for (field, value) in [("kind", json!("epic")), ("kind", json!("nope")), ("parent", json!(99))] {
+        below["kind"] = json!("task");
+        below["parent"] = json!(1);
+        below[field] = value;
+        for dry_run in [true, false] {
+            below["dry_run"] = json!(dry_run);
+            let refused = session.fails("create_issue", below.clone()).await;
+            assert_eq!(refused["code"], "invalid_parameter", "{below}");
+        }
+    }
+    below["parent"] = json!(1);
+    below["dry_run"] = json!(true);
+    let dry = session.ok("create_issue", below.clone()).await;
+    assert_eq!((&dry["parent"], &dry["dry_run"]), (&json!(1), &json!(true)));
+    below["dry_run"] = json!(false);
+    let filed = session.ok("create_issue", below).await;
+    assert_eq!(filed["number"], 2, "a refused call or a dry run filed an issue");
+    assert_eq!((&filed["kind"], &filed["parent"]), (&json!("task"), &json!(1)));
+    session.close().await;
+}
+
 async fn comments_total(session: &mut Session) -> Value {
     let mr = session
         .ok("get_merge_request", json!({"repo": REPO, "number": 1}))

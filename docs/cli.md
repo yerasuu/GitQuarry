@@ -314,7 +314,7 @@ callable, whatever the token holds.
 | `create_commit` | `repo, branch, base_sha, message, changes, [create_branch, dry_run]` | `repo:write` | One commit on a branch |
 | `create_merge_request` | `repo, source_branch, target_branch, [source_repo, title, description, dry_run]` | `repo:write` | A merge request; `source_repo` is the fork the source branch is in |
 | `comment_merge_request` | `repo, number, body, [dry_run]` | `repo:write` | A comment on its thread |
-| `create_issue` | `repo, title, [body, dry_run]` | `tracker:write` | An issue |
+| `create_issue` | `repo, title, [body, kind, parent, dry_run]` | `tracker:write` | An issue, filed under `parent` when given |
 | `comment_issue` | `repo, number, body, [dry_run]` | `tracker:write` | A comment |
 | `set_issue_parent` | `repo, number, parent, [dry_run]` | `tracker:write` | The issue's parent, in place of the one it has; `parent` 0 clears it |
 
