@@ -44,7 +44,7 @@ async fn a_webhook_is_added_edited_and_removed_without_showing_its_url_or_secret
     std::fs::write(&url_file, "https://198.51.100.7/services/PATH-TOKEN\n").unwrap();
     let url_file = url_file.to_string_lossy();
 
-    let add = ["webhook", "add", "alice/proj", "--events"];
+    let add = ["webhook", "add", "alice/proj", "--show", "--events"];
     let args = |rest: &[&'static str]| [add.as_slice(), rest].concat();
     let error = instance.refused(&args(&["push,deploy", "--url", "https://198.51.100.7/"]), "");
     assert!(error.contains("'deploy' is no webhook event"), "{error}");
@@ -54,10 +54,7 @@ async fn a_webhook_is_added_edited_and_removed_without_showing_its_url_or_secret
     assert!(error.contains("--url or --url-file is required"), "{error}");
     assert!(listed(&instance).is_empty());
 
-    let added = instance.run(
-        &[add.as_slice(), &["push,issue", "--show", "--url-file", &url_file]].concat(),
-        "",
-    );
+    let added = instance.run(&[add.as_slice(), &["push,issue", "--url-file", &url_file]].concat(), "");
     assert!(added.status.success());
     let secret = String::from_utf8(added.stdout).unwrap();
     assert_eq!(secret.lines().count(), 1);
