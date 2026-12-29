@@ -206,3 +206,13 @@ async fn only_the_lanes_are_wider_than_the_reading_column() {
     assert!(!css.contains("#content:has(.board-columns)"));
     assert!(css.contains("html:has(.full-bleed) { overflow-x: clip; }"));
 }
+
+#[tokio::test]
+async fn adding_a_column_sits_beside_the_heading_not_among_the_lanes() {
+    let f = tracker_fixture(&[]).await;
+    let (app, dev) = mixed_board(&f).await;
+    let html = dev.get(&app, "/team/proj?view=board").await.body;
+    let (before, lanes) = html.split_once(r#"<div class="board-columns"#).unwrap();
+    assert!(before.contains(r#"class="board-newcol""#), "{html}");
+    assert!(!lanes.contains(r#"class="board-newcol""#), "{html}");
+}

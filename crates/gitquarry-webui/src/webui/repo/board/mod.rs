@@ -177,7 +177,12 @@ pub async fn render_board(
         .collect();
 
     Ok(html! {
-        h2 class="tracker-title" { (t::board_heading(locale)) }
+        div class="board-head" {
+            h2 class="tracker-title" { (t::board_heading(locale)) }
+            @if can_manage {
+                (new_column(&page))
+            }
+        }
         (unreadable_notice(
             unreadable_issues,
             gitquarry_i18n::web::repo::issues::unreadable_issues_warning,
@@ -196,9 +201,6 @@ pub async fn render_board(
             data-repo=[can_drag.then_some(repo_name)] {
             @for (index, column) in board.columns.iter().enumerate() {
                 (render_column(&page, index, column, &filter))
-            }
-            @if can_manage {
-                (new_column(&page))
             }
         }
         @if can_drag {
