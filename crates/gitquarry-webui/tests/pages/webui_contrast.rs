@@ -8,6 +8,8 @@ use std::sync::Arc;
 /// What `--danger-soft-bg` composites to over each theme's page background.
 const SOFT_LIGHT: [u8; 3] = [254, 242, 242];
 const SOFT_DARK: [u8; 3] = [58, 38, 42];
+/// `--info-soft-bg` over the dark page.
+const INFO_SOFT_DARK: [u8; 3] = [24, 35, 59];
 
 fn luminance(rgb: [u8; 3]) -> f64 {
     let [r, g, b] = rgb.map(|channel| {
@@ -47,6 +49,8 @@ async fn error_text_is_readable_on_its_tint_in_both_themes() {
         let ratio = contrast(variable(section, "--danger-600:"), tint);
         assert!(ratio >= 4.5, "{theme}: {ratio:.2}");
     }
+    let info = contrast(variable(dark, "--info-600:"), INFO_SOFT_DARK);
+    assert!(info >= 4.5, "info badge: {info:.2}");
 }
 
 /// A label's colour is the repo's choice; a dark one has to stay readable as
