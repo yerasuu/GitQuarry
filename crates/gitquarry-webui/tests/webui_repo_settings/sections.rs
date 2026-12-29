@@ -140,14 +140,20 @@ async fn an_anonymous_visit_is_sent_to_login() {
     assert!(!page.body.contains(r#"name="description""#));
 }
 
-/// The GET is the admin surface: even the repo's own namespace owner can't
-/// open it, since it's also exempt from the private-repo visibility check.
+/// The GET is the admin surface, since it's also exempt from the private-repo
+/// visibility check: the repo's own namespace owner only gets the section it is
+/// deleted from.
 #[tokio::test]
-async fn only_an_admin_can_open_the_settings_page() {
+async fn only_an_admin_can_open_more_than_the_danger_zone() {
     let gq = Instance::new().await;
     let alice = gq.login("alice").await;
+    for section in ["settings_topics", "settings_permissions", "settings_mirrors"] {
+        let page = gq.get(&settings_url(section), Some(&alice)).await;
+        assert_eq!(page.status, StatusCode::FORBIDDEN, "{section}");
+    }
     let page = gq.get(&settings_url("settings"), Some(&alice)).await;
-    assert_eq!(page.status, StatusCode::FORBIDDEN);
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(page.body.contains(r#"value="delete_repo""#), "{}", page.body);
     assert!(!page.body.contains(r#"name="description""#), "{}", page.body);
 }
 

@@ -1,5 +1,6 @@
 use crate::support::*;
 use axum::http::StatusCode;
+use gitquarry_core::auth::entities::Permission;
 use gitquarry_test_support::PASSWORD;
 
 const DELETE: (&str, &str) = ("conf_action", "delete_repo");
@@ -14,6 +15,38 @@ async fn delete_repo_form_placeholders_the_full_name() {
     let html = gq.get(&settings_url("settings_danger_zone"), Some(&root)).await.body;
     assert!(html.contains(r#"placeholder="alice/proj""#), "{html}");
     assert!(html.contains(r#"value="delete_repo""#), "{html}");
+}
+
+/// The settings tab of the repo's own page leads an owner there; the other
+/// sections stay the admins'.
+#[tokio::test]
+async fn an_owner_who_is_no_admin_reaches_the_delete_form() {
+    let gq = Instance::new().await;
+    gq.user_with_perm("carol", Permission::Owner).await;
+    gq.user_with_perm("maria", Permission::Maintainer).await;
+    let tab = r#"href="/alice/proj?view=settings""#;
+    for owner in ["alice", "carol"] {
+        let owner = gq.login(owner).await;
+        let repo = gq.get("/alice/proj", Some(&owner)).await;
+        assert!(repo.body.contains(tab), "{}", repo.body);
+        for section in ["settings", "settings_danger_zone"] {
+            let page = gq.get(&settings_url(section), Some(&owner)).await;
+            assert_eq!(page.status, StatusCode::OK, "{section}: {}", page.body);
+            assert!(page.body.contains(r#"value="delete_repo""#), "{section}: {}", page.body);
+            assert!(!page.body.contains(r#"name="visibility""#), "{section}: {}", page.body);
+        }
+        let mirrors = gq.get(&settings_url("settings_mirrors"), Some(&owner)).await;
+        assert_eq!(mirrors.status, StatusCode::FORBIDDEN, "{}", mirrors.body);
+    }
+    let maria = gq.login("maria").await;
+    for section in ["settings", "settings_danger_zone"] {
+        let page = gq.get(&settings_url(section), Some(&maria)).await;
+        assert_eq!(page.status, StatusCode::FORBIDDEN, "{section}: {}", page.body);
+    }
+
+    let alice = gq.login("alice").await;
+    let deleted = gq.save(&alice, &[DELETE, NAMED, CONFIRMED]).await;
+    assert_eq!(deleted.status, StatusCode::SEE_OTHER, "{}", deleted.body);
 }
 
 #[tokio::test]

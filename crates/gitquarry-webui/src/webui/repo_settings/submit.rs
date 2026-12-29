@@ -102,7 +102,7 @@ pub(crate) async fn handler_repo_conf_post(
             match super::danger_zone::restore_repo(&ctx, &headers, &resolved, &name, &form, actor, locale).await? {
                 Err(refused) => refused,
                 Ok(()) => {
-                    // Its settings open to admins alone once it's back.
+                    // To an owner its settings open on the form that deletes it.
                     let page = if is_admin { "settings" } else { "about" };
                     return Ok(Redirect::to(&repo_link(&name, page, "").to_string()).into_response());
                 }

@@ -344,6 +344,41 @@ async fn an_owner_can_only_restore_a_deleted_repo_from_its_settings() {
     }
 }
 
+/// Nothing else names it to them once it is gone.
+#[tokio::test]
+async fn an_owner_finds_the_repo_they_may_restore_and_nobody_else_does() {
+    const LINK: &str = r#"href="/alice/proj?view=settings_danger_zone""#;
+    let gq = Instance::new().await;
+    let alice = Session::login(&gq.app, "alice").await;
+    let carol = gq.member("carol", Permission::Owner).await;
+    let maria = gq.member("maria", Permission::Maintainer).await;
+    gitquarry_test_support::user(&gq.ctx, "mallory", false).await;
+    let mallory = Session::login(&gq.app, "mallory").await;
+    let dashboard = alice.get(&gq.app, "/_repos").await;
+    assert!(
+        dashboard.body.contains(r#"href="/_repos?tab=deleted""#),
+        "{}",
+        dashboard.body
+    );
+    let deleted = async |session: &Session| session.get(&gq.app, "/_repos?tab=deleted").await.body;
+    assert!(!deleted(&alice).await.contains(LINK));
+
+    gq.delete().await;
+    for owner in [&alice, &carol] {
+        let html = deleted(owner).await;
+        assert!(html.contains(LINK) && html.contains("purged in 30 days"), "{html}");
+        let page = owner.get(&gq.app, "/alice/proj?view=settings_danger_zone").await;
+        assert!(page.body.contains(r#"value="restore_repo""#), "{}", page.body);
+    }
+    for other in [&maria, &mallory] {
+        let html = deleted(other).await;
+        assert!(!html.contains("alice/proj"), "{html}");
+    }
+
+    repo::restore(&gq.ctx, &gq.repo).await.unwrap();
+    assert!(!deleted(&alice).await.contains(LINK));
+}
+
 #[tokio::test]
 async fn an_admin_restores_a_deleted_repo() {
     let gq = Instance::new().await;

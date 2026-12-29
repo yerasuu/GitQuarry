@@ -1,6 +1,7 @@
 //! `/_repos`: the logged-in viewer's own repo dashboard, split by *how* they
 //! reach each repo rather than into one flat list — their own namespace, each
-//! group they belong to, and the repos someone granted them individually.
+//! group they belong to, and the repos someone granted them individually —
+//! and, apart from those, the deleted ones they may still restore.
 //! `/` stays the public landing page (`Public`/`Limited` only, see
 //! [`super::repo::handler_index`]), which is what the "explore" tab points
 //! back at.
@@ -11,13 +12,15 @@
 //! can't show which is which, so it can't answer "what would I lose if I
 //! left this group".
 
-use super::{AppError, State_, effective_locale, layout_for_viewer, tab_links, url_encode};
+use super::{AppError, State_, effective_locale, layout_for_viewer, repo_link, tab_links, url_encode};
 use crate::auth::web::login;
 use crate::auth::web::profile::{list_owned_repos, render_repo_table};
 use axum::extract::{Query, State};
 use axum::http::HeaderMap;
 use axum::response::{Html, IntoResponse, Redirect, Response};
+use gitquarry_core::auth::access;
 use gitquarry_core::auth::entities::{Group, User};
+use gitquarry_core::domain::repo::grace_seconds_remaining;
 use gitquarry_core::storage;
 use gitquarry_core::storage::entities::{OwnerRef, RepoConfig};
 use maud::{Html as Markup, html};
@@ -59,6 +62,7 @@ pub(crate) async fn handler_repos_get(
             }
         }
         "shared" => render_shared_tab(&granted_repos(&ctx, &me).await?, locale),
+        "deleted" => render_deleted_tab(&restorable_repos(&ctx, &me).await?, locale),
         _ => {
             let owner = OwnerRef::User(me.uid.clone());
             render_yours_tab(&list_owned_repos(&ctx, &owner, true, true).await?, locale)
@@ -81,7 +85,7 @@ pub(crate) async fn handler_repos_get(
     Ok(Html(layout_for_viewer(&ctx, &headers, "repos", "", &page, &topnav, locale).await).into_response())
 }
 
-/// "explore" is a link back to `/`, not a fourth rendering of the same
+/// "explore" is a link back to `/`, not another rendering of the same
 /// table: that page already lists everything a viewer can see without a
 /// grant, with its own search box and activity sidebar.
 fn tabs(locale: gitquarry_i18n::Locale) -> Vec<(&'static str, String, String)> {
@@ -100,6 +104,11 @@ fn tabs(locale: gitquarry_i18n::Locale) -> Vec<(&'static str, String, String)> {
             "shared",
             "/_repos?tab=shared".to_string(),
             gitquarry_i18n::web::repos::repos_tab_shared(locale),
+        ),
+        (
+            "deleted",
+            "/_repos?tab=deleted".to_string(),
+            gitquarry_i18n::web::repos::repos_tab_deleted(locale),
         ),
         (
             "explore",
@@ -142,6 +151,50 @@ async fn granted_repos(
     }
     out.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(out)
+}
+
+/// The deleted repos `me` may restore, by the check the restore itself makes,
+/// each with when it was deleted. Nothing else names them: a deleted repo is
+/// left out of every listing, and its page answers as if it weren't there.
+async fn restorable_repos(ctx: &gitquarry_core::app::AppContext, me: &User) -> Result<Vec<(String, u64)>, AppError> {
+    let backend = ctx.backend();
+    let mut out = Vec::new();
+    for uid in storage::settings::list_deleted_repo_uids(backend.as_ref()).await? {
+        // The index is a hint, and one unreadable config mustn't hide the rest.
+        let Ok((config, _etag)) = storage::settings::get_repo_config(backend.as_ref(), uid.as_str(), &ctx.cipher).await
+        else {
+            continue;
+        };
+        let Some(deleted_at) = config.deleted_at.filter(|_| config.purge_started_at.is_none()) else {
+            continue;
+        };
+        let permission =
+            access::effective_permission_for_user(backend.as_ref(), &ctx.cipher, me, &config.full_name).await?;
+        if access::can_manage_repo_members(permission, me.is_admin) {
+            out.push((config.full_name, deleted_at));
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+fn render_deleted_tab(repos: &[(String, u64)], locale: gitquarry_i18n::Locale) -> Markup {
+    use gitquarry_i18n::web::repos as t;
+    html! {
+        p class="muted" { (t::repos_deleted_prose(locale)) }
+        @if repos.is_empty() {
+            p class="muted" { (t::repos_none_deleted(locale)) }
+        } @else {
+            table class="list" {
+                @for (name, deleted_at) in repos {
+                    tr {
+                        td { a href=(repo_link(name, "settings_danger_zone", "").to_string()) { (name) } }
+                        td class="muted" { (t::repos_days_left(locale, grace_seconds_remaining(*deleted_at).div_ceil(86_400))) }
+                    }
+                }
+            }
+        }
+    }
 }
 
 pub fn render_yours_tab(repos: &[(String, RepoConfig)], locale: gitquarry_i18n::Locale) -> Markup {

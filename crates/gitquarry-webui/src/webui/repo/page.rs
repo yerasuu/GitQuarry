@@ -38,6 +38,7 @@ use axum::extract::{Path, Query, RawQuery, State};
 use axum::http::HeaderMap;
 use axum::response::{Html, IntoResponse, Response};
 use gitquarry_core::app::AppContext;
+use gitquarry_core::auth::access;
 use gitquarry_core::{git, validate};
 use std::collections::HashMap;
 
@@ -96,9 +97,7 @@ pub(crate) async fn handler_repo(
     let (config, _etag) = resolved.remote.find_repo_config().await?.ok_or_else(not_found)?;
     let description = config.description.clone();
     let description = description.as_deref();
-    let owner =
-        gitquarry_core::auth::access::resolve_owner_display(ctx.backend().as_ref(), &ctx.cipher, config.owner.as_ref())
-            .await?;
+    let owner = access::resolve_owner_display(ctx.backend().as_ref(), &ctx.cipher, config.owner.as_ref()).await?;
     let owner = owner.as_deref();
 
     let view = params.get("view").map_or("about", String::as_str);
@@ -110,21 +109,27 @@ pub(crate) async fn handler_repo(
         // Webhooks and required reviewers are the sections a repo's own
         // `Maintainer` may open, the latter because a refused merge sends
         // them there to take off a reviewer who can't approve any more:
-        // every other section's GET stays admin-only. So does a deleted
-        // repo's, except for its `Owner` in the section it is restored from,
-        // which is also what its settings open on. A repo the caller
+        // every other section's GET stays admin-only. An `Owner` who isn't
+        // one also gets the section the repo is deleted and restored from,
+        // which is what its settings open on for them, and all there is of a
+        // deleted repo's. A repo the caller
         // can't see answers a refusal as if it didn't exist, like any other
         // view: the login redirect or 403 would confirm it does.
         let me = login::current_user(&ctx, &headers).await;
         let hidden = repo_settings::hidden_by_deletion(&config, me.as_ref());
-        let view = if hidden && view == "settings" {
-            "settings_danger_zone"
-        } else {
-            view
+        let not_admin = me
+            .as_ref()
+            .filter(|user| !user.is_admin && matches!(view, "settings" | "settings_danger_zone"));
+        let as_owner = match not_admin {
+            Some(user) => {
+                let backend = ctx.backend();
+                access::can_manage_repo_members_for(backend.as_ref(), &ctx.cipher, &user.username, &name).await?
+            }
+            None => false,
         };
-        let restoring = hidden && view == "settings_danger_zone";
-        let refused = if restoring {
-            repo_settings::require_repo_authority(&ctx, &headers, &name, Authority::Ownership).await?
+        let view = if as_owner { "settings_danger_zone" } else { view };
+        let refused = if as_owner {
+            None
         } else if matches!(view, "settings_webhooks" | "settings_reviewers") {
             repo_settings::require_repo_authority(&ctx, &headers, &name, Authority::Settings).await?
         } else {
@@ -147,7 +152,7 @@ pub(crate) async fn handler_repo(
             }
             return Ok(resp);
         }
-        if hidden && !restoring {
+        if hidden && !as_owner {
             return Err(AppError::not_found(anyhow::anyhow!(
                 "{}",
                 gitquarry_i18n::shared::repo::repo_not_found_in_bucket(locale, &name)
@@ -175,12 +180,9 @@ pub(crate) async fn handler_repo(
             },
         );
         // A repo can't go to an account that can't be read.
-        let users = gitquarry_core::auth::access::list_all_users(&ctx.backend(), &ctx.cipher)
-            .await?
-            .items;
-        let group_names = gitquarry_core::auth::access::list_group_names(ctx.backend().as_ref()).await?;
-        let granted =
-            gitquarry_core::auth::access::list_repo_permissions(&ctx.backend(), &ctx.cipher, &resolved.uid).await?;
+        let users = access::list_all_users(&ctx.backend(), &ctx.cipher).await?.items;
+        let group_names = access::list_group_names(ctx.backend().as_ref()).await?;
+        let granted = access::list_repo_permissions(&ctx.backend(), &ctx.cipher, &resolved.uid).await?;
         let reviewers_without_grant =
             repo_settings::fetch_reviewers_without_grant(&ctx, &resolved.uid, &config, view).await?;
         let (manifest, _etag) = resolved.remote.get_manifest().await?;
