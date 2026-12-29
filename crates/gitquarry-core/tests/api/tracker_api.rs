@@ -428,7 +428,10 @@ async fn issue_fields_of_a_repo_that_never_edited_them_are_the_defaults() {
         serde_json::json!({"id": "urgent", "name": "Urgent"})
     );
     assert_eq!(json["priorities"].as_array().unwrap().len(), 4);
-    assert_eq!(json["kinds"][2], serde_json::json!({"id": "task", "name": "Task"}));
+    assert_eq!(
+        json["kinds"][2],
+        serde_json::json!({"id": "task", "name": "Task", "level": 3})
+    );
 }
 
 #[tokio::test]
@@ -439,6 +442,7 @@ async fn issue_fields_answer_the_saved_lists_in_order() {
     let choice = |id: &str, name: &str| storage::entities::IssueChoice {
         id: id.to_string(),
         name: name.to_string(),
+        level: None,
     };
     config.issue_priorities = vec![choice("p0", "P0"), choice("p1", "P1")];
     config.issue_kinds = vec![choice("chore", "Chore")];

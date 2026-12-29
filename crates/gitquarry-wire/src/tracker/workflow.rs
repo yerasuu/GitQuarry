@@ -45,31 +45,56 @@ pub fn default_workflow_states() -> Vec<WorkflowState> {
 pub struct IssueChoice {
     pub id: String,
     pub name: String,
+    /// A kind's place in the hierarchy, 1 the highest; what [`kind_nests_under`]
+    /// compares. `None` on every priority and on a kind the hierarchy doesn't
+    /// restrict. A release without this field drops it on its next write of
+    /// the config, which loses the rule and leaves the issues as they are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<u8>,
 }
 
-fn choices(entries: &[(&str, &str)]) -> Vec<IssueChoice> {
+fn choices(entries: &[(&str, &str, Option<u8>)]) -> Vec<IssueChoice> {
     entries
         .iter()
-        .map(|(id, name)| IssueChoice {
+        .map(|(id, name, level)| IssueChoice {
             id: (*id).to_string(),
             name: (*name).to_string(),
+            level: *level,
         })
         .collect()
+}
+
+/// Whether an issue of kind `child` may have one of kind `parent` as its
+/// parent: the child's level must be deeper, skipping some allowed. An unset
+/// kind, one missing from `kinds` and one with no level fit anywhere.
+pub fn kind_nests_under(kinds: &[IssueChoice], child: Option<&str>, parent: Option<&str>) -> bool {
+    let level = |id: Option<&str>| kinds.iter().find(|kind| Some(kind.id.as_str()) == id)?.level;
+    match (level(child), level(parent)) {
+        (Some(child), Some(parent)) => child > parent,
+        _ => true,
+    }
 }
 
 /// What a repo that never edited its priorities offers.
 pub fn default_issue_priorities() -> Vec<IssueChoice> {
     choices(&[
-        ("urgent", "Urgent"),
-        ("high", "High"),
-        ("medium", "Medium"),
-        ("low", "Low"),
+        ("urgent", "Urgent", None),
+        ("high", "High", None),
+        ("medium", "Medium", None),
+        ("low", "Low", None),
     ])
 }
 
 /// What a repo that never edited its kinds offers.
 pub fn default_issue_kinds() -> Vec<IssueChoice> {
-    choices(&[("bug", "Bug"), ("feature", "Feature"), ("task", "Task")])
+    choices(&[
+        ("epic", "Epic", Some(1)),
+        ("feature", "Feature", Some(2)),
+        ("task", "Task", Some(3)),
+        ("issue", "Issue", Some(3)),
+        ("bug", "Bug", Some(3)),
+        ("subtask", "Subtask", Some(4)),
+    ])
 }
 
 use serde::{Deserialize, Serialize};

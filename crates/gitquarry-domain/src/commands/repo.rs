@@ -49,7 +49,7 @@ Settings, whose VALUE replaces the old one whole ('' clears it):
   lfs-max-blob-size      a size like 100M
   workflow-states        one 'id | name' or 'id | name | terminal' per line
   issue-priorities       one 'id | name' per line
-  issue-kinds            one 'id | name' per line
+  issue-kinds            one 'id | name' or 'id | name | level' per line
 'show' prints them as 'set' takes them. The last three can't drop an entry an
 issue uses; that asks the running gitquarry-tracker, and with none configured
 every entry counts as used.

@@ -13,7 +13,9 @@ async fn issue_fields_form_shows_the_defaults_until_saved() {
         html.contains("urgent | Urgent\nhigh | High\nmedium | Medium\nlow | Low"),
         "{html}"
     );
-    assert!(html.contains("bug | Bug\nfeature | Feature\ntask | Task"), "{html}");
+    assert!(html.contains(
+            "epic | Epic | 1\nfeature | Feature | 2\ntask | Task | 3\nissue | Issue | 3\nbug | Bug | 3\nsubtask | Subtask | 4"
+        ), "{html}");
     assert!(
         html.contains(r#"href="/alice/proj?view=settings_issue_fields">priorities and kinds</a>"#),
         "{html}"
@@ -45,7 +47,7 @@ async fn a_maintainer_saves_priorities_and_kinds_and_each_is_audited() {
                 ("conf_action", "set_issue_kinds"),
                 (
                     "issue_kinds",
-                    "bug | Defect\nfeature | Feature\ntask | Task\nchore | Chore",
+                    "epic | Epic | 1\nfeature | Feature | 2\ntask | Task | 3\nissue | Issue | 3\nbug | Defect |\nsubtask | Subtask | 4\nchore | Chore",
                 ),
             ],
         )
@@ -55,8 +57,13 @@ async fn a_maintainer_saves_priorities_and_kinds_and_each_is_audited() {
     let config = gq.config().await;
     let ids = |c: &[gitquarry_core::storage::entities::IssueChoice]| c.iter().map(|c| c.id.clone()).collect::<Vec<_>>();
     assert_eq!(ids(&config.issue_priorities), ["urgent", "high", "medium", "low", "p4"]);
-    assert_eq!(ids(&config.issue_kinds), ["bug", "feature", "task", "chore"]);
-    assert_eq!(config.issue_kinds[0].name, "Defect");
+    assert_eq!(
+        ids(&config.issue_kinds),
+        ["epic", "feature", "task", "issue", "bug", "subtask", "chore"]
+    );
+    assert_eq!(config.issue_kinds[4].name, "Defect");
+    let levels: Vec<_> = config.issue_kinds.iter().map(|c| c.level).collect();
+    assert_eq!(levels, [Some(1), Some(2), Some(3), Some(3), None, Some(4), None]);
 
     let audit = gitquarry_core::storage::audit::list_recent(&gq.ctx.backend(), &gq.ctx.cipher)
         .await
@@ -126,6 +133,26 @@ async fn a_rejected_list_keeps_what_was_typed_and_says_why() {
         )
         .await;
     assert!(page.body.contains("invalid id"), "{}", page.body);
+}
+
+#[tokio::test]
+async fn a_level_is_a_kinds_alone_and_within_range() {
+    let gq = Instance::new().await;
+    let root = gq.login("root").await;
+    for (field, line, refusal) in [
+        ("issue_kinds", "epic | Epic | 0", "invalid level"),
+        ("issue_kinds", "epic | Epic | 17", "invalid level"),
+        ("issue_kinds", "epic | Epic | 300", "invalid level"),
+        ("issue_kinds", "epic | Epic | top", "invalid level"),
+        ("issue_kinds", "epic | Epic | 1 | x", "id | name | level): epic"),
+        ("issue_priorities", "p0 | P0 | 1", "(expected id | name): p0"),
+    ] {
+        let action = format!("set_{field}");
+        let page = gq.save(&root, &[("conf_action", action.as_str()), (field, line)]).await;
+        assert!(page.body.contains(refusal), "{line}: {}", page.body);
+    }
+    let config = gq.config().await;
+    assert!(config.issue_kinds.is_empty() && config.issue_priorities.is_empty());
 }
 
 /// With no tracker to ask, every current entry counts as used: entries can

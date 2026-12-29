@@ -88,11 +88,11 @@ async fn an_unknown_priority_or_kind_is_refused_and_nothing_is_written() {
             "Bug",
             "b",
             "alice",
-            fields(None, Some("epic")),
+            fields(None, Some("nope")),
             Locale::En,
         )
         .await,
-        "epic",
+        "nope",
     );
     let issue = create(&state, &target, "Bug", "b", "alice").await.unwrap();
     assert_invalid(
@@ -111,6 +111,7 @@ async fn a_repo_with_its_own_sets_accepts_only_those() {
     fake.issue_fields.lock().unwrap().priorities = vec![IssueChoice {
         id: "p0".to_string(),
         name: "P0".to_string(),
+        level: None,
     }];
     let issue = create(&state, &target, "Bug", "b", "alice").await.unwrap();
     assert_invalid(
@@ -166,6 +167,7 @@ async fn an_issue_keeps_a_priority_removed_from_the_set_when_edited() {
     fake.issue_fields.lock().unwrap().priorities = vec![IssueChoice {
         id: "p0".to_string(),
         name: "P0".to_string(),
+        level: None,
     }];
     assert_eq!(
         edit_fields(&state, &target, issue.number, fields(Some("low"), None))

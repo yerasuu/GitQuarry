@@ -7,6 +7,14 @@ msg!(invalid_line(line: &str) {
     Locale::Es => "linea invalida (se espera id | nombre): {line}",
     Locale::En => "invalid line (expected id | name): {line}",
 });
+msg!(invalid_kind_line(line: &str) {
+    Locale::Es => "linea invalida (se espera id | nombre, o id | nombre | nivel): {line}",
+    Locale::En => "invalid line (expected id | name, or id | name | level): {line}",
+});
+msg!(invalid_level(id: &str, max: u8) {
+    Locale::Es => "nivel invalido para \"{id}\" (de 1 a {max}, o vacio para no tener)",
+    Locale::En => "invalid level for \"{id}\" (1 to {max}, or empty for none)",
+});
 msg!(invalid_id(id: &str) {
     Locale::Es => "id invalido (a-z, 0-9 y '-', max 32, y no \"none\"): {id}",
     Locale::En => "invalid id (a-z, 0-9 and '-', max 32, and not \"none\"): {id}",

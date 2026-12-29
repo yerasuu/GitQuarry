@@ -20,8 +20,12 @@ pub const MAX_ISSUE_CHOICES: usize = 16;
 /// Rendered inside a badge on every list row.
 const MAX_CHOICE_NAME_LEN: usize = 32;
 
-/// The settings form's text: one `id | name` line per entry, in order. The
-/// inverse of [`parse_choices`].
+/// The deepest level a kind takes: one per entry a list can have, so every
+/// kind can sit at a level of its own.
+const MAX_KIND_LEVEL: u8 = 16;
+
+/// The settings form's text: one line per entry, in order, `id | name` or, for
+/// a kind with a level, `id | name | level`. The inverse of [`parse_choices`].
 pub fn format_choices(choices: &[IssueChoice]) -> String {
     let mut text = String::new();
     for c in choices {
@@ -29,19 +33,24 @@ pub fn format_choices(choices: &[IssueChoice]) -> String {
             text.push('\n');
         }
         let _ = write!(text, "{} | {}", c.id, c.name);
+        if let Some(level) = c.level {
+            let _ = write!(text, " | {level}");
+        }
     }
     text
 }
 
 /// Bails on the first malformed line rather than dropping it: a dropped line
 /// is a deleted entry, which is exactly what the in-use check guards.
-fn parse_choices(raw: &str, locale: Locale) -> Result<Vec<IssueChoice>> {
+fn parse_choices(raw: &str, field: IssueField, locale: Locale) -> Result<Vec<IssueChoice>> {
     let mut choices = Vec::new();
     let mut seen = HashSet::new();
     for line in raw.lines().map(str::trim).filter(|l| !l.is_empty()) {
         let mut fields = line.split('|').map(str::trim);
-        let (Some(id), Some(name), None) = (fields.next(), fields.next(), fields.next()) else {
-            bail!(t::invalid_line(locale, line));
+        let (id, name, level) = match (fields.next(), fields.next(), fields.next(), fields.next(), field) {
+            (Some(id), Some(name), None, None, _) => (id, name, None),
+            (Some(id), Some(name), Some(level), None, IssueField::Kind) => (id, name, Some(level)),
+            _ => bail!(field.invalid_line_error(locale, line)),
         };
         if crate::validate::validate_issue_choice_id(id).is_err() {
             bail!(t::invalid_id(locale, id));
@@ -49,12 +58,19 @@ fn parse_choices(raw: &str, locale: Locale) -> Result<Vec<IssueChoice>> {
         if name.is_empty() || name.len() > MAX_CHOICE_NAME_LEN || name.contains(char::is_control) {
             bail!(t::invalid_name(locale, id));
         }
+        // The column left blank, as someone filling in a table would.
+        let level = match level.filter(|level| !level.is_empty()).map(str::parse) {
+            None => None,
+            Some(Ok(level)) if (1..=MAX_KIND_LEVEL).contains(&level) => Some(level),
+            Some(_) => bail!(t::invalid_level(locale, id, MAX_KIND_LEVEL)),
+        };
         if !seen.insert(id) {
             bail!(t::duplicate_id(locale, id));
         }
         choices.push(IssueChoice {
             id: id.to_string(),
             name: name.to_string(),
+            level,
         });
     }
     if choices.len() > MAX_ISSUE_CHOICES {
@@ -82,6 +98,13 @@ impl IssueField {
         match self {
             Self::Priority => &mut config.issue_priorities,
             Self::Kind => &mut config.issue_kinds,
+        }
+    }
+
+    fn invalid_line_error(self, locale: Locale, line: &str) -> String {
+        match self {
+            Self::Priority => t::invalid_line(locale, line),
+            Self::Kind => t::invalid_kind_line(locale, line),
         }
     }
 
@@ -126,11 +149,12 @@ pub async fn choices_in_use(
 /// from tracker's own scan) must still be in the resulting effective list,
 /// so no issue is left pointing at an entry nobody can pick or filter by.
 /// An in-use id already missing from the current list is not checked: it
-/// can't be dropped twice, and refusing on it would block every save.
+/// can't be dropped twice, and refusing on it would block every save. New
+/// levels don't look at the issues: what they no longer allow stays stored.
 ///
 /// # Errors
 ///
-/// A malformed line, a duplicate or invalid id, more than
+/// A malformed line, a duplicate or invalid id, a level out of range, more than
 /// [`MAX_ISSUE_CHOICES`], an in-use id missing from the result, or a failed
 /// read/write of the repo config.
 pub async fn set_choices(
@@ -141,7 +165,7 @@ pub async fn set_choices(
     in_use: &BTreeSet<String>,
     locale: Locale,
 ) -> Result<(Cas, Vec<IssueChoice>)> {
-    let choices = parse_choices(raw, locale)?;
+    let choices = parse_choices(raw, field, locale)?;
     let (mut config, etag) = resolved.remote.get_repo_config().await?;
     let current: Vec<String> = field
         .effective(&config)

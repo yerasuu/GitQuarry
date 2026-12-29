@@ -367,10 +367,37 @@ fn a_repo_config_that_never_edited_its_issue_fields_uses_and_writes_the_defaults
         ids(&old.effective_issue_priorities()),
         ["urgent", "high", "medium", "low"]
     );
-    assert_eq!(ids(&old.effective_issue_kinds()), ["bug", "feature", "task"]);
+    let kinds = old.effective_issue_kinds();
+    let levels: Vec<_> = kinds.iter().map(|c| (c.id.as_str(), c.level)).collect();
+    assert_eq!(
+        levels,
+        [
+            ("epic", Some(1)),
+            ("feature", Some(2)),
+            ("task", Some(3)),
+            ("issue", Some(3)),
+            ("bug", Some(3)),
+            ("subtask", Some(4)),
+        ]
+    );
     let written = serde_json::to_value(&old).unwrap();
     assert!(written.get("issue_priorities").is_none(), "{written}");
     assert!(written.get("issue_kinds").is_none(), "{written}");
+}
+
+/// A list saved before levels existed gets none: its repo has rules only once
+/// someone writes them.
+#[test]
+fn a_kind_saved_without_a_level_reads_and_is_written_back_without_one() {
+    use gitquarry_core::storage::entities::RepoConfig;
+    let raw = r#"{"uid":"u1","full_name":"acme/proj","labels":[],"issue_kinds":[{"id":"task","name":"Task"}]}"#;
+    let old: RepoConfig = serde_json::from_str(raw).unwrap();
+    assert_eq!(old.effective_issue_kinds()[0].level, None);
+    let written = serde_json::to_value(&old).unwrap();
+    assert_eq!(
+        written["issue_kinds"],
+        serde_json::json!([{"id": "task", "name": "Task"}])
+    );
 }
 
 /// kb #168: a config written before the setting existed gets the owner's

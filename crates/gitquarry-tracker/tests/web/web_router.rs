@@ -338,12 +338,12 @@ async fn an_edit_with_an_unknown_kind_is_a_400_with_its_message() {
         &format!("/_internal/issues/{}/edit?uid={uid}", created.number),
         Some(serde_json::json!({
             "actor": "alice", "title": "Bug", "body": "b", "labels_csv": "", "assignees_csv": "", "milestone": null,
-            "kind": "epic",
+            "kind": "nope",
         })),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert!(body.contains("epic"), "{body}");
+    assert!(body.contains("nope"), "{body}");
 }
 
 #[tokio::test]

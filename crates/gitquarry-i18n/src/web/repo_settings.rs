@@ -133,8 +133,8 @@ msg!(workflow_saved() { Locale::Es => "flujo de issues actualizado.", Locale::En
 
 msg!(issue_fields_heading() { Locale::Es => "prioridades y tipos", Locale::En => "priorities and kinds" });
 msg!(issue_fields_prose() {
-    Locale::Es => "Prioridades y tipos que puede llevar un issue, uno por linea: id | nombre. Las prioridades van de mayor a menor; ordenar por prioridad sigue este orden. Vacio vuelve a los valores por defecto. Una entrada que usa algun issue no se puede borrar.",
-    Locale::En => "The priorities and kinds an issue can carry, one per line: id | name. Priorities go from highest to lowest; sorting by priority follows this order. Empty goes back to the defaults. An entry any issue uses can't be deleted.",
+    Locale::Es => "Prioridades y tipos que puede llevar un issue, uno por linea: id | nombre. Las prioridades van de mayor a menor; ordenar por prioridad sigue este orden. Vacio vuelve a los valores por defecto. Una entrada que usa algun issue no se puede borrar. Un tipo puede llevar ademas un nivel: id | nombre | nivel, con 1 como el mas alto. Una tarea solo puede colgar de otra cuyo tipo tenga un nivel mas alto; un tipo sin nivel vale en cualquier sitio. Cambiar los niveles no toca lo ya guardado.",
+    Locale::En => "The priorities and kinds an issue can carry, one per line: id | name. Priorities go from highest to lowest; sorting by priority follows this order. Empty goes back to the defaults. An entry any issue uses can't be deleted. A kind can also carry a level: id | name | level, with 1 the highest. A task can only sit under one whose kind has a higher level; a kind with no level fits anywhere. Changing the levels leaves what is stored as it is.",
 });
 msg!(issue_priorities_label() { Locale::Es => "prioridades", Locale::En => "priorities" });
 msg!(issue_kinds_label() { Locale::Es => "tipos", Locale::En => "kinds" });
