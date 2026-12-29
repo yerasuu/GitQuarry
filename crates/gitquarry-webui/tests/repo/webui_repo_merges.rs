@@ -240,8 +240,8 @@ async fn the_merge_request_forms_show_on_the_issues_they_mention() {
 
     for (issue, actor) in [(1, "alice"), (2, "bob")] {
         for (locale, text) in [
-            ("en", "mentioned the issue in merge request"),
-            ("es", "mencionó el issue en el merge request"),
+            ("en", "mentioned the task in merge request"),
+            ("es", "mencionó la tarea en el merge request"),
         ] {
             let uri = format!("/team/proj?view=issue&number={issue}");
             let html = Session::get_as(&f.app, &uri, Some(&format!("locale={locale}")))

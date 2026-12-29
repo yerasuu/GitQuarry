@@ -96,7 +96,7 @@ async fn a_developer_binds_a_column_from_its_settings_form() {
         .await;
     assert!(resp.status.is_redirection(), "{}: {}", resp.status, resp.body);
     let html = page(&app, &dev).await;
-    assert!(html.contains("moves issues to: In progress"), "{html}");
+    assert!(html.contains("moves tasks to: In progress"), "{html}");
     assert!(
         html.contains(r#"<option value="doing" selected>In progress</option>"#),
         "{html}"
@@ -320,14 +320,14 @@ async fn a_card_whose_issue_moved_elsewhere_is_marked() {
         .await
         .unwrap();
     let (app, dev) = session_as(&f, "dev", Permission::Developer).await;
-    assert!(!page(&app, &dev).await.contains("issue is in:"));
+    assert!(!page(&app, &dev).await.contains("task is in:"));
 
     let _ = issue::transition(&f.tracker, &f.target, number, "done", "alice", Locale::En)
         .await
         .unwrap();
     let html = page(&app, &dev).await;
     assert!(
-        html.contains(r#"<span class="badge warn">issue is in: Done</span>"#),
+        html.contains(r#"<span class="badge warn">task is in: Done</span>"#),
         "{html}"
     );
     assert_eq!(column_of(&f, 0).await, 1);
@@ -346,7 +346,7 @@ async fn a_card_whose_issue_moved_elsewhere_is_marked() {
     )
     .await;
     assert_eq!(state_of(&f, number).await, "doing");
-    assert!(!page(&app, &dev).await.contains("issue is in:"));
+    assert!(!page(&app, &dev).await.contains("task is in:"));
 }
 
 #[tokio::test]
@@ -357,7 +357,7 @@ async fn a_card_in_an_unbound_column_is_never_marked() {
         .await
         .unwrap();
     let (app, dev) = session_as(&f, "dev", Permission::Developer).await;
-    assert!(!page(&app, &dev).await.contains("issue is in:"));
+    assert!(!page(&app, &dev).await.contains("task is in:"));
 }
 
 #[tokio::test]

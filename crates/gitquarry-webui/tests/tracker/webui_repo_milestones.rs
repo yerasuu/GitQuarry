@@ -364,7 +364,7 @@ async fn the_milestones_page_shows_counts_derived_from_the_issues() {
     .unwrap();
 
     let html = view(&f, "view=milestones", None).await;
-    assert!(html.contains("1 open issue(s) · 0 closed"), "{html}");
+    assert!(html.contains("1 open task(s) · 0 closed"), "{html}");
     let healed = gitquarry_tracker::domain::milestone::get(&f.tracker, &f.target, milestone.number)
         .await
         .unwrap()
@@ -478,8 +478,8 @@ const MILESTONES_MISSING: [(&str, &str); 2] = [
     ("locale=es", "faltan milestones en esta página: 1 no se pueden leer"),
 ];
 const ISSUES_MISSING: [(&str, &str); 2] = [
-    ("locale=en", "an issue is missing from this page: 1 can't be read"),
-    ("locale=es", "falta un issue en esta página: 1 no se puede leer"),
+    ("locale=en", "a task is missing from this page: 1 can't be read"),
+    ("locale=es", "falta una tarea en esta página: 1 no se puede leer"),
 ];
 
 /// One damaged milestone took down its own list and every page that names
@@ -517,7 +517,7 @@ async fn pages_show_the_other_issues_and_warn_of_a_damaged_one() {
     two_milestones_with_an_issue_each(&undamaged).await;
     let whole = view(&undamaged, "view=issues", None).await;
     assert!(whole.contains("second bug"), "{whole}");
-    assert!(!whole.contains("issues are missing"), "{whole}");
+    assert!(!whole.contains("tasks are missing"), "{whole}");
 
     let f = tracker_fixture(&[]).await;
     two_milestones_with_an_issue_each(&f).await;

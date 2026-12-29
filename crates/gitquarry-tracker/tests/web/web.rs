@@ -92,7 +92,7 @@ async fn a_domain_refusal_keeps_its_message_under_the_matching_status() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert!(body.contains("issue title"), "{body}");
+    assert!(body.contains("task title"), "{body}");
 
     let (status, body) = post(
         &format!("{base}/issues/99/close?uid={uid}"),

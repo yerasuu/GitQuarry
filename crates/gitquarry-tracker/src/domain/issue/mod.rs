@@ -53,12 +53,12 @@ fn validate_issue_title(title: &str) -> Result<String> {
     let title = title.trim();
     if title.is_empty() || title.len() > MAX_ISSUE_TITLE_LEN {
         bail!(DomainError::Invalid(format!(
-            "empty or too-long issue title (max {MAX_ISSUE_TITLE_LEN} bytes)"
+            "empty or too-long task title (max {MAX_ISSUE_TITLE_LEN} bytes)"
         )));
     }
     if title.contains(|c: char| c.is_control()) {
         bail!(DomainError::Invalid(
-            "invalid issue title (control characters)".to_string()
+            "invalid task title (control characters)".to_string()
         ));
     }
     Ok(title.to_string())

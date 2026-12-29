@@ -192,10 +192,10 @@ const MAX_ISSUE_TITLE_LEN: usize = 256;
 pub fn validate_issue_title(title: &str) -> Result<String> {
     let title = title.trim();
     if title.is_empty() || title.len() > MAX_ISSUE_TITLE_LEN {
-        bail!("empty or too-long issue title (max {MAX_ISSUE_TITLE_LEN} bytes)");
+        bail!("empty or too-long task title (max {MAX_ISSUE_TITLE_LEN} bytes)");
     }
     if title.contains(|c: char| c.is_control()) {
-        bail!("invalid issue title (control characters)");
+        bail!("invalid task title (control characters)");
     }
     Ok(title.to_string())
 }
@@ -345,7 +345,7 @@ pub fn validate_issue_choice_id(id: &str) -> Result<()> {
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
     if !ok {
-        bail!("invalid issue priority or kind id (a-z, 0-9, '-', max {MAX_ISSUE_CHOICE_ID_LEN}, not none): {id}");
+        bail!("invalid task priority or kind id (a-z, 0-9, '-', max {MAX_ISSUE_CHOICE_ID_LEN}, not none): {id}");
     }
     Ok(())
 }

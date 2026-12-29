@@ -47,9 +47,9 @@ msg!(bulk_label_required() {
     Locale::En => "pick the label to add or remove",
 });
 
-msg!(open_status() { Locale::Es => "abierto", Locale::En => "open" });
-msg!(closed_status() { Locale::Es => "cerrado", Locale::En => "closed" });
-msg!(all_status_filter() { Locale::Es => "todos", Locale::En => "all" });
+msg!(open_status() { Locale::Es => "abierta", Locale::En => "open" });
+msg!(closed_status() { Locale::Es => "cerrada", Locale::En => "closed" });
+msg!(all_status_filter() { Locale::Es => "todas", Locale::En => "all" });
 
 msg!(new_issue_heading() { Locale::Es => "nueva tarea", Locale::En => "new task" });
 msg!(issue_template_label() { Locale::Es => "plantilla:", Locale::En => "template:" });
@@ -58,30 +58,30 @@ msg!(title_label() { Locale::Es => "título", Locale::En => "title" });
 msg!(body_label() { Locale::Es => "descripción", Locale::En => "description" });
 msg!(create_issue_button() { Locale::Es => "crear tarea", Locale::En => "create task" });
 
-msg!(opened_by_prefix() { Locale::Es => "abierto por ", Locale::En => "opened by " });
+msg!(opened_by_prefix() { Locale::Es => "abierta por ", Locale::En => "opened by " });
 msg!(opened_by_middle() { Locale::Es => " el ", Locale::En => " on " });
-msg!(closed_by_prefix() { Locale::Es => "cerrado por ", Locale::En => "closed by " });
+msg!(closed_by_prefix() { Locale::Es => "cerrada por ", Locale::En => "closed by " });
 msg!(close_button() { Locale::Es => "cerrar", Locale::En => "close" });
 msg!(reopen_button() { Locale::Es => "reabrir", Locale::En => "reopen" });
 msg!(lock_button() { Locale::Es => "bloquear la conversación", Locale::En => "lock the conversation" });
 msg!(unlock_button() { Locale::Es => "desbloquear la conversación", Locale::En => "unlock the conversation" });
 msg!(pin_button() { Locale::Es => "fijar", Locale::En => "pin" });
 msg!(unpin_button() { Locale::Es => "desfijar", Locale::En => "unpin" });
-msg!(locked_badge() { Locale::Es => "bloqueado", Locale::En => "locked" });
-msg!(pinned_badge() { Locale::Es => "fijado", Locale::En => "pinned" });
+msg!(locked_badge() { Locale::Es => "bloqueada", Locale::En => "locked" });
+msg!(pinned_badge() { Locale::Es => "fijada", Locale::En => "pinned" });
 msg!(locked_comment_notice() {
     Locale::Es => "Esta conversación está bloqueada: solo los developers del repo pueden comentar.",
     Locale::En => "This conversation is locked: only the repo's developers can comment.",
 });
 msg!(pinned_heading() { Locale::Es => "Fijadas", Locale::En => "Pinned" });
 msg!(pin_limit_reached(max: usize) {
-    Locale::Es => "ya hay {max} issues fijados en este repo; desfija uno antes",
-    Locale::En => "this repo already has {max} pinned issues; unpin one first",
+    Locale::Es => "ya hay {max} tareas fijadas en este repo; desfija una antes",
+    Locale::En => "this repo already has {max} pinned tasks; unpin one first",
 });
 msg!(state_label() { Locale::Es => "estado", Locale::En => "state" });
 msg!(move_to_state_button() { Locale::Es => "mover", Locale::En => "move" });
 
-msg!(edit_heading() { Locale::Es => "editar issue", Locale::En => "edit issue" });
+msg!(edit_heading() { Locale::Es => "editar tarea", Locale::En => "edit task" });
 msg!(labels_label() { Locale::Es => "etiquetas", Locale::En => "labels" });
 msg!(labels_placeholder() { Locale::Es => "separadas por comas", Locale::En => "comma-separated" });
 msg!(assignees_label() { Locale::Es => "asignados", Locale::En => "assignees" });
@@ -95,8 +95,8 @@ msg!(any_kind_option() { Locale::Es => "cualquier tipo", Locale::En => "any kind
 msg!(sort_label() { Locale::Es => "ordenar", Locale::En => "sort" });
 msg!(sort_newest_option() { Locale::Es => "más recientes", Locale::En => "newest" });
 msg!(sort_priority_option() { Locale::Es => "por prioridad", Locale::En => "by priority" });
-msg!(sort_oldest_option() { Locale::Es => "más antiguos", Locale::En => "oldest" });
-msg!(sort_updated_option() { Locale::Es => "actualizados recientemente", Locale::En => "recently updated" });
+msg!(sort_oldest_option() { Locale::Es => "más antiguas", Locale::En => "oldest" });
+msg!(sort_updated_option() { Locale::Es => "actualizadas recientemente", Locale::En => "recently updated" });
 msg!(any_label_option() { Locale::Es => "cualquier etiqueta", Locale::En => "any label" });
 msg!(any_milestone_option() { Locale::Es => "cualquier milestone", Locale::En => "any milestone" });
 msg!(label_filter_label() { Locale::Es => "etiqueta", Locale::En => "label" });
@@ -130,7 +130,7 @@ msg!(kind_subtask() { Locale::Es => "Subtarea", Locale::En => "Subtask" });
 msg!(kind_bug() { Locale::Es => "Error", Locale::En => "Bug" });
 msg!(kind_feature() { Locale::Es => "Funcionalidad", Locale::En => "Feature" });
 msg!(kind_task() { Locale::Es => "Tarea", Locale::En => "Task" });
-msg!(hierarchy_nav_label() { Locale::Es => "jerarquía del issue", Locale::En => "issue hierarchy" });
+msg!(hierarchy_nav_label() { Locale::Es => "jerarquía de la tarea", Locale::En => "task hierarchy" });
 msg!(level_mismatch_banner() {
     Locale::Es => "los niveles de los tipos no permiten esta jerarquía con",
     Locale::En => "the levels of the kinds don't allow this hierarchy with",
@@ -165,13 +165,13 @@ msg!(related_heading() { Locale::Es => "tareas relacionadas", Locale::En => "rel
 msg!(estimate_label() { Locale::Es => "estimación", Locale::En => "estimate" });
 msg!(estimate_points(points: u32) { Locale::Es => "{points} puntos", Locale::En => "{points} points" });
 msg!(relations_heading() { Locale::Es => "jerarquía y dependencias", Locale::En => "hierarchy and dependencies" });
-msg!(parent_label() { Locale::Es => "issue padre", Locale::En => "parent issue" });
-msg!(parent_placeholder() { Locale::Es => "número de issue, vacío para ninguno", Locale::En => "issue number, empty for none" });
-msg!(issue_numbers_placeholder() { Locale::Es => "números de issue separados por comas", Locale::En => "comma-separated issue numbers" });
+msg!(parent_label() { Locale::Es => "tarea padre", Locale::En => "parent task" });
+msg!(parent_placeholder() { Locale::Es => "número de tarea, vacío para ninguna", Locale::En => "task number, empty for none" });
+msg!(issue_numbers_placeholder() { Locale::Es => "números de tarea separados por comas", Locale::En => "comma-separated task numbers" });
 msg!(estimate_placeholder() { Locale::Es => "puntos de 0 a 1000, vacío para ninguno", Locale::En => "0 to 1000 points, empty for none" });
 msg!(not_an_issue_number(raw: &str) {
-    Locale::Es => "\"{raw}\" no es un número de issue",
-    Locale::En => "\"{raw}\" is not an issue number",
+    Locale::Es => "\"{raw}\" no es un número de tarea",
+    Locale::En => "\"{raw}\" is not a task number",
 });
 msg!(estimate_not_a_number(raw: &str) {
     Locale::Es => "\"{raw}\" no es una estimación válida (un entero de puntos)",
@@ -179,8 +179,8 @@ msg!(estimate_not_a_number(raw: &str) {
 });
 msg!(mentioned_in_label() { Locale::Es => "mencionado en", Locale::En => "mentioned in" });
 msg!(mentions_partial_hint(max: usize) {
-    Locale::Es => "(búsqueda parcial: solo se revisan los {max} issues más recientes)",
-    Locale::En => "(partial search: only the {max} newest issues are checked)",
+    Locale::Es => "(búsqueda parcial: solo se revisan las {max} tareas más recientes)",
+    Locale::En => "(partial search: only the {max} newest tasks are checked)",
 });
 msg!(list_partial_hint() {
     Locale::Es => "(lista incompleta: solo se muestran los primeros)",
@@ -198,7 +198,7 @@ msg!(delete_comment_confirm() {
     Locale::En => "delete this comment? this cannot be undone.",
 });
 
-msg!(sidebar_label() { Locale::Es => "detalles del issue", Locale::En => "issue details" });
+msg!(sidebar_label() { Locale::Es => "detalles de la tarea", Locale::En => "task details" });
 msg!(sidebar_edit() { Locale::Es => "cambiar", Locale::En => "change" });
 msg!(sidebar_filter_placeholder() { Locale::Es => "filtrar etiquetas", Locale::En => "filter labels" });
 msg!(sidebar_no_labels_defined() {
@@ -364,7 +364,7 @@ msg!(query_at_byte(position: usize, detail: &str) {
 
 msg!(event_unknown_actor() { Locale::Es => "alguien", Locale::En => "someone" });
 msg!(event_none_value() { Locale::Es => "ninguno", Locale::En => "none" });
-msg!(event_renamed() { Locale::Es => "renombró el issue:", Locale::En => "renamed the issue:" });
+msg!(event_renamed() { Locale::Es => "renombró la tarea:", Locale::En => "renamed the task:" });
 msg!(event_labeled() { Locale::Es => "puso la etiqueta", Locale::En => "added the label" });
 msg!(event_unlabeled() { Locale::Es => "quitó la etiqueta", Locale::En => "removed the label" });
 msg!(event_assigned() { Locale::Es => "asignó a", Locale::En => "assigned" });
@@ -373,23 +373,23 @@ msg!(event_milestone_changed() { Locale::Es => "cambió el milestone:", Locale::
 msg!(event_priority_changed() { Locale::Es => "cambió la prioridad:", Locale::En => "changed the priority:" });
 msg!(event_kind_changed() { Locale::Es => "cambió el tipo:", Locale::En => "changed the kind:" });
 msg!(event_estimate_changed() { Locale::Es => "cambió la estimación:", Locale::En => "changed the estimate:" });
-msg!(event_closed() { Locale::Es => "cerró el issue como", Locale::En => "closed the issue as" });
+msg!(event_closed() { Locale::Es => "cerró la tarea como", Locale::En => "closed the task as" });
 msg!(event_closed_by_merge_request() {
-    Locale::Es => "cerró el issue con el merge request",
-    Locale::En => "closed the issue with merge request",
+    Locale::Es => "cerró la tarea con el merge request",
+    Locale::En => "closed the task with merge request",
 });
 msg!(event_referenced_by_merge_request() {
-    Locale::Es => "mencionó el issue en el merge request",
-    Locale::En => "mentioned the issue in merge request",
+    Locale::Es => "mencionó la tarea en el merge request",
+    Locale::En => "mentioned the task in merge request",
 });
-msg!(event_reopened() { Locale::Es => "reabrió el issue en", Locale::En => "reopened the issue in" });
+msg!(event_reopened() { Locale::Es => "reabrió la tarea en", Locale::En => "reopened the task in" });
 msg!(event_state_changed() { Locale::Es => "cambió el estado:", Locale::En => "changed the state:" });
 msg!(event_parent_changed() { Locale::Es => "cambió el padre:", Locale::En => "changed the parent:" });
 msg!(event_blocks_added() { Locale::Es => "ahora bloquea a", Locale::En => "now blocks" });
 msg!(event_blocks_removed() { Locale::Es => "ya no bloquea a", Locale::En => "no longer blocks" });
-msg!(event_blocked_by_added() { Locale::Es => "ahora está bloqueado por", Locale::En => "is now blocked by" });
+msg!(event_blocked_by_added() { Locale::Es => "ahora está bloqueada por", Locale::En => "is now blocked by" });
 msg!(event_blocked_by_removed() {
-    Locale::Es => "ya no está bloqueado por",
+    Locale::Es => "ya no está bloqueada por",
     Locale::En => "is no longer blocked by",
 });
 msg!(event_related_added() { Locale::Es => "la relacionó con", Locale::En => "related it to" });
@@ -405,9 +405,9 @@ msg!(event_merge_request_linked_closing() {
 msg!(event_merge_request_unlinked() { Locale::Es => "quitó el enlace con", Locale::En => "unlinked it from" });
 msg!(event_locked() { Locale::Es => "bloqueó la conversación", Locale::En => "locked the conversation" });
 msg!(event_unlocked() { Locale::Es => "desbloqueó la conversación", Locale::En => "unlocked the conversation" });
-msg!(event_pinned() { Locale::Es => "fijó el issue", Locale::En => "pinned the issue" });
-msg!(event_unpinned() { Locale::Es => "desfijó el issue", Locale::En => "unpinned the issue" });
-msg!(event_changed() { Locale::Es => "cambió el issue", Locale::En => "changed the issue" });
+msg!(event_pinned() { Locale::Es => "fijó la tarea", Locale::En => "pinned the task" });
+msg!(event_unpinned() { Locale::Es => "desfijó la tarea", Locale::En => "unpinned the task" });
+msg!(event_changed() { Locale::Es => "cambió la tarea", Locale::En => "changed the task" });
 msg!(events_partial_hint() {
     Locale::Es => "(eventos más antiguos omitidos)",
     Locale::En => "(older events omitted)",
@@ -424,15 +424,15 @@ msg!(task_progress(done: usize, total: usize) {
 msg!(task_check_label() { Locale::Es => "marcar la tarea como hecha", Locale::En => "mark the task as done" });
 msg!(task_uncheck_label() { Locale::Es => "marcar la tarea como pendiente", Locale::En => "mark the task as not done" });
 msg!(task_not_found() {
-    Locale::Es => "esa tarea ya no existe en el issue",
-    Locale::En => "that task is no longer in the issue",
+    Locale::Es => "esa casilla ya no existe en la tarea",
+    Locale::En => "that checkbox is no longer in the task",
 });
 
 msg!(shortcuts_title() { Locale::Es => "atajos de teclado", Locale::En => "keyboard shortcuts" });
 msg!(shortcut_go_issues() { Locale::Es => "ir al listado de tareas", Locale::En => "go to the task list" });
 msg!(shortcut_new() { Locale::Es => "nueva tarea", Locale::En => "new task" });
 msg!(shortcut_search() { Locale::Es => "buscar en las tareas", Locale::En => "search the tasks" });
-msg!(shortcut_edit() { Locale::Es => "editar este issue", Locale::En => "edit this issue" });
+msg!(shortcut_edit() { Locale::Es => "editar esta tarea", Locale::En => "edit this task" });
 msg!(shortcut_help() { Locale::Es => "mostrar esta ayuda", Locale::En => "show this help" });
 msg!(shortcut_close() { Locale::Es => "cerrar", Locale::En => "close" });
 
@@ -450,29 +450,29 @@ msg!(delete_filter_label(name: &str) {
 /// `count` stored records are damaged and missing from the page.
 pub fn unreadable_issues_warning(locale: Locale, count: usize) -> String {
     match (locale, count) {
-        (Locale::Es, 1) => "falta un issue en esta página: 1 no se puede leer porque su registro está dañado; el log del servidor dice cuál".to_string(),
-        (Locale::En, 1) => "an issue is missing from this page: 1 can't be read because the stored record is damaged; the server log says which".to_string(),
-        (Locale::Es, _) => format!("faltan issues en esta página: {count} no se pueden leer porque su registro está dañado; el log del servidor dice cuáles"),
-        (Locale::En, _) => format!("some issues are missing from this page: {count} can't be read because the stored record is damaged; the server log says which"),
+        (Locale::Es, 1) => "falta una tarea en esta página: 1 no se puede leer porque su registro está dañado; el log del servidor dice cuál".to_string(),
+        (Locale::En, 1) => "a task is missing from this page: 1 can't be read because the stored record is damaged; the server log says which".to_string(),
+        (Locale::Es, _) => format!("faltan tareas en esta página: {count} no se pueden leer porque su registro está dañado; el log del servidor dice cuáles"),
+        (Locale::En, _) => format!("some tasks are missing from this page: {count} can't be read because the stored record is damaged; the server log says which"),
     }
 }
-/// `count` issues of the repo are damaged, so links from and to them may be
+/// `count` tasks of the repo are damaged, so links from and to them may be
 /// missing from the page.
 pub fn unreadable_links_warning(locale: Locale, count: usize) -> String {
     match (locale, count) {
-        (Locale::Es, 1) => "puede faltar un issue relacionado en esta página: 1 no se puede leer porque su registro está dañado; el log del servidor dice cuál".to_string(),
-        (Locale::En, 1) => "related issues may be missing from this page: 1 can't be read because the stored record is damaged; the server log says which".to_string(),
-        (Locale::Es, _) => format!("pueden faltar issues relacionados en esta página: {count} no se pueden leer porque su registro está dañado; el log del servidor dice cuáles"),
-        (Locale::En, _) => format!("related issues may be missing from this page: {count} can't be read because the stored record is damaged; the server log says which"),
+        (Locale::Es, 1) => "puede faltar una tarea relacionada en esta página: 1 no se puede leer porque su registro está dañado; el log del servidor dice cuál".to_string(),
+        (Locale::En, 1) => "related tasks may be missing from this page: 1 can't be read because the stored record is damaged; the server log says which".to_string(),
+        (Locale::Es, _) => format!("pueden faltar tareas relacionadas en esta página: {count} no se pueden leer porque su registro está dañado; el log del servidor dice cuáles"),
+        (Locale::En, _) => format!("related tasks may be missing from this page: {count} can't be read because the stored record is damaged; the server log says which"),
     }
 }
 /// `count` stored comments or events of the issue are damaged and missing.
 pub fn unreadable_thread_warning(locale: Locale, count: usize) -> String {
     match (locale, count) {
-        (Locale::Es, 1) => "falta un comentario o un cambio de este issue: 1 no se puede leer porque su registro está dañado; el log del servidor dice cuál".to_string(),
-        (Locale::En, 1) => "a comment or change of this issue is missing: 1 can't be read because the stored record is damaged; the server log says which".to_string(),
-        (Locale::Es, _) => format!("faltan comentarios o cambios de este issue: {count} no se pueden leer porque su registro está dañado; el log del servidor dice cuáles"),
-        (Locale::En, _) => format!("some comments or changes of this issue are missing: {count} can't be read because the stored record is damaged; the server log says which"),
+        (Locale::Es, 1) => "falta un comentario o un cambio de esta tarea: 1 no se puede leer porque su registro está dañado; el log del servidor dice cuál".to_string(),
+        (Locale::En, 1) => "a comment or change of this task is missing: 1 can't be read because the stored record is damaged; the server log says which".to_string(),
+        (Locale::Es, _) => format!("faltan comentarios o cambios de esta tarea: {count} no se pueden leer porque su registro está dañado; el log del servidor dice cuáles"),
+        (Locale::En, _) => format!("some comments or changes of this task are missing: {count} can't be read because the stored record is damaged; the server log says which"),
     }
 }
 

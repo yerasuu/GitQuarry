@@ -154,7 +154,7 @@ impl BoardPage<'_> {
                     (FieldChoices::new(self.config).badge(IssueField::Kind, kind, locale))
                 }
                 @if issue.status == IssueStatus::Closed {
-                    span class="badge" { (t::closed_badge(locale)) }
+                    span class="badge" { (gitquarry_i18n::web::repo::issues::closed_status(locale)) }
                 }
                 @if let Some(state) = differs {
                     span class="badge warn" { (t::state_differs_badge(locale, &state)) }

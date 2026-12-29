@@ -9,8 +9,8 @@ msg!(open_milestones_heading() { Locale::Es => "abiertos", Locale::En => "open" 
 msg!(closed_milestones_heading() { Locale::Es => "cerrados", Locale::En => "closed" });
 msg!(due_date_prefix() { Locale::Es => "vence: ", Locale::En => "due: " });
 msg!(progress_summary(open: u32, closed: u32) {
-    Locale::Es => "{open} issue(s) abierto(s) · {closed} cerrado(s)",
-    Locale::En => "{open} open issue(s) · {closed} closed",
+    Locale::Es => "{open} tarea(s) abierta(s) · {closed} cerrada(s)",
+    Locale::En => "{open} open task(s) · {closed} closed",
 });
 msg!(start_date_prefix() { Locale::Es => "inicio: ", Locale::En => "start: " });
 msg!(progress_label(percent: u32) { Locale::Es => "progreso: {percent}% completado", Locale::En => "progress: {percent}% complete" });
@@ -18,10 +18,10 @@ msg!(percent_complete(percent: u32) { Locale::Es => "{percent}% completado", Loc
 msg!(overdue_badge() { Locale::Es => "vencido", Locale::En => "overdue" });
 msg!(status_open() { Locale::Es => "abierto", Locale::En => "open" });
 msg!(status_closed() { Locale::Es => "cerrado", Locale::En => "closed" });
-msg!(open_issues_tab(count: u32) { Locale::Es => "issues abiertos ({count})", Locale::En => "open issues ({count})" });
-msg!(closed_issues_tab(count: u32) { Locale::Es => "issues cerrados ({count})", Locale::En => "closed issues ({count})" });
-msg!(no_open_issues_hint() { Locale::Es => "(sin issues abiertos en este milestone)", Locale::En => "(no open issues in this milestone)" });
-msg!(no_closed_issues_hint() { Locale::Es => "(sin issues cerrados en este milestone)", Locale::En => "(no closed issues in this milestone)" });
+msg!(open_issues_tab(count: u32) { Locale::Es => "tareas abiertas ({count})", Locale::En => "open tasks ({count})" });
+msg!(closed_issues_tab(count: u32) { Locale::Es => "tareas cerradas ({count})", Locale::En => "closed tasks ({count})" });
+msg!(no_open_issues_hint() { Locale::Es => "(sin tareas abiertas en este milestone)", Locale::En => "(no open tasks in this milestone)" });
+msg!(no_closed_issues_hint() { Locale::Es => "(sin tareas cerradas en este milestone)", Locale::En => "(no closed tasks in this milestone)" });
 msg!(back_to_milestones() { Locale::Es => "volver a milestones", Locale::En => "back to milestones" });
 msg!(milestone_not_found(number: u64) { Locale::Es => "el milestone #{number} no existe", Locale::En => "milestone #{number} does not exist" });
 msg!(issues_number_column() { Locale::Es => "#", Locale::En => "#" });

@@ -27,7 +27,7 @@ async fn a_maintainer_saves_a_workflow_and_the_form_shows_it() {
             ],
         )
         .await;
-    assert!(page.body.contains("issue workflow updated."), "{}", page.body);
+    assert!(page.body.contains("task workflow updated."), "{}", page.body);
     let ids: Vec<_> = gq.config().await.workflow_states.into_iter().map(|s| s.id).collect();
     assert_eq!(ids, ["open", "doing", "closed"]);
 
@@ -141,7 +141,7 @@ async fn a_state_an_issue_is_in_cannot_be_deleted_until_the_issue_moves() {
         .await
         .unwrap();
     let page = save("todo | To do\nclosed | Closed | terminal").await;
-    assert!(page.body.contains("issue workflow updated."), "{}", page.body);
+    assert!(page.body.contains("task workflow updated."), "{}", page.body);
     let (config, _) = f.repo.remote.get_repo_config().await.unwrap();
     assert_eq!(config.workflow_states[0].id, "todo");
 

@@ -135,7 +135,7 @@ pub async fn edit_comment(
         issues::get_issue_comment(state.backend.as_ref(), &state.cipher, &target.uid, number, comment_id).await?;
     let Some(mut comment) = comment else {
         bail!(DomainError::NotFound(format!(
-            "comment {comment_id} not found on issue #{number}"
+            "comment {comment_id} not found on task #{number}"
         )));
     };
     if comment.author != actor {
@@ -175,7 +175,7 @@ pub async fn delete_comment(
         issues::get_issue_comment(state.backend.as_ref(), &state.cipher, &target.uid, number, comment_id).await?;
     let Some(comment) = comment else {
         bail!(DomainError::NotFound(format!(
-            "comment {comment_id} not found on issue #{number}"
+            "comment {comment_id} not found on task #{number}"
         )));
     };
     if comment.author != actor && !is_moderator {

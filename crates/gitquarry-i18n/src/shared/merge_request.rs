@@ -35,7 +35,7 @@ msg!(
     /// Its links to issues can't change once it is merged.
     merge_request_links_frozen() {
         Locale::Es => "este merge request ya está fusionado: sus tareas enlazadas no cambian",
-        Locale::En => "this merge request is already merged: the issues linked to it don't change",
+        Locale::En => "this merge request is already merged: the tasks linked to it don't change",
     }
 );
 

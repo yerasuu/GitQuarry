@@ -135,9 +135,9 @@ async fn events_and_comments_interleave_in_order() {
 
     let html = page(&f.ctx, n).await;
     let first = at(&html, "first comment");
-    let closed = at(&html, "closed the issue as");
+    let closed = at(&html, "closed the task as");
     let second = at(&html, "second comment");
-    let reopened = at(&html, "reopened the issue in");
+    let reopened = at(&html, "reopened the task in");
     assert!(first < closed && closed < second && second < reopened, "{html}");
     assert!(html.contains(r#"href="/_profile/carol""#), "{html}");
     assert!(html.contains(r#"id="issue-event-"#), "{html}");
@@ -170,15 +170,15 @@ async fn events_of_a_merge_request_link_to_it_as_a_merge_request() {
         (
             "en",
             [
-                "closed the issue with merge request",
-                "mentioned the issue in merge request",
+                "closed the task with merge request",
+                "mentioned the task in merge request",
             ],
         ),
         (
             "es",
             [
-                "cerró el issue con el merge request",
-                "mencionó el issue en el merge request",
+                "cerró la tarea con el merge request",
+                "mencionó la tarea en el merge request",
             ],
         ),
     ] {
@@ -227,7 +227,7 @@ async fn an_unknown_kind_renders_a_generic_row() {
     push_event(&f.tracker, &f.target, n, "carol", IssueEventKind::Unknown).await;
 
     let html = page(&f.ctx, n).await;
-    assert!(html.contains("changed the issue"), "{html}");
+    assert!(html.contains("changed the task"), "{html}");
 }
 
 #[tokio::test]
@@ -241,7 +241,7 @@ async fn an_unreadable_kind_from_a_newer_tracker_does_not_fail_the_page() {
 
     let html = page(&ctx, n).await;
     assert!(
-        html.contains("changed the issue") && html.contains("a comment"),
+        html.contains("changed the task") && html.contains("a comment"),
         "{html}"
     );
     assert!(html.contains(r#"id="issue-event-9""#), "{html}");

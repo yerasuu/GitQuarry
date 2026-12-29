@@ -61,7 +61,7 @@ async fn the_detail_page_marks_the_edit_target_for_an_editor() {
         .unwrap();
     let html = page(&f, &format!("/team/proj?view=issue&number={}", created.number), "en").await;
     assert!(html.contains(r#"data-shortcut="edit""#), "{html}");
-    assert!(html.contains("edit this issue"), "{html}");
+    assert!(html.contains("edit this task"), "{html}");
     assert!(
         html.contains(r#"id="issue-shortcuts""#) && html.contains("hidden"),
         "{html}"

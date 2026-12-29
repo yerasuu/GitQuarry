@@ -31,8 +31,8 @@ msg!(save_require_signed_commits_confirm() {
     Locale::En => "save the signed-commits-required branch list? removing an entry drops the requirement.",
 });
 msg!(save_labels_confirm() {
-    Locale::Es => "¿guardar las etiquetas? una etiqueta quitada de la lista se elimina también de los issues/MRs existentes.",
-    Locale::En => "save labels? a label removed from the list is also removed from existing issues/MRs.",
+    Locale::Es => "¿guardar las etiquetas? una etiqueta quitada de la lista se elimina también de las tareas y los MRs existentes.",
+    Locale::En => "save labels? a label removed from the list is also removed from existing tasks and MRs.",
 });
 
 // Both the delete-repo and move-repo forms end their confirmation prose the
@@ -97,57 +97,57 @@ msg!(required_reviewers_without_grant(names: &str) {
 });
 msg!(required_reviewers_placeholder() { Locale::Es => "alice, bob", Locale::En => "alice, bob" });
 
-msg!(close_issues_heading() { Locale::Es => "cierre de issues al mergear", Locale::En => "closing issues on merge" });
+msg!(close_issues_heading() { Locale::Es => "cierre de tareas al mergear", Locale::En => "closing tasks on merge" });
 msg!(close_issues_prose() {
-    Locale::Es => "Un MR mergeado cierra los issues que su título o descripción nombran con closes #N (o fixes, resolves). Por defecto solo los cierra un merge a la rama por defecto, como en GitHub; un merge a otra rama los deja abiertos.",
-    Locale::En => "A merged MR closes the issues its title or description names with closes #N (or fixes, resolves). By default only a merge into the default branch closes them, as on GitHub; a merge into another branch leaves them open.",
+    Locale::Es => "Un MR mergeado cierra las tareas que su título o descripción nombran con closes #N (o fixes, resolves). Por defecto solo las cierra un merge a la rama por defecto, como en GitHub; un merge a otra rama las deja abiertas.",
+    Locale::En => "A merged MR closes the tasks its title or description names with closes #N (or fixes, resolves). By default only a merge into the default branch closes them, as on GitHub; a merge into another branch leaves them open.",
 });
 msg!(close_issues_default_branch() {
     Locale::Es => "solo merges a la rama por defecto",
     Locale::En => "only merges into the default branch",
 });
 msg!(close_issues_any_branch() { Locale::Es => "merges a cualquier rama", Locale::En => "merges into any branch" });
-msg!(close_issues_saved() { Locale::Es => "cierre de issues actualizado.", Locale::En => "issue closing updated." });
+msg!(close_issues_saved() { Locale::Es => "cierre de tareas actualizado.", Locale::En => "task closing updated." });
 msg!(close_issues_unknown(value: &str) {
-    Locale::Es => "regla de cierre de issues desconocida: {value}",
-    Locale::En => "unknown issue-closing rule: {value}",
+    Locale::Es => "regla de cierre de tareas desconocida: {value}",
+    Locale::En => "unknown task-closing rule: {value}",
 });
 
 msg!(labels_heading() { Locale::Es => "etiquetas", Locale::En => "labels" });
 msg!(labels_prose() {
-    Locale::Es => "Vocabulario de etiquetas asignables a issues y merge requests de este repo, formato nombre:#color separado por comas.",
-    Locale::En => "This repo's label vocabulary, assignable to issues and merge requests, name:#color pairs, comma-separated.",
+    Locale::Es => "Vocabulario de etiquetas asignables a tareas y merge requests de este repo, formato nombre:#color separado por comas.",
+    Locale::En => "This repo's label vocabulary, assignable to tasks and merge requests, name:#color pairs, comma-separated.",
 });
 msg!(labels_placeholder() { Locale::Es => "bug:#d73a4a, mejora:#a2eeef", Locale::En => "bug:#d73a4a, enhancement:#a2eeef" });
 
-msg!(workflow_heading() { Locale::Es => "flujo de issues", Locale::En => "issue workflow" });
+msg!(workflow_heading() { Locale::Es => "flujo de tareas", Locale::En => "task workflow" });
 msg!(workflow_prose() {
-    Locale::Es => "Estados por los que pasa un issue, uno por línea y en orden: id | nombre, o id | nombre | terminal para los que lo cierran. Un issue nuevo entra en el primer estado no terminal; cerrar lleva al primer terminal. Un estado que usa algun issue no se puede borrar ni cambiar entre abierto y terminal.",
-    Locale::En => "The states an issue moves through, one per line and in order: id | name, or id | name | terminal for those that close it. A new issue starts in the first non-terminal state; closing moves it to the first terminal one. A state any issue is in can't be deleted or switched between open and terminal.",
+    Locale::Es => "Estados por los que pasa una tarea, uno por línea y en orden: id | nombre, o id | nombre | terminal para los que la cierran. Una tarea nueva entra en el primer estado no terminal; cerrar lleva al primer terminal. Un estado que usa alguna tarea no se puede borrar ni cambiar entre abierto y terminal.",
+    Locale::En => "The states a task moves through, one per line and in order: id | name, or id | name | terminal for those that close it. A new task starts in the first non-terminal state; closing moves it to the first terminal one. A state any task is in can't be deleted or switched between open and terminal.",
 });
 msg!(save_workflow_confirm() {
-    Locale::Es => "¿guardar el flujo de issues?",
-    Locale::En => "save the issue workflow?",
+    Locale::Es => "¿guardar el flujo de tareas?",
+    Locale::En => "save the task workflow?",
 });
-msg!(workflow_saved() { Locale::Es => "flujo de issues actualizado.", Locale::En => "issue workflow updated." });
+msg!(workflow_saved() { Locale::Es => "flujo de tareas actualizado.", Locale::En => "task workflow updated." });
 
 msg!(issue_fields_heading() { Locale::Es => "prioridades y tipos", Locale::En => "priorities and kinds" });
 msg!(issue_fields_prose() {
-    Locale::Es => "Prioridades y tipos que puede llevar un issue, uno por línea: id | nombre. Las prioridades van de mayor a menor; ordenar por prioridad sigue este orden. Vacío vuelve a los valores por defecto. Una entrada que usa algun issue no se puede borrar. Un tipo puede llevar además un nivel: id | nombre | nivel, con 1 como el más alto. Una tarea solo puede colgar de otra cuyo tipo tenga un nivel más alto; un tipo sin nivel vale en cualquier sitio. Cambiar los niveles no toca lo ya guardado.",
-    Locale::En => "The priorities and kinds an issue can carry, one per line: id | name. Priorities go from highest to lowest; sorting by priority follows this order. Empty goes back to the defaults. An entry any issue uses can't be deleted. A kind can also carry a level: id | name | level, with 1 the highest. A task can only sit under one whose kind has a higher level; a kind with no level fits anywhere. Changing the levels leaves what is stored as it is.",
+    Locale::Es => "Prioridades y tipos que puede llevar una tarea, uno por línea: id | nombre. Las prioridades van de mayor a menor; ordenar por prioridad sigue este orden. Vacío vuelve a los valores por defecto. Una entrada que usa alguna tarea no se puede borrar. Un tipo puede llevar además un nivel: id | nombre | nivel, con 1 como el más alto. Una tarea solo puede colgar de otra cuyo tipo tenga un nivel más alto; un tipo sin nivel vale en cualquier sitio. Cambiar los niveles no toca lo ya guardado.",
+    Locale::En => "The priorities and kinds a task can carry, one per line: id | name. Priorities go from highest to lowest; sorting by priority follows this order. Empty goes back to the defaults. An entry any task uses can't be deleted. A kind can also carry a level: id | name | level, with 1 the highest. A task can only sit under one whose kind has a higher level; a kind with no level fits anywhere. Changing the levels leaves what is stored as it is.",
 });
 msg!(issue_priorities_label() { Locale::Es => "prioridades", Locale::En => "priorities" });
 msg!(issue_kinds_label() { Locale::Es => "tipos", Locale::En => "kinds" });
 msg!(save_issue_priorities_confirm() {
-    Locale::Es => "¿guardar las prioridades de issues?",
-    Locale::En => "save the issue priorities?",
+    Locale::Es => "¿guardar las prioridades de tareas?",
+    Locale::En => "save the task priorities?",
 });
 msg!(save_issue_kinds_confirm() {
-    Locale::Es => "¿guardar los tipos de issues?",
-    Locale::En => "save the issue kinds?",
+    Locale::Es => "¿guardar los tipos de tareas?",
+    Locale::En => "save the task kinds?",
 });
-msg!(issue_priorities_saved() { Locale::Es => "prioridades de issues actualizadas.", Locale::En => "issue priorities updated." });
-msg!(issue_kinds_saved() { Locale::Es => "tipos de issues actualizados.", Locale::En => "issue kinds updated." });
+msg!(issue_priorities_saved() { Locale::Es => "prioridades de tareas actualizadas.", Locale::En => "task priorities updated." });
+msg!(issue_kinds_saved() { Locale::Es => "tipos de tareas actualizados.", Locale::En => "task kinds updated." });
 
 msg!(lfs_limit_heading() { Locale::Es => "límite de tamaño (LFS)", Locale::En => "size limit (LFS)" });
 msg!(lfs_limit_prose() {

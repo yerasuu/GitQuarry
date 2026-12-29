@@ -28,10 +28,10 @@ msg!(needs_both_kinds() {
     Locale::En => "the workflow needs at least one open state and one terminal state",
 });
 msg!(state_in_use(id: &str) {
-    Locale::Es => "el estado \"{id}\" lo usan issues existentes: muevelos a otro estado antes de borrarlo",
-    Locale::En => "state \"{id}\" is used by existing issues: move them to another state before deleting it",
+    Locale::Es => "el estado \"{id}\" lo usan tareas existentes: muévelas a otro estado antes de borrarlo",
+    Locale::En => "state \"{id}\" is used by existing tasks: move them to another state before deleting it",
 });
 msg!(state_kind_in_use(id: &str) {
-    Locale::Es => "el estado \"{id}\" lo usan issues existentes: no puede pasar de abierto a terminal ni al revés",
-    Locale::En => "state \"{id}\" is used by existing issues: it can't switch between open and terminal",
+    Locale::Es => "el estado \"{id}\" lo usan tareas existentes: no puede pasar de abierto a terminal ni al revés",
+    Locale::En => "state \"{id}\" is used by existing tasks: it can't switch between open and terminal",
 });

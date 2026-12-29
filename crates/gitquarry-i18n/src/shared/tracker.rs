@@ -23,8 +23,8 @@ msg!(
     /// `merge_request::merge_request_not_found`, confirmed duplicated
     /// across `domain::issue::{get, transition, add_comment, edit}`.
     issue_not_found(number: u64) {
-        Locale::Es => "no existe el issue #{number}",
-        Locale::En => "no issue #{number} exists",
+        Locale::Es => "no existe la tarea #{number}",
+        Locale::En => "no task #{number} exists",
     }
 );
 
@@ -32,8 +32,8 @@ msg!(
     /// `domain::issue::transition`: the issue's current status doesn't
     /// allow the requested move (e.g. reopening an already-open issue).
     issue_wrong_status() {
-        Locale::Es => "este issue no está en un estado válido para esa acción",
-        Locale::En => "this issue isn't in a valid status for that action",
+        Locale::Es => "esta tarea no está en un estado válido para esa acción",
+        Locale::En => "this task isn't in a valid status for that action",
     }
 );
 
@@ -53,8 +53,8 @@ msg!(
     /// by `gitquarry-tracker`, which has its own copy of this one and of the
     /// two after it.
     milestone_closed_to_issues(number: u64) {
-        Locale::Es => "el milestone #{number} está cerrado: reábrelo para asignarle issues",
-        Locale::En => "milestone #{number} is closed: reopen it to assign issues to it",
+        Locale::Es => "el milestone #{number} está cerrado: reábrelo para asignarle tareas",
+        Locale::En => "milestone #{number} is closed: reopen it to assign tasks to it",
     }
 );
 
@@ -84,22 +84,22 @@ msg!(
     /// [`kind_level_refused`] for an issue that has no number yet.
     new_kind_level_refused(child_kind: &str, parent: u64, parent_kind: &str) {
         Locale::Es => "una tarea de tipo \"{child_kind}\" no puede colgar de #{parent} (tipo \"{parent_kind}\"): el tipo de una tarea hija debe tener un nivel más profundo que el de su padre",
-        Locale::En => "an issue of kind \"{child_kind}\" can't sit under #{parent} (kind \"{parent_kind}\"): a child's kind needs a deeper level than its parent's",
+        Locale::En => "a task of kind \"{child_kind}\" can't sit under #{parent} (kind \"{parent_kind}\"): a child's kind needs a deeper level than its parent's",
     }
 );
 
 msg!(
     /// As [`kind_level_refused`], and so are the three after it.
     relation_to_itself() {
-        Locale::Es => "un issue no puede ser su propio padre ni depender de si mismo",
-        Locale::En => "an issue can't be its own parent or depend on itself",
+        Locale::Es => "una tarea no puede ser su propio padre ni depender de sí misma",
+        Locale::En => "a task can't be its own parent or depend on itself",
     }
 );
 
 msg!(
     relation_unknown_issue(number: u64) {
-        Locale::Es => "no existe el issue #{number} en este repo",
-        Locale::En => "no issue #{number} on this repo",
+        Locale::Es => "no existe la tarea #{number} en este repo",
+        Locale::En => "no task #{number} on this repo",
     }
 );
 
@@ -169,8 +169,8 @@ msg!(
     /// at a real, existing issue/MR in this same repo — never a dangling
     /// number a card would otherwise render as a broken link forever.
     board_card_target_not_found() {
-        Locale::Es => "ese issue o merge request no existe en este repo",
-        Locale::En => "that issue or merge request doesn't exist in this repo",
+        Locale::Es => "esa tarea o ese merge request no existe en este repo",
+        Locale::En => "that task or merge request doesn't exist in this repo",
     }
 );
 

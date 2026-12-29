@@ -134,7 +134,7 @@ impl IssueListQuery {
         };
         let sort_raw = param("sort").unwrap_or("");
         let sort_param = IssueSort::parse(sort_raw)
-            .ok_or_else(|| AppError::bad_request(anyhow::anyhow!("unknown issue sort {sort_raw:?}")))?;
+            .ok_or_else(|| AppError::bad_request(anyhow::anyhow!("unknown task sort {sort_raw:?}")))?;
         let page = match param("page") {
             None => 1,
             Some(raw) => raw

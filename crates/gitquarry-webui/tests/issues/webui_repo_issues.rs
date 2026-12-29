@@ -350,7 +350,7 @@ async fn issue_edit_shows_a_tracker_refusal_verbatim() {
     let fields = [("repo", "team/proj"), ("number", number_field.as_str()), ("title", " ")];
     let page = session.post(&app, "/_issues/edit", &fields).await;
     assert_eq!(page.status, StatusCode::BAD_REQUEST, "{}", page.body);
-    assert!(page.body.contains("issue title"), "{}", page.body);
+    assert!(page.body.contains("task title"), "{}", page.body);
 }
 
 #[tokio::test]

@@ -24,13 +24,13 @@ pub(crate) fn validate_issue_numbers(raw: &str) -> Result<Vec<u64>> {
     let mut numbers = Vec::new();
     for part in raw.split(',').filter(|part| !part.is_empty()) {
         let Ok(number) = part.parse::<u64>() else {
-            bail!("invalid issue number {part:?}");
+            bail!("invalid task number {part:?}");
         };
         if !numbers.contains(&number) {
             numbers.push(number);
         }
         if numbers.len() > MAX_ISSUE_NUMBERS {
-            bail!("too many issue numbers (max {MAX_ISSUE_NUMBERS})");
+            bail!("too many task numbers (max {MAX_ISSUE_NUMBERS})");
         }
     }
     Ok(numbers)

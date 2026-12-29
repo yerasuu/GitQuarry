@@ -65,17 +65,17 @@ async fn an_issue_page_warns_of_a_damaged_comment() {
     let name = comments.list_names(f.ctx.backend().as_ref()).await.unwrap().remove(0);
     let query = format!("view=issue&number={number}");
     let whole = view(&f, &query, None).await;
-    assert!(!whole.contains("changes of this issue are missing"), "{whole}");
+    assert!(!whole.contains("changes of this task are missing"), "{whole}");
     rewrite(&f, &comments, &name, "created_at", json!(5)).await;
 
     for (cookie, warning) in [
         (
             "locale=en",
-            "a comment or change of this issue is missing: 1 can't be read",
+            "a comment or change of this task is missing: 1 can't be read",
         ),
         (
             "locale=es",
-            "falta un comentario o un cambio de este issue: 1 no se puede leer",
+            "falta un comentario o un cambio de esta tarea: 1 no se puede leer",
         ),
     ] {
         let html = view(&f, &query, Some(cookie)).await;
@@ -115,11 +115,11 @@ async fn open_mr(f: &TrackerFixture) -> u64 {
 const LINKS_MISSING: [(&str, &str); 2] = [
     (
         "locale=en",
-        "related issues may be missing from this page: 1 can't be read",
+        "related tasks may be missing from this page: 1 can't be read",
     ),
     (
         "locale=es",
-        "puede faltar un issue relacionado en esta página: 1 no se puede leer",
+        "puede faltar una tarea relacionada en esta página: 1 no se puede leer",
     ),
 ];
 
@@ -205,7 +205,7 @@ async fn the_board_shows_the_other_cards_beside_a_damaged_issue() {
     }
     let html = view(&f, "view=board", None).await;
     assert!(html.contains(">Damaged</a>"), "{html}");
-    assert!(!html.contains("issues are missing"), "{html}");
+    assert!(!html.contains("tasks are missing"), "{html}");
     let (issues, name) = (records(&f, "issues"), damaged.to_string());
     rewrite(&f, &issues, &name, "status", json!("Archived")).await;
 
@@ -213,12 +213,12 @@ async fn the_board_shows_the_other_cards_beside_a_damaged_issue() {
         (
             "locale=en",
             "#2 (can't be read)",
-            "an issue is missing from this page: 1 can't be read",
+            "a task is missing from this page: 1 can't be read",
         ),
         (
             "locale=es",
             "#2 (no se puede leer)",
-            "falta un issue en esta página: 1 no se puede leer",
+            "falta una tarea en esta página: 1 no se puede leer",
         ),
     ] {
         let html = view(&f, "view=board", Some(cookie)).await;

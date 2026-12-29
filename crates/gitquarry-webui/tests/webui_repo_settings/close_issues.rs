@@ -27,7 +27,7 @@ async fn a_maintainer_switches_to_any_branch_and_it_is_audited() {
             ],
         )
         .await;
-    assert!(page.body.contains("issue closing updated."), "{}", page.body);
+    assert!(page.body.contains("task closing updated."), "{}", page.body);
     assert_eq!(gq.config().await.close_issues_on, CloseIssuesOn::AnyBranch);
 
     let audit = gitquarry_core::storage::audit::list_recent(&gq.ctx.backend(), &gq.ctx.cipher)
@@ -90,6 +90,6 @@ async fn an_unknown_rule_is_refused() {
             &[("conf_action", "set_close_issues_on"), ("close_issues_on", "never")],
         )
         .await;
-    assert!(page.body.contains("unknown issue-closing rule: never"), "{}", page.body);
+    assert!(page.body.contains("unknown task-closing rule: never"), "{}", page.body);
     assert_eq!(gq.config().await.close_issues_on, CloseIssuesOn::DefaultBranch);
 }

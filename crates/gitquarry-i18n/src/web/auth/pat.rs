@@ -183,11 +183,11 @@ msg!(scope_repo_admin() {
 });
 msg!(scope_tracker_read() {
     Locale::Es => "Lee tareas, tablero e hitos.",
-    Locale::En => "Reads issues, the board and milestones.",
+    Locale::En => "Reads tasks, the board and milestones.",
 });
 msg!(scope_tracker_write() {
     Locale::Es => "Lo anterior, y además crea, edita, comenta y mueve tareas.",
-    Locale::En => "All of that, and also creates, edits, comments on and moves issues.",
+    Locale::En => "All of that, and also creates, edits, comments on and moves tasks.",
 });
 msg!(scope_packages_read() {
     Locale::Es => "Descarga paquetes de tu namespace y de tus grupos. No necesita repositorio.",

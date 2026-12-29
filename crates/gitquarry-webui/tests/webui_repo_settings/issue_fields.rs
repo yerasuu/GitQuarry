@@ -39,7 +39,7 @@ async fn a_maintainer_saves_priorities_and_kinds_and_each_is_audited() {
             ],
         )
         .await;
-    assert!(page.body.contains("issue priorities updated."), "{}", page.body);
+    assert!(page.body.contains("task priorities updated."), "{}", page.body);
     let page = gq
         .save(
             &mia,
@@ -52,7 +52,7 @@ async fn a_maintainer_saves_priorities_and_kinds_and_each_is_audited() {
             ],
         )
         .await;
-    assert!(page.body.contains("issue kinds updated."), "{}", page.body);
+    assert!(page.body.contains("task kinds updated."), "{}", page.body);
 
     let config = gq.config().await;
     let ids = |c: &[gitquarry_core::storage::entities::IssueChoice]| c.iter().map(|c| c.id.clone()).collect::<Vec<_>>();
@@ -199,7 +199,7 @@ async fn an_entry_an_issue_holds_cannot_be_removed_until_the_issue_drops_it() {
         }
     };
     let page = save("bug | Bug\nfeature | Feature\ntask | Task\nchore | Chore").await;
-    assert!(page.body.contains("issue kinds updated."), "{}", page.body);
+    assert!(page.body.contains("task kinds updated."), "{}", page.body);
     let created = issue::create_with_fields(
         &f.tracker,
         &f.target,
@@ -220,7 +220,7 @@ async fn an_entry_an_issue_holds_cannot_be_removed_until_the_issue_drops_it() {
     let page = save("").await;
     assert!(page.body.contains("kind &quot;chore&quot;"), "{}", page.body);
     let page = save("bug | Bug\nchore | Chore").await;
-    assert!(page.body.contains("issue kinds updated."), "{}", page.body);
+    assert!(page.body.contains("task kinds updated."), "{}", page.body);
 
     let _ = issue::edit(
         &f.tracker,
@@ -241,7 +241,7 @@ async fn an_entry_an_issue_holds_cannot_be_removed_until_the_issue_drops_it() {
     .await
     .unwrap();
     let page = save("").await;
-    assert!(page.body.contains("issue kinds updated."), "{}", page.body);
+    assert!(page.body.contains("task kinds updated."), "{}", page.body);
     let (config, _) = f.repo.remote.get_repo_config().await.unwrap();
     assert!(config.issue_kinds.is_empty());
 }

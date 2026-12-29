@@ -88,7 +88,7 @@ async fn the_detail_page_lists_open_and_closed_issues_of_that_milestone_only() {
     assert!(html.contains("open one") && !html.contains("closed one"), "{html}");
     assert!(!html.contains("elsewhere"), "{html}");
     assert!(
-        html.contains("open issues (1)") && html.contains("closed issues (1)"),
+        html.contains("open tasks (1)") && html.contains("closed tasks (1)"),
         "{html}"
     );
 

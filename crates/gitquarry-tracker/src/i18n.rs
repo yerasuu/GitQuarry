@@ -10,15 +10,15 @@ use gitquarry_i18n::Locale;
 
 gitquarry_i18n::msg!(
     issue_not_found(number: u64) {
-        Locale::Es => "no existe el issue #{number}",
-        Locale::En => "no issue #{number} exists",
+        Locale::Es => "no existe la tarea #{number}",
+        Locale::En => "no task #{number} exists",
     }
 );
 
 gitquarry_i18n::msg!(
     issue_wrong_status() {
-        Locale::Es => "este issue no esta en un estado valido para esa accion",
-        Locale::En => "this issue isn't in a valid status for that action",
+        Locale::Es => "esta tarea no está en un estado válido para esa acción",
+        Locale::En => "this task isn't in a valid status for that action",
     }
 );
 
@@ -73,8 +73,8 @@ gitquarry_i18n::msg!(
 
 gitquarry_i18n::msg!(
     milestone_closed(number: u64) {
-        Locale::Es => "el milestone #{number} esta cerrado: reabrelo para asignarle issues",
-        Locale::En => "milestone #{number} is closed: reopen it to assign issues to it",
+        Locale::Es => "el milestone #{number} está cerrado: reábrelo para asignarle tareas",
+        Locale::En => "milestone #{number} is closed: reopen it to assign tasks to it",
     }
 );
 
@@ -127,8 +127,8 @@ gitquarry_i18n::msg!(
 
 gitquarry_i18n::msg!(
     board_card_target_not_found() {
-        Locale::Es => "ese issue o pull request no existe en este repo",
-        Locale::En => "that issue or pull request doesn't exist in this repo",
+        Locale::Es => "esa tarea o ese pull request no existe en este repo",
+        Locale::En => "that task or pull request doesn't exist in this repo",
     }
 );
 
@@ -148,15 +148,15 @@ gitquarry_i18n::msg!(
 
 gitquarry_i18n::msg!(
     relation_to_itself() {
-        Locale::Es => "un issue no puede ser su propio padre ni depender de si mismo",
-        Locale::En => "an issue can't be its own parent or depend on itself",
+        Locale::Es => "una tarea no puede ser su propio padre ni depender de sí misma",
+        Locale::En => "a task can't be its own parent or depend on itself",
     }
 );
 
 gitquarry_i18n::msg!(
     relation_unknown_issue(number: u64) {
-        Locale::Es => "no existe el issue #{number} en este repo",
-        Locale::En => "no issue #{number} on this repo",
+        Locale::Es => "no existe la tarea #{number} en este repo",
+        Locale::En => "no task #{number} on this repo",
     }
 );
 
@@ -177,21 +177,21 @@ gitquarry_i18n::msg!(
 gitquarry_i18n::msg!(
     related_to_itself() {
         Locale::Es => "una tarea no puede estar relacionada consigo misma",
-        Locale::En => "an issue can't be related to itself",
+        Locale::En => "a task can't be related to itself",
     }
 );
 
 gitquarry_i18n::msg!(
     related_named_twice(number: u64) {
         Locale::Es => "#{number} aparece dos veces entre las tareas relacionadas",
-        Locale::En => "#{number} is named twice among the related issues",
+        Locale::En => "#{number} is named twice among the related tasks",
     }
 );
 
 gitquarry_i18n::msg!(
     related_too_many(number: u64, max: usize) {
-        Locale::Es => "#{number} pasaria del maximo de {max} tareas relacionadas",
-        Locale::En => "#{number} would go over the maximum of {max} related issues",
+        Locale::Es => "#{number} pasaría del máximo de {max} tareas relacionadas",
+        Locale::En => "#{number} would go over the maximum of {max} related tasks",
     }
 );
 
@@ -213,14 +213,14 @@ gitquarry_i18n::msg!(
 gitquarry_i18n::msg!(
     linked_named_twice(number: u64) {
         Locale::Es => "#{number} aparece dos veces entre las tareas del merge request",
-        Locale::En => "#{number} is named twice among the merge request's issues",
+        Locale::En => "#{number} is named twice among the merge request's tasks",
     }
 );
 
 gitquarry_i18n::msg!(
     merge_request_too_many_issues(number: u64, max: usize) {
         Locale::Es => "!{number} pasaría del máximo de {max} tareas enlazadas",
-        Locale::En => "!{number} would go over the maximum of {max} linked issues",
+        Locale::En => "!{number} would go over the maximum of {max} linked tasks",
     }
 );
 
@@ -256,7 +256,7 @@ gitquarry_i18n::msg!(
     /// [`kind_level_refused`] for an issue that has no number yet.
     new_kind_level_refused(child_kind: &str, parent: u64, parent_kind: &str) {
         Locale::Es => "una tarea de tipo \"{child_kind}\" no puede colgar de #{parent} (tipo \"{parent_kind}\"): el tipo de una tarea hija debe tener un nivel mas profundo que el de su padre",
-        Locale::En => "an issue of kind \"{child_kind}\" can't sit under #{parent} (kind \"{parent_kind}\"): a child's kind needs a deeper level than its parent's",
+        Locale::En => "a task of kind \"{child_kind}\" can't sit under #{parent} (kind \"{parent_kind}\"): a child's kind needs a deeper level than its parent's",
     }
 );
 
@@ -294,21 +294,21 @@ gitquarry_i18n::msg!(
 
 gitquarry_i18n::msg!(
     issue_moderation_forbidden() {
-        Locale::Es => "solo un developer del repo o superior puede bloquear o fijar un issue",
-        Locale::En => "only a developer of the repo or above can lock or pin an issue",
+        Locale::Es => "solo un developer del repo o superior puede bloquear o fijar una tarea",
+        Locale::En => "only a developer of the repo or above can lock or pin a task",
     }
 );
 
 gitquarry_i18n::msg!(
     issue_locked() {
-        Locale::Es => "este issue esta bloqueado: solo un developer del repo o superior puede comentar",
-        Locale::En => "this issue is locked: only a developer of the repo or above can comment",
+        Locale::Es => "esta tarea está bloqueada: solo un developer del repo o superior puede comentar",
+        Locale::En => "this task is locked: only a developer of the repo or above can comment",
     }
 );
 
 gitquarry_i18n::msg!(
     pin_limit_reached(max: usize, pinned: &str) {
-        Locale::Es => "ya hay {max} issues fijados en este repo ({pinned}); desfija uno antes",
-        Locale::En => "this repo already has {max} pinned issues ({pinned}); unpin one first",
+        Locale::Es => "ya hay {max} tareas fijadas en este repo ({pinned}); desfija una antes",
+        Locale::En => "this repo already has {max} pinned tasks ({pinned}); unpin one first",
     }
 );

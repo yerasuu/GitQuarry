@@ -15,18 +15,18 @@ msg!(remove_column_button() { Locale::Es => "borrar columna", Locale::En => "del
 msg!(add_card_summary() { Locale::Es => "crear tarjeta", Locale::En => "create card" });
 msg!(card_kind_label() { Locale::Es => "tipo", Locale::En => "kind" });
 msg!(card_kind_note() { Locale::Es => "nota", Locale::En => "note" });
-msg!(card_kind_issue() { Locale::Es => "issue", Locale::En => "issue" });
+msg!(card_kind_issue() { Locale::Es => "tarea", Locale::En => "task" });
 msg!(card_kind_merge_request() { Locale::Es => "merge request", Locale::En => "merge request" });
 msg!(card_value_label() { Locale::Es => "valor", Locale::En => "value" });
 msg!(card_value_placeholder() {
-    Locale::Es => "número de issue o merge request, o texto de la nota",
-    Locale::En => "issue or merge request number, or the note's text",
+    Locale::Es => "número de tarea o de merge request, o texto de la nota",
+    Locale::En => "task or merge request number, or the note's text",
 });
 msg!(add_card_button() { Locale::Es => "agregar tarjeta", Locale::En => "add card" });
 msg!(remove_card_button() { Locale::Es => "quitar", Locale::En => "remove" });
 msg!(move_button() { Locale::Es => "mover", Locale::En => "move" });
 msg!(column_settings_summary() { Locale::Es => "ajustes de la columna", Locale::En => "column settings" });
-msg!(bound_state_label() { Locale::Es => "estado del issue", Locale::En => "issue state" });
+msg!(bound_state_label() { Locale::Es => "estado de la tarea", Locale::En => "task state" });
 msg!(bound_state_none() { Locale::Es => "(ninguno)", Locale::En => "(none)" });
 msg!(wip_limit_label() { Locale::Es => "límite WIP (vacío: sin límite)", Locale::En => "WIP limit (empty: none)" });
 msg!(wip_limit_invalid() {
@@ -39,16 +39,16 @@ msg!(wip_over_limit_title() {
 });
 msg!(save_column_settings_button() { Locale::Es => "guardar", Locale::En => "save" });
 msg!(bound_state_hint(state: &str) {
-    Locale::Es => "mueve los issues a: {state}",
-    Locale::En => "moves issues to: {state}",
+    Locale::Es => "mueve las tareas a: {state}",
+    Locale::En => "moves tasks to: {state}",
 });
 msg!(bound_state_missing(id: &str) {
-    Locale::Es => "el estado \"{id}\" ya no existe; esta columna no mueve issues",
-    Locale::En => "state \"{id}\" no longer exists; this column doesn't move issues",
+    Locale::Es => "el estado \"{id}\" ya no existe; esta columna no mueve tareas",
+    Locale::En => "state \"{id}\" no longer exists; this column doesn't move tasks",
 });
 msg!(state_differs_badge(state: &str) {
-    Locale::Es => "el issue está en: {state}",
-    Locale::En => "issue is in: {state}",
+    Locale::Es => "la tarea está en: {state}",
+    Locale::En => "task is in: {state}",
 });
 
 msg!(closed_badge() { Locale::Es => "cerrado", Locale::En => "closed" });

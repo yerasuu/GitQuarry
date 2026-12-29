@@ -153,8 +153,8 @@ msg!(
     }
 );
 msg!(tracker_unavailable_notice() {
-    Locale::Es => "los datos del tracker no están disponibles: faltan el nombre del milestone, las tareas enlazadas y los issues que mencionan este merge request",
-    Locale::En => "tracker data is unavailable: the milestone's name, the linked tasks and the issues that mention this merge request are missing",
+    Locale::Es => "los datos del tracker no están disponibles: faltan el nombre del milestone, las tareas enlazadas y las que mencionan este merge request",
+    Locale::En => "tracker data is unavailable: the milestone's name, the linked tasks and those that mention this merge request are missing",
 });
 msg!(
     /// `count` stored records are damaged and missing from the page.

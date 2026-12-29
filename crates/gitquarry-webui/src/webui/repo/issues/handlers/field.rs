@@ -118,7 +118,7 @@ pub(crate) async fn handler_field_post(
     let locale = effective_locale(&ctx, &headers).await;
     let (resolved, name) = resolve_target(&ctx, &headers, &form.repo, locale).await?;
     let Some(number) = form.number else {
-        return Err(AppError::bad_request(anyhow::anyhow!("missing issue number")));
+        return Err(AppError::bad_request(anyhow::anyhow!("missing task number")));
     };
     require_manage_permission(&ctx, &me, &resolved, &name, number, locale).await?;
     let Some(tracker) = &ctx.tracker else {
