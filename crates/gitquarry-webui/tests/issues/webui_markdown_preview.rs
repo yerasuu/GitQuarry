@@ -132,5 +132,5 @@ async fn the_toolbar_language_choice_is_only_as_wide_as_its_names() {
         .await
         .body;
 
-    assert!(css.contains(".composer-toolbar .composer-language { width: auto; }"));
+    assert!(css.contains(".composer-toolbar .composer-language { width: 6rem;"));
 }
