@@ -9,6 +9,7 @@ use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::pat::{self, Edit, EditOutcome, Lifetime, Widening};
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, PersonalAccessToken, User};
+use gitquarry_core::auth::token_permissions::Permissions;
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{audit, settings};
@@ -369,7 +370,9 @@ async fn edit(ctx: &AppContext, user: &User, uid: &str, args: Args) -> Result<()
             [] => None,
             entries => Some(named_repos(ctx, user, entries).await?),
         },
-        scopes: Some(args.scopes).filter(|scopes| !scopes.is_empty()),
+        permissions: Some(args.scopes)
+            .filter(|scopes| !scopes.is_empty())
+            .map(Permissions::from),
         paths,
         lifetime: args.lifetime,
     };

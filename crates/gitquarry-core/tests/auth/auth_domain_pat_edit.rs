@@ -10,6 +10,7 @@ use gitquarry_core::auth::domain::pat::{
     RenewalError, Widening,
 };
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, PersonalAccessToken};
+use gitquarry_core::auth::token_permissions::Permissions;
 use gitquarry_core::config::ApiSection;
 use gitquarry_core::storage::audit::format_unix_secs;
 use gitquarry_core::storage::uid::Uid;
@@ -149,7 +150,7 @@ async fn each_field_is_narrowed_without_confirmation_and_the_secret_stays() {
             ..Edit::default()
         },
         Edit {
-            scopes: Some(BTreeSet::from([ApiScope::RepoRead])),
+            permissions: Some(Permissions::from(BTreeSet::from([ApiScope::RepoRead]))),
             ..Edit::default()
         },
         Edit {
@@ -198,12 +199,15 @@ async fn giving_a_token_more_of_anything_needs_confirmation() {
     };
     let changes = [
         Edit {
-            scopes: Some(BTreeSet::from([ApiScope::RepoWrite, ApiScope::TrackerRead])),
+            permissions: Some(Permissions::from(BTreeSet::from([
+                ApiScope::RepoWrite,
+                ApiScope::TrackerRead,
+            ]))),
             ..Edit::default()
         },
         // Wider in one way and narrower in another is still wider.
         Edit {
-            scopes: Some(BTreeSet::from([ApiScope::RepoMerge])),
+            permissions: Some(Permissions::from(BTreeSet::from([ApiScope::RepoMerge]))),
             ..Edit::default()
         },
         Edit {
@@ -290,7 +294,7 @@ async fn an_edit_is_held_to_what_a_new_token_may_cover() {
     let refusal = refused(env.edit(&api, &label, Widening::Confirmed).await);
     assert!(matches!(refusal, EditError::Label(_)), "{refusal:?}");
     let no_scope = Edit {
-        scopes: Some(BTreeSet::new()),
+        permissions: Some(Permissions::default()),
         ..Edit::default()
     };
     let refusal = refused(env.edit(&api, &no_scope, Widening::Confirmed).await);
@@ -318,7 +322,7 @@ async fn an_edit_is_held_to_what_a_new_token_may_cover() {
 
     // A git token stays one.
     let scopes = Edit {
-        scopes: Some(BTreeSet::from([ApiScope::RepoRead])),
+        permissions: Some(Permissions::from(BTreeSet::from([ApiScope::RepoRead]))),
         ..Edit::default()
     };
     let confined = Edit {
@@ -455,7 +459,10 @@ async fn a_token_that_becomes_an_admin_one_gets_the_lifetime_of_a_new_one() {
     let dir = tempfile::tempdir().unwrap();
     let env = Env::new(dir.path(), 365).await;
     let administer = |lifetime| Edit {
-        scopes: Some(BTreeSet::from([ApiScope::RepoWrite, ApiScope::AdminRead])),
+        permissions: Some(Permissions::from(BTreeSet::from([
+            ApiScope::RepoWrite,
+            ApiScope::AdminRead,
+        ]))),
         lifetime,
         ..Edit::default()
     };
@@ -516,7 +523,7 @@ async fn the_audit_detail_holds_every_field_before_and_after_and_no_hash() {
     let change = Edit {
         label: Some("ci".to_string()),
         repos: Some(BTreeMap::from([(env.two.clone(), Permission::Reporter)])),
-        scopes: Some(BTreeSet::from([ApiScope::RepoRead])),
+        permissions: Some(Permissions::from(BTreeSet::from([ApiScope::RepoRead]))),
         paths: BTreeMap::new(),
         lifetime: Some(Lifetime::Days(7)),
     };

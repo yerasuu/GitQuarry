@@ -247,6 +247,43 @@ impl Within {
     }
 }
 
+/// All an API token is to hold but the repos it names and its path lists: the
+/// fields of [`ApiGrant`] a token is stored by now, for whoever replaces them.
+#[derive(Debug, Clone, Default)]
+pub struct Permissions {
+    pub levels: BTreeMap<Subject, Level>,
+    pub create_in: Option<CreateIn>,
+    pub packages_in: Option<Within>,
+    pub groups: Option<Within>,
+    pub adds_created: bool,
+}
+
+impl From<BTreeSet<ApiScope>> for Permissions {
+    /// As a stored token with these names is read ([`ApiGrant::translated`]).
+    fn from(scopes: BTreeSet<ApiScope>) -> Self {
+        let named = ApiGrant {
+            scopes,
+            ..ApiGrant::default()
+        };
+        let ApiGrant {
+            scopes: _,
+            permissions,
+            paths: _,
+            create_in,
+            packages_in,
+            groups,
+            adds_created,
+        } = named.translated().into_owned();
+        Permissions {
+            levels: permissions,
+            create_in,
+            packages_in,
+            groups,
+            adds_created,
+        }
+    }
+}
+
 /// What a token holds, whatever form it is stored in.
 #[derive(Debug, Clone, Default)]
 pub struct Reach {
@@ -421,6 +458,37 @@ impl ApiGrant {
             .copied()
             .filter(|&scope| !held.iter().any(|&other| other != scope && other.implies(scope)))
             .collect()
+    }
+
+    /// All it holds and where, for the audit trail: [`Self::names`], and then
+    /// whatever they leave out, by its name in [`CATALOGUE`].
+    pub(crate) fn described(&self) -> String {
+        let held = self.translated();
+        let names = self.names();
+        let mut named = ApiGrant::default();
+        for &scope in &names {
+            named.give(scope);
+        }
+        let mut parts: Vec<_> = names.iter().map(|scope| scope.as_str().to_string()).collect();
+        for (&subject, &level) in &held.permissions {
+            if named.permissions.get(&subject) < Some(&level) {
+                let entry = CATALOGUE.iter().find(|e| e.subject == subject && e.level == level);
+                parts.push(entry.map_or_else(|| format!("{subject:?}:{level:?}"), |entry| entry.name.to_string()));
+            }
+        }
+        if held.create_in != named.create_in {
+            parts.push(format!("create_in={:?}", held.create_in));
+        }
+        if held.packages_in != named.packages_in {
+            parts.push(format!("packages_in={:?}", held.packages_in));
+        }
+        if held.groups != named.groups {
+            parts.push(format!("groups={:?}", held.groups));
+        }
+        if held.adds_created != named.adds_created {
+            parts.push(format!("adds_created={}", held.adds_created));
+        }
+        parts.join(",")
     }
 
     /// Whether it holds every permission `inner` does, wherever `inner` holds

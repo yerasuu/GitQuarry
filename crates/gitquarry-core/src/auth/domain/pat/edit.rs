@@ -10,7 +10,8 @@ use super::{
 };
 use crate::app::AppContext;
 use crate::auth::access;
-use crate::auth::entities::{ApiGrant, ApiScope, Permission, PersonalAccessToken};
+use crate::auth::entities::{ApiGrant, Permission, PersonalAccessToken};
+use crate::auth::token_permissions::Permissions;
 use crate::storage::Cas;
 use crate::storage::audit::format_unix_secs;
 use crate::storage::uid::Uid;
@@ -27,8 +28,8 @@ pub struct Edit {
     pub label: Option<String>,
     /// Every repo the token is to name, instead of those it names now.
     pub repos: Option<BTreeMap<Uid, Permission>>,
-    /// Every scope it is to have.
-    pub scopes: Option<BTreeSet<ApiScope>>,
+    /// Every permission it is to have, and where.
+    pub permissions: Option<Permissions>,
     /// The path lists of the repos named here, an empty one opening the whole
     /// repo. A repo that isn't here keeps its own.
     pub paths: BTreeMap<Uid, BTreeSet<String>>,
@@ -41,7 +42,7 @@ pub struct Edit {
 pub enum EditError {
     /// An expired token is never brought back, whatever the edit asks.
     Expired,
-    /// Scopes or paths for a git token, which has neither.
+    /// Permissions or paths for a git token, which has neither.
     GitToken,
     /// Holds why `access::validate_pat_label` refused it.
     Label(String),
@@ -150,8 +151,7 @@ impl Edited {
 
 /// Empty for a git token.
 fn scopes(token: &PersonalAccessToken) -> String {
-    let names = token.api.as_ref().map(ApiGrant::names).unwrap_or_default();
-    names.into_iter().map(ApiScope::as_str).collect::<Vec<_>>().join(",")
+    token.api.as_ref().map(ApiGrant::described).unwrap_or_default()
 }
 
 /// `None` when the whole repo is open to the token.
@@ -255,7 +255,7 @@ pub fn plan_edit(ctx: &AppContext, token: PersonalAccessToken, change: &Edit) ->
     }
     match after.api.as_mut() {
         Some(grant) => change_grant(grant, &after.scopes, change)?,
-        None if change.scopes.is_some() || !change.paths.is_empty() => return Err(EditError::GitToken),
+        None if change.permissions.is_some() || !change.paths.is_empty() => return Err(EditError::GitToken),
         None => {}
     }
     let mut edited = Edited { before: token, after };
@@ -274,15 +274,22 @@ pub fn plan_edit(ctx: &AppContext, token: PersonalAccessToken, change: &Edit) ->
 }
 
 fn change_grant(grant: &mut ApiGrant, repos: &BTreeMap<Uid, Permission>, change: &Edit) -> Result<(), EditError> {
-    *grant = match &change.scopes {
-        Some(scopes) => {
-            let named = ApiGrant {
-                scopes: scopes.clone(),
-                paths: std::mem::take(&mut grant.paths),
-                ..ApiGrant::default()
-            };
-            named.translated().into_owned()
-        }
+    *grant = match change.permissions.clone() {
+        Some(Permissions {
+            levels,
+            create_in,
+            packages_in,
+            groups,
+            adds_created,
+        }) => ApiGrant {
+            scopes: BTreeSet::new(),
+            permissions: levels,
+            paths: std::mem::take(&mut grant.paths),
+            create_in,
+            packages_in,
+            groups,
+            adds_created,
+        },
         None => grant.translated().into_owned(),
     };
     grant.paths.retain(|repo, _| repos.contains_key(repo));

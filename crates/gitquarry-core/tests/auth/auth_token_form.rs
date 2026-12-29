@@ -9,6 +9,7 @@ use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::pat::{self, Edit, EditOutcome, Lifetime, Renewal, Widening};
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, PersonalAccessToken};
+use gitquarry_core::auth::token_permissions::Permissions;
 use gitquarry_core::migrations::{self, TOKEN_READER_FLOOR};
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{Backend, get_json};
@@ -249,7 +250,7 @@ async fn an_edit_that_changes_nothing_writes_nothing() {
     let before = env.record(&uid).await;
 
     let same = Edit {
-        scopes: Some(BTreeSet::from([ApiScope::RepoWrite])),
+        permissions: Some(Permissions::from(BTreeSet::from([ApiScope::RepoWrite]))),
         ..rename("agent")
     };
     env.edit(&env.ctx, &uid, &same).await;

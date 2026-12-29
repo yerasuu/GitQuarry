@@ -10,6 +10,7 @@ use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::pat::{Edit, EditError, RenewalError};
 use gitquarry_core::auth::entities::{ApiGrant, Permission, PersonalAccessToken, User};
+use gitquarry_core::auth::token_permissions::Permissions;
 use gitquarry_core::storage::settings;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_i18n::Locale;
@@ -120,7 +121,7 @@ impl Editing {
         let label = form.label.trim();
         access::validate_pat_label(label).map_err(|_| t::invalid_label(locale, access::MAX_PAT_LABEL_LEN))?;
         let Grant { mut repos, names, api } = grant(ctx, headers, form, self.is_api(), locale).await?;
-        let (scopes, paths) = match api {
+        let (permissions, paths) = match api {
             Some(mut api) => {
                 // The form shows every path of these repos, so one it leaves
                 // out was taken off.
@@ -130,7 +131,7 @@ impl Editing {
                     .collect();
                 // Of repos the form gives no access to; `plan_edit` refuses them.
                 paths.append(&mut api.paths);
-                (Some(api.scopes), paths)
+                (Some(Permissions::from(api.scopes)), paths)
             }
             None => (None, BTreeMap::new()),
         };
@@ -151,7 +152,7 @@ impl Editing {
         let change = Edit {
             label: Some(label.to_string()),
             repos: Some(repos),
-            scopes,
+            permissions,
             paths,
             lifetime,
         };

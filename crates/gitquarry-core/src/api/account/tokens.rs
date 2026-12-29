@@ -16,7 +16,7 @@ use crate::app::AppContext;
 use crate::auth::access;
 use crate::auth::domain::pat::{self, Edit, EditError, EditOutcome, Lifetime, Renewal, RenewalError, Widening};
 use crate::auth::entities::{ApiGrant, ApiScope, Permission, PersonalAccessToken};
-use crate::auth::token_permissions::{Level, Subject};
+use crate::auth::token_permissions::{Level, Permissions, Subject};
 use crate::storage::uid::Uid;
 use axum::Json;
 use axum::extract::State;
@@ -369,7 +369,7 @@ impl EditBody {
     fn into_edit(self) -> Result<Edit, ApiError> {
         let mut edit = Edit {
             label: self.label.map(|label| label.trim().to_string()),
-            scopes: self.scopes,
+            permissions: self.scopes.map(Permissions::from),
             lifetime: self.expires_days.map(Lifetime::Days),
             ..Edit::default()
         };
