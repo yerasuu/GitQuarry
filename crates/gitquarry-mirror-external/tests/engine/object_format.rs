@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 /// A gitquarry repo whose bucket data is SHA-256, opened on local disk, plus
 /// its `main` sha.
 async fn sha256_source(ctx: &AppContext) -> (ResolvedRepo, String) {
-    let repo = ctx.create_repo("alice/legacy").await.unwrap().unwrap();
+    let repo = gitquarry_test_support::repo(ctx, "alice/legacy").await;
     let work = tempfile::tempdir().unwrap();
     let sha = commit_in_new_repo(work.path(), "sha256").await;
     let packs = tempfile::tempdir().unwrap();

@@ -675,3 +675,20 @@ async fn the_mirror_form_stacks_each_field_under_its_own_label() {
         "{html}"
     );
 }
+
+#[tokio::test]
+async fn an_archived_repo_offers_no_sync_and_refuses_one() {
+    let gq = Instance::new().await;
+    let mirror = seed(&gq, sample_mirror()).await;
+    gitquarry_test_support::set_archived(&gq.ctx, &gq.resolved().await, true).await;
+
+    let html = mirrors_page(&gq).await;
+    assert!(!html.contains(r#"value="sync_mirror_now""#), "{html}");
+    assert!(html.contains(r#"value="delete_mirror""#), "{html}");
+    let root = gq.login("root").await;
+    let sync = [("conf_action", "sync_mirror_now"), ("mirror_id", mirror.id.as_str())];
+    let refused = gq.save(&root, &sync).await;
+
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
+    assert!(refused.body.contains("unarchive it first"), "{}", refused.body);
+}

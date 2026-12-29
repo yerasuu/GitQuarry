@@ -27,7 +27,6 @@ use super::pass::{Target, redact};
 use super::{ReleaseReport, ReleaseSide};
 use crate::access::{ExternalMirror, ReleaseSyncState};
 use crate::engine::SyncTrigger;
-use crate::rate_limit::limited_until;
 use crate::release_link::ExternalReleaseAsset;
 use anyhow::Result;
 use gitquarry_core::app::ResolvedRepo;
@@ -438,7 +437,7 @@ pub(super) fn deletions(mirror: &ExternalMirror, tag: &str, tag_assets: &TagAsse
 
 /// Syncs the assets of one release and returns their states (only the ones
 /// not in sync). A deletion becomes a [`Candidate`] for the pass-wide cap.
-/// A rate limit sets [`ReleaseReport::postponed`] and stops here.
+/// A rate limit or an archived repo stops here and says so in `report`.
 pub(super) async fn sync_tag(
     target: &Target<'_>,
     pass: &mut AssetPass,
@@ -625,8 +624,7 @@ pub(super) async fn sync_tag(
                 report.asset_conflicts.push((tag.to_string(), name.to_string()));
             }
             Err(e) => {
-                if let Some(postponed) = limited_until(&e) {
-                    report.postponed = Some(postponed);
+                if report.stopped_by(&e) {
                     break;
                 }
                 let error = redact(mirror, &e);

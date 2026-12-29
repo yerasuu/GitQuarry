@@ -43,6 +43,9 @@ pub(crate) struct DeletionRun {
     /// `(ref, error)` for a deletion that was refused or failed; already
     /// redacted. The ref loop records them as errors and leaves them.
     pub(crate) failed: Vec<(String, String)>,
+    /// The repo was archived while the phase ran: the deletions left wait,
+    /// approvals included.
+    pub(crate) archived: bool,
 }
 
 /// Why one deletion wasn't applied.
@@ -60,6 +63,9 @@ enum Failure {
     /// landed or still land. Its record stays; a forge gets no further push
     /// this run, as in [`Self::Transport`].
     Unknown(String),
+    /// The repo is archived by now. Nothing changed, and nothing else is
+    /// deleted this run on either side.
+    Archived,
 }
 
 impl Failure {
@@ -69,6 +75,7 @@ impl Failure {
             Self::Conflict(error) | Self::Failed(error) | Self::Transport(error) | Self::Unknown(error) => {
                 Self::Unknown(error)
             }
+            Self::Archived => Self::Archived,
         }
     }
 }
@@ -220,6 +227,10 @@ pub(crate) async fn run_deletions(
                 warn!(repo = %resolved.uid, mirror = %mirror.id, ref_name, %error, "deletion lost its lease, not applied");
                 run.reasons.insert(ref_name.clone(), RefStatusReason::DeleteConflict);
             }
+            Err(Failure::Archived) => {
+                run.archived = true;
+                break;
+            }
             Err(Failure::Failed(error)) => run.failed.push((ref_name.clone(), error)),
             Err(Failure::Unknown(error)) => {
                 forge_unreachable |= candidate.side == DeletionSide::Remote;
@@ -306,6 +317,9 @@ impl Applier<'_> {
         // served mirror that another process's push may not have reached.
         let remote = &self.resolved.remote;
         let config = remote.get_repo_config_uncached().await.map_err(bucket_failure)?;
+        if config.archived {
+            return Err(Failure::Archived);
+        }
         let (manifest, _etag) = remote.get_latest_manifest().await.map_err(bucket_failure)?;
         if manifest.refs.contains_key(ref_name) {
             return Err(Failure::Conflict(format!(
@@ -366,6 +380,9 @@ impl Applier<'_> {
         }
         let remote = &self.resolved.remote;
         let config = remote.get_repo_config_uncached().await.map_err(bucket_failure)?;
+        if config.archived {
+            return Err(Failure::Archived);
+        }
         // Decision #278 (#275): a tag can't go while its release exists, or
         // the release is left without a tag and a later tag of that name
         // inherits it. The plan already kept out every tag released when it

@@ -87,7 +87,7 @@ pub enum SyncNotice {
     RateLimited {
         until: u64,
     },
-    /// The repo is archived: its releases and merge requests wait.
+    /// The repo is archived: the mirror waits, refs, releases and merge requests.
     Archived,
     #[serde(other)]
     Unknown,

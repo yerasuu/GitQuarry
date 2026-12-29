@@ -5,6 +5,7 @@ use super::mirror::sync_mirror_once;
 use super::sweep::sweep_lock_key;
 use super::{SyncTrigger, redacted};
 use crate::access::{self};
+use crate::archived::{WritesRefused, allow_writes, paused};
 use crate::notice::SyncNotice;
 use crate::rate_limit::limited_until;
 use crate::sweep_lease;
@@ -132,7 +133,8 @@ async fn stored_now(ctx: &AppContext, uid: &Uid, mirror_id: &str) -> Result<Opti
 /// One phase's failure doesn't hold back the next: a branch that stays
 /// diverged would otherwise keep a release from ever syncing. The forge's rate
 /// limit in the MR phase does hold back the releases, whatever `trigger`: both
-/// ask the same API with the same token.
+/// ask the same API with the same token. An archived repo holds back every
+/// phase ([`crate::archived`]), and one archived meanwhile whatever is left.
 async fn sync_phases(
     ctx: &AppContext,
     resolved: &ResolvedRepo,
@@ -140,7 +142,8 @@ async fn sync_phases(
     trigger: SyncTrigger,
 ) -> Option<String> {
     let refs = sync_mirror_once(ctx, resolved, mirror, trigger).await;
-    let refs_synced = refs.is_ok();
+    let archived = refs.as_ref().is_ok_and(|report| report.archived);
+    let refs_synced = refs.is_ok() && !archived;
     // The text for `last_error`, and the notice when it is no failure.
     let (mut failure, deletions_spent) = match refs {
         // A per-ref failure never makes this an `Err` — see
@@ -161,27 +164,33 @@ async fn sync_phases(
     // of the phases `SyncTrigger::PreServe` excludes.
     let mut rate_limited = false;
     let syncs_releases = mirror.sync_releases && trigger.may_change_history_or_delete();
-    let paused = if mirror.sync_merge_requests || syncs_releases {
-        archived_pause(resolved, mirror).await
-    } else {
-        None
-    };
-    let runs = paused.is_none();
-    if let Some(outcome) = paused {
-        failure.get_or_insert(outcome);
+    // Asked again: what comes next also writes merge requests and releases
+    // here, which an archived repo takes no more than its remote does.
+    let mut runs = !archived;
+    if runs
+        && (mirror.sync_merge_requests || syncs_releases)
+        && let Err(refused) = allow_writes(resolved).await
+    {
+        runs = false;
+        failure.get_or_insert(waiting(&refused));
     }
     if runs
         && mirror.sync_merge_requests
         && let Err(e) = crate::mr_sync::sync_merge_requests_once(ctx, resolved, mirror, trigger).await
     {
-        let limit = limited_until(&e);
-        rate_limited = limit.is_some();
-        let error = redacted(&e, mirror);
-        warn!(repo = %resolved.uid, mirror = %mirror.id, label = ?mirror.label, %error, "MR sync failed");
         // Only if the ref sync above didn't already fail: that one is
         // the more fundamental failure, and it's usually the cause of
         // this one rather than a second, separate problem.
-        failure.get_or_insert((error, limit.map(SyncNotice::rate_limited)));
+        if let Some(refused) = WritesRefused::of(&e) {
+            runs = false;
+            failure.get_or_insert(waiting(refused));
+        } else {
+            let limit = limited_until(&e);
+            rate_limited = limit.is_some();
+            let error = redacted(&e, mirror);
+            warn!(repo = %resolved.uid, mirror = %mirror.id, label = ?mirror.label, %error, "MR sync failed");
+            failure.get_or_insert((error, limit.map(SyncNotice::rate_limited)));
+        }
     }
     if runs && syncs_releases && !rate_limited {
         match crate::releases::sync_releases_once(ctx, resolved, mirror, trigger, deletions_spent).await {
@@ -211,25 +220,11 @@ async fn sync_phases(
     failure
 }
 
-/// Why the merge requests and releases of `resolved` aren't synced now, if they
-/// aren't: an archived repo takes no change to either. Both ways wait, and so do
-/// their cursors and links, so the first sync after unarchiving carries on. A
-/// config that can't be read stops them too, since nothing says they may run.
-async fn archived_pause(
-    resolved: &ResolvedRepo,
-    mirror: &access::ExternalMirror,
-) -> Option<(String, Option<SyncNotice>)> {
-    match resolved.remote.get_repo_config_uncached().await {
-        Ok(config) if config.archived => Some((
-            "the repo is archived: its releases and merge requests aren't synced".to_string(),
-            Some(SyncNotice::Archived),
-        )),
-        Ok(_) => None,
-        Err(e) => {
-            let error = redacted(&e, mirror);
-            warn!(repo = %resolved.uid, mirror = %mirror.id, label = ?mirror.label, %error, "couldn't read whether the repo is archived");
-            Some((error, None))
-        }
+/// The outcome of a mirror that waits because of `refused`.
+fn waiting(refused: &WritesRefused) -> (String, Option<SyncNotice>) {
+    match refused {
+        WritesRefused::Archived => paused(),
+        WritesRefused::Unread(_) => (refused.to_string(), None),
     }
 }
 

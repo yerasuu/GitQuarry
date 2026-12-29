@@ -83,6 +83,13 @@ async fn a_mirror_is_added_edited_synced_and_deleted() {
     expected.insert("priority".to_string(), "9".to_string());
     assert_eq!(shown(&instance, id), expected);
 
+    instance.ok(&["repo", "set", "alice/proj", "archived", "on"], "");
+    let error = instance.refused(&args("sync", &["--mirror", id]), "");
+    assert!(error.contains("archived"), "{error}");
+    assert_eq!(shown(&instance, id)["last-notice"], "archived");
+    assert_eq!(git(&fake.git_dir, &["for-each-ref"]).await, "");
+    instance.ok(&["repo", "set", "alice/proj", "archived", "off"], "");
+
     instance.ok(&args("sync", &["--mirror", id]), "");
     let head = git(work.path(), &["rev-parse", "HEAD"]).await;
     assert_eq!(git(&fake.git_dir, &["rev-parse", "refs/heads/main"]).await, head);

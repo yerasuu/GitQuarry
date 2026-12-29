@@ -6,6 +6,7 @@ use super::prefetch::{MAX_FETCH_REFS_PER_SWEEP, needs_remote_objects, prefetch_r
 use super::report::{SyncReport, record_error, record_outcome};
 use super::{SyncTrigger, redacted};
 use crate::access::{self, RefStatusReason, RefSyncStatus};
+use crate::archived::{WritesRefused, allow_writes};
 use crate::pulled_refs::{Persisted, PulledRef, persist_pulled_refs};
 use crate::ref_state::{CutSafe, RefChanges};
 use crate::unsaved::take_back_unsaved_refs;
@@ -87,6 +88,10 @@ async fn apply_pulls(
 /// log-and-continue discipline [`sync_repo_mirrors`](super::sync_repo_mirrors) applies one level up
 /// for mirrors themselves.
 ///
+/// On an archived repo it only purges what expired and reports
+/// [`SyncReport::archived`]; one archived meanwhile ends the sweep there, before
+/// its next write to the remote.
+///
 /// Moving a tag (`move_tags`), propagating a deletion (`deletions`) and
 /// resolving a divergence by the mirror's conflict level (`on_diverge`) are
 /// the steps that `trigger` can forbid: under [`SyncTrigger::PreServe`] a
@@ -113,6 +118,17 @@ pub async fn sync_mirror_once(
 ) -> Result<SyncReport> {
     debug!(repo = %resolved.uid, mirror = %mirror.id, ?trigger, "mirror ref sync");
     let mut report = SyncReport::default();
+    match allow_writes(resolved).await {
+        Ok(()) => {}
+        Err(WritesRefused::Archived) => {
+            if trigger.may_change_history_or_delete() {
+                purge_expired(ctx, resolved, &mirror.id).await;
+            }
+            report.archived = true;
+            return Ok(report);
+        }
+        Err(unread) => return Err(unread.into()),
+    }
     // The sync edge of the instance's host allowlist. `domain::create`/
     // `update` already refuse a host that isn't listed, but this is what
     // makes an admin *narrowing* the list bite: a mirror stored while its
@@ -244,6 +260,7 @@ pub async fn sync_mirror_once(
                 report.deletions_pending = run.pending;
                 report.deletions_blocked = run.blocked;
                 report.deletions_notice = run.notice;
+                report.archived = run.archived;
                 deletion_reasons = run.reasons;
             }
             Err(e) => {
@@ -262,6 +279,9 @@ pub async fn sync_mirror_once(
     let mut pulls = Vec::new();
     let mut moved_tags = BTreeSet::new();
     for ref_name in ref_names {
+        if report.archived {
+            break;
+        }
         if settled.contains(&ref_name) {
             continue;
         }
@@ -338,6 +358,18 @@ pub async fn sync_mirror_once(
                 continue;
             }
         };
+
+        if let Some(RefAction::Push(_) | RefAction::MoveRemote { .. }) = &action
+            && let Err(refused) = allow_writes(resolved).await
+        {
+            match refused {
+                WritesRefused::Archived => report.archived = true,
+                unread @ WritesRefused::Unread(_) => {
+                    record_error(&mut changes, &ref_name, unread.to_string(), &mut report);
+                }
+            }
+            continue;
+        }
 
         let outcome = match action {
             // Back at what was last synced after a divergence or an error:
@@ -458,6 +490,12 @@ pub async fn sync_mirror_once(
         };
 
         record_outcome(&mut changes, &ref_name, outcome, &mut report);
+    }
+    if report.archived {
+        // Neither would be written: an archived repo takes no change from a
+        // mirror, and is overwritten on neither side.
+        pulls.clear();
+        to_resolve.clear();
     }
     changes.pulling(&pulls);
     let pulled = apply_pulls(

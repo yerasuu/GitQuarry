@@ -358,8 +358,8 @@ msg!(notice_rate_limited(until: &str) {
     Locale::En => "the forge's rate limit postpones the sync until {until}",
 });
 msg!(notice_archived() {
-    Locale::Es => "el repo está archivado: sus releases y merge requests no se sincronizan hasta desarchivarlo",
-    Locale::En => "the repo is archived: its releases and merge requests aren't synced until it is unarchived",
+    Locale::Es => "el repo está archivado: el mirror no se sincroniza hasta desarchivarlo",
+    Locale::En => "the repo is archived: the mirror isn't synced until it is unarchived",
 });
 msg!(notice_and_more(list: &str, more: usize) {
     Locale::Es => "{list} y {more} más",

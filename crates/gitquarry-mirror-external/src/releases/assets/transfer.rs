@@ -76,7 +76,16 @@ pub(super) async fn upload(
 
     for id in upload.replace.iter().chain(&upload.starters) {
         pass.wrote_forge = true;
-        if target.api.delete_asset(*id).await? == DeleteOutcome::Immutable {
+        let deleted = match target.api.delete_asset(*id).await {
+            Ok(deleted) => deleted,
+            Err(e) => {
+                if upload.replace.is_some_and(|replaced| replaced != *id) {
+                    forget_after_failed_replace(target, name).await;
+                }
+                return Err(e);
+            }
+        };
+        if deleted == DeleteOutcome::Immutable {
             return Ok(Outcome::Skipped(AssetSkip::Immutable));
         }
     }

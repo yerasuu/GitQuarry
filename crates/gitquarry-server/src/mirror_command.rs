@@ -57,7 +57,8 @@ Settings, left as they are by an 'edit' that doesn't name them:
   --on-diverge-assets manual|local_wins|remote_wins|newest_wins
   --priority N                                     0 to 100
 
-'sync' runs one sync of the mirror now, enabled or not, and waits for it.
+'sync' runs one sync of the mirror now, enabled or not, and waits for it. While
+the repo is archived it fails and nothing is synced.
 
 'delete' also removes the records of what the mirror deleted or overwrote. While
 some of them could still restore a ref it says so and needs

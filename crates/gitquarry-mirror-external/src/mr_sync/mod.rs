@@ -18,6 +18,7 @@
 //! tick), inbound comments by `synced_remote_comment_ids`.
 
 use crate::access::{self, ExternalMirror, ExternalMirrorProvider, ExternalPrLink};
+use crate::archived::{WhileUnarchived, WritesRefused};
 use crate::engine::{SyncTrigger, redacted};
 use crate::rate_limit::{self, limited_until};
 use anyhow::{Result, bail};
@@ -83,11 +84,12 @@ fn build_forge(mirror: &ExternalMirror) -> Result<Box<dyn ForgeApi>> {
 /// [`crate::engine::sync_repo_mirrors`] already applies one level up for
 /// mirrors themselves. The forge's rate limit does end the pass: every request
 /// after it would only be refused, and may make the limit longer. Until it
-/// ends, only a [`SyncTrigger::Manual`] pass asks the forge again.
+/// ends, only a [`SyncTrigger::Manual`] pass asks the forge again. The repo being
+/// archived meanwhile ends it too, before the first write to the forge.
 ///
 /// # Errors
 ///
-/// The forge's rate limit, or the list of its MRs or something in the bucket
+/// [`WritesRefused`], the forge's rate limit, or the list of its MRs or something in the bucket
 /// couldn't be read. Before any request, when the instance's host allowlist no
 /// longer allows the mirror's host: the sweep runs this even after the ref sync
 /// failed on that same check, and the token would otherwise keep going out to it.
@@ -103,8 +105,11 @@ pub async fn sync_merge_requests_once(
     if let Some(until) = rate_limit::standing(mirror, trigger) {
         return Err(postponed(ForgeError::RateLimited { until }.into()));
     }
-    let forge = build_forge(mirror)?;
-    match sync_merge_requests_once_with(ctx, resolved, mirror, forge.as_ref()).await {
+    let forge = WhileUnarchived {
+        resolved,
+        api: build_forge(mirror)?,
+    };
+    match sync_merge_requests_once_with(ctx, resolved, mirror, &forge).await {
         Ok(()) => {
             rate_limit::remember(ctx, &resolved.uid, mirror, None).await;
             Ok(())
@@ -121,6 +126,12 @@ pub async fn sync_merge_requests_once(
 
 fn postponed(e: anyhow::Error) -> anyhow::Error {
     e.context("merge request sync postponed")
+}
+
+/// Whether nothing else is to be asked of the forge after `e`. Neither is a
+/// failure of the merge request it happened to.
+fn ends_the_pass(e: &anyhow::Error) -> bool {
+    limited_until(e).is_some() || WritesRefused::of(e).is_some()
 }
 
 /// Takes `forge` separately from `mirror` so the provider-specific client is
@@ -247,7 +258,7 @@ async fn sync_merge_requests_once_with(
                 linked_locals.insert(mr.number);
             }
             // Not a failed export: the forge never looked at the MR.
-            Err(e) if limited_until(&e).is_some() => return Err(e),
+            Err(e) if ends_the_pass(&e) => return Err(e),
             Err(e) => {
                 warn!(repo = %uid, mirror = %mirror.id, label = ?mirror.label, number = mr.number, error = %redacted(&e, mirror), "couldn't create the MR on the external side");
                 if let Err(e) =
@@ -262,7 +273,7 @@ async fn sync_merge_requests_once_with(
 
     for local_number in linked_locals {
         if let Err(e) = sync_one_linked_mr(ctx, resolved, mirror, forge, local_number).await {
-            if limited_until(&e).is_some() {
+            if ends_the_pass(&e) {
                 return Err(e);
             }
             warn!(repo = %uid, mirror = %mirror.id, label = ?mirror.label, number = local_number, error = %redacted(&e, mirror), "MR sync failed");
@@ -413,7 +424,7 @@ async fn sync_one_linked_mr(
         // tolerance `domain::merge_request::merge`'s own CAS-conflict warning
         // already applies to its metadata write).
         if let Err(e) = forge.accept_merge_request(link.external_number).await {
-            if limited_until(&e).is_some() {
+            if ends_the_pass(&e) {
                 return Err(e);
             }
             warn!(repo = %uid, mirror = %mirror.id, label = ?mirror.label, number = local_number, error = %redacted(&e, mirror), "couldn't propagate the merge externally");
@@ -462,7 +473,7 @@ async fn sync_one_linked_mr(
                 )
                 .await
             {
-                if limited_until(&e).is_some() {
+                if ends_the_pass(&e) {
                     return Err(e);
                 }
                 warn!(repo = %uid, mirror = %mirror.id, label = ?mirror.label, number = local_number, error = %redacted(&e, mirror), "couldn't push MR field edits");
@@ -481,7 +492,7 @@ async fn sync_one_linked_mr(
         false => Vec::new(),
     };
     // Returned only at the end, so that what this pass did export is on the link.
-    let mut limited = None;
+    let mut ended = None;
     for (key, comment) in &local_comments {
         if comment.origin.is_some() || link.synced_local_comment_keys.contains(key) {
             continue;
@@ -499,8 +510,8 @@ async fn sync_one_linked_mr(
                 // again on the next tick.
                 record_synced_comment(ctx, uid, mirror, local_number, Some(key), remote_comment.id).await;
             }
-            Err(e) if limited_until(&e).is_some() => {
-                limited = Some(e);
+            Err(e) if ends_the_pass(&e) => {
+                ended = Some(e);
                 break;
             }
             Err(e) => {
@@ -512,7 +523,7 @@ async fn sync_one_linked_mr(
     // Inbound: remote comments never yet imported (including ones this
     // same pass just exported — pre-seeded into `synced_remote_comment_ids`
     // above, so they never round-trip back in as if new).
-    let remote_comments = match allows_pull && limited.is_none() {
+    let remote_comments = match allows_pull && ended.is_none() {
         true => forge.list_comments(link.external_number).await?,
         false => Vec::new(),
     };
@@ -565,5 +576,5 @@ async fn sync_one_linked_mr(
         },
     )
     .await?;
-    limited.map_or(Ok(()), Err)
+    ended.map_or(Ok(()), Err)
 }

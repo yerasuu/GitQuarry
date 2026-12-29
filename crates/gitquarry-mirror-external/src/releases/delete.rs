@@ -22,7 +22,6 @@ use crate::access::{ExternalMirror, RefDeletionMode, ReleaseSyncState};
 use crate::deletion::{DeletionSide, PendingRelease};
 use crate::engine::SyncTrigger;
 use crate::notice::SyncNotice;
-use crate::rate_limit::limited_until;
 use crate::release_link::{self, ExternalReleaseLink};
 use anyhow::{Result, bail};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
@@ -443,8 +442,7 @@ pub(super) async fn apply(
                         .push((candidate.tag.clone(), name.clone(), AssetSkip::Immutable));
                 }
                 Err(e) => {
-                    if let Some(postponed) = limited_until(&e) {
-                        report.postponed = Some(postponed);
+                    if report.stopped_by(&e) {
                         break;
                     }
                     let error = redact(mirror, &e);
@@ -473,8 +471,7 @@ pub(super) async fn apply(
                 report.skipped.push((candidate.tag, ReleaseSkip::Immutable));
             }
             Err(e) => {
-                if let Some(postponed) = limited_until(&e) {
-                    report.postponed = Some(postponed);
+                if report.stopped_by(&e) {
                     break;
                 }
                 let error = redact(mirror, &e);

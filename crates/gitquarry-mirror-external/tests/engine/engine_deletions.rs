@@ -16,13 +16,15 @@ use gitquarry_mirror_external::access::{
     self, ExternalMirror, RefDeletionMode, RefStatusReason, RefSyncStatus, SyncDirection,
 };
 use gitquarry_mirror_external::deletion::{
-    AUDIT_DELETION_APPLIED, AUDIT_DELETION_BLOCKED, AUDIT_DELETION_PENDING, DeletionClass, DeletionSide,
-    PendingDeletion, PendingRef, PendingStatus, approve, cancel, list_pending,
+    AUDIT_DELETION_APPLIED, AUDIT_DELETION_BLOCKED, AUDIT_DELETION_PENDING, DecisionRefused, DeletionClass,
+    DeletionSide, PendingDeletion, PendingRef, PendingStatus, approve, cancel, list_pending,
 };
 use gitquarry_mirror_external::domain;
 use gitquarry_mirror_external::engine::{SyncReport, SyncTrigger, sync_mirror_once, sync_repo_mirrors};
 use gitquarry_mirror_external::force::{ForcedOverwrite, list_forced};
-use gitquarry_test_support::{Work, ctx, git};
+use gitquarry_mirror_external::notice::SyncNotice;
+use gitquarry_test_support::interrupted::archived_meanwhile;
+use gitquarry_test_support::{Work, ctx, git, set_archived};
 use s3db::{CacheConfig, CachedBackend, Collection, SpooledBackend};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -33,6 +35,9 @@ const DELETED_HERE: &str = "refs/heads/deleted-here";
 /// Deleted on the forge, still here.
 const DELETED_THERE: &str = "refs/heads/deleted-there";
 const TAG: &str = "refs/tags/v2";
+/// A sync takes them in this order.
+const NEW_ONE: &str = "refs/heads/new-1";
+const NEW_TWO: &str = "refs/heads/new-2";
 const REPO: &str = "alice/deletions";
 
 /// Commit `a` with two children, `b` and `c`.
@@ -817,22 +822,175 @@ async fn a_ref_moved_on_the_forge_during_the_push_is_not_deleted() {
     assert!(f.audited(AUDIT_DELETION_APPLIED).await.is_empty());
 }
 
-/// A deletion here goes through the repo's own policy, like a pull does.
+/// Whatever a sync would do to the forge, or here, waits: a push, and a
+/// deletion of either side. No ref is marked for it, and the first sync after
+/// unarchiving does it all.
 #[tokio::test]
-async fn an_archived_repo_refuses_a_deletion_here() {
+async fn an_archived_repo_syncs_no_ref_until_it_is_unarchived() {
     let h = history().await;
-    let mut case = Case::new(&h, RefDeletionMode::Auto).with(DELETED_THERE, &h.b, Some(&h.b), None);
+    let mut case = Case::new(&h, RefDeletionMode::Auto)
+        .with(DELETED_HERE, &h.b, None, Some(&h.b))
+        .with(DELETED_THERE, &h.b, Some(&h.b), None);
+    case.local.push((NEW_ONE, &h.c));
     case.archived = true;
     let f = Fixture::new(&h, case).await;
 
-    let report = f.sync().await;
+    for trigger in [SyncTrigger::PreServe, SyncTrigger::Sweep, SyncTrigger::Manual] {
+        let report = f.sync_as(trigger).await;
 
-    assert!(report.deletions_applied.is_empty());
-    assert_eq!(report.errors.len(), 1, "{report:?}");
-    assert!(report.errors[0].1.contains("archived"), "{report:?}");
-    assert_eq!(f.local(DELETED_THERE).await, Some(h.b.clone()));
-    assert!(matches!(f.state(DELETED_THERE).await.0, Some(RefSyncStatus::Error(_))));
-    assert!(f.applied().await.is_empty());
+        assert!(report.archived, "{trigger:?}: {report:?}");
+        assert_eq!((report.pushed, report.pulled), (0, 0), "{trigger:?}");
+        assert!(report.errors.is_empty() && report.deletions_applied.is_empty());
+        let told = report.failure_summary().unwrap_or_default();
+        assert!(told.contains("archived"), "{told}");
+        assert_eq!(f.remote(NEW_ONE).await, None, "{trigger:?}");
+        assert_eq!(f.remote(DELETED_HERE).await, Some(h.b.clone()), "{trigger:?}");
+        assert_eq!(f.local(DELETED_THERE).await, Some(h.b.clone()), "{trigger:?}");
+        assert!(f.stored().await.ref_status.is_empty(), "{trigger:?}");
+        assert!(f.applied().await.is_empty(), "{trigger:?}");
+    }
+
+    set_archived(&f.ctx, &f.repo, false).await;
+    let report = f.sync().await;
+    assert!(!report.archived);
+    assert_eq!(report.failure_summary(), None, "{report:?}");
+    assert_eq!(f.remote(NEW_ONE).await, Some(h.c.clone()));
+    assert_eq!(f.remote(DELETED_HERE).await, None);
+    assert_eq!(f.local(DELETED_THERE).await, None);
+}
+
+/// The mirror's first sync that may delete holds its deletions back; one of an
+/// archived repo does nothing and isn't it.
+#[tokio::test]
+async fn a_sync_of_an_archived_repo_does_not_make_the_mirror_ready_to_delete() {
+    let h = history().await;
+    let f = Fixture::new(&h, Case::new(&h, RefDeletionMode::Auto)).await;
+    let (mut mirror, etag) = domain::get(&f.ctx, &f.repo.uid, &f.mirror_id).await.unwrap().unwrap();
+    mirror.deletions_ready = false;
+    let _ = Collection::new_owned(format!("repos/{}/mirrors", f.repo.uid))
+        .put(
+            f.ctx.backend().as_ref(),
+            &f.ctx.cipher,
+            &mirror.id,
+            &mirror,
+            Some(&etag),
+        )
+        .await
+        .unwrap();
+    set_archived(&f.ctx, &f.repo, true).await;
+
+    sync_repo_mirrors(&f.ctx, &f.repo, SyncTrigger::Sweep).await.unwrap();
+
+    let stored = f.stored().await;
+    assert!(!stored.deletions_ready);
+    assert_eq!(stored.last_notice, Some(SyncNotice::Archived));
+}
+
+/// Approved before the repo was archived: it stays approved, and is applied
+/// once the repo is unarchived. Meanwhile none can be approved, only cancelled.
+#[tokio::test]
+async fn an_approved_deletion_waits_while_the_repo_is_archived() {
+    let h = history().await;
+    let case = Case::new(&h, RefDeletionMode::Confirm)
+        .with(DELETED_HERE, &h.b, None, Some(&h.b))
+        .with(TAG, &h.c, None, Some(&h.c));
+    let f = Fixture::new(&h, case).await;
+    f.sync().await;
+    let branch = PendingRef {
+        side: DeletionSide::Remote,
+        ref_name: DELETED_HERE,
+        expected_sha: &h.b,
+    };
+    let tag = PendingRef {
+        side: DeletionSide::Remote,
+        ref_name: TAG,
+        expected_sha: &h.c,
+    };
+    let uid = &f.repo.uid;
+    approve(&f.ctx, uid, REPO, &f.mirror_id, branch, "alice").await.unwrap();
+    set_archived(&f.ctx, &f.repo, true).await;
+
+    let refused = approve(&f.ctx, uid, REPO, &f.mirror_id, tag, "alice").await;
+    assert_eq!(
+        refused.unwrap_err().downcast_ref::<DecisionRefused>(),
+        Some(&DecisionRefused::Archived)
+    );
+    f.sync().await;
+    assert_eq!(f.remote(DELETED_HERE).await, Some(h.b.clone()));
+    assert_eq!(f.remote(TAG).await, Some(h.c.clone()));
+    let status = async |name: &str| {
+        let queue = f.queue().await;
+        queue.iter().find(|entry| entry.ref_name == name).unwrap().status
+    };
+    assert_eq!(status(DELETED_HERE).await, PendingStatus::Approved);
+    assert_eq!(status(TAG).await, PendingStatus::Pending);
+    cancel(&f.ctx, uid, REPO, &f.mirror_id, tag, "alice").await.unwrap();
+
+    set_archived(&f.ctx, &f.repo, false).await;
+    let report = f.sync().await;
+    assert_eq!(report.deletions_applied, [DELETED_HERE], "{report:?}");
+    assert_eq!(f.remote(DELETED_HERE).await, None);
+    assert_eq!(f.remote(TAG).await, Some(h.c.clone()));
+}
+
+/// Syncs `f` on a server that finds the repo archived once `when` holds.
+async fn archived_during(f: &Fixture, when: impl Fn() -> bool + Send + Sync + 'static) -> SyncReport {
+    let scratch = tempfile::tempdir().unwrap();
+    let (server, repo, archiving) = archived_meanwhile(&f.ctx, &f.repo.uid, scratch.path(), when);
+    let mut mirror = f.stored().await;
+    mirror.remote_url = f.target.to_string_lossy().to_string();
+    let report = sync_mirror_once(&server, &repo, &mirror, SyncTrigger::Sweep)
+        .await
+        .unwrap();
+    assert!(archiving.happened().await);
+    report
+}
+
+#[tokio::test]
+async fn a_repo_archived_during_a_sync_gets_no_further_push() {
+    let h = history().await;
+    let mut case = Case::new(&h, RefDeletionMode::Off);
+    case.local.extend([(NEW_ONE, h.b.as_str()), (NEW_TWO, h.c.as_str())]);
+    let f = Fixture::new(&h, case).await;
+    let first = f.target.join(NEW_ONE);
+
+    let report = archived_during(&f, move || first.exists()).await;
+
+    assert!(report.archived, "{report:?}");
+    assert_eq!(report.pushed, 1);
+    assert_eq!(report.errors, []);
+    assert_eq!(f.remote(NEW_ONE).await, Some(h.b.clone()));
+    assert_eq!(f.remote(NEW_TWO).await, None);
+    assert_eq!(f.state(NEW_ONE).await.0, Some(RefSyncStatus::InSync));
+    assert_eq!(f.state(NEW_TWO).await, (None, None));
+
+    set_archived(&f.ctx, &f.repo, false).await;
+    f.sync().await;
+    assert_eq!(f.remote(NEW_TWO).await, Some(h.c.clone()));
+}
+
+#[tokio::test]
+async fn a_repo_archived_during_a_sync_has_no_further_ref_deleted() {
+    let h = history().await;
+    let case = Case::new(&h, RefDeletionMode::Auto)
+        .with(NEW_ONE, &h.b, None, Some(&h.b))
+        .with(NEW_TWO, &h.c, None, Some(&h.c));
+    let f = Fixture::new(&h, case).await;
+    let first = f.target.join(NEW_ONE);
+
+    let report = archived_during(&f, move || !first.exists()).await;
+
+    assert!(report.archived, "{report:?}");
+    assert_eq!(report.deletions_applied, [NEW_ONE]);
+    assert_eq!(report.errors, []);
+    assert_eq!(f.remote(NEW_TWO).await, Some(h.c.clone()));
+    let applied = f.applied().await;
+    assert_eq!(applied.len(), 1, "the deletion that waits left a record: {applied:?}");
+    assert_eq!(applied[0].ref_name, NEW_ONE);
+
+    set_archived(&f.ctx, &f.repo, false).await;
+    f.sync().await;
+    assert_eq!(f.remote(NEW_TWO).await, None);
 }
 
 /// Decision #278: a tag the forge deleted isn't deleted here while its

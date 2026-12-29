@@ -541,3 +541,21 @@ async fn a_tag_moved_on_the_forge_during_the_push_is_not_overwritten() {
     assert_eq!(f.stored().await.last_synced.get(V1), Some(&o.a));
     assert!(matches!(f.state(V1).await, (Some(RefSyncStatus::Error(_)), None)));
 }
+
+#[tokio::test]
+async fn a_moved_tag_waits_while_the_repo_is_archived() {
+    let o = objects().await;
+    let mut case = Case::v1(Some(&o.b), Some(&o.a), Some(&o.a));
+    case.move_tags = true;
+    let f = Fixture::new(&o, case).await;
+    gitquarry_test_support::set_archived(&f.ctx, &f.repo, true).await;
+
+    let report = f.sync().await;
+    assert!(report.archived, "{report:?}");
+    assert_eq!(f.remote(V1).await, Some(o.a.clone()));
+
+    gitquarry_test_support::set_archived(&f.ctx, &f.repo, false).await;
+    let report = f.sync().await;
+    assert_eq!(report.pushed, 1, "{report:?}");
+    assert_eq!(f.remote(V1).await, Some(o.b.clone()));
+}

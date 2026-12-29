@@ -9,6 +9,7 @@
 //! [`gitquarry_core::mirror::MirrorSyncHook`] with it at startup.
 
 pub mod access;
+mod archived;
 pub mod conflict;
 pub mod deletion;
 mod discard;

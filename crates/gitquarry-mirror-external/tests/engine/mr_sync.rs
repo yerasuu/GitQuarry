@@ -13,7 +13,8 @@ use gitquarry_core::domain::merge_request::{self, NewMergeRequest};
 use gitquarry_core::storage::merge_requests::{self, CommentAnchor, DiffSide, MrComment, MrStatus};
 use gitquarry_mirror_external::access::{self, ExternalMirror, ExternalMirrorProvider, ExternalPrLink, SyncDirection};
 use gitquarry_mirror_external::{domain, engine};
-use gitquarry_test_support::{Work, ctx, git};
+use gitquarry_test_support::interrupted::archived_meanwhile;
+use gitquarry_test_support::{Work, ctx, git, set_archived};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
@@ -945,4 +946,59 @@ async fn an_archived_repo_syncs_no_merge_request_until_it_is_unarchived() {
     let first = local.iter().find(|mr| mr.number == number).unwrap();
     assert_eq!(first.status, MrStatus::Closed);
     assert_eq!(comments().await.len(), 2);
+}
+
+/// One sweep of `w` on a server that finds the repo archived once `when` holds
+/// of the forge.
+async fn swept_while_archived(w: &World, when: impl Fn(&FakeGitLab) -> bool + Send + Sync + 'static) {
+    let scratch = tempfile::tempdir().unwrap();
+    let gitlab = Arc::clone(&w.gitlab);
+    let (server, repo, archiving) = archived_meanwhile(&w.ctx, &w.repo.uid, scratch.path(), move || {
+        when(&gitlab.read().unwrap())
+    });
+    engine::sync_repo_mirrors(&server, &repo, engine::SyncTrigger::Sweep)
+        .await
+        .unwrap();
+    assert!(archiving.happened().await);
+}
+
+/// Refused before the forge was asked, so it is no failed export either: those
+/// are only tried a few times.
+#[tokio::test]
+async fn a_repo_archived_during_the_sweep_exports_no_merge_request() {
+    let w = world(SyncDirection::Bidirectional, FakeGitLab::default()).await;
+    w.local_mr("local title", "bob").await;
+
+    swept_while_archived(&w, |gl| gl.requests > 0).await;
+
+    assert!(w.gitlab.read().unwrap().mrs.is_empty());
+    let (stored, _etag) = domain::get(&w.ctx, &w.repo.uid, &w.mirror.id).await.unwrap().unwrap();
+    assert!(stored.mr_export_failures.is_empty(), "{:?}", stored.mr_export_failures);
+
+    set_archived(&w.ctx, &w.repo, false).await;
+    w.sweep().await;
+    assert_eq!(w.gitlab.read().unwrap().mrs.len(), 1);
+}
+
+#[tokio::test]
+async fn a_repo_archived_during_the_sweep_exports_no_comment() {
+    let w = world(SyncDirection::Bidirectional, FakeGitLab::default()).await;
+    let number = w.local_mr("local title", "bob").await;
+    let comment = MrComment {
+        author: "bob".to_string(),
+        body: "said here".to_string(),
+        created_at: T0.to_string(),
+        ..Default::default()
+    };
+    w.add_local_comment(number, comment).await;
+
+    swept_while_archived(&w, |gl| !gl.mrs.is_empty()).await;
+
+    let external = w.links().await[0].external_number;
+    assert_eq!(w.remote_note_bodies(external), Vec::<String>::new());
+
+    set_archived(&w.ctx, &w.repo, false).await;
+    w.sweep().await;
+    assert_eq!(w.gitlab.read().unwrap().mrs.len(), 1);
+    assert_eq!(w.remote_note_bodies(external), ["said here"]);
 }

@@ -21,6 +21,7 @@ use gitquarry_mirror_external::publish::MirrorToken;
 use gitquarry_mirror_external::release_link;
 use gitquarry_mirror_external::releases::{self, AssetSkip, ReleaseSide};
 use gitquarry_test_support::fake_github::FakeGitHub;
+use gitquarry_test_support::interrupted::archived_meanwhile;
 use gitquarry_test_support::{Work, account, ctx, git};
 use sha2::{Digest, Sha256};
 use std::time::Duration;
@@ -822,4 +823,36 @@ async fn an_asset_over_the_size_limit_moves_neither_way() {
     assert_eq!(w.pass(SyncTrigger::Sweep).await.assets_skipped, too_large);
     assert_eq!(w.downloads(), 0);
     assert_eq!(w.local_asset("huge.iso").await, None);
+}
+
+/// The forge's asset is gone by the time the upload is refused: the next sync
+/// has to put the new one there, not take the old one for deleted by someone.
+#[tokio::test]
+async fn an_asset_replacement_cut_by_archiving_is_finished_after_unarchiving() {
+    let w = world(RefDeletionMode::Auto).await;
+    w.local_release().await;
+    w.add_local_asset("app.bin", b"v1 bytes").await;
+    w.sweep().await;
+    let _ = release::remove_asset(&w.repo, "v1", "app.bin", Locale::En)
+        .await
+        .unwrap();
+    w.add_local_asset("app.bin", b"v2 bytes").await;
+    let scratch = tempfile::tempdir().unwrap();
+    let fake = w.fake.clone();
+    let (server, repo, archiving) = archived_meanwhile(&w.ctx, &w.repo.uid, scratch.path(), move || {
+        fake.requests().iter().any(|r| r.method == "DELETE")
+    });
+
+    let report = releases::sync_releases_once(&server, &repo, &w.mirror, SyncTrigger::Sweep, 0)
+        .await
+        .unwrap();
+
+    assert!(archiving.happened().await);
+    assert!(report.archived && report.errors.is_empty(), "{report:?}");
+    assert!(w.forge_assets("app.bin").is_empty());
+
+    gitquarry_test_support::set_archived(&w.ctx, &w.repo, false).await;
+    w.sweep().await;
+    assert_eq!(w.forge_assets("app.bin")[0].0, b"v2 bytes");
+    assert_eq!(w.local_asset("app.bin").await.as_deref(), Some(&b"v2 bytes"[..]));
 }

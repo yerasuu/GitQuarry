@@ -61,6 +61,9 @@ pub struct SyncReport {
     /// failure, though nothing is wrong with them yet: one deleted on one side
     /// later is taken for new on the other, and comes back.
     pub unrecorded: Vec<String>,
+    /// The repo is archived, or was while the run was under way: what it
+    /// hadn't written by then waits, with no status of its own.
+    pub archived: bool,
 }
 
 impl SyncReport {
@@ -76,13 +79,16 @@ impl SyncReport {
     /// deletions a circuit breaker held back, conflict resolutions the
     /// force cap held back and refs the mirror's record has no room for, after
     /// any ref that failed; deletions waiting for
-    /// approval don't.
+    /// approval don't. An archived repo is said before any of it.
     pub fn failure_summary(&self) -> Option<String> {
         self.outcome().map(|(text, _)| text)
     }
 
     /// [`Self::failure_summary`] with the notice of one that is no failure.
     pub(crate) fn outcome(&self) -> Option<(String, Option<SyncNotice>)> {
+        if self.archived {
+            return Some(crate::archived::paused());
+        }
         if let Some((ref_name, error)) = self.errors.first() {
             let more = match self.errors.len() {
                 1 => String::new(),

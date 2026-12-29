@@ -107,6 +107,7 @@ pub struct Recorded {
     pub headers: BTreeMap<String, String>,
 }
 
+#[derive(Clone)]
 pub struct FakeGitHub {
     shared: Arc<FakeState>,
     base: String,

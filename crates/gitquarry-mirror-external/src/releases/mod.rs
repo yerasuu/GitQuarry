@@ -32,6 +32,7 @@ pub use reason::{AssetReason, ReleaseReason};
 pub use resolve::{AUDIT_RELEASE_FORCE, RELEASE_DATE_TOLERANCE};
 
 use crate::access::{self, ExternalMirror, ExternalMirrorProvider, RefDeletionMode};
+use crate::archived::{self, WhileUnarchived, WritesRefused};
 use crate::deletion::{PendingDeletion, ReleaseDeletion};
 use crate::engine::SyncTrigger;
 use crate::notice::SyncNotice;
@@ -73,6 +74,9 @@ pub struct ReleaseReport {
     /// The forge's rate limit stopped the pass; the rest waits for the next
     /// one after it ends, at this time.
     pub postponed: Option<SystemTime>,
+    /// The repo was archived while the pass ran, which stopped it before its
+    /// next write to the forge; the rest waits until it is unarchived.
+    pub archived: bool,
     /// The mirror's provider has no release sync, so nothing was tried.
     pub unsupported: Option<String>,
     /// `(tag, asset, side written)` for each asset uploaded or downloaded,
@@ -90,6 +94,21 @@ pub struct ReleaseReport {
 }
 
 impl ReleaseReport {
+    /// Records why `e` stops the pass, if it does: neither the forge's rate
+    /// limit nor an archived repo is a failure of the release it happened to.
+    fn stopped_by(&mut self, e: &anyhow::Error) -> bool {
+        if let Some(until) = rate_limit::limited_until(e) {
+            self.postponed = Some(until);
+        } else if let Some(WritesRefused::Archived) = WritesRefused::of(e) {
+            self.archived = true;
+        }
+        self.stopped()
+    }
+
+    fn stopped(&self) -> bool {
+        self.postponed.is_some() || self.archived
+    }
+
     /// One line naming what did not sync, or `None`. Conflicts count, like
     /// a diverged ref does for the ref phase; skips and back-offs don't.
     pub fn failure_summary(&self) -> Option<String> {
@@ -100,6 +119,9 @@ impl ReleaseReport {
     pub(crate) fn outcome(&self) -> Option<(String, Option<SyncNotice>)> {
         if let Some(unsupported) = &self.unsupported {
             return Some((unsupported.clone(), None));
+        }
+        if self.archived {
+            return Some(archived::paused());
         }
         if let Some((tag, error)) = self.errors.first() {
             let more = match self.errors.len() {
@@ -204,13 +226,13 @@ pub async fn sync_releases_once(
             ..ReleaseReport::default()
         });
     }
-    let Some(api) = release_api(ctx, &stored)? else {
+    let Some(api) = release_api(ctx, &stored)?.map(|api| WhileUnarchived { resolved, api }) else {
         return Ok(ReleaseReport {
             unsupported: Some("releases are not supported by this provider".to_string()),
             ..ReleaseReport::default()
         });
     };
-    let report = pass::run(ctx, resolved, &stored, api.as_ref(), trigger, deletions_spent).await?;
+    let report = pass::run(ctx, resolved, &stored, &api, trigger, deletions_spent).await?;
     rate_limit::remember(ctx, &resolved.uid, mirror, report.postponed).await;
     Ok(report)
 }

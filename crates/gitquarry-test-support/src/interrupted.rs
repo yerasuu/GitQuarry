@@ -1,7 +1,9 @@
 //! A bucket where another request lands at one chosen moment, for a race that
 //! can't be hit by timing alone.
 
-use gitquarry_core::storage::{Backend, Cas};
+use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::storage::uid::Uid;
+use gitquarry_core::storage::{Backend, Cas, REPOS_PREFIX};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -22,6 +24,7 @@ pub enum Before {
     Upload,
 }
 
+type Condition = Box<dyn Fn() -> bool + Send + Sync>;
 type Action = std::pin::Pin<Box<dyn Future<Output = ()> + Send>>;
 
 /// The bucket it wraps, where `action` happens right before the first `call`
@@ -32,6 +35,7 @@ pub struct Interrupted {
     key: String,
     skips: usize,
     calls: AtomicUsize,
+    when: Option<Condition>,
     action: tokio::sync::Mutex<Option<Action>>,
 }
 
@@ -48,6 +52,7 @@ impl Interrupted {
             key: key.into(),
             skips: 0,
             calls: AtomicUsize::new(0),
+            when: None,
             action: tokio::sync::Mutex::new(Some(Box::pin(action))),
         }
     }
@@ -55,6 +60,14 @@ impl Interrupted {
     /// Lets that many of the calls go by before the one `action` precedes.
     pub fn skipping(self, calls: usize) -> Self {
         Self { skips: calls, ..self }
+    }
+
+    /// Lets the calls go by until `condition` holds.
+    pub fn when(self, condition: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        Self {
+            when: Some(Box::new(condition)),
+            ..self
+        }
     }
 
     /// Whether the action has run.
@@ -67,7 +80,7 @@ impl Interrupted {
             Before::Upload | Before::PutUnder => key.starts_with(&self.key),
             Before::Get | Before::Put | Before::Delete => key == self.key,
         };
-        if call == self.call && on_key {
+        if call == self.call && on_key && self.when.as_ref().is_none_or(|holds| holds()) {
             if self.calls.fetch_add(1, Ordering::SeqCst) < self.skips {
                 return;
             }
@@ -77,6 +90,38 @@ impl Interrupted {
             }
         }
     }
+}
+
+/// `ctx`'s bucket as a server with its files under `scratch` sees it, where
+/// another process archives the repo right before the first look at its config
+/// once `when` holds.
+pub fn archived_meanwhile(
+    ctx: &AppContext,
+    uid: &Uid,
+    scratch: &Path,
+    when: impl Fn() -> bool + Send + Sync + 'static,
+) -> (AppContext, ResolvedRepo, Arc<Interrupted>) {
+    let resolved = |ctx: &AppContext| ResolvedRepo {
+        remote: ctx.remote_for_uid(uid),
+        uid: uid.clone(),
+    };
+    let instance = |backend: Arc<dyn Backend>, dir: &str| AppContext {
+        backend,
+        cipher: Arc::clone(&ctx.cipher),
+        ..crate::ctx(&scratch.join(dir))
+    };
+    let elsewhere = instance(Arc::clone(&ctx.backend), "elsewhere");
+    let there = resolved(&elsewhere);
+    let archiving = Interrupted::new(
+        Arc::clone(&ctx.backend),
+        Before::Get,
+        format!("{REPOS_PREFIX}/{uid}/.conf/config.json"),
+        async move { crate::set_archived(&elsewhere, &there, true).await },
+    );
+    let archiving = Arc::new(archiving.when(when));
+    let server = instance(Arc::clone(&archiving) as Arc<dyn Backend>, "server");
+    let repo = resolved(&server);
+    (server, repo, archiving)
 }
 
 impl std::fmt::Debug for Interrupted {

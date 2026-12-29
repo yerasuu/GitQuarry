@@ -242,6 +242,7 @@ pub(super) async fn save_mirror(
             else {
                 return Err(AppError::not_found(anyhow::anyhow!("no such mirror")));
             };
+            gitquarry_core::domain::release::require_unarchived(resolved, locale).await?;
             if let Err(e) = gitquarry_mirror_external::engine::sync_one_mirror_now(ctx, resolved, &mirror).await {
                 let error = e.to_string();
                 // Only when what is stored is this run's: a sync can fail
@@ -382,7 +383,8 @@ fn render_delete_confirmation(
 /// What each mirror row lists beside the mirror itself, keyed by mirror id
 /// and fetched once per render.
 pub(crate) struct MirrorRows<'a> {
-    /// Whether the repo is archived, which hides every restore and force.
+    /// Whether the repo is archived, which hides everything that writes to
+    /// either side: sync now, approving deletions, every restore and force.
     pub archived: bool,
     pub mr_links: &'a HashMap<String, Vec<ExternalPrLink>>,
     pub deletion_records: &'a HashMap<String, Vec<PendingDeletion>>,
@@ -705,13 +707,15 @@ pub(crate) fn render_mirrors_section(
                             (render_ref_status(repo_name, mirror, csrf, locale))
                         }
                         td {
-                            form method="post" action=(&action_url) class="inline-form" data-async data-async-target="#mirrors-section" {
-                                (PreEscaped(csrf))
-                                input type="hidden" name="conf_action" value="sync_mirror_now";
-                                input type="hidden" name="mirror_id" value=(mirror.id);
-                                button type="submit" { (t::sync_now_button(locale)) }
+                            @if !archived {
+                                form method="post" action=(&action_url) class="inline-form" data-async data-async-target="#mirrors-section" {
+                                    (PreEscaped(csrf))
+                                    input type="hidden" name="conf_action" value="sync_mirror_now";
+                                    input type="hidden" name="mirror_id" value=(mirror.id);
+                                    button type="submit" { (t::sync_now_button(locale)) }
+                                }
+                                " "
                             }
-                            " "
                             form method="post" action=(&action_url) class="inline-form" data-async data-async-target="#mirrors-section" data-confirm=(t::delete_mirror_confirm(locale, &mirror.display_name())) {
                                 (PreEscaped(csrf))
                                 input type="hidden" name="conf_action" value="delete_mirror";

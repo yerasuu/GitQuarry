@@ -14,6 +14,7 @@ gitquarry-forge-clients = { workspace = true }
 gitquarry-i18n = { workspace = true }
 s3db = { workspace = true }
 anyhow = { workspace = true }
+async-trait = { workspace = true }
 futures = { workspace = true }
 rand = { workspace = true }
 # Unicode normalisation of tree entry names, `inbound::translate::distinct_without_case`.
@@ -35,7 +36,6 @@ tracing = { workspace = true }
 
 [dev-dependencies]
 gitquarry-test-support = { workspace = true }
-async-trait = { workspace = true }
 axum = { workspace = true }
 serde_json = { workspace = true }
 # tests/sync_stuck.rs runs the hours a stuck sync takes on tokio's paused clock.

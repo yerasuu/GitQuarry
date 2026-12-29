@@ -399,7 +399,7 @@ async fn an_archived_repo_has_neither_side_overwritten_by_a_level() {
 
         assert_eq!(report.resolved, Vec::<String>::new(), "{level:?}");
         assert_eq!(report.errors, [], "{level:?}");
-        assert_eq!(report.diverged, [branch("feature")], "{level:?}");
+        assert!(report.archived, "{level:?}");
         assert_eq!(w.local(&branch("feature")).await, Some(local), "{level:?}");
         assert_eq!(w.remote(&branch("feature")).await, Some(forge), "{level:?}");
         assert!(w.records().await.is_empty(), "{level:?}");

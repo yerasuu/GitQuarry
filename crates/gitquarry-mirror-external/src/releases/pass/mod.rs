@@ -7,7 +7,6 @@ use super::delete::{self, Candidate, Doomed, Survivor, Verdict};
 use super::{ReleasePlan, ReleaseReport, ReleaseSide, ReleaseSkip, plan_release, resolve};
 use crate::access::{self, ExternalMirror, RefDeletionMode, ReleaseSyncState};
 use crate::engine::SyncTrigger;
-use crate::rate_limit::limited_until;
 use crate::release_link::{self, ExternalReleaseLink};
 use anyhow::Result;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
@@ -65,15 +64,8 @@ pub(super) async fn run(
     };
     let listing = match api.list_releases(offered_etag).await {
         Ok(listing) => listing,
-        Err(e) => {
-            return match limited_until(&e) {
-                Some(postponed) => {
-                    report.postponed = Some(postponed);
-                    Ok(report)
-                }
-                None => Err(e.context("listing the forge's releases")),
-            };
-        }
+        Err(e) if report.stopped_by(&e) => return Ok(report),
+        Err(e) => return Err(e.context("listing the forge's releases")),
     };
     let (remote_list, list_etag) = match listing {
         Conditional::Fresh { value, etag } => (Some(value), etag),
@@ -247,8 +239,7 @@ pub(super) async fn run(
             },
             Err(e) => {
                 clean = false;
-                if let Some(postponed) = limited_until(&e) {
-                    report.postponed = Some(postponed);
+                if report.stopped_by(&e) {
                     break;
                 }
                 let error = redact(mirror, &e);
@@ -288,7 +279,7 @@ pub(super) async fn run(
                 true => asset_status.remove(tag),
                 false => asset_status.insert(tag.to_string(), states),
             };
-            if report.postponed.is_some() {
+            if report.stopped() {
                 clean = false;
                 break;
             }
@@ -300,7 +291,7 @@ pub(super) async fn run(
         clean = false;
     }
 
-    if report.postponed.is_none() {
+    if !report.stopped() {
         reached.tags = tags;
         let repo = repo_name(resolved).await?;
         let run = delete::Run {
