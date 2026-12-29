@@ -50,8 +50,14 @@ pub(super) fn repos() -> Vec<(&'static str, Value)> {
                 &[],
                 json!({
                     "description": { "type": "string", "description": "`\"\"` clears it." },
-                    "visibility": reference("Visibility"),
-                    "archived": flag(),
+                    "visibility": {
+                        "allOf": [reference("Visibility")],
+                        "description": "`private`, or the one the repo already has.",
+                    },
+                    "archived": {
+                        "type": "boolean",
+                        "description": "`false` is `forbidden` on an archived repo.",
+                    },
                 }),
             ),
         ),

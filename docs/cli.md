@@ -22,7 +22,7 @@ gq auth status
 | Command | What it does |
 | --- | --- |
 | `gq auth login --with-token` / `status` / `logout` | Store (from stdin, checked against `/whoami`; in the system keyring if there is one), show, forget a token |
-| `gq repo list` / `view` / `create` / `fork` / `edit` | Repos the token names; create needs `repo:admin` and an instance admin |
+| `gq repo list` / `view` / `create` / `fork` / `edit` | Repos the token names; create needs `repo:admin` and an instance admin. `edit` makes a repo private or archives it; another visibility, or unarchiving, is done in its settings on the web |
 | `gq code tree` / `cat` / `log` / `diff` / `search` | Read a repo at any revision; `cat --lines A:B`, `search` is a fixed string |
 | `gq search QUERY [--type repos\|merges\|commits\|code] [--repo NAME] [--namespace NS] [--status S]` | Search across the token's repos (`GET /_api/v1/search`); `--type code` needs `--repo` |
 | `gq code commit --branch B -m MSG --put PATH=FILE --delete PATH --move FROM=TO [--base SHA] [--create-branch]` | Commit local files to a branch that is neither the default nor protected; without `--base`, the branch's head now |

@@ -241,8 +241,7 @@ async fn an_archived_repo_gets_no_branch_and_no_tag() {
         "Add docs",
     ];
     let release = ["release", "create", "-R", REPO, "v1.0", "--target", "main"];
-    let archived = |value| ["repo", "edit", REPO, "--archived", value];
-    server.gq(&archived("true")).await.ok();
+    server.gq(&["repo", "edit", REPO, "--archived", "true"]).await.ok();
 
     for args in [&commit[..], &release] {
         let run = server.gq(args).await;
@@ -254,7 +253,7 @@ async fn an_archived_repo_gets_no_branch_and_no_tag() {
     assert!(!manifest.refs.contains_key("refs/heads/docs"), "{:?}", manifest.refs);
     assert!(!manifest.refs.contains_key("refs/tags/v1.0"), "{:?}", manifest.refs);
 
-    server.gq(&archived("false")).await.ok();
+    gitquarry_test_support::set_archived(&server.ctx, &repo, false).await;
     for args in [&commit[..], &release] {
         server.gq(args).await.ok();
     }

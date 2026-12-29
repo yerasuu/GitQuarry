@@ -670,7 +670,7 @@ async fn update_changes_only_the_given_settings() {
     let dir = tempfile::tempdir().unwrap();
     let env = Env::new(dir.path());
     let alice = account(&env.ctx, "alice", None).await;
-    let proj = env.repo("alice/proj", Visibility::Private).await;
+    let proj = env.repo("alice/proj", Visibility::Unlisted).await;
     let bearer = env
         .token(&alice.uid, ADMIN, BTreeMap::from([(proj.clone(), Permission::Owner)]))
         .await;
@@ -693,14 +693,14 @@ async fn update_changes_only_the_given_settings() {
             Method::PATCH,
             &repo_uri(&proj),
             &bearer,
-            Some(r#"{"visibility":"unlisted","archived":true}"#),
+            Some(r#"{"visibility":"private","archived":true}"#),
             None,
         )
         .await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
-    assert_eq!(json(&page)["visibility"], "unlisted");
+    assert_eq!(json(&page)["visibility"], "private");
     let config = env.stored("alice/proj").await;
-    assert_eq!(config.visibility, Visibility::Unlisted);
+    assert_eq!(config.visibility, Visibility::Private);
     assert!(config.archived);
     assert_eq!(config.description.as_deref(), Some("the description"));
 
@@ -715,6 +715,77 @@ async fn update_changes_only_the_given_settings() {
         .await;
     assert_eq!(json(&cleared)["description"], Value::Null);
     assert_eq!(env.stored("alice/proj").await.description, None);
+}
+
+#[tokio::test]
+async fn a_token_closes_a_repo_and_never_opens_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path());
+    let root = env.admin("root").await;
+    let tiers = [
+        Visibility::Public,
+        Visibility::Limited,
+        Visibility::Private,
+        Visibility::Unlisted,
+    ];
+    let mut repos = Vec::new();
+    for from in tiers {
+        repos.push((from, env.repo(&format!("root/{from}"), from).await));
+    }
+    let named = repos.iter().map(|(_, uid)| (uid.clone(), Permission::Owner)).collect();
+    let bearer = env.token(&root.uid, ADMIN, named).await;
+
+    for (from, uid) in &repos {
+        let name = format!("root/{from}");
+        let private_last = tiers.iter().filter(|to| **to != Visibility::Private);
+        for to in private_last.chain(&[Visibility::Private]) {
+            let allowed = to == from || *to == Visibility::Private;
+            let body = format!(r#"{{"visibility":"{to}","description":"{from} to {to}"}}"#);
+            for uri in [format!("{}?dry_run=true", repo_uri(uid)), repo_uri(uid)] {
+                let page = env.call(Method::PATCH, &uri, &bearer, Some(&body), None).await;
+                if allowed {
+                    assert_eq!(page.status, StatusCode::OK, "{from} to {to}: {}", page.body);
+                    continue;
+                }
+                assert_eq!(page.status, StatusCode::FORBIDDEN, "{from} to {to}: {}", page.body);
+                assert_eq!(code(&page), "forbidden");
+                assert!(page.body.contains("on the web"), "{}", page.body);
+            }
+            let stored = env.stored(&name).await;
+            assert_eq!(stored.visibility, if allowed { *to } else { *from }, "{from} to {to}");
+            let edited = stored.description == Some(format!("{from} to {to}"));
+            assert_eq!(edited, allowed, "a refused change writes no other field either");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_token_archives_a_repo_and_never_unarchives_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path());
+    let root = env.admin("root").await;
+    let proj = env.repo("root/proj", Visibility::Private).await;
+    let bearer = env
+        .token(&root.uid, ADMIN, BTreeMap::from([(proj.clone(), Permission::Owner)]))
+        .await;
+    let send = |uri: String, body: &'static str| {
+        let (env, bearer) = (&env, &bearer);
+        async move { env.call(Method::PATCH, &uri, bearer, Some(body), None).await }
+    };
+
+    for body in [r#"{"archived":false}"#, r#"{"archived":true}"#, r#"{"archived":true}"#] {
+        let page = send(repo_uri(&proj), body).await;
+        assert_eq!(page.status, StatusCode::OK, "{body}: {}", page.body);
+    }
+    for uri in [format!("{}?dry_run=true", repo_uri(&proj)), repo_uri(&proj)] {
+        let page = send(uri, r#"{"archived":false,"description":"back"}"#).await;
+        assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.body);
+        assert_eq!(code(&page), "forbidden");
+        assert!(page.body.contains("on the web"), "{}", page.body);
+    }
+    let stored = env.stored("root/proj").await;
+    assert!(stored.archived);
+    assert_eq!(stored.description.as_deref(), Some("the description"));
 }
 
 #[tokio::test]

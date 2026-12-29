@@ -211,7 +211,7 @@ changes, and everything in a repo below it:
 
 | Request | What it does |
 | --- | --- |
-| `GET`, `PATCH /_api/v1/repos/{uid}` | The repo; its description, visibility, archived flag |
+| `GET`, `PATCH /_api/v1/repos/{uid}` | The repo; its description, visibility, archived flag. A token may make a repo private or archive it, never the other way round: another visibility, or unarchiving, is `403 forbidden` and done in the repo's settings on the web, which confirm who you are |
 | `POST /_api/v1/repos/{uid}/forks` | Fork it, within the owner's storage quota (`403 forbidden` past it) |
 | `GET /_api/v1/repos/{uid}/{tree,blob,commits,diff,search}` | Read it at `?rev=`, with `path`, `base`, `q` and the rest as query parameters |
 | `POST /_api/v1/repos/{uid}/commits` | Commit file changes to a branch that is neither the default one nor protected (see below) |

@@ -28,7 +28,8 @@ a group or its members takes `groups:write`, which `account:write` doesn't inclu
 token the token can't see answers `not_found`.
 
 No token gives power: not who is an instance admin, nor a role above `developer` in a group, nor members of a \
-group its owner doesn't own. Those are `forbidden`, with a hint naming the web page that does them once whoever \
+group its owner doesn't own. Nor does one open a repo: it may make it private or archive it, never the other way \
+round. Those are `forbidden`, with a hint naming the web page that does them once whoever \
 asks has confirmed who they are.
 
 A resource answer starts with `uid`, `url`, `created_at`, `updated_at`, `permission` and `can`, then \

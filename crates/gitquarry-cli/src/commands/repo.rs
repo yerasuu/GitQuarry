@@ -111,9 +111,12 @@ Examples:
         #[command(flatten)]
         write: WriteArgs,
     },
-    /// Change a repo's description, visibility or archived flag (token with repo:admin)
+    /// Change a repo's description, make it private or archive it (token with repo:admin)
+    ///
+    /// No token opens a repo: another visibility, or taking it out of the
+    /// archive, is done in its settings on the web, confirming who you are.
     #[command(
-        after_help = "Examples:\n  gq repo edit team/api --description \"Public API\" --visibility public\n  gq repo edit team/old --archived true"
+        after_help = "Examples:\n  gq repo edit team/api --description \"Internal API\" --visibility private\n  gq repo edit team/old --archived true"
     )]
     Edit {
         #[command(flatten)]
@@ -121,8 +124,10 @@ Examples:
         /// New description; \"\" clears it
         #[arg(long)]
         description: Option<String>,
+        /// private, or the one it already has
         #[arg(long, value_enum)]
         visibility: Option<Visibility>,
+        /// true archives it; false is refused on an archived repo
         #[arg(long, value_name = "true|false")]
         archived: Option<bool>,
         #[command(flatten)]

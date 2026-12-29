@@ -105,7 +105,9 @@ pub(super) fn repo_routes() -> Vec<Route> {
                 Op::patch("update_repo", repos::update, Answer::json("Repo").etag())
                     .doc(
                         "Edit a repo's settings",
-                        "The fields given, the rest left as they are. A change landing between this request's \
+                        "The fields given, the rest left as they are. A token closes a repo and never opens one: \
+                         another visibility than `private`, or taking the repo out of the archive, is \
+                         `forbidden` and done in its settings on the web. A change landing between this request's \
                          read and its write is `edit_conflict`, never overwritten.",
                     )
                     .needs(Repo(RepoAdmin, Maintainer))

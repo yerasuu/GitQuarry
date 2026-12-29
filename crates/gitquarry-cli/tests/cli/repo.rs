@@ -173,3 +173,24 @@ async fn view_edit_and_fork_take_the_repo_with_the_flag_too() {
     server.gq(&["repo", "view", REPO, "-R", REPO]).await.exits(2);
     server.gq(&["repo", "view"]).await.exits(2);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn edit_closes_a_repo_and_says_where_to_open_it() {
+    let server = Server::start().await;
+    server
+        .gq(&["repo", "edit", REPO, "--visibility", "private", "--archived", "true"])
+        .await
+        .ok();
+    for opening in [["--visibility", "public"], ["--archived", "false"]] {
+        let run = server.gq(&["repo", "edit", REPO, opening[0], opening[1]]).await;
+        run.exits(3);
+        assert!(run.stderr.contains("on the web"), "{opening:?}: {}", run.stderr);
+    }
+    let repo = server.ctx.resolve_repo(REPO).await.unwrap().unwrap();
+    let (config, _) = repo.remote.get_repo_config().await.unwrap();
+    assert!(config.archived);
+    assert_eq!(
+        config.visibility,
+        gitquarry_core::storage::entities::Visibility::Private
+    );
+}

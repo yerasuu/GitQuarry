@@ -366,11 +366,36 @@ struct UpdateBody {
     archived: Option<bool>,
 }
 
+/// Refuses what would open `current` further: any tier but `Private`, since a
+/// lower one still shows the repo to someone new, and taking it out of the
+/// archive, which also starts its mirrors again. The web asks who is there
+/// before either, which a token can't answer. Asking for what the repo already
+/// has changes nothing and passes, so a client may send back what it read.
+fn only_closes(body: &UpdateBody, current: &RepoConfig) -> Result<(), ApiError> {
+    if body
+        .visibility
+        .is_some_and(|asked| asked != current.visibility && asked != Visibility::Private)
+    {
+        return Err(ApiError::new(
+            ErrorCode::Forbidden,
+            "a token can make a repo private, never give it another visibility",
+        )
+        .with_hint("change it in the repo's settings on the web, confirming who you are"));
+    }
+    if body.archived == Some(false) && current.archived {
+        return Err(
+            ApiError::new(ErrorCode::Forbidden, "a token can archive a repo, never unarchive it")
+                .with_hint("unarchive it in the repo's settings on the web, confirming who you are"),
+        );
+    }
+    Ok(())
+}
+
 /// `PATCH /_api/v1/repos/{uid}`: the fields given, the rest left as they
 /// are. The settings tier (`Maintainer`), as the web UI's general settings
 /// need, which only `repo:admin` reaches, and no path list for the repo:
-/// every field here acts on the whole repo, and visibility alone opens all
-/// of it to whoever it is widened to. Without `If-Match` it applies to
+/// every field here acts on the whole repo. It closes a repo and never opens
+/// one ([`only_closes`]). Without `If-Match` it applies to
 /// the settings as this request read them; with one, only if the repo still
 /// answers that `ETag`. Either way a change landing in between is
 /// `edit_conflict`, never overwritten.
@@ -407,6 +432,7 @@ pub(in crate::api) async fn update(
                 );
                 if_match.check(&now.etag()?)?;
             }
+            only_closes(&body, &current)?;
             let patch = domain::repo::ConfPatch {
                 description: description(body.description.as_deref())?.unwrap_or_else(|| current.description.clone()),
                 owner: domain::repo::namespace_owner(ctx, &full_name)
