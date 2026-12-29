@@ -249,6 +249,7 @@ pub(super) async fn edit_issue(
         milestone: issue.milestone,
         priority: issue.priority,
         kind: issue.kind,
+        parent: None,
         expected_version: sent.or(read),
     };
     let written = tracker_client::edit_issue(gate.link, &gate.target.resolved.uid, number, &req)

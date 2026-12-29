@@ -195,7 +195,7 @@ pub async fn change(
                 priority: wanted,
                 kind: None,
             };
-            validate_fields(state, target, fields, Some(&issue), locale).await?;
+            validate_fields(state, target, fields, Some((&issue, issue.parent)), locale).await?;
             issue.priority = wanted.map(str::to_string);
         }
         IssueChange::SetKind(wanted) => {
@@ -206,7 +206,7 @@ pub async fn change(
                 priority: None,
                 kind: wanted,
             };
-            validate_fields(state, target, fields, Some(&issue), locale).await?;
+            validate_fields(state, target, fields, Some((&issue, issue.parent)), locale).await?;
             issue.kind = wanted.map(str::to_string);
         }
         IssueChange::SetEstimate(points) => {

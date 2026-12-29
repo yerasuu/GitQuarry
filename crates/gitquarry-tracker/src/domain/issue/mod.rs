@@ -13,7 +13,7 @@ use crate::storage::milestones::{self, MilestoneStatus};
 use anyhow::{Context, Result, bail};
 use gitquarry_i18n::Locale;
 use gitquarry_wire::time::now_stamp;
-use gitquarry_wire::tracker::{IssueFieldIdsInUse, MAX_ISSUE_ASSIGNEES, MAX_ISSUE_LABELS, WorkflowState};
+use gitquarry_wire::tracker::{IssueFieldIdsInUse, MAX_ISSUE_ASSIGNEES, MAX_ISSUE_LABELS, ParentChange, WorkflowState};
 use s3db::Cas;
 use std::collections::BTreeSet;
 
@@ -79,7 +79,8 @@ pub struct IssueFields<'a> {
     pub kind: Option<&'a str>,
 }
 
-/// Owned, validated [`IssueFields`] for `issue`, `None` for one being created.
+/// Owned, validated [`IssueFields`] for `issue`, `None` for one being created;
+/// beside it, the parent it ends up with.
 /// An id equal to the one the issue already holds passes unchecked, so an
 /// issue whose priority or kind was removed from the set, or whose place in
 /// the hierarchy its kind no longer allows, can still be edited without
@@ -88,10 +89,10 @@ async fn validate_fields(
     state: &TrackerState,
     target: &TrackerTarget,
     fields: IssueFields<'_>,
-    issue: Option<&IssueMeta>,
+    issue: Option<(&IssueMeta, Option<u64>)>,
     locale: Locale,
 ) -> Result<(Option<String>, Option<String>)> {
-    let held = |field: fn(&IssueMeta) -> &Option<String>| issue.and_then(|issue| field(issue).as_deref());
+    let held = |field: fn(&IssueMeta) -> &Option<String>| issue.and_then(|(issue, _)| field(issue).as_deref());
     let priority = fields.priority.filter(|id| held(|issue| &issue.priority) != Some(*id));
     let kind = fields.kind.filter(|id| held(|issue| &issue.kind) != Some(*id));
     if priority.is_some() || kind.is_some() {
@@ -105,8 +106,8 @@ async fn validate_fields(
             if !choices.kinds.iter().any(|c| c.id == id) {
                 bail!(DomainError::Invalid(i18n::unknown_kind(locale, id)));
             }
-            if let Some(issue) = issue {
-                levels::check_new_kind(state, target, issue, id, &choices.kinds, locale).await?;
+            if let Some((issue, parent)) = issue {
+                levels::check_new_kind(state, target, issue, parent, id, &choices.kinds, locale).await?;
             }
         }
     }
@@ -282,6 +283,21 @@ pub struct IssueEdit<'a> {
     pub expected_version: Option<&'a str>,
 }
 
+/// [`edit_with_parent`] that keeps the parent.
+///
+/// # Errors
+///
+/// As [`edit_with_parent`].
+pub async fn edit(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    number: u64,
+    edit: IssueEdit<'_>,
+    locale: Locale,
+) -> Result<Cas> {
+    edit_with_parent(state, target, number, edit, None, locale).await
+}
+
 /// One combined edit: title, body, labels, assignees, milestone, priority
 /// and kind all change together in a single get-etag/mutate/CAS-put. A
 /// priority or kind must be in the repo's effective set unless it is the
@@ -298,15 +314,20 @@ pub struct IssueEdit<'a> {
 /// holds are kept without the check, so a revoked grant doesn't block later
 /// edits.
 ///
+/// `parent` joins the same write; `None` keeps the stored one. A new parent is
+/// held to what [`edit_relations`] holds it to, with the kind this edit leaves
+/// the issue with.
+///
 /// # Errors
 ///
 /// [`DomainError::Conflict`] when `edit.expected_version` is set and is not
 /// the issue's current version.
-pub async fn edit(
+pub async fn edit_with_parent(
     state: &TrackerState,
     target: &TrackerTarget,
     number: u64,
     edit: IssueEdit<'_>,
+    parent: Option<ParentChange>,
     locale: Locale,
 ) -> Result<Cas> {
     let title = validate_issue_title(edit.title)?;
@@ -386,7 +407,12 @@ pub async fn edit(
     {
         bail!(DomainError::Invalid(i18n::milestone_closed(locale, milestone.number)));
     }
-    let (priority, kind) = validate_fields(state, target, edit.fields, Some(&issue), locale).await?;
+    let parent = parent.map_or(issue.parent, ParentChange::parent);
+    let new_parent = match parent.filter(|_| parent != issue.parent) {
+        Some(parent) => Some(relations::check_new_parent(state, target, number, parent, locale).await?),
+        None => None,
+    };
+    let (priority, kind) = validate_fields(state, target, edit.fields, Some((&issue, parent)), locale).await?;
     let indexed_before = index::own_links(&issue);
     let old_milestone = issue.milestone;
     let was_open = if old_milestone == edit.milestone {
@@ -402,6 +428,10 @@ pub async fn edit(
     issue.milestone = edit.milestone;
     issue.priority = priority;
     issue.kind = kind;
+    issue.parent = parent;
+    if let Some(parent) = &new_parent {
+        levels::check_new_parent(state, target, &issue, parent, locale).await?;
+    }
     issue.updated_at = now_stamp();
     let indexed = index::own_links(&issue) != indexed_before;
     let marker = if indexed {

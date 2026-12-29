@@ -66,6 +66,7 @@ pub(crate) async fn handler_edit_post(
         milestone,
         priority: super::fields::submitted(&form.priority).map(str::to_string),
         kind: super::fields::submitted(&form.kind).map(str::to_string),
+        parent: None,
         expected_version: tracker_client::expected_version(form.version),
     };
     let back = repo_link(&name, "issue", "").number(form.number).to_string();

@@ -9,6 +9,7 @@ use crate::storage::issues::{self, IssueMeta};
 use anyhow::{Result, bail};
 use gitquarry_i18n::Locale;
 use gitquarry_wire::time::now_stamp;
+use gitquarry_wire::tracker::MAX_ISSUE_PARENT_DEPTH;
 use gitquarry_wire::without_contents;
 use s3db::Cas;
 use std::collections::hash_map::Entry;
@@ -22,10 +23,6 @@ pub use view::{IssueRef, IssueRefs, IssueRelations, relations};
 /// Per list. Every entry is a link on two issue pages and a mirror write
 /// when saved, so the cap bounds both.
 const MAX_DEPENDENCIES: usize = 50;
-
-/// How far any walk up a parent chain goes, when validating a new parent and
-/// when building a breadcrumb.
-const MAX_PARENT_DEPTH: usize = 32;
 
 pub(super) const MAX_ESTIMATE: u32 = 1000;
 
@@ -70,7 +67,7 @@ fn check_list(number: u64, list: &[u64], seen: &mut BTreeSet<u64>, locale: Local
 /// close a loop together; every reader bounds its walk for that reason.
 fn check_parent(number: u64, parent: u64, by_number: &HashMap<u64, IssueMeta>, locale: Locale) -> Result<()> {
     let mut current = parent;
-    for _ in 0..MAX_PARENT_DEPTH {
+    for _ in 0..MAX_ISSUE_PARENT_DEPTH {
         if current == number {
             bail!(DomainError::Invalid(i18n::parent_cycle(locale, parent)));
         }
@@ -81,8 +78,59 @@ fn check_parent(number: u64, parent: u64, by_number: &HashMap<u64, IssueMeta>, l
     }
     bail!(DomainError::Invalid(i18n::parent_chain_too_deep(
         locale,
-        MAX_PARENT_DEPTH
+        MAX_ISSUE_PARENT_DEPTH
     )))
+}
+
+/// Adds to `by_number` the issues from `parent` up that it lacks, as far as
+/// [`check_parent`] walks them for `number`.
+async fn read_chain(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    number: u64,
+    parent: Option<u64>,
+    by_number: &mut HashMap<u64, IssueMeta>,
+) -> Result<()> {
+    let mut next = parent;
+    for _ in 0..MAX_ISSUE_PARENT_DEPTH {
+        let Some(current) = next.filter(|n| *n != number) else {
+            break;
+        };
+        next = match by_number.entry(current) {
+            Entry::Occupied(known) => known.get().parent,
+            Entry::Vacant(slot) => {
+                let (found, _etag) =
+                    issues::get_issue(state.backend.as_ref(), &state.cipher, &target.uid, current).await?;
+                let Some(found) = found else {
+                    break;
+                };
+                slot.insert(found).parent
+            }
+        };
+    }
+    Ok(())
+}
+
+/// Refuses `parent` as the new parent of `number` for what [`edit_relations`]
+/// would, the levels of their kinds aside, which the caller checks once it
+/// knows the kind `number` ends up with. Answers the parent for that.
+pub(super) async fn check_new_parent(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    number: u64,
+    parent: u64,
+    locale: Locale,
+) -> Result<IssueMeta> {
+    if parent == number {
+        bail!(DomainError::Invalid(i18n::relation_to_itself(locale)));
+    }
+    let mut by_number = HashMap::new();
+    read_chain(state, target, number, Some(parent), &mut by_number).await?;
+    check_parent(number, parent, &by_number, locale)?;
+    match by_number.remove(&parent) {
+        Some(parent) => Ok(parent),
+        None => bail!(DomainError::Invalid(i18n::relation_unknown_issue(locale, parent))),
+    }
 }
 
 /// Which list of the *other* issue mirrors a list of the edited one.
@@ -330,23 +378,7 @@ async fn around_by_index(
             .collect();
     let number = issue.number;
     by_number.insert(number, issue.clone());
-    let mut next = edit.parent;
-    for _ in 0..MAX_PARENT_DEPTH {
-        let Some(current) = next.filter(|n| *n != number) else {
-            break;
-        };
-        next = match by_number.entry(current) {
-            Entry::Occupied(known) => known.get().parent,
-            Entry::Vacant(slot) => {
-                let (found, _etag) =
-                    issues::get_issue(state.backend.as_ref(), &state.cipher, &target.uid, current).await?;
-                let Some(found) = found else {
-                    break;
-                };
-                slot.insert(found).parent
-            }
-        };
-    }
+    read_chain(state, target, number, edit.parent, &mut by_number).await?;
     Ok(Some(Around {
         by_number,
         in_blocked_by: links.listed_in_blocked_by,

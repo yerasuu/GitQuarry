@@ -46,14 +46,15 @@ pub(super) async fn check_new_parent(
     check(&kinds, child, (parent.number, parent.kind.as_deref()), locale)
 }
 
-/// Refuses `kind` for `issue` when its level doesn't fit under the issue's
-/// parent or over one of its children. A relative that can't be parsed is
-/// passed over rather than failing the edit: its kind is unknown, and nothing
-/// is written to it.
+/// Refuses `kind` for `issue` when its level doesn't fit under `parent`, the
+/// one the issue ends up with, or over one of its children. A relative that
+/// can't be parsed is passed over rather than failing the edit: its kind is
+/// unknown, and nothing is written to it.
 pub(super) async fn check_new_kind(
     state: &TrackerState,
     target: &TrackerTarget,
     issue: &IssueMeta,
+    parent: Option<u64>,
     kind: &str,
     kinds: &[IssueChoice],
     locale: Locale,
@@ -65,7 +66,7 @@ pub(super) async fn check_new_kind(
     let read = |numbers: Vec<u64>| async move {
         issues::get_readable_issues(state.backend.as_ref(), &state.cipher, &target.uid, &numbers).await
     };
-    if let Some(parent) = issue.parent
+    if let Some(parent) = parent
         && let Some(parent) = read(vec![parent]).await?.issues.first()
     {
         check(kinds, own, (parent.number, parent.kind.as_deref()), locale)?;

@@ -8,7 +8,7 @@ use gitquarry_i18n::Locale;
 use gitquarry_tracker::domain::DomainError;
 use gitquarry_tracker::domain::issue::*;
 use gitquarry_tracker::state::{TrackerState, TrackerTarget};
-use gitquarry_wire::tracker::{IssueChoice, default_issue_kinds};
+use gitquarry_wire::tracker::{IssueChoice, ParentChange, default_issue_kinds};
 use s3db::Cas;
 
 async fn of_kind(state: &TrackerState, target: &TrackerTarget, kind: Option<&str>) -> u64 {
@@ -215,4 +215,115 @@ async fn kinds_with_no_level_nest_freely() {
         set_kind(&state, &target, parent, Some("subtask")).await.unwrap(),
         Cas::Ok
     );
+}
+
+/// The whole-issue edit with a parent, as the API sends it.
+async fn edit_parent(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    number: u64,
+    kind: Option<&str>,
+    parent: Option<ParentChange>,
+) -> anyhow::Result<Cas> {
+    let request = IssueEdit {
+        actor: "alice",
+        title: "One",
+        body: "",
+        labels_csv: "",
+        assignees_csv: "",
+        expected_version: None,
+        milestone: None,
+        fields: IssueFields { priority: None, kind },
+    };
+    edit_with_parent(state, target, number, request, parent, Locale::En).await
+}
+
+#[tokio::test]
+async fn an_edit_refuses_a_parent_as_the_relations_form_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    let epic = of_kind(&state, &target, Some("epic")).await;
+    let task = of_kind(&state, &target, Some("task")).await;
+    let other = of_kind(&state, &target, Some("task")).await;
+    let _ = hang(&state, &target, task, Some(epic), None).await.unwrap();
+
+    for (number, kind, parent) in [
+        (task, "task", task),
+        (task, "task", 99),
+        (task, "task", other),
+        (epic, "epic", task),
+    ] {
+        let edited = refused(edit_parent(&state, &target, number, Some(kind), Some(ParentChange::Set(parent))).await);
+        let hung = refused(hang(&state, &target, number, Some(parent), None).await);
+        assert_eq!(edited, hung, "#{number} under #{parent}");
+    }
+    let stored = get(&state, &target, task).await.unwrap().unwrap();
+    assert_eq!(stored.parent, Some(epic));
+}
+
+/// The kind an edit leaves the issue with is the one its new parent is held
+/// to, and dependencies and estimate stay as they were.
+#[tokio::test]
+async fn an_edit_sets_kind_and_parent_together_and_leaves_the_rest() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    let task = of_kind(&state, &target, Some("task")).await;
+    let feature = of_kind(&state, &target, Some("feature")).await;
+    let blocked = of_kind(&state, &target, None).await;
+    let moved = of_kind(&state, &target, Some("task")).await;
+    let relations = RelationsEdit {
+        actor: "alice",
+        is_moderator: true,
+        parent: Some(feature),
+        blocks: &[blocked],
+        blocked_by: &[],
+        estimate: Some(5),
+    };
+    let _ = edit_relations(&state, &target, moved, relations, Locale::En)
+        .await
+        .unwrap();
+
+    refused(edit_parent(&state, &target, moved, Some("task"), Some(ParentChange::Set(task))).await);
+    refused(edit_parent(&state, &target, moved, Some("feature"), None).await);
+    for (kind, change, parent) in [
+        (Some("subtask"), Some(ParentChange::Set(task)), Some(task)),
+        (Some("subtask"), None, Some(task)),
+        (Some("feature"), Some(ParentChange::Clear), None),
+        (None, Some(ParentChange::Set(task)), Some(task)),
+    ] {
+        let cas = edit_parent(&state, &target, moved, kind, change).await.unwrap();
+        assert_eq!(cas, Cas::Ok, "{kind:?} {change:?}");
+        let stored = get(&state, &target, moved).await.unwrap().unwrap();
+        assert_eq!((stored.kind.as_deref(), stored.parent), (kind, parent));
+        assert_eq!((&stored.blocks[..], stored.estimate), (&[blocked][..], Some(5)));
+    }
+}
+
+/// The old parent loses the child and the new one shows it, whether the index
+/// was built before the edit or not.
+#[tokio::test]
+async fn a_parent_set_by_an_edit_shows_on_both_parents() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    let parents = [
+        of_kind(&state, &target, Some("feature")).await,
+        of_kind(&state, &target, Some("feature")).await,
+    ];
+    let child = of_kind(&state, &target, Some("task")).await;
+    for round in 0..10 {
+        let (new, old) = (parents[round % 2], parents[(round + 1) % 2]);
+        let cas = edit_parent(&state, &target, child, Some("task"), Some(ParentChange::Set(new)))
+            .await
+            .unwrap();
+        assert_eq!(cas, Cas::Ok);
+        for (parent, expected) in [(new, vec![child]), (old, Vec::new())] {
+            let shown = relations(&state, &target, parent).await.unwrap().unwrap().children;
+            let shown: Vec<u64> = shown.issues.iter().map(|issue| issue.number).collect();
+            assert_eq!(shown, expected, "round {round}, #{parent}");
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
 }

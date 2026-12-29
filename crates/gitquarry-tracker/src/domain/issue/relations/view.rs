@@ -2,7 +2,7 @@
 //! from the issue index (`super::super::index`) when it can, by reading
 //! every issue of the repo when it can't.
 
-use super::{MAX_PARENT_DEPTH, Mirror};
+use super::Mirror;
 use crate::domain::issue::index;
 use crate::domain::issue::mentions::{self, MAX_MENTIONS_SHOWN};
 use crate::state::{TrackerState, TrackerTarget};
@@ -10,6 +10,7 @@ use crate::storage::issue_index::IssueLinks;
 use crate::storage::issues::{self, IssueMeta, IssueStatus};
 use anyhow::Result;
 use gitquarry_wire::mentions::{MentionKind, mentioned_numbers};
+use gitquarry_wire::tracker::MAX_ISSUE_PARENT_DEPTH;
 use gitquarry_wire::tracker::WorkflowState;
 use std::collections::{BTreeSet, HashMap};
 
@@ -37,7 +38,7 @@ pub struct IssueRefs {
 #[derive(Debug)]
 pub struct IssueRelations {
     /// Root first, ending with the direct parent. Stops at a parent that no
-    /// longer reads, at a loop, or after `MAX_PARENT_DEPTH` levels.
+    /// longer reads, at a loop, or after `MAX_ISSUE_PARENT_DEPTH` levels.
     pub ancestors: Vec<IssueRef>,
     /// Lowest number first.
     pub children: IssueRefs,
@@ -160,7 +161,7 @@ async fn by_index(
     let mut visited = BTreeSet::from([number]);
     let mut next = issue.parent;
     while let Some(parent) = next
-        && ancestors.len() < MAX_PARENT_DEPTH
+        && ancestors.len() < MAX_ISSUE_PARENT_DEPTH
         && visited.insert(parent)
     {
         let found = issues::get_readable_issues(state.backend.as_ref(), &state.cipher, &target.uid, &[parent]).await?;
@@ -203,7 +204,7 @@ async fn by_scan(state: &TrackerState, target: &TrackerTarget, number: u64) -> R
     let mut visited = BTreeSet::from([number]);
     let mut next = issue.parent;
     while let Some(parent) = next
-        && ancestors.len() < MAX_PARENT_DEPTH
+        && ancestors.len() < MAX_ISSUE_PARENT_DEPTH
         && visited.insert(parent)
         && let Some(parent) = by_number.get(&parent)
     {

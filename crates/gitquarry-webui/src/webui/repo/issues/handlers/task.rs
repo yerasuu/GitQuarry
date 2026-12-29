@@ -61,6 +61,7 @@ pub(crate) async fn handler_task_post(
         milestone: issue.milestone,
         priority: issue.priority,
         kind: issue.kind,
+        parent: None,
         // A hand-rolled POST without a version is still checked against what
         // was read here, so the write cannot land on a body that moved since.
         expected_version: tracker_client::expected_version(form.version).or(issue.version),

@@ -15,6 +15,10 @@ pub const MAX_ISSUE_LABELS: usize = 32;
 /// can make.
 pub const MAX_ISSUE_ASSIGNEES: usize = 16;
 
+/// How far any walk up an issue's chain of parents goes, and so how deep a
+/// parent may already sit when an issue is put under it.
+pub const MAX_ISSUE_PARENT_DEPTH: usize = 32;
+
 /// `GET /_internal/repos/issue-fields` (tracker → core): the repo's
 /// effective priorities and kinds, defaults already applied, so neither list
 /// is ever empty.
@@ -292,7 +296,7 @@ pub struct CloseIssueRequest {
 }
 
 /// Replaces every field it carries; `None` clears `milestone`, `priority`
-/// and `kind`.
+/// and `kind`. `parent` alone is left as stored when absent.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EditIssueRequest {
     pub actor: String,
@@ -305,12 +309,34 @@ pub struct EditIssueRequest {
     pub priority: Option<String>,
     #[serde(default)]
     pub kind: Option<String>,
+    /// `None` keeps the parent, which is what a caller that predates the
+    /// field, or has no control for it, means.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<ParentChange>,
     /// The [`IssueSummary::version`] the edit was made against: tracker
     /// refuses it with [`super::TrackerErrorCode::EditConflict`] if the issue has
     /// changed since. `None` writes over whatever is stored, which is what
     /// a caller that predates versions gets.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_version: Option<String>,
+}
+
+/// What an edit does to an issue's parent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ParentChange {
+    Clear,
+    Set(u64),
+}
+
+impl ParentChange {
+    /// The parent the issue ends up with.
+    pub fn parent(self) -> Option<u64> {
+        match self {
+            ParentChange::Clear => None,
+            ParentChange::Set(number) => Some(number),
+        }
+    }
 }
 
 /// One field of an issue changed on its own

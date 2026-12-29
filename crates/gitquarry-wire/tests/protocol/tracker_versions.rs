@@ -2,7 +2,7 @@
 //! additively: a binary on either side that predates them, or a newer one
 //! with codes this build doesn't know, still talks to this one.
 
-use gitquarry_wire::tracker::{EditIssueRequest, IssueSummary, TrackerErrorBody, TrackerErrorCode};
+use gitquarry_wire::tracker::{EditIssueRequest, IssueSummary, ParentChange, TrackerErrorBody, TrackerErrorCode};
 
 #[test]
 fn an_edit_from_a_caller_without_versions_carries_no_precondition() {
@@ -13,6 +13,21 @@ fn an_edit_from_a_caller_without_versions_carries_no_precondition() {
     assert_eq!(req.expected_version, None);
     let sent = serde_json::to_value(&req).unwrap();
     assert!(sent.get("expected_version").is_none(), "{sent}");
+}
+
+#[test]
+fn an_edit_that_names_no_parent_keeps_it_and_one_that_clears_it_says_so() {
+    let mut req: EditIssueRequest = serde_json::from_str(
+        r#"{"actor":"ann","title":"t","body":"b","labels_csv":"","assignees_csv":"","milestone":null}"#,
+    )
+    .unwrap();
+    assert_eq!(req.parent, None);
+    assert!(serde_json::to_value(&req).unwrap().get("parent").is_none());
+    for change in [ParentChange::Clear, ParentChange::Set(7)] {
+        req.parent = Some(change);
+        let read: EditIssueRequest = serde_json::from_value(serde_json::to_value(&req).unwrap()).unwrap();
+        assert_eq!(read.parent, Some(change));
+    }
 }
 
 #[test]

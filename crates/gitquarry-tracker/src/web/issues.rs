@@ -206,7 +206,7 @@ pub(super) async fn handler_issue_edit(
         },
         expected_version,
     };
-    match issue::edit(&state, &target, number, edit, API_LOCALE).await {
+    match issue::edit_with_parent(&state, &target, number, edit, req.parent, API_LOCALE).await {
         Ok(cas) => Json(cas == s3db::Cas::Ok).into_response(),
         Err(e) => error_response(e),
     }
