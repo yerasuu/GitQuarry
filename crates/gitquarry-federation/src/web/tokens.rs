@@ -88,6 +88,7 @@ async fn tokens_page(
     user_uid: &gitquarry_wire::Uid,
     message: Option<&str>,
     pending_secret: Option<&str>,
+    refused: Option<&TokenForm>,
 ) -> Response {
     let locale = forwarded_locale(headers);
     match load_page_data(state, username, user_uid).await {
@@ -96,6 +97,7 @@ async fn tokens_page(
             &forwarded_csrf(headers),
             message,
             pending_secret,
+            refused,
             locale,
         )),
         Err(e) => {
@@ -121,11 +123,13 @@ pub(crate) async fn handler_tokens_get(State(state): State_, headers: HeaderMap)
     let (Some(username), Some(user_uid)) = (forwarded_user(&headers), forwarded_user_uid(&headers)) else {
         return unauthorized();
     };
-    tokens_page(&state, &headers, &username, &user_uid, None, None).await
+    tokens_page(&state, &headers, &username, &user_uid, None, None, None).await
 }
 
+/// What one of the page's forms sent. A refused one is given back to
+/// [`render_page`], which never writes its secret into the page.
 #[derive(Deserialize)]
-pub(crate) struct TokenForm {
+pub struct TokenForm {
     action: String,
     #[serde(default)]
     uid: String,
@@ -156,6 +160,7 @@ pub(crate) async fn handler_tokens_post(
 
     let locale = forwarded_locale(&headers);
     let mut pending_secret = None;
+    let mut refused = false;
     // What core writes in its audit trail; a token's under the names `gitquarry
     // federation token` gives the same actions.
     let mut done = None;
@@ -175,8 +180,17 @@ pub(crate) async fn handler_tokens_post(
                 pending_secret = Some(secret);
                 t::token_created(locale)
             }
-            Err(e) => e,
+            Err(e) => {
+                refused = true;
+                e
+            }
         },
+        // Core refused to confirm who asked, and says why itself: only the
+        // form comes back.
+        "redisplay" => {
+            refused = true;
+            String::new()
+        }
         "revoke" => {
             let (note, message) = revoke_token(&state, &username, &form.uid, locale).await;
             done = note;
@@ -187,7 +201,10 @@ pub(crate) async fn handler_tokens_post(
                 record("peer_credential.link", peer, None);
                 t::credential_linked(locale)
             }
-            Err(e) => e,
+            Err(e) => {
+                refused = true;
+                e
+            }
         },
         "unlink_peer" => {
             let (unlinked, message) = unlink_peer(&state, &user_uid, peer, locale).await;
@@ -204,8 +221,9 @@ pub(crate) async fn handler_tokens_post(
         &headers,
         &username,
         &user_uid,
-        Some(&message),
+        Some(message.as_str()).filter(|m| !m.is_empty()),
         pending_secret.as_deref(),
+        refused.then_some(&form),
     )
     .await;
     match &done {
@@ -409,6 +427,7 @@ pub fn render_page(
     csrf: &str,
     message: Option<&str>,
     pending_secret: Option<&str>,
+    refused: Option<&TokenForm>,
     locale: Locale,
 ) -> String {
     let csrf = escape_html(csrf);
@@ -469,13 +488,26 @@ pub fn render_page(
         ));
     }
 
+    let link = refused.filter(|form| form.action == "link_peer");
+    let create = refused.filter(|form| form.action != "link_peer");
+    let typed = |form: Option<&TokenForm>, field: fn(&TokenForm) -> &str| {
+        form.map(|form| format!(" value=\"{}\"", escape_html(field(form))))
+            .unwrap_or_default()
+    };
+    let checked = |on: fn(&TokenForm) -> bool| if create.is_some_and(on) { " checked" } else { "" };
+
     let link_form = if data.peers.is_empty() {
         format!("<p class=\"muted\">{}</p>", text(t::no_peers(locale)))
     } else {
         let mut options = String::new();
         for peer in &data.peers {
             let name = escape_html(&peer.name);
-            options.push_str(&format!("<option value=\"{name}\">{name}</option>"));
+            let selected = if link.is_some_and(|form| form.peer.trim() == peer.name) {
+                " selected"
+            } else {
+                ""
+            };
+            options.push_str(&format!("<option value=\"{name}\"{selected}>{name}</option>"));
         }
         format!(
             "<section class=\"card card-pad settings-section\"><h3>{heading}</h3>\
@@ -484,13 +516,14 @@ pub fn render_page(
              <input type=\"hidden\" name=\"action\" value=\"link_peer\">\
              <div class=\"field\"><label for=\"credential-peer\">{peer}</label><select id=\"credential-peer\" name=\"peer\">{options}</select></div>\
              <div class=\"field\"><label for=\"credential-secret\">{secret}</label><input id=\"credential-secret\" type=\"password\" autocomplete=\"off\" name=\"secret\" size=\"50\"></div>\
-             <div class=\"field\"><label for=\"credential-label\">{label}</label><input id=\"credential-label\" name=\"label\" size=\"40\"></div>\
-             <button type=\"submit\">{link}</button></form></section>",
+             <div class=\"field\"><label for=\"credential-label\">{label}</label><input id=\"credential-label\" name=\"label\" size=\"40\"{typed_label}></div>\
+             <button type=\"submit\">{button}</button></form></section>",
+            typed_label = typed(link, |form| &form.label),
             heading = text(t::link_heading(locale)),
             peer = text(t::peer_header(locale)),
             secret = text(t::secret_field(locale)),
             label = text(t::label_header(locale)),
-            link = text(t::link_button(locale)),
+            button = text(t::link_button(locale)),
         )
     };
 
@@ -511,16 +544,21 @@ pub fn render_page(
          <form method=\"post\">\
          <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
          <input type=\"hidden\" name=\"action\" value=\"create\">\
-         <div class=\"field\"><label for=\"token-label\">{h_label}</label><input id=\"token-label\" name=\"label\" size=\"40\"></div>\
-         <div class=\"field\"><label for=\"token-repos\">{repos_field}</label><input id=\"token-repos\" name=\"repos\" size=\"60\"></div>\
-         <p><label><input type=\"checkbox\" name=\"write\"> {write_box}</label></p>\
-         <p><label><input type=\"checkbox\" name=\"merge\"> {merge_box}</label></p>\
-         <div class=\"field\"><label for=\"token-expires\">{expires_field}</label><input id=\"token-expires\" name=\"expires_days\" type=\"number\" min=\"1\"{lifetime_max}></div>\
+         <div class=\"field\"><label for=\"token-label\">{h_label}</label><input id=\"token-label\" name=\"label\" size=\"40\"{typed_label}></div>\
+         <div class=\"field\"><label for=\"token-repos\">{repos_field}</label><input id=\"token-repos\" name=\"repos\" size=\"60\"{typed_repos}></div>\
+         <p><label><input type=\"checkbox\" name=\"write\"{write_on}> {write_box}</label></p>\
+         <p><label><input type=\"checkbox\" name=\"merge\"{merge_on}> {merge_box}</label></p>\
+         <div class=\"field\"><label for=\"token-expires\">{expires_field}</label><input id=\"token-expires\" name=\"expires_days\" type=\"number\" min=\"1\"{lifetime_max}{typed_days}></div>\
          {IDENTITY_SLOT}\
          <button type=\"submit\">{create}</button></form></section>\
          <section class=\"card card-pad settings-section\"><h3>{h_credentials}</h3>\
          <div class=\"table-scroll\"><table class=\"list\"><tr><th>{h_peer}</th><th>{h_label}</th><th>{h_linked}</th><th></th></tr>{credential_rows}</table></div></section>\
          {link_form}",
+        typed_label = typed(create, |form| &form.label),
+        typed_repos = typed(create, |form| &form.repos),
+        typed_days = typed(create, |form| &form.expires_days),
+        write_on = checked(|form| form.write == "on"),
+        merge_on = checked(|form| form.merge == "on"),
         h_tokens = text(t::tokens_heading(locale)),
         h_label = text(t::label_header(locale)),
         h_repos = text(t::repos_header(locale)),

@@ -662,3 +662,50 @@ async fn a_failed_revocation_is_reported_only_if_the_token_is_gone() {
         assert_eq!(says_whose, is_reported, "{kept}: {html}");
     }
 }
+
+/// Whether the page holds each field as `filled` typed it.
+fn assert_filled(html: &str, filled: bool) {
+    for field in [
+        r#"value="ci &quot;2&quot;""#,
+        r#"value="bob/secret""#,
+        r#"name="write" checked"#,
+        r#"value="12""#,
+    ] {
+        assert_eq!(html.contains(field), filled, "{field}: {html}");
+    }
+    assert!(!html.contains(r#"name="merge" checked"#), "{html}");
+}
+
+#[tokio::test]
+async fn a_refused_token_form_keeps_what_was_typed() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), &fake_core().await);
+    let typed = "label=ci+%222%22&repos=bob%2Fsecret&write=on&expires_days=12";
+    assert_filled(&post(&state, &format!("action=create&{typed}")).await, true);
+    // Core's own refusal: it words it, so the page says nothing.
+    let shown = post(&state, &format!("action=redisplay&{typed}")).await;
+    assert_filled(&shown, true);
+    assert!(!shown.contains("class=\"flash\""), "{shown}");
+    assert!(tokens_of_alice(&state).await.is_empty());
+    assert_filled(&page(&state).await, false);
+}
+
+#[tokio::test]
+async fn a_refused_peer_link_keeps_its_peer_and_label_but_not_the_secret() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), &fake_core().await);
+    let peer = Peer {
+        name: "acme".to_string(),
+        web_base_url: "https://acme.example".to_string(),
+        git_base_url: "https://acme.example".to_string(),
+        ..Default::default()
+    };
+    let _ = access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
+        .await
+        .unwrap();
+    let html = post(&state, "action=link_peer&peer=acme&label=mine&secret=").await;
+    assert!(html.contains(r#"<option value="acme" selected>"#), "{html}");
+    assert!(html.contains(r#"value="mine""#), "{html}");
+    let html = post(&state, "action=link_peer&peer=nobody&label=mine&secret=s3cr3t").await;
+    assert!(!html.contains("s3cr3t"), "{html}");
+}

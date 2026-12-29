@@ -647,6 +647,12 @@ async fn a_federation_token_is_created_only_once_its_owner_confirms() {
         assert_eq!(page.status, StatusCode::SEE_OTHER, "{refused:?}: {}", page.body);
         assert_eq!(page.location(), "/_account/tokens");
         page.cookie("gq_flash");
+        // Only asked to show the form again, which this stand-in can't.
+        let got = received(&mut rx);
+        let form: Vec<_> = form_urlencoded::parse(&got.body).collect();
+        let actions: Vec<_> = form.iter().filter(|(key, _)| key == "action").collect();
+        assert_eq!(actions, [&("action".into(), "redisplay".into())], "{form:?}");
+        assert!(form.iter().all(|(key, _)| key != "reauth"), "{form:?}");
         assert_nothing_forwarded(&mut rx, "an unconfirmed token");
     }
 
@@ -665,6 +671,32 @@ async fn a_federation_token_is_created_only_once_its_owner_confirms() {
         form.iter().all(|(key, _)| key != "reauth"),
         "the password reached federation"
     );
+}
+
+#[tokio::test]
+async fn a_token_whose_owner_is_not_confirmed_comes_back_with_what_was_typed() {
+    let federation = axum::Router::new().fallback(|body: String| async move {
+        axum::response::Html(format!(
+            "<form>{}<pre>{body}</pre></form>",
+            gitquarry_wire::IDENTITY_SLOT
+        ))
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, federation).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(federated(dir.path(), url));
+    let app = gitquarry_webui::webui::router(Arc::clone(&ctx));
+    user(&ctx, "bob", false).await;
+    let bob = Session::login(&app, "bob").await;
+
+    let form = [("action", "create"), ("label", "peer A"), ("reauth", "guess")];
+    let page = bob.post(&app, "/_account/tokens", &form).await;
+    assert_eq!(page.status, StatusCode::BAD_REQUEST, "{}", page.body);
+    for text in ["flash-err", "action=redisplay&label=peer+A", r#"name="reauth""#] {
+        assert!(page.body.contains(text), "{text}: {}", page.body);
+    }
+    assert!(!page.body.contains("guess"), "{}", page.body);
 }
 
 #[tokio::test]

@@ -28,6 +28,7 @@
 //! router requires it (its own `web` module doc comment explains why: core
 //! is the only legitimate caller of any route on that port).
 
+use super::flash::{Flash, render_flash};
 use super::guards::{by_what_is_stored_now, require_login};
 use super::loopback_url::{self, LoopbackUrlError};
 use super::{
@@ -617,9 +618,17 @@ async fn tokens_page(State(ctx): State_, req: Request) -> Result<Response, AppEr
     if creates_token(&body) {
         let locale = effective_locale(&ctx, &headers).await;
         let (attempt, rest) = split_reauth(&body);
-        reauth::confirm_credential_change(&ctx, &headers, &user, &attempt, locale)
-            .await
-            .map_err(|message| AppError::flash_back(&headers, TOKENS_URL, anyhow::anyhow!(message)))?;
+        if let Err(message) = reauth::confirm_credential_change(&ctx, &headers, &user, &attempt, locale).await {
+            let answer = send(federation, method, url, &extra, redisplay(&rest)).await;
+            let is_page = answer.status().is_success() && is_html(&answer);
+            if !is_page {
+                return Err(AppError::flash_back(&headers, TOKENS_URL, anyhow::anyhow!(message)));
+            }
+            let error = render_flash(Some(Flash::Err(&message)), locale);
+            let mut refusal = tokens_frame(&ctx, &headers, &user, answer, &error).await;
+            *refusal.status_mut() = StatusCode::BAD_REQUEST;
+            return Ok(refusal);
+        }
         body = rest;
     }
     let request = UserRequest {
@@ -631,30 +640,50 @@ async fn tokens_page(State(ctx): State_, req: Request) -> Result<Response, AppEr
         audited_as: &["federation_token.", "peer_credential."],
     };
     let answer = send_for_user(&ctx, request).await?;
-    Ok(framed(answer, async |content| {
-        let locale = effective_locale(&ctx, &headers).await;
-        let control = reauth::Control::of(&ctx, &headers, &user, TOKENS_URL).await;
+    Ok(tokens_frame(&ctx, &headers, &user, answer, "").await)
+}
+
+/// Federation's token page inside this site's, with `above` over it and the
+/// control to confirm who is creating a token where it asks for one.
+async fn tokens_frame(ctx: &AppContext, headers: &HeaderMap, user: &User, answer: Response, above: &str) -> Response {
+    framed(answer, async |content| {
+        let locale = effective_locale(ctx, headers).await;
+        let control = reauth::Control::of(ctx, headers, user, TOKENS_URL).await;
         let content = content.replacen(gitquarry_wire::IDENTITY_SLOT, &control.field(locale).into_string(), 1);
         // XSS-SAFETY: the federation module escapes the fragments it answers.
-        let content = maud::Html::from_already_escaped(content);
+        let content = maud::Html::from_already_escaped(format!("{above}{content}"));
         layout_for_viewer(
-            &ctx,
-            &headers,
+            ctx,
+            headers,
             "tokens",
             "",
-            &account_settings_page("tokens", content, federation_ui_active(&ctx), locale).into_string(),
-            &login::topnav(&ctx, &headers).await,
+            &account_settings_page("tokens", content, federation_ui_active(ctx), locale).into_string(),
+            &login::topnav(ctx, headers).await,
             locale,
         )
         .await
     })
-    .await)
+    .await
 }
 
 /// Whether federation could take `body` for the creation of a token. Any
 /// `action` counts: which of several it reads is not for core to guess.
 fn creates_token(body: &Bytes) -> bool {
     form_urlencoded::parse(body).any(|(key, value)| key == "action" && value == "create")
+}
+
+/// The token fields of `body` under an action that only shows them again. Named
+/// one by one, so that neither an `action` that creates nor anything secret
+/// goes along.
+fn redisplay(body: &Bytes) -> Bytes {
+    let mut form = form_urlencoded::Serializer::new(String::new());
+    form.append_pair("action", "redisplay");
+    for (key, value) in form_urlencoded::parse(body) {
+        if matches!(&*key, "label" | "repos" | "write" | "merge" | "expires_days") {
+            form.append_pair(&key, &value);
+        }
+    }
+    form.finish().into()
 }
 
 /// What was typed to confirm who is there, and the form without it.
@@ -671,17 +700,20 @@ fn split_reauth(body: &Bytes) -> (String, Bytes) {
     (attempt, rest.finish().into())
 }
 
+fn is_html(answer: &Response) -> bool {
+    answer
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.starts_with("text/html"))
+}
+
 /// Federation's own pages are only their content: it knows nothing of the
 /// session's theme, language or menus, nor of this server's stylesheet. Its
 /// HTML goes inside this site's page; status and headers stay, and anything
 /// that isn't HTML passes unchanged.
 async fn framed(answer: Response, page: impl AsyncFnOnce(&str) -> String) -> Response {
-    let is_html = answer
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.starts_with("text/html"));
-    if !is_html {
+    if !is_html(&answer) {
         return answer;
     }
     let (parts, body) = answer.into_parts();
