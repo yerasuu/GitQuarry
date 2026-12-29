@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 /// Server config (binds, mirrors dir) editable from the web UI and persisted
 /// in the bucket itself. All fields are optional: if not set, the server
 /// uses its hardcoded defaults or whatever was passed via CLI.
-#[derive(Debug, Default, Serialize, Deserialize, Clone)]
+#[derive(Default, Serialize, Deserialize, Clone)]
 pub struct ServerSettings {
     #[serde(default)]
     pub web_bind: Option<String>,
@@ -165,6 +165,74 @@ pub struct ServerSettings {
     /// server answers to mint credentials for itself.
     #[serde(default)]
     pub public_url: Option<String>,
+}
+
+impl std::fmt::Debug for ServerSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Exhaustive on purpose: a new field has to be judged here for whether it may be printed.
+        let Self {
+            web_bind,
+            ssh_bind,
+            mirrors_dir,
+            mirrors_max_age,
+            mirrors_max_size,
+            mirrors_large_repo_threshold,
+            oidc_issuer_url,
+            oidc_client_id,
+            oidc_client_secret,
+            oidc_redirect_base_url,
+            mirror_extra_hosts,
+            backup_dest,
+            backup_enabled,
+            backup_interval,
+            backup_include_git,
+            backup_include_lfs,
+            backup_include_releases,
+            backup_include_avatars,
+            backup_include_entities,
+            backup_include_audit,
+            backup_include_derived,
+            backup_snapshot,
+            backup_snapshot_blobs,
+            backup_keep,
+            backup_audit_keep_months,
+            backup_delete_grace_days,
+            backup_concurrency,
+            source_link,
+            public_url,
+        } = self;
+        f.debug_struct("ServerSettings")
+            .field("web_bind", web_bind)
+            .field("ssh_bind", ssh_bind)
+            .field("mirrors_dir", mirrors_dir)
+            .field("mirrors_max_age", mirrors_max_age)
+            .field("mirrors_max_size", mirrors_max_size)
+            .field("mirrors_large_repo_threshold", mirrors_large_repo_threshold)
+            .field("oidc_issuer_url", oidc_issuer_url)
+            .field("oidc_client_id", oidc_client_id)
+            .field("oidc_client_secret", &oidc_client_secret.as_ref().map(|_| "***"))
+            .field("oidc_redirect_base_url", oidc_redirect_base_url)
+            .field("mirror_extra_hosts", mirror_extra_hosts)
+            .field("backup_dest", backup_dest)
+            .field("backup_enabled", backup_enabled)
+            .field("backup_interval", backup_interval)
+            .field("backup_include_git", backup_include_git)
+            .field("backup_include_lfs", backup_include_lfs)
+            .field("backup_include_releases", backup_include_releases)
+            .field("backup_include_avatars", backup_include_avatars)
+            .field("backup_include_entities", backup_include_entities)
+            .field("backup_include_audit", backup_include_audit)
+            .field("backup_include_derived", backup_include_derived)
+            .field("backup_snapshot", backup_snapshot)
+            .field("backup_snapshot_blobs", backup_snapshot_blobs)
+            .field("backup_keep", backup_keep)
+            .field("backup_audit_keep_months", backup_audit_keep_months)
+            .field("backup_delete_grace_days", backup_delete_grace_days)
+            .field("backup_concurrency", backup_concurrency)
+            .field("source_link", source_link)
+            .field("public_url", public_url)
+            .finish()
+    }
 }
 
 /// Pijul-Nest/Forgejo-style repo visibility. The two git protocol

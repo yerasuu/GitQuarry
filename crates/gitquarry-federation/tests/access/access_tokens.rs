@@ -24,3 +24,12 @@ fn hash_token_is_deterministic_and_sensitive_to_input() {
     assert_eq!(hash_token(&secret), hash_token(&secret));
     assert_ne!(hash_token(&secret), hash_token(&generate_secret()));
 }
+
+#[test]
+fn debug_hides_the_token_hash() {
+    let token = gitquarry_federation::entities::AccessToken {
+        token_hash: "s3cr3t-must-not-be-printed".to_owned(),
+        ..Default::default()
+    };
+    assert!(!format!("{token:#?}").contains("s3cr3t"));
+}

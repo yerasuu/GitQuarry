@@ -17,3 +17,12 @@ async fn errors_when_configured_partway() {
     let err = discover(&settings).await.unwrap_err();
     assert!(err.to_string().contains("all be set or none"), "{err}");
 }
+
+#[test]
+fn debug_hides_the_client_secret() {
+    let settings = OidcSettings {
+        client_secret: Some("s3cr3t-must-not-be-printed".to_owned()),
+        ..OidcSettings::default()
+    };
+    assert!(!format!("{settings:#?}").contains("s3cr3t"));
+}

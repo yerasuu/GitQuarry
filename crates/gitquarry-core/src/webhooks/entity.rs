@@ -155,7 +155,7 @@ pub enum SecretError {
 /// One webhook as every list and get returns it: everything but the secret,
 /// which stays in the stored record and is only ever handed out once, by
 /// the create or rotate that set it.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Webhook {
     pub id: WebhookId,
@@ -171,6 +171,34 @@ pub struct Webhook {
     pub consecutive_failures: u32,
     /// Why delivery disabled the webhook, if it did.
     pub disabled_reason: Option<String>,
+}
+
+impl std::fmt::Debug for Webhook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Exhaustive on purpose: a new field has to be judged here for whether it may be printed.
+        let Self {
+            id,
+            url: _,
+            events,
+            active,
+            created_by,
+            created_at,
+            updated_at,
+            consecutive_failures,
+            disabled_reason,
+        } = self;
+        f.debug_struct("Webhook")
+            .field("id", id)
+            .field("url", &"***")
+            .field("events", events)
+            .field("active", active)
+            .field("created_by", created_by)
+            .field("created_at", created_at)
+            .field("updated_at", updated_at)
+            .field("consecutive_failures", consecutive_failures)
+            .field("disabled_reason", disabled_reason)
+            .finish()
+    }
 }
 
 impl Webhook {

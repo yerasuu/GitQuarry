@@ -18,12 +18,30 @@ use openidconnect::{ClientId, ClientSecret, EndpointMaybeSet, EndpointNotSet, En
 /// error [`discover`] reports. Kept as owned `String`s (not borrowed) so a
 /// caller can build this from its own config struct without fighting
 /// lifetimes across an `.await`.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct OidcSettings {
     pub issuer_url: Option<String>,
     pub client_id: Option<String>,
     pub client_secret: Option<String>,
     pub redirect_base_url: Option<String>,
+}
+
+impl std::fmt::Debug for OidcSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Exhaustive on purpose: a new field has to be judged here for whether it may be printed.
+        let Self {
+            issuer_url,
+            client_id,
+            client_secret,
+            redirect_base_url,
+        } = self;
+        f.debug_struct("OidcSettings")
+            .field("issuer_url", issuer_url)
+            .field("client_id", client_id)
+            .field("client_secret", &client_secret.as_ref().map(|_| "***"))
+            .field("redirect_base_url", redirect_base_url)
+            .finish()
+    }
 }
 
 /// The four [`OidcSettings`] fields fully pin down every type parameter

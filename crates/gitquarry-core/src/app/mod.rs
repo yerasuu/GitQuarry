@@ -184,7 +184,7 @@ pub struct AppContext {
 /// What core needs to reach `gitquarry-federation`'s own loopback API —
 /// the *outbound* half of the IPC boundary (the *inbound* half,
 /// `gitquarry-core`'s own `/_internal/*` server, is [`crate::internal_api::run_server`]).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct FederationLink {
     /// `gitquarry-federation.toml`'s `listen` address, as a full
     /// `http://host:port` base URL — `config::FederationSection::federation_url`.
@@ -199,12 +199,30 @@ pub struct FederationLink {
     pub peer_transport: crate::peer_guard::PeerTransport,
 }
 
+impl std::fmt::Debug for FederationLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Exhaustive on purpose: a new field has to be judged here for whether it may be printed.
+        let Self {
+            base_url,
+            internal_token: _,
+            http,
+            peer_transport,
+        } = self;
+        f.debug_struct("FederationLink")
+            .field("base_url", base_url)
+            .field("internal_token", &"***")
+            .field("http", http)
+            .field("peer_transport", peer_transport)
+            .finish()
+    }
+}
+
 /// What core needs to reach `gitquarry-tracker`'s own loopback API — the
 /// *outbound* half of a bidirectional IPC leg: `webui` calls into tracker for issue/board/milestone CRUD via
 /// `core_client.rs`-style calls (through `ctx.tracker`), and core pushes a
 /// PR-merge notification back through this same link — see
 /// `docs/tracker-binary-split-concept.md`.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct TrackerLink {
     /// `gitquarry-tracker.toml`'s `listen` address, as a full
     /// `http://host:port` base URL — `config::TrackerSection::tracker_url`.
@@ -213,6 +231,22 @@ pub struct TrackerLink {
     /// `gitquarry-tracker`'s own `internal_token`.
     pub internal_token: String,
     pub http: reqwest::Client,
+}
+
+impl std::fmt::Debug for TrackerLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Exhaustive on purpose: a new field has to be judged here for whether it may be printed.
+        let Self {
+            base_url,
+            internal_token: _,
+            http,
+        } = self;
+        f.debug_struct("TrackerLink")
+            .field("base_url", base_url)
+            .field("internal_token", &"***")
+            .field("http", http)
+            .finish()
+    }
 }
 
 impl FederationLink {
@@ -251,7 +285,7 @@ impl TrackerLink {
 /// outbound half; the inbound half, artifacts asking core for a permission
 /// decision, is [`crate::artifacts_api::run_server`]. See
 /// `docs/artifacts-concept.md`.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ArtifactsLink {
     /// `gitquarry-artifacts.toml`'s `listen` address, as a full
     /// `http://host:port` base URL — `config::ArtifactsSection::artifacts_url`.
@@ -266,6 +300,24 @@ pub struct ArtifactsLink {
     /// Largest request body the proxy forwards; [`ARTIFACTS_MAX_REQUEST_BYTES`]
     /// in production.
     pub max_request_bytes: u64,
+}
+
+impl std::fmt::Debug for ArtifactsLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Exhaustive on purpose: a new field has to be judged here for whether it may be printed.
+        let Self {
+            base_url,
+            internal_token: _,
+            http,
+            max_request_bytes,
+        } = self;
+        f.debug_struct("ArtifactsLink")
+            .field("base_url", base_url)
+            .field("internal_token", &"***")
+            .field("http", http)
+            .field("max_request_bytes", max_request_bytes)
+            .finish()
+    }
 }
 
 /// The biggest body `gitquarry-artifacts` can accept at its highest

@@ -218,7 +218,7 @@ impl Peer {
 /// this token can't outlive or exceed whatever access `owner` genuinely has
 /// at the moment it's used, and federation never even receives that
 /// permission value, only a yes/no.
-#[derive(Debug, Default, Serialize, Deserialize, Entity)]
+#[derive(Default, Serialize, Deserialize, Entity)]
 #[entity(collection = ".conf/tokens", without_history)]
 pub struct AccessToken {
     #[serde(default)]
@@ -274,4 +274,34 @@ pub struct AccessToken {
     pub expires_at: Option<String>,
     #[serde(default)]
     pub last_used_at: Option<String>,
+}
+
+impl std::fmt::Debug for AccessToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Exhaustive on purpose: a new field has to be judged here for whether it may be printed.
+        let Self {
+            uid,
+            owner,
+            label,
+            token_hash: _,
+            repos,
+            write,
+            merge,
+            created_at,
+            expires_at,
+            last_used_at,
+        } = self;
+        f.debug_struct("AccessToken")
+            .field("uid", uid)
+            .field("owner", owner)
+            .field("label", label)
+            .field("token_hash", &"***")
+            .field("repos", repos)
+            .field("write", write)
+            .field("merge", merge)
+            .field("created_at", created_at)
+            .field("expires_at", expires_at)
+            .field("last_used_at", last_used_at)
+            .finish()
+    }
 }

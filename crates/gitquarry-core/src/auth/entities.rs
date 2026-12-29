@@ -55,7 +55,7 @@ pub struct GpgKeyEntry {
 /// A named identity: zero or more authorized SSH pubkeys, and per-repo
 /// permissions that apply regardless of which of its keys authenticated the
 /// connection.
-#[derive(Debug, Default, Clone, Serialize, Deserialize, Entity)]
+#[derive(Default, Clone, Serialize, Deserialize, Entity)]
 #[entity(collection = ".conf/users", without_history)]
 pub struct User {
     /// Stable id, minted once at `add_user` time and never changed — what
@@ -268,6 +268,70 @@ pub struct User {
     pub saved_filters: Vec<SavedFilter>,
 }
 
+impl std::fmt::Debug for User {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Exhaustive on purpose: a new field has to be judged here for whether it may be printed.
+        let Self {
+            uid,
+            username,
+            email,
+            secondary_emails,
+            pubkeys,
+            gpg_keys,
+            repos,
+            default_permission,
+            password_hash,
+            session_epoch,
+            is_admin,
+            is_federation_moderator,
+            starred,
+            watched,
+            text_size_default,
+            theme_default,
+            density_default,
+            favorites_public,
+            totp_secret,
+            totp_enabled,
+            totp_recovery_codes,
+            totp_last_step,
+            locale_default,
+            storage_quota_bytes,
+            avatar_content_type,
+            avatar_object,
+            saved_filters,
+        } = self;
+        f.debug_struct("User")
+            .field("uid", uid)
+            .field("username", username)
+            .field("email", email)
+            .field("secondary_emails", secondary_emails)
+            .field("pubkeys", pubkeys)
+            .field("gpg_keys", gpg_keys)
+            .field("repos", repos)
+            .field("default_permission", default_permission)
+            .field("password_hash", &password_hash.as_ref().map(|_| "***"))
+            .field("session_epoch", session_epoch)
+            .field("is_admin", is_admin)
+            .field("is_federation_moderator", is_federation_moderator)
+            .field("starred", starred)
+            .field("watched", watched)
+            .field("text_size_default", text_size_default)
+            .field("theme_default", theme_default)
+            .field("density_default", density_default)
+            .field("favorites_public", favorites_public)
+            .field("totp_secret", &totp_secret.as_ref().map(|_| "***"))
+            .field("totp_enabled", totp_enabled)
+            .field("totp_recovery_codes", &totp_recovery_codes.len())
+            .field("totp_last_step", totp_last_step)
+            .field("locale_default", locale_default)
+            .field("storage_quota_bytes", storage_quota_bytes)
+            .field("avatar_content_type", avatar_content_type)
+            .field("avatar_object", avatar_object)
+            .field("saved_filters", saved_filters)
+            .finish()
+    }
+}
+
 /// One saved issue-list filter. It is scoped to the repo by uid because a
 /// query names that repo's labels, milestones and assignees, and a uid (not
 /// a name) survives a rename.
@@ -308,7 +372,7 @@ impl User {
 /// permission — see `git::http::authorize_impl` and
 /// `api::auth::ApiPrincipal::permission_on`, which re-derive that on every
 /// request and take the lower of the two.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, Entity)]
+#[derive(Clone, Default, Serialize, Deserialize, Entity)]
 #[entity(collection = ".conf/pat", without_history)]
 pub struct PersonalAccessToken {
     #[serde(default)]
@@ -370,6 +434,40 @@ pub struct PersonalAccessToken {
     /// [`Self::scopes`] has on one. Nothing asks for it yet, so it grants nothing.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub namespaces: BTreeMap<Uid, Permission>,
+}
+
+impl std::fmt::Debug for PersonalAccessToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Exhaustive on purpose: a new field has to be judged here for whether it may be printed.
+        let Self {
+            uid,
+            owner_uid,
+            label,
+            token_hash: _,
+            scopes,
+            created_at,
+            updated_at,
+            expires_at,
+            renewable_until,
+            last_used_at,
+            api,
+            namespaces,
+        } = self;
+        f.debug_struct("PersonalAccessToken")
+            .field("uid", uid)
+            .field("owner_uid", owner_uid)
+            .field("label", label)
+            .field("token_hash", &"***")
+            .field("scopes", scopes)
+            .field("created_at", created_at)
+            .field("updated_at", updated_at)
+            .field("expires_at", expires_at)
+            .field("renewable_until", renewable_until)
+            .field("last_used_at", last_used_at)
+            .field("api", api)
+            .field("namespaces", namespaces)
+            .finish()
+    }
 }
 
 impl PersonalAccessToken {

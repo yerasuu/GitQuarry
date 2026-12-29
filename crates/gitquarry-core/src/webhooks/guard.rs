@@ -234,12 +234,25 @@ fn write_list<T: fmt::Display>(f: &mut fmt::Formatter<'_>, items: impl ExactSize
 
 /// A destination URL that passed [`DestinationPolicy::validate_url`]. Its
 /// addresses are not checked until [`DestinationPolicy::resolve`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ParsedDestination {
     url: String,
     host: String,
     ip: Option<IpAddr>,
     port: u16,
+}
+
+impl std::fmt::Debug for ParsedDestination {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Exhaustive on purpose: a new field has to be judged here for whether it may be printed.
+        let Self { url: _, host, ip, port } = self;
+        f.debug_struct("ParsedDestination")
+            .field("url", &"***")
+            .field("host", host)
+            .field("ip", ip)
+            .field("port", port)
+            .finish()
+    }
 }
 
 impl ParsedDestination {

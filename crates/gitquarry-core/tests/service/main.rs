@@ -5,6 +5,7 @@ mod config;
 mod internal_token_rotation;
 mod loopback_abandoned;
 mod readiness;
+mod secret_debug;
 mod shutdown;
 mod tracker_client;
 mod validate;
