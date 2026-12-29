@@ -4401,9 +4401,9 @@ checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
 name = "s3db"
-version = "0.8.0"
+version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c3d915bd1c32611bb3610488adf9b3316866845d764bcfa8eb3b74eee491b5d8"
+checksum = "7f2e79acd10953577c2ab2d27fc9d448cb99b8c27e1e89f0545d82c511e5555d"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4432,9 +4432,9 @@ dependencies = [
 
 [[package]]
 name = "s3db-crypto"
-version = "0.8.0"
+version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3ee91b7f8ef9ef49541af2338109bbe6f21371573bcee32a39d6abc10f0e87ea"
+checksum = "4182a8cda0b279062dec2f62b33a30e2c7cdc89e358026a705c96cc9317f3ef4"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -4451,9 +4451,9 @@ dependencies = [
 
 [[package]]
 name = "s3db-macros"
-version = "0.8.0"
+version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a9ab1c9592848da72176f7406b517165bc84852352c02adffb73e4f8a86d0caf"
+checksum = "413d3c81ab587dd05be486c182468d98e1fd7f6a0957c2fd44b2642e8170474b"
 dependencies = [
  "proc-macro2",
  "quote",
