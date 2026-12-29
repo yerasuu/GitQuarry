@@ -42,7 +42,7 @@ impl Fixture {
     async fn with(customize: impl FnOnce(&mut PublishMirror)) -> Self {
         let root = tempfile::tempdir().unwrap();
         let ctx = ctx(root.path());
-        let repo = ctx.create_repo("alice/private").await.unwrap().unwrap();
+        let repo = gitquarry_test_support::repo(&ctx, "alice/private").await;
         let public_dir = tempfile::tempdir().unwrap();
         let public = public_dir.path().join("public.git");
         std::fs::create_dir_all(&public).unwrap();

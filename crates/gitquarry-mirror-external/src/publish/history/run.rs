@@ -16,6 +16,7 @@
 
 use super::build::{self, Built, Outgoing};
 use super::{Plan, Rewrite, fresh_entries};
+use crate::archived::allow_writes;
 use crate::force::purged_meanwhile;
 use crate::git_remote;
 use crate::publish::epoch::{Fingerprint, config_fingerprint, published_epoch};
@@ -303,6 +304,7 @@ pub(in crate::publish) async fn execute(
     })
     .await
     .context("recording the refs about to be pushed")?;
+    allow_writes(resolved).await?;
     run.forced = !leases.is_empty();
     info!(
         target: "publish",

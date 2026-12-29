@@ -16,10 +16,11 @@ use gitquarry_mirror_external::publish::run::publish_mirror_now;
 use gitquarry_mirror_external::publish::{
     self, IdentityMapping, MirrorToken, PublishMirror, PublishMode, UnmappedPolicy,
 };
-use gitquarry_test_support::interrupted::{Before, Interrupted};
-use gitquarry_test_support::{Work, ctx, git, repo_config};
+use gitquarry_test_support::interrupted::{Before, Interrupted, archived_meanwhile};
+use gitquarry_test_support::{Work, ctx, git, set_archived};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const MIT: &str = "SPDX-License-Identifier: MIT\n\nPermission is hereby granted...\n";
 const TOKEN: &str = "s3cr3t-history-token";
@@ -44,7 +45,7 @@ impl Fixture {
     async fn with(customize: impl FnOnce(&mut PublishMirror)) -> Self {
         let root = tempfile::tempdir().unwrap();
         let ctx = ctx(root.path());
-        let repo = ctx.create_repo("alice/private").await.unwrap().unwrap();
+        let repo = gitquarry_test_support::repo(&ctx, "alice/private").await;
         let public_dir = tempfile::tempdir().unwrap();
         let public = bare(public_dir.path()).await;
         allow_host(&ctx, "example.invalid").await;
@@ -835,7 +836,6 @@ async fn measure_a_full_rewrite_of_ten_thousand_commits() {
 async fn a_repo_purged_during_a_publish_keeps_nothing_of_the_run() {
     let fx = Fixture::new().await;
     let uid = &fx.repo.uid;
-    repo_config(fx.ctx.backend.as_ref(), &fx.ctx.cipher, uid, "alice/private").await;
     start(&fx).await;
     fx.work.push(&fx.repo, "refs/heads/main").await;
     let purging = AppContext {
@@ -870,4 +870,46 @@ async fn a_repo_purged_during_a_publish_keeps_nothing_of_the_run() {
     let error = run.unwrap_err().to_string();
     assert!(error.contains("the repo is gone"), "{error}");
     assert_eq!(fx.public_head().await, None);
+}
+
+/// A bump confirmed before the repo was archived stands: the force push it asks
+/// for waits until the repo is unarchived, also when it is archived with the run
+/// under way.
+#[tokio::test]
+async fn a_confirmed_bump_forces_nothing_while_the_repo_is_archived() {
+    let mut fx = Fixture::new().await;
+    start(&fx).await;
+    fx.work
+        .commit(&[("docs/internal.md", "internal-only: plans\n")], "docs\n")
+        .await;
+    fx.publish().await.unwrap();
+    let old = fx.public_head().await.unwrap();
+    fx.update(|m| {
+        m.filter.exclude.push("docs/**".to_string());
+        m.filter_epoch += 1;
+    })
+    .await
+    .unwrap();
+
+    let scratch = tempfile::tempdir().unwrap();
+    // The first look is the one that lets the run start.
+    let looks = AtomicUsize::new(0);
+    let (server, repo, archiving) = archived_meanwhile(&fx.ctx, &fx.repo.uid, scratch.path(), move || {
+        looks.fetch_add(1, Ordering::SeqCst) > 0
+    });
+    let during = publish_mirror_now(&server, &repo, &fx.mirror).await.unwrap_err();
+    assert!(archiving.happened().await);
+    assert!(during.to_string().contains("unarchive it first"), "{during:#}");
+    assert_eq!(fx.public_head().await.as_deref(), Some(old.as_str()));
+
+    let archived = fx.publish().await.unwrap_err();
+    assert!(archived.to_string().contains("unarchive it first"), "{archived:#}");
+    assert_eq!(fx.public_head().await.as_deref(), Some(old.as_str()));
+    let log = fx.log().await;
+    assert_eq!((log.epoch, log.runs.len()), (Some(0), 2));
+
+    set_archived(&fx.ctx, &fx.repo, false).await;
+    let run = fx.publish().await.unwrap();
+    assert!(run.forced);
+    assert_ne!(fx.public_head().await.as_deref(), Some(old.as_str()));
 }

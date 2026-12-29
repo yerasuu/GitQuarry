@@ -26,7 +26,7 @@ impl Fixture {
     async fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
         let ctx = ctx(root.path());
-        let repo = ctx.create_repo("alice/private").await.unwrap().unwrap();
+        let repo = gitquarry_test_support::repo(&ctx, "alice/private").await;
         Self {
             _root: root,
             ctx,

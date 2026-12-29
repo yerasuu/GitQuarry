@@ -4,15 +4,18 @@
 //! when the run gets its order wrong.
 
 use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::storage::entities::RepoConfig;
 use gitquarry_mirror_external::access::RefSyncStatus;
 use gitquarry_mirror_external::publish::filter::{FilterConfig, FilterMode};
 use gitquarry_mirror_external::publish::log::{self, RunOutcome};
 use gitquarry_mirror_external::publish::preview::{PublicSide, RefPreview, preview};
 use gitquarry_mirror_external::publish::run::{publish_mirror_now, publish_repo_mirrors};
 use gitquarry_mirror_external::publish::{self, MirrorToken, PublishMirror, Publisher, UnmappedPolicy};
-use gitquarry_test_support::{Work, ctx, git};
+use gitquarry_test_support::interrupted::archived_meanwhile;
+use gitquarry_test_support::{Work, ctx, git, set_archived};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const MIT: &str = "SPDX-License-Identifier: MIT\n\nPermission is hereby granted...\n";
 const TOKEN: &str = "s3cr3t-publish-token";
@@ -33,7 +36,7 @@ impl Fixture {
     async fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
         let ctx = ctx(root.path());
-        let repo = ctx.create_repo("alice/private").await.unwrap().unwrap();
+        let repo = gitquarry_test_support::repo(&ctx, "alice/private").await;
         let public_dir = tempfile::tempdir().unwrap();
         let public = public_dir.path().join("public.git");
         std::fs::create_dir_all(&public).unwrap();
@@ -538,11 +541,15 @@ async fn a_snapshot_preview_judges_only_the_branches_a_run_publishes() {
 /// Its forge doesn't resolve, so a run that starts leaves a record of its failure.
 #[tokio::test]
 async fn a_mirror_or_repo_another_process_has_just_turned_off_is_not_published() {
-    for delete_repo in [false, true] {
+    type Change = fn(&mut RepoConfig);
+    let changes: [(&str, Option<Change>); 3] = [
+        ("disabled", None),
+        ("deleted", Some(|config| config.deleted_at = Some(1))),
+        ("archived", Some(|config| config.archived = true)),
+    ];
+    for (what, change) in changes {
         let fx = Fixture::new().await;
         let uid = &fx.repo.uid;
-        let bucket = fx.ctx.backend();
-        gitquarry_test_support::repo_config(bucket.as_ref(), &fx.ctx.cipher, uid, "alice/private").await;
         let (mut mirror, _) = publish::get(&fx.ctx, uid, &fx.mirror.id).await.unwrap().unwrap();
         mirror.enabled = true;
         let (_, etag) = publish::get(&fx.ctx, uid, &mirror.id).await.unwrap().unwrap();
@@ -554,9 +561,9 @@ async fn a_mirror_or_repo_another_process_has_just_turned_off_is_not_published()
         let repo = server.resolve_repo("alice/private").await.unwrap().unwrap();
         repo.remote.get_repo_config().await.unwrap();
         publish::list_with_etags(&server, uid).await.unwrap();
-        if delete_repo {
+        if let Some(change) = change {
             let (mut config, etag) = fx.repo.remote.get_repo_config().await.unwrap();
-            config.deleted_at = Some(1);
+            change(&mut config);
             let backend = fx.ctx.backend();
             let cipher = &fx.ctx.cipher;
             let _ = gitquarry_core::storage::settings::put_repo_config(
@@ -576,7 +583,7 @@ async fn a_mirror_or_repo_another_process_has_just_turned_off_is_not_published()
 
         publish_repo_mirrors(&server, &repo).await.unwrap();
 
-        assert!(fx.log().await.runs.is_empty(), "delete_repo: {delete_repo}");
+        assert!(fx.log().await.runs.is_empty(), "{what}");
     }
 }
 
@@ -639,4 +646,43 @@ async fn the_preview_says_a_deleted_public_branch_would_be_published_again() {
     assert_eq!(dry.published_commits, 1);
     assert_eq!(fx.publish().await.unwrap().outcome, RunOutcome::Published);
     assert_eq!(dry.public_head, fx.public_head().await);
+}
+
+#[tokio::test]
+async fn an_archived_repo_publishes_nothing_until_it_is_unarchived() {
+    let fx = Fixture::new().await;
+    start(&fx).await;
+    set_archived(&fx.ctx, &fx.repo, true).await;
+
+    let refused = fx.publish().await.unwrap_err().to_string();
+
+    assert!(refused.contains("unarchive it first"), "{refused}");
+    assert_eq!(fx.public_head().await, None);
+    assert!(fx.log().await.runs.is_empty());
+
+    set_archived(&fx.ctx, &fx.repo, false).await;
+    assert_eq!(fx.publish().await.unwrap().outcome, RunOutcome::Published);
+}
+
+#[tokio::test]
+async fn a_repo_archived_while_a_snapshot_is_built_is_not_published() {
+    let fx = Fixture::new().await;
+    start(&fx).await;
+    fx.work.push(&fx.repo, "refs/heads/main").await;
+    let scratch = tempfile::tempdir().unwrap();
+    // The first look is the one that lets the run start.
+    let looks = AtomicUsize::new(0);
+    let (server, repo, archiving) = archived_meanwhile(&fx.ctx, &fx.repo.uid, scratch.path(), move || {
+        looks.fetch_add(1, Ordering::SeqCst) > 0
+    });
+
+    let refused = publish_mirror_now(&server, &repo, &fx.mirror).await.unwrap_err();
+
+    assert!(archiving.happened().await);
+    assert!(refused.to_string().contains("unarchive it first"), "{refused:#}");
+    assert_eq!(fx.public_head().await, None);
+    assert_eq!(fx.log().await.runs[0].outcome, RunOutcome::Failed);
+
+    set_archived(&fx.ctx, &fx.repo, false).await;
+    assert_eq!(fx.publish().await.unwrap().outcome, RunOutcome::Published);
 }

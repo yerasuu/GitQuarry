@@ -61,7 +61,8 @@ An edit that changes what a history mirror publishes needs --bump-epoch: the
 next publish then rewrites the public history with a force push.
 
 'preview' says what a publish would do and pushes nothing. 'publish' runs
-every check and, if they all pass, pushes.
+every check and, if they all pass, pushes. While the repo is archived it fails
+and nothing is published.
 
 'delete' leaves on the public remote what was published there.";
 

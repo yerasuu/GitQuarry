@@ -69,6 +69,11 @@ async fn a_mirror_is_previewed_published_and_deleted() {
         preview.contains("    src/lib.rs\n") && !preview.contains("deploy/prod"),
         "{preview}"
     );
+    instance.ok(&["repo", "set", "alice/proj", "archived", "on"], "");
+    let error = instance.refused(&args("publish", &["--mirror", id]), "");
+    assert!(error.contains("unarchive it first"), "{error}");
+    assert_eq!(git(&fake.git_dir, &["for-each-ref"]).await, "");
+    instance.ok(&["repo", "set", "alice/proj", "archived", "off"], "");
     let said = instance.ok(&args("publish", &["--mirror", id]), "");
     assert_eq!(said, "public published\n");
     let tree = git(&fake.git_dir, &["ls-tree", "-r", "--name-only", "refs/heads/main"]).await;

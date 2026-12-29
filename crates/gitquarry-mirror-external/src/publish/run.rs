@@ -21,6 +21,7 @@ use super::objects::{Oid, to_hex};
 use super::snapshot::{self, RefBuild, RefError, Snapshot};
 use super::{PublishMirror, PublishMode};
 use crate::access::RefSyncStatus;
+use crate::archived::allow_writes;
 use crate::force::purged_meanwhile;
 use crate::git_remote;
 use crate::sweep_lease;
@@ -41,9 +42,10 @@ use tracing::{debug, info, warn};
 /// # Errors
 ///
 /// Whatever stopped the run from publishing: a gate, a public branch moved
-/// by somebody else, the remote. The run is recorded either way. Or another
-/// server on the same bucket kept this repo's mirrors to itself
-/// ([`crate::sweep_lease`]), and then nothing ran.
+/// by somebody else, the remote, the repo archived meanwhile. The run is
+/// recorded either way. Or the repo is archived already, or another server on
+/// the same bucket kept its mirrors to itself ([`crate::sweep_lease`]), and
+/// then nothing ran.
 pub async fn publish_mirror_now(
     ctx: &AppContext,
     resolved: &ResolvedRepo,
@@ -51,7 +53,11 @@ pub async fn publish_mirror_now(
 ) -> Result<PublishRun> {
     let _sweep_guard = ctx.locks.lock(&crate::engine::sweep_lock_key(&resolved.uid)).await;
     let lease = sweep_lease::take(ctx, &resolved.uid).await?;
-    match lease.run(publish_once(ctx, resolved, mirror)).await {
+    let publish = async {
+        allow_writes(resolved).await?;
+        publish_once(ctx, resolved, mirror).await
+    };
+    match lease.run(publish).await {
         Some(run) => run,
         None => bail!(sweep_lease::LOST),
     }
@@ -59,7 +65,8 @@ pub async fn publish_mirror_now(
 
 /// The periodic sweep's half: every enabled publish mirror of one repo, one
 /// at a time. A mirror failing is recorded on it and logged, never a reason
-/// to skip the others.
+/// to skip the others. While the repo is archived nothing is published and
+/// nothing recorded; the first sweep after unarchiving publishes what is due.
 ///
 /// # Errors
 ///
@@ -68,9 +75,9 @@ pub async fn publish_mirror_now(
 pub async fn publish_repo_mirrors(ctx: &AppContext, resolved: &ResolvedRepo) -> Result<()> {
     let _sweep_guard = ctx.locks.lock(&crate::engine::sweep_lock_key(&resolved.uid)).await;
     // Same rule as the external mirrors' sweep: a repo its owner deleted is
-    // not published anywhere any more.
+    // not published anywhere any more. Neither is one it archived.
     let (config, _etag) = resolved.remote.get_repo_config().await?;
-    if config.deleted_at.is_some() {
+    if config.deleted_at.is_some() || config.archived {
         return Ok(());
     }
     let mirrors = super::list_with_etags(ctx, &resolved.uid).await?;
@@ -97,6 +104,10 @@ pub async fn publish_repo_mirrors(ctx: &AppContext, resolved: &ResolvedRepo) -> 
                     continue;
                 }
             };
+            if let Err(refused) = allow_writes(resolved).await {
+                debug!(target: "publish", repo = %resolved.uid, %refused, "not published");
+                break;
+            }
             if let Err(e) = publish_once(ctx, resolved, &mirror).await {
                 warn!(
                     target: "publish",
@@ -341,6 +352,7 @@ async fn execute_snapshot(
         }
         refspecs.push(format!("{}:{}", to_hex(&push.commit), push.ref_name));
     }
+    allow_writes(resolved).await?;
     git_remote::push_atomic_to_remote_url(&scratch_repo, url, token, &refspecs, ctx.mirror_pack_memory).await?;
     run.outcome = RunOutcome::Published;
     Ok(())

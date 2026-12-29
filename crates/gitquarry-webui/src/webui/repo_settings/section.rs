@@ -323,6 +323,7 @@ pub(crate) fn render_settings_section(
         "settings_publish" => super::publish_mirrors::render_publish_mirrors_section(
             repo_name,
             publish_mirrors,
+            config.archived,
             publish_preview,
             retry,
             csrf,

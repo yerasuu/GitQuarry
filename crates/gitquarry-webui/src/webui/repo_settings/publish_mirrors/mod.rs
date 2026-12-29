@@ -163,6 +163,7 @@ pub(super) async fn save_publish_mirror(
             else {
                 return Err(AppError::not_found(anyhow::anyhow!("no such publish mirror")));
             };
+            gitquarry_core::domain::release::require_unarchived(resolved, locale).await?;
             // Inline, like the external mirrors' "sync now": the click asked
             // for this run, so it waits for it and hears how it ended. The
             // error is already redacted and capped by the run.
@@ -199,9 +200,11 @@ pub(super) async fn save_publish_mirror(
     }
 }
 
+/// An `archived` repo publishes nothing, so its mirrors get no publish button.
 pub(super) fn render_publish_mirrors_section(
     repo_name: &str,
     listed: &ListedPublishMirrors,
+    archived: bool,
     shown: Option<&ShownPreview>,
     retry: Option<&RepoConfForm>,
     csrf: &str,
@@ -271,13 +274,15 @@ pub(super) fn render_publish_mirrors_section(
                                     button type="submit" { (t::preview_button(locale)) }
                                 }
                                 " "
-                                form method="post" action=(&action_url) class="inline-form" data-confirm=(t::publish_confirm(locale, &mirror.display_name())) {
-                                    (PreEscaped(csrf))
-                                    input type="hidden" name="conf_action" value="publish_mirror_now";
-                                    input type="hidden" name="publish_mirror_id" value=(mirror.id);
-                                    button type="submit" { (t::publish_button(locale)) }
+                                @if !archived {
+                                    form method="post" action=(&action_url) class="inline-form" data-confirm=(t::publish_confirm(locale, &mirror.display_name())) {
+                                        (PreEscaped(csrf))
+                                        input type="hidden" name="conf_action" value="publish_mirror_now";
+                                        input type="hidden" name="publish_mirror_id" value=(mirror.id);
+                                        button type="submit" { (t::publish_button(locale)) }
+                                    }
+                                    " "
                                 }
-                                " "
                                 form method="post" action=(&action_url) class="inline-form" data-confirm=(t::delete_confirm(locale, &mirror.display_name())) {
                                     (PreEscaped(csrf))
                                     input type="hidden" name="conf_action" value="delete_publish_mirror";
