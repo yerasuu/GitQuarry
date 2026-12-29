@@ -625,7 +625,9 @@ found. Publish mirrors that 0.8.0 published to stop after going back. Restoring 
 
 If the settings still name the old replica, 0.8.0 doesn't end that way back on its
 own: a backup, scheduled or not, that would raise the replica's reader floor fails
-with nothing written there. The server logs it as `scheduled backup failed`,
+with no object written there. In a `path:` directory or a `redb` bucket the bytes
+of `s3db.redb` change even so, because opening the file writes to it; what it holds
+doesn't, and 0.7.0 still opens it. The server logs it as `scheduled backup failed`,
 `/_settings/backup` shows it, and there is no new backup until you do one of
 these:
 

@@ -145,7 +145,7 @@ The way back is another bucket: a replica (`gitquarry backup` to a
 `bucket:` or `path:` destination) or a copy of the bucket that the old
 release made before the upgrade and can still open. From v0.8.0 on, a
 backup that would raise the floor of such a replica, scheduled ones
-included, fails and writes nothing there; only `gitquarry backup
+included, fails and writes no object there; only `gitquarry backup
 --raise-replica-floor`, by hand, gives it up. Backups to it then stop
 until you act, so before upgrading to a release that raises the floor,
 v0.8.0 among them:

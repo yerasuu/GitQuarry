@@ -161,7 +161,7 @@ pub async fn ensure_same_data_key(src: &dyn Backend, dest: &dyn Backend) -> Resu
 /// never be the live bucket.
 ///
 /// `floor` is for a `dest` whose reader floor is below the source's. By default
-/// nothing is written to it; see [`super::replica_floor`].
+/// no object is written to it; see [`super::replica_floor`].
 ///
 /// `Err` only for a failure that makes the whole run meaningless (a listing
 /// that fails, a destination that can't be marked or that `floor` protects); a

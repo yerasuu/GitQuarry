@@ -102,6 +102,8 @@ async fn a_scheduled_backup_leaves_the_previous_release_its_replica() {
     assert_eq!(run.outcome, Outcome::Failed, "{run:?}");
     let error = run.error.unwrap();
     assert!(error.contains("gitquarry backup --raise-replica-floor"), "{error}");
+    // Not "nothing": opening a `path:` replica changes the bytes of its file.
+    assert!(error.contains("no object was written to this replica"), "{error}");
     assert_eq!(contents(backend(&replica).as_ref()).await, before);
 }
 

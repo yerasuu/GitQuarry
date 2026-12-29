@@ -41,9 +41,11 @@ settings) a re-sealed snapshot of the mutable config set.
   --raise-replica-floor
                    write to a replica that older releases can still open,
                    although after this run they can't. Without it such a
-                   backup is refused with nothing written there, because the
-                   replica may be the only way back to the release before this
-                   one. Once is enough: later backups don't need it
+                   backup is refused with no object written there, because
+                   the replica may be the only way back to the release before
+                   this one (opening a path: replica changes the bytes of its
+                   s3db.redb file, but not what it holds). Once is enough:
+                   later backups don't need it
 
 These flags override what settings say for this one run only. The run is
 recorded in the bucket either way, and shows up at /_settings/backup.";

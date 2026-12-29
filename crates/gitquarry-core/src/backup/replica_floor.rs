@@ -42,8 +42,9 @@ pub enum ReplicaFloor {
 ///
 /// # Errors
 ///
-/// `dest` has a lower floor than the source and `policy` keeps it, with nothing
-/// written; or a bucket failed.
+/// `dest` has a lower floor than the source and `policy` keeps it, with no object
+/// written; or a bucket failed. The file of a `redb` bucket has changed all the
+/// same: the engine writes to it on opening it.
 pub(super) async fn admit(
     src: &Arc<dyn Backend>,
     cipher: &Cipher,
@@ -65,7 +66,7 @@ pub(super) async fn admit(
     };
     if required > ceiling {
         bail!(
-            "nothing was written to this replica: its reader floor is {} and this backup would raise it to {required}, \
+            "no object was written to this replica: its reader floor is {} and this backup would raise it to {required}, \
              so the older releases that can open it now, and that can't open the live bucket any more, would lose their \
              only way back. To keep it, back up to another destination; to give it up, run `gitquarry backup \
              {RAISE_FLAG}` once by hand (with --dest if it isn't the configured destination), and the next backups, \
