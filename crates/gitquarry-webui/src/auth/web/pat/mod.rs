@@ -185,12 +185,18 @@ async fn page(
     ctx: &AppContext,
     headers: &HeaderMap,
     me: &User,
-    shown: Shown<'_>,
+    mut shown: Shown<'_>,
     locale: Locale,
 ) -> Result<maud::Html, AppError> {
     let tokens = access::list_tokens_for_owner(ctx.backend().as_ref(), &ctx.cipher, &me.uid).await?;
     let choices = repos::choices(ctx, me).await;
     let untouched = shown.editing.map(|editing| editing.form(&choices)).unwrap_or_default();
+    // An edit form nobody has typed in is already a token, the stored one.
+    let opened;
+    if let (Some(editing), None, Summary::Empty) = (shown.editing, shown.form, shown.summary) {
+        opened = Summary::of_edit(ctx, headers, me, &untouched, editing, locale).await;
+        shown.summary = &opened;
+    }
     let page = Page {
         repo_names: &repo_uid_to_name_map(ctx, headers, &tokens).await,
         tokens: &tokens,

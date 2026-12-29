@@ -152,6 +152,8 @@ async fn the_form_opens_filled_in_with_the_token_and_saving_it_untouched_changes
         assert!(html.contains(filled), "no {filled} in {html}");
     }
     assert!(html.contains(token.expires_at.as_deref().unwrap()), "{html}");
+    // The summary is there before any field is touched.
+    assert!(html.contains("only inside <code>src</code>"), "{html}");
     // The kind is not on offer, and one form at a time.
     assert!(!html.contains(r#"name="kind""#), "{html}");
     assert!(!html.contains(r#"id="create-token""#), "{html}");
