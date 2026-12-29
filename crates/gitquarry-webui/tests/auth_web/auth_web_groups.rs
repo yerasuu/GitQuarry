@@ -12,6 +12,8 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::domain;
+use gitquarry_core::storage::{Backend, Cas};
+use gitquarry_test_support::interrupted::{Before, Interrupted};
 use gitquarry_test_support::{PASSWORD, Session, ctx, send, user};
 use std::sync::Arc;
 
@@ -565,4 +567,84 @@ async fn a_member_who_cannot_be_read_is_not_offered_as_a_deleted_one() {
     let html = page(&app, "/_groups", &alice).await;
     assert!(html.contains("(deleted user)"), "{html}");
     assert!(!html.contains(r#"name="member_uid""#), "{html}");
+}
+
+/// Carol removes bob from [`acme`], and `other` happens right before the first
+/// `call` on the key `at` gives for bob's uid and the group's. Whatever the
+/// removal comes to, it leaves bob a member, who has to be shown the group.
+async fn removed_meanwhile<F: Future<Output = ()> + Send + 'static>(
+    call: Before,
+    at: fn(&str, &str) -> String,
+    other: fn(AppContext) -> F,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let seeded = ctx(dir.path());
+    for (name, is_admin) in [("carol", true), ("alice", false), ("bob", false)] {
+        user(&seeded, name, is_admin).await;
+    }
+    acme(&seeded).await;
+    let bob = uid_of(&seeded, "bob").await;
+    let (group, _etag) = access::get_group(seeded.backend.as_ref(), &seeded.cipher, "acme")
+        .await
+        .unwrap();
+    let key = at(bob.as_str(), group.unwrap().uid.as_str());
+    let elsewhere = AppContext {
+        backend: Arc::clone(&seeded.backend),
+        cipher: Arc::clone(&seeded.cipher),
+        ..ctx(&dir.path().join("elsewhere"))
+    };
+    let racing = Arc::new(Interrupted::new(
+        Arc::clone(&seeded.backend),
+        call,
+        key,
+        other(elsewhere),
+    ));
+    let ctx = Arc::new(AppContext {
+        backend: Arc::clone(&racing) as Arc<dyn Backend>,
+        ..seeded
+    });
+    let app = gitquarry_webui::webui::router(Arc::clone(&ctx));
+    let carol = Session::login(&app, "carol").await;
+    let fields = [
+        ("group_action", "remove_member"),
+        ("name", "acme"),
+        ("member_uid", bob.as_str()),
+        ("reauth", PASSWORD),
+    ];
+
+    carol.post(&app, "/_groups", &fields).await;
+
+    assert!(racing.happened().await);
+    let (group, _etag) = access::get_group(ctx.latest_backend().as_ref(), &ctx.cipher, "acme")
+        .await
+        .unwrap();
+    assert!(group.unwrap().role_of(&bob).is_some());
+    let shown = access::list_groups_for_user(ctx.backend.as_ref(), &ctx.cipher, &bob)
+        .await
+        .unwrap();
+    assert_eq!(shown.len(), 1, "bob is a member and isn't shown the group");
+}
+
+#[tokio::test]
+async fn a_removal_that_loses_to_another_change_leaves_the_member_their_group() {
+    let group = |_: &str, _: &str| ".conf/groups/acme.json".to_string();
+    removed_meanwhile(Before::Put, group, |ctx| async move {
+        let (acme, etag) = access::get_group(ctx.backend.as_ref(), &ctx.cipher, "acme")
+            .await
+            .unwrap();
+        let mut acme = acme.unwrap();
+        domain::group::set_description(&mut acme, Some("described meanwhile".to_string()));
+        let put = access::put_group(ctx.backend.as_ref(), &ctx.cipher, &acme, etag.as_deref()).await;
+        assert_eq!(put.unwrap(), Cas::Ok);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_member_added_back_while_they_are_removed_is_shown_the_group() {
+    let entry = |user: &str, group: &str| format!(".conf/index/user-group/{user}/{group}.json");
+    removed_meanwhile(Before::Delete, entry, |ctx| async move {
+        add_member(&ctx, "acme", "bob", "reporter").await;
+    })
+    .await;
 }

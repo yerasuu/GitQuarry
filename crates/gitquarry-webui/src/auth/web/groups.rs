@@ -436,16 +436,15 @@ async fn apply_groups_action(
             let Some(mut group) = group else {
                 return Ok(Err(gitquarry_i18n::shared::auth::group_not_found(locale, &form.name)));
             };
-            if let Err(msg) = apply_group_action(ctx, headers, me, &mut group, form, locale).await {
-                return Ok(Err(msg));
-            }
-            Ok(Ok(access::put_group(
-                ctx.backend().as_ref(),
-                &ctx.cipher,
-                &group,
-                etag.as_deref(),
-            )
-            .await?))
+            let member = match apply_group_action(ctx, headers, me, &mut group, form, locale).await {
+                Ok(member) => member,
+                Err(msg) => return Ok(Err(msg)),
+            };
+            let etag = etag.as_deref();
+            Ok(Ok(match member {
+                Some(member) => domain::group::put_member_change(ctx, &group, etag, &member).await?,
+                None => access::put_group(ctx.backend().as_ref(), &ctx.cipher, &group, etag).await?,
+            }))
         }
         other => Ok(Err(gitquarry_i18n::shared::unknown_action(locale, other))),
     }
@@ -454,7 +453,7 @@ async fn apply_groups_action(
 /// The three actions [`apply_groups_action`] already confirmed `me` may run
 /// on this group (`Owner` member or global admin) — split out so that
 /// permission check has exactly one call site to get right, not one per
-/// action arm.
+/// action arm. Answers the member whose tier changed, if anyone's did.
 async fn apply_group_action(
     ctx: &gitquarry_core::app::AppContext,
     headers: &HeaderMap,
@@ -462,11 +461,12 @@ async fn apply_group_action(
     group: &mut Group,
     form: &GroupsForm,
     locale: gitquarry_i18n::Locale,
-) -> Result<(), String> {
+) -> Result<Option<Uid>, String> {
     match form.action.as_str() {
         "set_description" => {
             let description = validate_repo_description(&form.description).map_err(|e| e.to_string())?;
             domain::group::set_description(group, description);
+            Ok(None)
         }
         "set_member" => {
             domain::user::check_named_user(ctx, me, &form.username, locale)
@@ -475,7 +475,8 @@ async fn apply_group_action(
             reauth::confirm_credential_change(ctx, headers, me, &form.reauth, locale).await?;
             domain::group::set_member(ctx, group, &form.username, &form.perm, locale)
                 .await
-                .map_err(|e| e.to_string())?;
+                .map(Some)
+                .map_err(|e| e.to_string())
         }
         "remove_member" if !form.member_uid.is_empty() => {
             let members = group.effective_members();
@@ -483,17 +484,17 @@ async fn apply_group_action(
                 return Err(gitquarry_i18n::shared::cas_conflict(locale));
             };
             reauth::confirm_credential_change(ctx, headers, me, &form.reauth, locale).await?;
-            domain::group::remove_member_uid(ctx, group, uid).await;
+            domain::group::drop_member(group, uid);
+            Ok(Some(uid.clone()))
         }
         "remove_member" => {
             reauth::confirm_credential_change(ctx, headers, me, &form.reauth, locale).await?;
             domain::group::remove_member(ctx, group, &form.username)
                 .await
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| e.to_string())
         }
         _ => unreachable!("caller already matched on these three actions"),
     }
-    Ok(())
 }
 
 /// What the forms of the page are drawn with.

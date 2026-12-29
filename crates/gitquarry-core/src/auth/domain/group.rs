@@ -328,14 +328,15 @@ pub fn set_storage_quota(group: &mut Group, quota_bytes: Option<u64>) {
 /// is simply overwritten. `Err` if `username` doesn't name an existing user
 /// or `permission_str` isn't one of the five [`Permission`] tier names. A
 /// caller passing on a name a non-admin typed must check it with
-/// [`super::user::check_named_user`] first.
+/// [`super::user::check_named_user`] first. Answers the user's uid, which
+/// [`put_member_change`] takes to save `group`.
 pub async fn set_member(
     ctx: &AppContext,
     group: &mut Group,
     username: &str,
     permission_str: &str,
     locale: gitquarry_i18n::Locale,
-) -> Result<()> {
+) -> Result<Uid> {
     let permission = match permission_str {
         "guest" => Permission::Guest,
         "reporter" => Permission::Reporter,
@@ -349,8 +350,8 @@ pub async fn set_member(
         .0
         .with_context(|| gitquarry_i18n::shared::auth::user_not_found(locale, username))?;
     access::add_user_group_index(ctx.backend().as_ref(), &ctx.cipher, &user.uid, &group.uid).await;
-    group.members.insert(user.uid, permission);
-    Ok(())
+    group.members.insert(user.uid.clone(), permission);
+    Ok(user.uid)
 }
 
 /// Drops `username` from the group entirely. Also strips them out of the
@@ -363,23 +364,56 @@ pub async fn set_member(
 /// deleted there's no uid left to look up by name, but that's harmless — an
 /// orphaned uid in `members` never matches anyone (`effective_permission`/
 /// `can_manage_group` re-fetch the live `User` and compare `.uid`), nothing
-/// needs cleaning up.
-pub async fn remove_member(ctx: &AppContext, group: &mut Group, username: &str) -> Result<()> {
-    if let Some(user) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, username).await?.0 {
-        remove_member_uid(ctx, group, &user.uid).await;
+/// needs cleaning up. The uid dropped is what [`put_member_change`] takes.
+pub async fn remove_member(ctx: &AppContext, group: &mut Group, username: &str) -> Result<Option<Uid>> {
+    let user = access::get_user(ctx.backend().as_ref(), &ctx.cipher, username).await?.0;
+    Ok(user.map(|user| {
+        drop_member(group, &user.uid);
+        user.uid
+    }))
+}
+
+/// Saves `group`, where only `member` was given a tier or dropped, and leaves
+/// the entry [`access::list_groups_for_user`] finds the group by as the stored
+/// group says. The entry of a dropped member goes only once the group is
+/// saved: a removal that loses to another change leaves them a member, who
+/// would no longer be shown the group.
+///
+/// # Errors
+///
+/// The group may not have been saved. An entry that couldn't be settled is
+/// logged instead, as the change is made by then.
+pub async fn put_member_change(ctx: &AppContext, group: &Group, etag: Option<&str>, member: &Uid) -> Result<Cas> {
+    let cas = access::put_group(ctx.backend().as_ref(), &ctx.cipher, group, etag).await?;
+    if cas == Cas::Ok
+        && let Err(error) = settle_member_index(ctx, group, member).await
+    {
+        tracing::warn!(target: "gitquarry::auth", group = %group.name, %member, %error, "couldn't settle the group index of a member");
     }
-    Ok(())
+    Ok(cas)
 }
 
-/// [`remove_member`] by uid, which also reaches the orphaned entry of a
-/// since-deleted user that no username names any more.
-pub async fn remove_member_uid(ctx: &AppContext, group: &mut Group, user_uid: &Uid) {
-    drop_member(group, user_uid);
-    access::remove_user_group_index(ctx.backend().as_ref(), &ctx.cipher, user_uid, &group.uid).await;
+/// Reads the group again on both sides of the deletion, past every cache:
+/// another request may give the member a tier meanwhile, whose own entry this
+/// would take away.
+async fn settle_member_index(ctx: &AppContext, group: &Group, member: &Uid) -> Result<()> {
+    let backend = ctx.backend();
+    if !is_stored_member(ctx, group, member).await? {
+        access::remove_user_group_index(backend.as_ref(), &ctx.cipher, member, &group.uid).await;
+        if !is_stored_member(ctx, group, member).await? {
+            return Ok(());
+        }
+    }
+    access::index_user_group(backend.as_ref(), &ctx.cipher, member, &group.uid).await
 }
 
-/// What [`remove_member_uid`] changes in `group` itself, for a caller that
-/// only previews the removal and so must leave the index alone.
+async fn is_stored_member(ctx: &AppContext, group: &Group, member: &Uid) -> Result<bool> {
+    let (stored, _etag) = access::get_group(ctx.latest_backend().as_ref(), &ctx.cipher, &group.name).await?;
+    Ok(stored.is_some_and(|stored| stored.uid == group.uid && stored.role_of(member).is_some()))
+}
+
+/// Drops `user_uid` from `group` as [`remove_member`] does, which also reaches
+/// the orphaned entry of a since-deleted user that no username names any more.
 pub fn drop_member(group: &mut Group, user_uid: &Uid) {
     group.members.remove(user_uid);
     group.legacy_owners.remove(user_uid);

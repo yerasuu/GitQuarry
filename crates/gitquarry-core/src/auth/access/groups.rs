@@ -117,9 +117,10 @@ fn user_group_index(user_uid: &Uid) -> s3db::Collection {
 /// in the bucket and testing each one's member map, which is exactly the
 /// whole-bucket scan these indexes exist to avoid.
 ///
-/// Best-effort, and written by the `&mut Group` mutators
-/// (`domain::group::set_member`) rather than after the group's own CAS
-/// lands: a lost CAS leaves an entry pointing at a membership that never
+/// Written by `domain::group::set_member` before the group's own CAS, and
+/// taken away by `domain::group::put_member_change` only after it: an entry
+/// too many does no harm, one too few hides a group from its member. A lost
+/// CAS leaves an entry pointing at a membership that never
 /// happened, which [`list_groups_for_user`] filters out by re-reading the
 /// group's own member map — hint, never fact, same doctrine as every other
 /// index here.
@@ -128,7 +129,7 @@ pub async fn add_user_group_index(backend: &dyn Backend, cipher: &Cipher, user_u
 }
 
 /// [`add_user_group_index`] for a caller that must know that the entry is
-/// there: a data migration, which nothing repeats once it is recorded.
+/// there, such as a data migration, which nothing repeats once it is recorded.
 ///
 /// # Errors
 ///

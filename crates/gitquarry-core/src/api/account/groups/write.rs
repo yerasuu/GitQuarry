@@ -12,6 +12,7 @@ use crate::auth::domain::group as domain;
 use crate::auth::entities::{Group, Permission};
 use crate::auth::token_permissions::{Level, Subject};
 use crate::storage::Cas;
+use crate::storage::uid::Uid;
 use crate::validate;
 use axum::Json;
 use axum::extract::State;
@@ -129,22 +130,26 @@ struct UpdateBody {
     storage_quota_bytes: Option<Option<u64>>,
 }
 
-/// Writes `group` over the version `found` read, and answers it.
+/// Writes `group` over the version `found` read, and answers it. `member` is
+/// whose tier changed, if anyone's.
 pub(super) async fn store_group(
     ctx: &AppContext,
     headers: &HeaderMap,
     principal: &ApiPrincipal,
     found: Found,
     group: Group,
+    member: Option<&Uid>,
     mode: Mode,
 ) -> Result<Response, ApiError> {
-    if mode == Mode::Apply
-        && access::put_group(ctx.backend().as_ref(), &ctx.cipher, &group, found.etag.as_deref())
-            .await
-            .map_err(|e| ApiError::internal(&e))?
-            == Cas::Conflict
-    {
-        return Err(edit_conflict("group"));
+    if mode == Mode::Apply {
+        let etag = found.etag.as_deref();
+        let stored = match member {
+            Some(member) => domain::put_member_change(ctx, &group, etag, member).await,
+            None => access::put_group(ctx.backend().as_ref(), &ctx.cipher, &group, etag).await,
+        };
+        if stored.map_err(|e| ApiError::internal(&e))? == Cas::Conflict {
+            return Err(edit_conflict("group"));
+        }
     }
     let mut chain = found.chain;
     if let Some(own) = chain.last_mut() {
@@ -214,7 +219,7 @@ pub(in crate::api) async fn update_group(
             if let Some(quota) = body.storage_quota_bytes {
                 domain::set_storage_quota(&mut group, quota);
             }
-            let response = store_group(ctx, headers, principal, found, group, mode).await?;
+            let response = store_group(ctx, headers, principal, found, group, None, mode).await?;
             if mode == Mode::Apply {
                 if describes {
                     audit::record_account(ctx, principal, "group.set_description", &name, None).await;

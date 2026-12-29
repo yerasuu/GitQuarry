@@ -112,10 +112,14 @@ impl World {
             .unwrap();
         let mut team = team.unwrap();
         match permission {
-            Some(permission) => group::set_member(&self.elsewhere, &mut team, "alice", permission, Locale::En)
-                .await
-                .unwrap(),
-            None => group::remove_member(&self.elsewhere, &mut team, "alice").await.unwrap(),
+            Some(permission) => {
+                group::set_member(&self.elsewhere, &mut team, "alice", permission, Locale::En)
+                    .await
+                    .unwrap();
+            }
+            None => {
+                group::remove_member(&self.elsewhere, &mut team, "alice").await.unwrap();
+            }
         }
         let cas = access::put_group(backend.as_ref(), &self.elsewhere.cipher, &team, etag.as_deref()).await;
         assert_eq!(cas.unwrap(), Cas::Ok);

@@ -81,15 +81,17 @@ async fn set_role(
     within_reach(&found.group, &user.uid)?;
     let mut group = found.group.clone();
     match mode {
-        Mode::Apply => domain::set_member(ctx, &mut group, &user.username, permission_name(role), Locale::DEFAULT)
-            .await
-            .map_err(|e| ApiError::internal(&e))?,
+        Mode::Apply => {
+            domain::set_member(ctx, &mut group, &user.username, permission_name(role), Locale::DEFAULT)
+                .await
+                .map_err(|e| ApiError::internal(&e))?;
+        }
         Mode::DryRun => {
             group.members.insert(user.uid.clone(), role);
         }
     }
     let name = group.name.clone();
-    let response = super::write::store_group(ctx, headers, principal, found, group, mode).await?;
+    let response = super::write::store_group(ctx, headers, principal, found, group, Some(&user.uid), mode).await?;
     if mode == Mode::Apply {
         let detail = Some(format!("{}: {}", user.username, permission_name(role)));
         audit::record_account(ctx, principal, "group.set_member", &name, detail).await;
@@ -171,7 +173,7 @@ pub(in crate::api) async fn update_member(
 struct NoFields {}
 
 /// `DELETE /_api/v1/groups/{group_uid}/members/{user_uid}`: drops the
-/// member, legacy grants included (`domain::group::remove_member_uid`),
+/// member, legacy grants included (`domain::group::drop_member`),
 /// and answers the group. Also reaches a member whose user is gone. Out of the
 /// group a user has their default permission on its repos, so one whose
 /// default is above [`HIGHEST`] stays: their role is what holds them below it.
@@ -204,12 +206,10 @@ pub(in crate::api) async fn remove_member(
                 ));
             }
             let mut group = found.group.clone();
-            match mode {
-                Mode::Apply => domain::remove_member_uid(ctx, &mut group, &user_uid).await,
-                Mode::DryRun => domain::drop_member(&mut group, &user_uid),
-            }
+            domain::drop_member(&mut group, &user_uid);
             let name = group.name.clone();
-            let response = super::write::store_group(ctx, headers, principal, found, group, mode).await?;
+            let member = Some(&user_uid);
+            let response = super::write::store_group(ctx, headers, principal, found, group, member, mode).await?;
             if mode == Mode::Apply {
                 audit::record_account(ctx, principal, "group.remove_member", &name, Some(user_uid.to_string())).await;
             }
