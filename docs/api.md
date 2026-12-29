@@ -81,7 +81,9 @@ A token manages its own lifetime through the API, with no particular scope:
 
 Both take `?dry_run=true` and `Idempotency-Key` like every write, and are
 recorded in the audit log (`pat.renew`, `pat.revoke`; a renewal also in the
-token's own trail). An expired token can't renew itself: mint a new one.
+token's own trail). An expired token can't renew itself: mint a new one. Nor
+does a token whose expiry was brought forward renew itself past that date (see
+[Editing a token](#editing-a-token)).
 
 The owner's other tokens, and for an instance admin everyone's, are managed
 through the API too:
@@ -143,8 +145,11 @@ gives it more access. One that is given `admin:read` or `admin:write` keeps 30
 days at most, and an edit never extends one that has them past 30 days from
 now, whatever lifetime you choose.
 
-Editing doesn't stop a token from renewing itself (`POST /tokens/self/renew`)
-within the maximum: to cut one off for good, revoke it. A repo taken off a
+An edit that brings the expiry forward also sets the latest the token can be
+renewed until, by itself or by another token: more days than that are
+`forbidden`, and the default stops there. Only its owner, confirming who they
+are on `/_account/pat`, or `gitquarry token edit --yes` takes it further, which
+lifts the limit. A repo taken off a
 token that created it can't be added back by the token itself.
 
 `updated_at` tells when a token was last edited, renewed or given a repo it

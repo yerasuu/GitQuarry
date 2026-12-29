@@ -350,6 +350,12 @@ pub struct PersonalAccessToken {
     /// expiry.
     #[serde(default)]
     pub expires_at: Option<String>,
+    /// `format_unix_secs`-formatted: the latest any token may take
+    /// [`Self::expires_at`] to, itself by renewing or another by editing it.
+    /// Set where an edit cut its life short, or a token gave it more to reach;
+    /// only an edit by someone who confirmed who they are takes it past this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renewable_until: Option<String>,
     #[serde(default)]
     pub last_used_at: Option<String>,
     /// `Some` makes this a `/_api/v1` token, `None` a git-smart-HTTP one:
@@ -368,10 +374,11 @@ pub struct PersonalAccessToken {
 impl PersonalAccessToken {
     /// Whether it says something releases up to 0.8.0 don't read: they would
     /// take it for a token that may do less, and drop the rest when they write
-    /// it back, as each use of it does. A git token over named repos never does.
+    /// it back, as each use of it does. A git token over named repos only does
+    /// once an edit has cut its life short.
     pub fn is_new_form(&self) -> bool {
         let by_permissions = self.api.as_ref().is_some_and(|grant| !grant.permissions.is_empty());
-        by_permissions || !self.namespaces.is_empty()
+        by_permissions || !self.namespaces.is_empty() || self.renewable_until.is_some()
     }
 
     /// The most the token's selection gives on the repo `repo_uid`, for git

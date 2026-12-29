@@ -566,3 +566,32 @@ async fn an_absent_maximum_caps_renewal_at_creation_plus_a_year() {
     assert_eq!(above.status, StatusCode::BAD_REQUEST, "{}", above.body);
     assert_eq!(json(&above)["code"], "invalid_parameter");
 }
+
+/// Its owner cut it short, and the token alone can't undo that.
+#[tokio::test]
+async fn a_token_cut_short_does_not_renew_itself_past_the_cut() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path(), None).await;
+    let token = env.token(Lifetime::Default).await;
+    let sooner = domain::pat::Edit {
+        lifetime: Some(Lifetime::Days(7)),
+        ..domain::pat::Edit::default()
+    };
+    let refused = domain::pat::Widening::Refused;
+    let edited = domain::pat::edit(&env.ctx, &env.owner, token.uid.as_str(), &sooner, refused).await;
+    assert!(matches!(edited.unwrap(), domain::pat::EditOutcome::Edited(_)));
+    let cut = env.stored(&token).await.unwrap().expires_at;
+
+    for uri in [format!("{RENEW}?dry_run=true"), RENEW.to_string()] {
+        let page = env
+            .call(Method::POST, &uri, &token.bearer, Some(r#"{"days":90}"#), None)
+            .await;
+        assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.body);
+        assert!(page.body.contains(cut.as_deref().unwrap()), "{}", page.body);
+        assert_eq!(env.stored(&token).await.unwrap().expires_at, cut);
+    }
+    let page = env.renew(&token, "{}").await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert_eq!(json(&page)["expires_at"].as_str(), cut.as_deref());
+    assert_eq!(env.stored(&token).await.unwrap().expires_at, cut);
+}

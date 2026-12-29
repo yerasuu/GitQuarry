@@ -121,6 +121,10 @@ msg!(edit_admin_lifetime(max: u32) {
     Locale::Es => "duración: al editarlo, un token que administra la instancia dura como mucho {max} días desde hoy.",
     Locale::En => "lifetime: an edited token that administers the instance lasts at most {max} days from today.",
 });
+msg!(edit_past_cut(until: &str) {
+    Locale::Es => "duración: una edición dejó este token hasta el {until} como mucho.",
+    Locale::En => "lifetime: an edit left this token until {until} at most.",
+});
 msg!(edit_no_creation_time() {
     Locale::Es => "duración: no consta cuándo se creó este token, así que no se puede alargar. Crea otro.",
     Locale::En => "lifetime: there is no record of when this token was created, so it can't be extended. Create another.",

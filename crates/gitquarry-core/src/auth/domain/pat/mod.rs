@@ -301,6 +301,7 @@ async fn insert(
         created_at: format_unix_secs(now),
         updated_at: None,
         expires_at,
+        renewable_until: None,
         last_used_at: None,
         api: api.map(|grant| grant.translated().into_owned()),
         namespaces: BTreeMap::new(),
@@ -435,6 +436,11 @@ pub enum RenewalError {
     /// Under an operator maximum, a token with no readable `created_at`
     /// has no cap to measure from, so it is never renewed.
     NoCreationTime,
+    /// The renewal would take the token past
+    /// [`PersonalAccessToken::renewable_until`].
+    PastCut {
+        until: String,
+    },
     /// It no longer opens anything, and a renewal would bring it back.
     Expired,
 }
@@ -446,6 +452,10 @@ impl fmt::Display for RenewalError {
             RenewalError::PastCap { cap, max } => write!(
                 f,
                 "this token can't be renewed past {cap}, {max} days after it was created"
+            ),
+            RenewalError::PastCut { until } => write!(
+                f,
+                "an edit of this token left it until {until} at most, and no token renews it past that"
             ),
             RenewalError::NoCreationTime => write!(f, "this token has no creation time to renew it from"),
             RenewalError::Expired => write!(f, "this token has expired, and an expired token is never renewed"),
@@ -460,13 +470,36 @@ impl std::error::Error for RenewalError {}
 /// maximum, never later than `token.created_at` plus that maximum, so a
 /// leaked token can't keep itself alive by renewing: an explicit `days`
 /// past that cap is refused, the default is cut to it, and once it is
-/// reached nothing renews. Without a maximum there is no such cap. An expired
-/// token is refused either way.
+/// reached nothing renews. Without a maximum there is no such cap. A token's
+/// [`PersonalAccessToken::renewable_until`] is a cap of the same kind, with or
+/// without a maximum. An expired token is refused either way.
 ///
 /// # Errors
 ///
 /// [`RenewalError`] as above.
 pub fn renewal_expires_at(
+    ctx: &AppContext,
+    token: &PersonalAccessToken,
+    days: Option<u32>,
+) -> Result<String, RenewalError> {
+    let wanted = extended_expires_at(ctx, token, days)?;
+    match token.renewable_until.as_deref() {
+        Some(until) if wanted.as_str() > until => {
+            // A cut already behind leaves nothing to renew.
+            if days.is_some() || until <= format_unix_secs(unix_secs()).as_str() {
+                return Err(RenewalError::PastCut {
+                    until: until.to_string(),
+                });
+            }
+            Ok(until.to_string())
+        }
+        _ => Ok(wanted),
+    }
+}
+
+/// [`renewal_expires_at`] for someone who confirmed who they are, whom
+/// [`PersonalAccessToken::renewable_until`] doesn't bind.
+fn extended_expires_at(
     ctx: &AppContext,
     token: &PersonalAccessToken,
     days: Option<u32>,

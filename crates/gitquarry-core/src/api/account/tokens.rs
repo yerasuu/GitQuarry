@@ -272,6 +272,8 @@ fn renewal_refused(refused: RenewalError) -> ApiError {
         RenewalError::Lifetime(_) => {
             invalid(refused.to_string()).with_hint("ask for fewer `days`, or leave `days` out for the default")
         }
+        RenewalError::PastCut { .. } => ApiError::new(ErrorCode::Forbidden, refused.to_string())
+            .with_hint("ask for fewer `days`; the token's owner extends it on /_account/pat, confirming who they are"),
         RenewalError::PastCap { .. } | RenewalError::NoCreationTime | RenewalError::Expired => {
             ApiError::new(ErrorCode::Forbidden, refused.to_string())
                 .with_hint("create a new token (/_account/pat, or `gitquarry token create` on the server)")
@@ -406,7 +408,12 @@ fn edit_refused(refused: EditError) -> ApiError {
             "create a new token (/_account/pat, or `gitquarry token create` on the server)",
         ),
         // `pat::plan_edit` gives these only to an edit that widens the token.
-        EditError::Expiry(RenewalError::PastCap { .. } | RenewalError::NoCreationTime | RenewalError::Expired)
+        EditError::Expiry(
+            RenewalError::PastCap { .. }
+            | RenewalError::PastCut { .. }
+            | RenewalError::NoCreationTime
+            | RenewalError::Expired,
+        )
         | EditError::AdminLifetime { .. } => would_widen(),
         EditError::GitToken
         | EditError::Label(_)

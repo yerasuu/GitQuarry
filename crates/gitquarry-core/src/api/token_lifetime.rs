@@ -53,6 +53,8 @@ fn renewal_refused(refused: RenewalError) -> ApiError {
         RenewalError::PastCap { .. } => ApiError::new(ErrorCode::Forbidden, refused.to_string()).with_hint(
             "ask for fewer `days`, or create a new token (/_account/pat, or `gitquarry token create` on the server)",
         ),
+        RenewalError::PastCut { .. } => ApiError::new(ErrorCode::Forbidden, refused.to_string())
+            .with_hint("ask for fewer `days`; the token's owner extends it on /_account/pat, confirming who they are"),
         RenewalError::NoCreationTime | RenewalError::Expired => {
             ApiError::new(ErrorCode::Forbidden, refused.to_string())
                 .with_hint("create a new token (/_account/pat, or `gitquarry token create` on the server)")

@@ -6,7 +6,7 @@
 
 use super::{
     ADMIN_DEFAULT_LIFETIME_DAYS, GrantError, Lifetime, LifetimeError, RenewalError, ceiling, check_grant, expiry_after,
-    lifetime_for, renewal_expires_at,
+    extended_expires_at, lifetime_for,
 };
 use crate::app::AppContext;
 use crate::auth::access;
@@ -134,6 +134,10 @@ impl Edited {
             let stamp = |token: &PersonalAccessToken| token.expires_at.clone().unwrap_or_else(|| "never".to_string());
             changes.push(format!("expires_at: {} -> {}", stamp(before), stamp(after)));
         }
+        if before.renewable_until != after.renewable_until {
+            let cut = |token: &PersonalAccessToken| token.renewable_until.clone().unwrap_or_else(|| "any".to_string());
+            changes.push(format!("renewable_until: {} -> {}", cut(before), cut(after)));
+        }
         changes
     }
 
@@ -230,8 +234,10 @@ fn administers(token: &PersonalAccessToken) -> bool {
 /// What `change` makes of `token` now, writing nothing.
 ///
 /// What a new token couldn't be given, an edited one can't either. More time
-/// is held to the limits of a renewal ([`renewal_expires_at`]), while less
-/// only has to be a lifetime the operator allows. A token that gets more reach
+/// is held to the operator's limits on a renewal, while less only has to be a
+/// lifetime the operator allows, and becomes the most the token can be renewed
+/// for ([`PersonalAccessToken::renewable_until`]), or it would undo the cut by
+/// itself. More than that lifts it. A token that gets more reach
 /// can't outlive a new one: without an expiry, or with one past the operator
 /// maximum, it needs a new expiry in the same edit. One that gets its first
 /// instance administration scope lives [`ADMIN_DEFAULT_LIFETIME_DAYS`] from
@@ -267,6 +273,7 @@ pub fn plan_edit(ctx: &AppContext, token: PersonalAccessToken, change: &Edit) ->
         })?;
     }
     edited.after.expires_at = new_expiry(ctx, &edited, change.lifetime)?;
+    edited.after.renewable_until = new_cut(&edited, change.lifetime);
     if edited.is_change() {
         edited.after.updated_at = Some(format_unix_secs(unix_secs()));
     }
@@ -306,6 +313,19 @@ fn change_grant(grant: &mut ApiGrant, repos: &BTreeMap<Uid, Permission>, change:
     Ok(())
 }
 
+/// [`PersonalAccessToken::renewable_until`] with the expiry the token has after
+/// the edit. One cut short only because of what the token is now given isn't
+/// a cut anybody asked for.
+fn new_cut(edited: &Edited, asked: Option<Lifetime>) -> Option<String> {
+    let Edited { before, after } = edited;
+    let expiry = after.expires_at.as_deref();
+    if asked.is_some() && lasts_longer(before.expires_at.as_deref(), expiry) {
+        return after.expires_at.clone();
+    }
+    let cut = before.renewable_until.as_deref();
+    cut.filter(|cut| !lasts_longer(expiry, Some(cut))).map(str::to_string)
+}
+
 fn new_expiry(ctx: &AppContext, edited: &Edited, asked: Option<Lifetime>) -> Result<Option<String>, EditError> {
     let Edited { before, after } = edited;
     let max = ctx.api_limits.max_token_lifetime_days();
@@ -321,7 +341,7 @@ fn new_expiry(ctx: &AppContext, edited: &Edited, asked: Option<Lifetime>) -> Res
                 return Err(EditError::AdminLifetime { max: admin_days });
             }
             if days.is_some() && lasts_longer(wanted.as_deref(), current) {
-                Some(renewal_expires_at(ctx, before, days).map_err(EditError::Expiry)?)
+                Some(extended_expires_at(ctx, before, days).map_err(EditError::Expiry)?)
             } else {
                 wanted
             }

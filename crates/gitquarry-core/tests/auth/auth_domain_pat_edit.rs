@@ -7,7 +7,7 @@ use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::pat::{
     self, ADMIN_DEFAULT_LIFETIME_DAYS, Edit, EditError, EditOutcome, Edited, GrantError, Lifetime, LifetimeError,
-    RenewalError, Widening,
+    Renewal, RenewalError, Widening,
 };
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, PersonalAccessToken};
 use gitquarry_core::auth::token_permissions::Permissions;
@@ -169,7 +169,9 @@ async fn each_field_is_narrowed_without_confirmation_and_the_secret_stays() {
     for change in &changes {
         let edited = edited(env.edit(&token, change, Widening::Refused).await);
         assert!(edited.is_change() && !edited.widens(), "{edited:?}");
-        assert_eq!(edited.changes().len(), 1, "{:?}", edited.changes());
+        // Less time is also the most it can be renewed for.
+        let expected = if change.lifetime.is_some() { 2 } else { 1 };
+        assert_eq!(edited.changes().len(), expected, "{:?}", edited.changes());
     }
 
     let stored = access::resolve_by_secret(env.ctx.backend().as_ref(), &env.ctx.cipher, &secret)
@@ -497,6 +499,71 @@ async fn a_token_that_becomes_an_admin_one_gets_the_lifetime_of_a_new_one() {
     env.rewrite(&token, |token| token.expires_at = Some(in_days(300))).await;
     let shorter = edited(env.edit(&token, &lasts(100), Widening::Refused).await);
     expires_in(&shorter.after, 100);
+}
+
+/// By itself it only goes back up to where the edit left it. Whoever confirms
+/// who they are takes it further, and then it renews as any other.
+#[tokio::test]
+async fn a_cut_holds_until_someone_who_confirmed_goes_past_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path(), 365).await;
+    let lasting = |days| Edit {
+        lifetime: Some(Lifetime::Days(days)),
+        ..Edit::default()
+    };
+    for (token, _) in [env.api(Lifetime::Default).await, env.git(Lifetime::Default).await] {
+        let cut = edited(env.edit(&token, &lasting(20), Widening::Refused).await).after;
+        assert_eq!(cut.renewable_until, cut.expires_at);
+
+        let past = pat::renew(&env.ctx, &token.uid, Some(21)).await.unwrap();
+        let until = cut.expires_at.clone().unwrap();
+        assert!(
+            matches!(&past, Renewal::Refused(RenewalError::PastCut { until: at }) if *at == until),
+            "{past:?}"
+        );
+        let renewed = pat::renew(&env.ctx, &token.uid, Some(5)).await.unwrap();
+        assert!(matches!(renewed, Renewal::Renewed { .. }), "{renewed:?}");
+        expires_in(&env.stored(&token).await, 5);
+        // The default stops at the cut.
+        let renewed = pat::renew(&env.ctx, &token.uid, None).await.unwrap();
+        assert!(matches!(renewed, Renewal::Renewed { .. }), "{renewed:?}");
+        assert_eq!(env.stored(&token).await.expires_at, cut.expires_at);
+
+        // Neither another field nor time short of the cut lifts it.
+        let _ = pat::renew(&env.ctx, &token.uid, Some(5)).await.unwrap();
+        let within = Edit {
+            label: Some("still cut".to_string()),
+            ..lasting(10)
+        };
+        let within = edited(env.edit(&token, &within, Widening::Confirmed).await);
+        assert!(within.widens());
+        assert_eq!(within.after.renewable_until, cut.expires_at);
+
+        let lifted = edited(env.edit(&token, &lasting(40), Widening::Confirmed).await);
+        assert_eq!(lifted.after.renewable_until, None);
+        let renewed = pat::renew(&env.ctx, &token.uid, Some(60)).await.unwrap();
+        assert!(matches!(renewed, Renewal::Renewed { .. }), "{renewed:?}");
+    }
+}
+
+/// The time taken off a token for what it is given isn't its owner's cut.
+#[tokio::test]
+async fn only_a_lifetime_somebody_chose_is_a_cut() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path(), 365).await;
+    let (token, _) = env.api(Lifetime::Default).await;
+    let administer = Edit {
+        permissions: Some(Permissions::from(BTreeSet::from([
+            ApiScope::RepoWrite,
+            ApiScope::AdminRead,
+        ]))),
+        ..Edit::default()
+    };
+
+    let edited = edited(env.edit(&token, &administer, Widening::Confirmed).await);
+
+    assert!(edited.after.expires_at < token.expires_at);
+    assert_eq!(edited.after.renewable_until, None);
 }
 
 #[tokio::test]

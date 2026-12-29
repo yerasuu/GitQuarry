@@ -277,6 +277,28 @@ async fn a_git_token_leaves_the_floor_alone() {
     assert_eq!(env.floor().await, 0);
 }
 
+/// 0.8.0 would drop the cut the first time the token is used there.
+#[tokio::test]
+async fn the_floor_is_raised_before_a_git_token_is_cut_short() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path()).await;
+    let made = pat::create(&env.ctx, &env.owner, "laptop", env.repos(), Lifetime::Default).await;
+    let uid = made.unwrap().unwrap().0.uid;
+    let (watched, seen) = env.watched(dir.path(), Before::Put, format!(".conf/pat/{uid}.json"));
+    assert_eq!(env.floor().await, 0);
+
+    let sooner = Edit {
+        lifetime: Some(Lifetime::Days(7)),
+        ..Edit::default()
+    };
+    env.edit(&watched, &uid, &sooner).await;
+
+    assert_eq!(seen.get(), Some(&TOKEN_READER_FLOOR));
+    let record = env.record(&uid).await;
+    assert!(record["renewable_until"].is_string(), "{record}");
+    assert_eq!(record["renewable_until"], record["expires_at"]);
+}
+
 /// Whichever of the two is in the older form, and whichever way it is compared.
 #[tokio::test]
 async fn an_older_token_covers_what_the_same_one_made_now_does() {
