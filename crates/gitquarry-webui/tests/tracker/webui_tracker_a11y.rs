@@ -99,7 +99,7 @@ async fn the_new_issue_form_labels_title_and_body_and_the_list_scopes_its_header
     let list = body(&app, &alice, "view=issues").await;
     assert!(list.contains(r#"<th scope="col">"#), "{list}");
     assert!(!list.contains("<th>"), "{list}");
-    assert!(list.contains(r#"aria-label="select issue #1""#), "{list}");
+    assert!(list.contains(r#"aria-label="select task #1""#), "{list}");
     assert!(list.contains(r#"aria-label="bulk action""#), "{list}");
     assert!(list.contains(r#"class="table-scroll""#), "{list}");
 }

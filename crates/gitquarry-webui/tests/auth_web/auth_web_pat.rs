@@ -13,14 +13,35 @@ async fn pat_page(app: &axum::Router, session: &Session) -> String {
     page.body
 }
 
-async fn app_with_alice(root: &std::path::Path) -> (axum::Router, Session) {
-    let ctx = ctx(root);
-    user(&ctx, "alice", false).await;
-    let public = gitquarry_core::storage::entities::Visibility::Public;
-    gitquarry_core::domain::repo::create(&ctx, "alice/proj", None, None, None, public)
+/// Owned by its namespace's user, since the form lists repositories from their
+/// owner's index.
+async fn own_repo(
+    ctx: &gitquarry_core::app::AppContext,
+    name: &str,
+    visibility: gitquarry_core::storage::entities::Visibility,
+) {
+    let namespace = name.split('/').next().unwrap();
+    let user = gitquarry_core::auth::access::get_user(ctx.backend().as_ref(), &ctx.cipher, namespace)
+        .await
+        .unwrap()
+        .0
+        .unwrap();
+    let owner = gitquarry_core::storage::entities::OwnerRef::User(user.uid);
+    gitquarry_core::domain::repo::create(ctx, name, None, Some(owner), None, visibility)
         .await
         .unwrap()
         .unwrap();
+}
+
+async fn app_with_alice(root: &std::path::Path) -> (axum::Router, Session) {
+    let ctx = ctx(root);
+    user(&ctx, "alice", false).await;
+    own_repo(
+        &ctx,
+        "alice/proj",
+        gitquarry_core::storage::entities::Visibility::Public,
+    )
+    .await;
     let app = gitquarry_webui::webui::router(Arc::new(ctx));
     let session = Session::login(&app, "alice").await;
     (app, session)
@@ -683,10 +704,7 @@ async fn app_with_bobs_repos(root: &std::path::Path) -> (axum::Router, Session, 
         ("bob/open", Visibility::Public),
         ("bob/by-link", Visibility::Unlisted),
     ] {
-        gitquarry_core::domain::repo::create(&ctx, name, None, None, None, visibility)
-            .await
-            .unwrap()
-            .unwrap();
+        own_repo(&ctx, name, visibility).await;
     }
     let app = gitquarry_webui::webui::router(Arc::clone(&ctx));
     let session = Session::login(&app, "alice").await;

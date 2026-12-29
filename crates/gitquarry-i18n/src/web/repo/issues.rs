@@ -92,10 +92,14 @@ msg!(assignee_filter_placeholder() {
     Locale::En => "assignee (or none)",
 });
 msg!(author_filter_placeholder() { Locale::Es => "autor", Locale::En => "author" });
-msg!(issue_count(count: usize) {
-    Locale::Es => "{count} tareas",
-    Locale::En => "{count} tasks",
-});
+pub fn issue_count(locale: Locale, count: usize) -> String {
+    match (locale, count) {
+        (Locale::Es, 1) => "1 tarea".to_string(),
+        (Locale::En, 1) => "1 task".to_string(),
+        (Locale::Es, _) => format!("{count} tareas"),
+        (Locale::En, _) => format!("{count} tasks"),
+    }
+}
 msg!(page_of(page: usize, last: usize) {
     Locale::Es => "pagina {page} de {last}",
     Locale::En => "page {page} of {last}",
