@@ -37,6 +37,7 @@ pub(in crate::api) struct TokenBody {
     kind: &'static str,
     scopes: Option<BTreeSet<ApiScope>>,
     repos: Vec<TokenRepo>,
+    namespaces: Vec<TokenPlace>,
     expires_at: Option<String>,
     last_used_at: Option<String>,
     /// The token this request authenticated with.
@@ -49,6 +50,13 @@ struct TokenRepo {
     repo_uid: Uid,
     ceiling: Permission,
     paths: Option<BTreeSet<String>>,
+}
+
+/// By uid alone, as a repo: what it is called is for its owner's `whoami`.
+#[derive(Serialize)]
+struct TokenPlace {
+    uid: Uid,
+    ceiling: Permission,
 }
 
 fn token_resource(headers: &HeaderMap, principal: &ApiPrincipal, token: &PersonalAccessToken) -> Resource<TokenBody> {
@@ -65,6 +73,14 @@ fn token_resource(headers: &HeaderMap, principal: &ApiPrincipal, token: &Persona
                 repo_uid: repo_uid.clone(),
                 ceiling,
                 paths: grant.and_then(|grant| grant.paths.get(repo_uid)).cloned(),
+            })
+            .collect(),
+        namespaces: token
+            .namespaces
+            .iter()
+            .map(|(uid, &ceiling)| TokenPlace {
+                uid: uid.clone(),
+                ceiling,
             })
             .collect(),
         expires_at: token.expires_at.clone(),

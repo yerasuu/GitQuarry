@@ -163,7 +163,7 @@ async fn run_commit(
         .run(ctx, principal, |mode, body| async move {
             let request = changes::parse_request(&body)?;
             for path in request.paths() {
-                principal.require_path(&target.resolved.uid, path)?;
+                principal.require_path(ctx, &target.resolved.uid, path).await?;
             }
             target.require_unarchived()?;
             let resolved = &target.resolved;

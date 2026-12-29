@@ -60,13 +60,9 @@ impl Gate {
         op: Operation,
     ) -> Result<Gate, ApiError> {
         let (mut target, permission) = repo(ctx, principal, Area::Releases, uid, op).await?;
-        principal.require_path(&target.resolved.uid, "").map_err(|_| {
-            ApiError::new(
-                ErrorCode::Forbidden,
-                "this token is confined to paths in this repo, and a release spans all of it",
-            )
-            .with_hint("use a token without a path list for this repo")
-        })?;
+        principal
+            .require_whole_repo(ctx, &target.resolved.uid, "a release spans")
+            .await?;
         if !matches!(op, Operation::Read) {
             target.resolved = principal.guarded(ctx, &target.resolved, Area::Releases, vec![String::new()]);
         }

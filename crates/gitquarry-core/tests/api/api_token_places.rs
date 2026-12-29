@@ -1,0 +1,452 @@
+//! A token over a group or its owner's personal namespace, as a client sees it
+//! through `api::router`: it reaches the repos there, those to come included, and
+//! none that left, was left there by somebody else, or its owner can't reach.
+
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode, header};
+use gitquarry_core::api;
+use gitquarry_core::app::AppContext;
+use gitquarry_core::auth::access;
+use gitquarry_core::auth::domain::group;
+use gitquarry_core::auth::domain::pat::{self, Lifetime, Selection};
+use gitquarry_core::auth::entities::Permission::{Developer, Owner, Reporter};
+use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Group, GroupIndexes, Permission};
+use gitquarry_core::domain::repo;
+use gitquarry_core::storage::entities::OwnerRef;
+use gitquarry_core::storage::settings;
+use gitquarry_core::storage::uid::Uid;
+use gitquarry_i18n::Locale;
+use gitquarry_test_support::namespaces::{group_of, move_repo, owned_repo, set_role, stored_group};
+use gitquarry_test_support::{Page, Work, account, git, send};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::sync::Arc;
+
+/// `team` and `team/web`, that alice owns and bob develops in.
+struct Env {
+    ctx: Arc<AppContext>,
+    alice: Uid,
+    bob: Uid,
+    team: Group,
+    web: Group,
+}
+
+impl Env {
+    async fn new(dir: &Path) -> Env {
+        let ctx = Arc::new(gitquarry_test_support::ctx(dir));
+        let alice = account(&ctx, "alice", None).await.uid;
+        let bob = account(&ctx, "bob", None).await.uid;
+        let team = group_of(&ctx, &alice, "team", None).await;
+        set_role(&ctx, &team, "bob", Some("developer")).await;
+        let web = group_of(&ctx, &alice, "web", Some(&team)).await;
+        Env {
+            ctx,
+            alice,
+            bob,
+            team,
+            web,
+        }
+    }
+
+    /// The secret of a token of bob's that writes, with `paths` of the repos
+    /// there.
+    async fn token(
+        &self,
+        repos: &[(&Uid, Permission)],
+        places: &[(&Uid, Permission)],
+        paths: &[(&Uid, &str)],
+    ) -> String {
+        let ceilings = |of: &[(&Uid, Permission)]| of.iter().map(|(uid, ceiling)| ((*uid).clone(), *ceiling)).collect();
+        let selection = Selection {
+            repos: ceilings(repos),
+            namespaces: ceilings(places),
+        };
+        let paths = paths
+            .iter()
+            .map(|(uid, path)| ((*uid).clone(), BTreeSet::from([(*path).to_string()])));
+        let grant = ApiGrant {
+            scopes: BTreeSet::from([ApiScope::RepoWrite, ApiScope::TrackerWrite, ApiScope::AccountRead]),
+            paths: paths.collect(),
+            ..ApiGrant::default()
+        };
+        let made = pat::create_over(&self.ctx, &self.bob, "agent", selection, Some(grant), Lifetime::Default).await;
+        made.unwrap().unwrap().1
+    }
+
+    async fn call(&self, method: Method, uri: &str, secret: &str, body: String) -> Page {
+        let app = axum::Router::new()
+            .merge(api::router(&self.ctx))
+            .with_state(Arc::clone(&self.ctx));
+        let request = Request::builder()
+            .method(method)
+            .uri(format!("/_api/v1{uri}"))
+            .header(header::HOST, "gq.example")
+            .header(header::AUTHORIZATION, format!("Bearer {secret}"))
+            .body(Body::from(body))
+            .unwrap();
+        send(&app, request).await
+    }
+
+    async fn get(&self, uri: &str, secret: &str) -> Value {
+        let page = self.call(Method::GET, uri, secret, String::new()).await;
+        assert_eq!(page.status, StatusCode::OK, "{uri}: {}", page.body);
+        serde_json::from_str(&page.body).unwrap()
+    }
+
+    /// What `secret` may do on the repo, and that listing, lookup by name, search
+    /// and the repo itself all tell the same.
+    async fn permission(&self, repo: &Uid, name: &str, secret: &str) -> Option<String> {
+        let page = self
+            .call(Method::GET, &format!("/repos/{repo}"), secret, String::new())
+            .await;
+        let permission = match page.status {
+            StatusCode::OK => serde_json::from_str::<Value>(&page.body).unwrap()["permission"].take(),
+            status => {
+                assert_eq!(status, StatusCode::NOT_FOUND, "{}", page.body);
+                Value::Null
+            }
+        };
+        let slug = name.rsplit('/').next().unwrap();
+        for uri in [
+            "/repos".to_string(),
+            format!("/repos?full_name={name}"),
+            format!("/search?type=repos&q={slug}"),
+        ] {
+            let found = names(&self.get(&uri, secret).await).contains(name);
+            assert_eq!(found, !permission.is_null(), "{uri}");
+        }
+        permission.as_str().map(str::to_string)
+    }
+}
+
+fn names(body: &Value) -> BTreeSet<String> {
+    let items = body["items"].as_array().unwrap();
+    items
+        .iter()
+        .map(|item| item["full_name"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_token_over_a_group_reaches_its_repos_as_they_come_and_go() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path()).await;
+    let ctx = &env.ctx;
+    let before = owned_repo(ctx, "team/before").await;
+    let secret = env.token(&[], &[(&env.team.uid, Owner)], &[]).await;
+    let inside = env.token(&[], &[(&env.web.uid, Reporter)], &[]).await;
+    let after = owned_repo(ctx, "team/after").await;
+    let nested = owned_repo(ctx, "team/web/nested").await;
+    let api = group_of(ctx, &env.alice, "api", Some(&env.web)).await;
+    let deep = owned_repo(ctx, "team/web/api/deep").await;
+    assert_eq!(api.parent.as_ref(), Some(&env.web.uid));
+    // Being in a group with another name that starts the same is nothing.
+    group_of(ctx, &env.bob, "teams", None).await;
+    let elsewhere = owned_repo(ctx, "teams/app").await;
+    let own = owned_repo(ctx, "bob/own").await;
+
+    let developer = Some("developer".to_string());
+    for (repo, name) in [
+        (&before, "team/before"),
+        (&after, "team/after"),
+        (&nested, "team/web/nested"),
+        (&deep, "team/web/api/deep"),
+    ] {
+        assert_eq!(env.permission(&repo.uid, name, &secret).await, developer, "{name}");
+    }
+    for (repo, name) in [(&elsewhere, "teams/app"), (&own, "bob/own")] {
+        assert_eq!(env.permission(&repo.uid, name, &secret).await, None, "{name}");
+    }
+    let reporter = Some("reporter".to_string());
+    for (repo, name, held) in [
+        (&after, "team/after", None),
+        (&nested, "team/web/nested", reporter.clone()),
+        (&deep, "team/web/api/deep", reporter),
+    ] {
+        assert_eq!(env.permission(&repo.uid, name, &inside).await, held, "{name}");
+    }
+
+    move_repo(ctx, &after, "team/after", "alice/after").await;
+    assert_eq!(env.permission(&after.uid, "alice/after", &secret).await, None);
+    move_repo(ctx, &elsewhere, "teams/app", "team/app").await;
+    assert_eq!(env.permission(&elsewhere.uid, "team/app", &secret).await, developer);
+    repo::delete(ctx, &before, "team/before").await.unwrap();
+    assert_eq!(env.permission(&before.uid, "team/before", &secret).await, None);
+}
+
+#[tokio::test]
+async fn the_owner_leaves_no_token_behind_in_a_group() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path()).await;
+    let ctx = &env.ctx;
+    let app = owned_repo(ctx, "team/app").await;
+    let nested = owned_repo(ctx, "team/web/nested").await;
+    let secret = env.token(&[], &[(&env.team.uid, Developer)], &[]).await;
+    let held = async || env.permission(&app.uid, "team/app", &secret).await;
+    assert_eq!(held().await.as_deref(), Some("developer"));
+
+    for (role, expected) in [
+        ("owner", Some("developer")),
+        ("reporter", Some("reporter")),
+        ("guest", None),
+    ] {
+        set_role(ctx, &env.team, "bob", Some(role)).await;
+        assert_eq!(held().await.as_deref(), expected, "{role}");
+    }
+    // What is left is bob's, by a grant and by a subgroup, and not the token's.
+    let _ = repo::set_permission(ctx, &app.uid, "bob", Some(Owner), Locale::En)
+        .await
+        .unwrap();
+    set_role(ctx, &env.web, "bob", Some("owner")).await;
+    set_role(ctx, &env.team, "bob", None).await;
+    assert_eq!(held().await, None);
+    assert_eq!(env.permission(&nested.uid, "team/web/nested", &secret).await, None);
+    let whoami = env.get("/whoami", &secret).await;
+    assert_eq!(whoami["token"]["namespaces"][0]["namespace"], Value::Null);
+}
+
+/// The names go on and the uids don't: what whoever had them left behind isn't
+/// part of what the name is now, nor is the new group part of the old token.
+#[tokio::test]
+async fn a_reused_name_joins_no_repo_to_a_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path()).await;
+    let ctx = &env.ctx;
+    let other = group_of(ctx, &env.bob, "other", None).await;
+    let left = owned_repo(ctx, "other/left").await;
+    let old = env.token(&[], &[(&other.uid, Owner)], &[]).await;
+    assert!(env.permission(&left.uid, "other/left", &old).await.is_some());
+
+    // As a bucket holds it where the name was taken before anyone looked at
+    // what was left under it.
+    let backend = ctx.backend();
+    let again = Group {
+        uid: Uid::new(),
+        ..other.clone()
+    };
+    group::delete(ctx, "other", Locale::En).await.unwrap();
+    let _ = access::put_group(backend.as_ref(), &ctx.cipher, &again, None)
+        .await
+        .unwrap();
+    let _ = again.claim_uid(backend.as_ref(), &ctx.cipher).await.unwrap();
+    assert_eq!(stored_group(ctx, "other").await.uid, again.uid);
+    let new = env.token(&[], &[(&again.uid, Owner)], &[]).await;
+    let made = owned_repo(ctx, "other/made").await;
+
+    assert_eq!(env.permission(&left.uid, "other/left", &new).await, None);
+    assert_eq!(
+        env.permission(&made.uid, "other/made", &new).await.as_deref(),
+        Some("developer")
+    );
+    for (repo, name) in [(&left, "other/left"), (&made, "other/made")] {
+        assert_eq!(env.permission(&repo.uid, name, &old).await, None, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_personal_namespace_holds_what_its_account_owns_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path()).await;
+    let ctx = &env.ctx;
+    let secret = env.token(&[], &[(&env.bob, Reporter)], &[]).await;
+    let own = owned_repo(ctx, "bob/own").await;
+    let shared = owned_repo(ctx, "alice/shared").await;
+    let _ = repo::set_permission(ctx, &shared.uid, "bob", Some(Owner), Locale::En)
+        .await
+        .unwrap();
+    let app = owned_repo(ctx, "team/app").await;
+
+    let held = async || env.permission(&own.uid, "bob/own", &secret).await;
+    assert_eq!(held().await.as_deref(), Some("reporter"));
+    for (repo, name) in [(&shared, "alice/shared"), (&app, "team/app")] {
+        assert_eq!(env.permission(&repo.uid, name, &secret).await, None, "{name}");
+    }
+
+    // Handed to somebody else, or with nobody on record, under the same name.
+    for owner in [Some(OwnerRef::User(env.alice.clone())), None] {
+        let backend = ctx.backend();
+        let (config, etag) = settings::find_repo_config(backend.as_ref(), own.uid.as_str(), &ctx.cipher)
+            .await
+            .unwrap()
+            .unwrap();
+        let config = settings_with(config, owner);
+        let _ = settings::put_repo_config(backend.as_ref(), own.uid.as_str(), &config, Some(&etag), &ctx.cipher)
+            .await
+            .unwrap();
+        assert_eq!(held().await, None);
+    }
+}
+
+fn settings_with(
+    config: gitquarry_core::storage::entities::RepoConfig,
+    owner: Option<OwnerRef>,
+) -> gitquarry_core::storage::entities::RepoConfig {
+    gitquarry_core::storage::entities::RepoConfig { owner, ..config }
+}
+
+/// A place opens the whole repo at its own ceiling, and the paths the token was
+/// given before are back once the repo has left.
+#[tokio::test]
+async fn a_place_takes_over_from_a_path_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path()).await;
+    let ctx = &env.ctx;
+    let app = owned_repo(ctx, "bob/app").await;
+    let work = Work::new().await;
+    let head = work
+        .commit(&[("src/a.txt", "one\n"), ("b.txt", "two\n")], "first")
+        .await;
+    // The default branch takes no commit from anybody.
+    git(work.path(), &["branch", "topic"]).await;
+    work.push(&app, "refs/heads/main").await;
+    let secret = env
+        .token(
+            &[(&app.uid, Developer)],
+            &[(&env.team.uid, Reporter)],
+            &[(&app.uid, "src")],
+        )
+        .await;
+    let read = async |path: &str| {
+        let uri = format!("/repos/{}/blob?path={path}", app.uid);
+        env.call(Method::GET, &uri, &secret, String::new()).await.status
+    };
+    let commit = async || {
+        let body = json!({
+            "branch": "topic",
+            "base_sha": head,
+            "message": "second",
+            "changes": [{ "op": "delete", "path": "src/a.txt" }],
+        });
+        let uri = format!("/repos/{}/commits?dry_run=true", app.uid);
+        env.call(Method::POST, &uri, &secret, body.to_string()).await
+    };
+    let paths = async || env.get("/whoami", &secret).await["scopes"]["items"][0]["paths"].take();
+
+    assert_eq!(read("src/a.txt").await, StatusCode::OK);
+    assert_eq!(read("b.txt").await, StatusCode::FORBIDDEN);
+    let written = commit().await;
+    assert!(written.status.is_success(), "{}", written.body);
+    assert_eq!(paths().await, json!(["src"]));
+
+    move_repo(ctx, &app, "bob/app", "team/app").await;
+    assert_eq!(read("src/a.txt").await, StatusCode::OK);
+    assert_eq!(read("b.txt").await, StatusCode::OK);
+    assert_eq!(commit().await.status, StatusCode::FORBIDDEN);
+    assert_eq!(paths().await, Value::Null);
+
+    move_repo(ctx, &app, "team/app", "bob/app").await;
+    assert_eq!(read("b.txt").await, StatusCode::FORBIDDEN);
+    assert!(commit().await.status.is_success());
+}
+
+/// A repo named by itself as well has the higher of the two ceilings.
+#[tokio::test]
+async fn a_place_takes_nothing_from_a_repo_named_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path()).await;
+    let app = owned_repo(&env.ctx, "team/app").await;
+    for (named, place) in [(Developer, Reporter), (Reporter, Developer)] {
+        let secret = env.token(&[(&app.uid, named)], &[(&env.team.uid, place)], &[]).await;
+        let held = env.permission(&app.uid, "team/app", &secret).await;
+        assert_eq!(held.as_deref(), Some("developer"), "{named:?} {place:?}");
+        let listed = env.get("/repos", &secret).await;
+        assert_eq!(listed["items"].as_array().unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn whoami_and_tokens_tell_the_places() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path()).await;
+    let places = [(&env.team.uid, Developer), (&env.bob, Reporter)];
+    let secret = env.token(&[], &places, &[]).await;
+
+    let whoami = env.get("/whoami", &secret).await;
+    assert_eq!(whoami["scopes"]["items"], json!([]));
+    let told = whoami["token"]["namespaces"].as_array().unwrap();
+    let told: BTreeMap<_, _> = told
+        .iter()
+        .map(|place| (place["uid"].as_str().unwrap(), place))
+        .collect();
+    let (team, bob) = (env.team.uid.as_str(), env.bob.as_str());
+    assert_eq!(
+        *told[team],
+        json!({ "uid": team, "kind": "group", "namespace": "team", "ceiling": "developer" })
+    );
+    assert_eq!(
+        *told[bob],
+        json!({ "uid": bob, "kind": "user", "namespace": "bob", "ceiling": "reporter" })
+    );
+
+    let token = &env.get("/tokens", &secret).await["items"][0];
+    assert_eq!(token["repos"], json!([]));
+    assert_eq!(token["namespaces"].as_array().unwrap().len(), 2);
+}
+
+/// Pages go by uid over the repos named and those of the places alike.
+#[tokio::test]
+async fn a_listing_pages_over_the_repos_of_a_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path()).await;
+    let named = owned_repo(&env.ctx, "bob/named").await;
+    let mut expected = BTreeSet::from(["bob/named".to_string()]);
+    for n in 0..4 {
+        let name = format!("team/{}repo{n}", if n % 2 == 0 { "web/" } else { "" });
+        owned_repo(&env.ctx, &name).await;
+        expected.insert(name);
+    }
+    let places = [(&env.team.uid, Developer), (&env.web.uid, Developer)];
+    let secret = env.token(&[(&named.uid, Reporter)], &places, &[]).await;
+
+    for uri in ["/repos?limit=2", "/search?type=repos&q=e&limit=2"] {
+        let mut found = Vec::new();
+        let mut next = uri.to_string();
+        loop {
+            let page = env.get(&next, &secret).await;
+            found.extend(names(&page));
+            let Some(cursor) = page["next_cursor"].as_str() else {
+                break;
+            };
+            next = format!("{uri}&cursor={cursor}");
+        }
+        assert_eq!(found.len(), expected.len(), "{uri}: {found:?}");
+        assert_eq!(found.into_iter().collect::<BTreeSet<_>>(), expected, "{uri}");
+    }
+}
+
+/// A repo the token makes is its own at once in a place of its, and waits to be
+/// added anywhere else.
+#[tokio::test]
+async fn a_repo_made_in_a_place_answers_what_the_token_may_do_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path()).await;
+    let ctx = &env.ctx;
+    gitquarry_test_support::user(ctx, "root", true).await;
+    let (root, _etag) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, "root")
+        .await
+        .unwrap();
+    let root = root.unwrap().uid;
+    set_role(ctx, &env.team, "root", Some("owner")).await;
+    let selection = Selection {
+        namespaces: BTreeMap::from([(env.team.uid.clone(), Developer)]),
+        ..Selection::default()
+    };
+    let grant = ApiGrant {
+        scopes: BTreeSet::from([ApiScope::RepoAdmin]),
+        ..ApiGrant::default()
+    };
+    let made = pat::create_over(ctx, &root, "agent", selection, Some(grant), Lifetime::Default).await;
+    let secret = made.unwrap().unwrap().1;
+
+    for (namespace, permission) in [("team", json!("developer")), ("root", Value::Null)] {
+        let body = json!({ "name": "made", "namespace": namespace });
+        let page = env.call(Method::POST, "/repos", &secret, body.to_string()).await;
+        assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+        let made: Value = serde_json::from_str(&page.body).unwrap();
+        assert_eq!(made["permission"], permission, "{namespace}");
+        let uid = Uid::from(made["uid"].as_str().unwrap().to_string());
+        let held = env.permission(&uid, &format!("{namespace}/made"), &secret).await;
+        assert_eq!(held.as_deref(), permission.as_str(), "{namespace}");
+    }
+}

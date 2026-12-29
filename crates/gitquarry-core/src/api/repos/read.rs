@@ -5,6 +5,7 @@ use crate::api::cursor::{self, Page, PageRequest};
 use crate::api::error::{ApiError, ErrorCode};
 use crate::api::resource::Operation;
 use crate::app::AppContext;
+use crate::auth::domain::pat;
 use crate::auth::entities::Permission;
 use crate::domain::repo_redirect;
 use crate::storage::settings;
@@ -49,8 +50,8 @@ fn filter(query: Option<&str>) -> Result<Filter, ApiError> {
 }
 
 /// `GET /_api/v1/repos[?namespace=][&full_name=]`: one page of the repos
-/// the token names that it may read, in uid order, optionally only those
-/// directly under one namespace, or only the one called `full_name`, which
+/// the token names, or that are in a place of its, that it may read, in uid
+/// order, optionally only those directly under one namespace, or only the one called `full_name`, which
 /// is how a client finds a name's uid. Repos gone, soft-deleted or no longer
 /// readable are left out, so a page can hold fewer than `limit` items and
 /// still have a `next_cursor`, and a `full_name` the token can't read gives
@@ -89,15 +90,17 @@ pub(in crate::api) async fn list(
         None => None,
     };
     let backend = ctx.backend();
-    let mut items = Vec::with_capacity(page.limit().min(token.scopes.len()));
+    let mut items = Vec::new();
     let mut last = None;
     let mut more = false;
-    let named = token
-        .scopes
-        .range((lower, Bound::Unbounded))
-        .map(|(uid, _)| uid)
-        .filter(|uid| only.as_ref().is_none_or(|only| only.as_ref() == Some(*uid)));
-    for repo_uid in named {
+    let candidates = match only {
+        // Each is checked below, so this one doesn't depend on the index either.
+        Some(only) => only.into_iter().collect(),
+        None => pat::candidate_repos(&ctx, token)
+            .await
+            .map_err(|e| ApiError::internal(&e))?,
+    };
+    for repo_uid in candidates.range((lower, Bound::Unbounded)) {
         if items.len() == page.limit() {
             more = true;
             break;

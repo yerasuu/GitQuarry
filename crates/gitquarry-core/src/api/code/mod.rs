@@ -124,7 +124,7 @@ impl Read {
         rev: &RevisionRequest,
     ) -> Result<Read, ApiError> {
         let (target, _) = repo(ctx, principal, Area::Contents, uid, Operation::Read).await?;
-        principal.require_path(&target.resolved.uid, path)?;
+        principal.require_path(ctx, &target.resolved.uid, path).await?;
         let mirror = ctx
             .open_mirror_read(&target.resolved)
             .await

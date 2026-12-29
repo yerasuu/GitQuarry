@@ -8,7 +8,7 @@
 //! tab can't be driven into this API by a cross-site request.
 //!
 //! [`ApiPrincipal::ceiling`] is the one place a token's own limit on a repo
-//! is read, and [`ApiPrincipal::permission_on`] always takes the minimum of
+//! is asked for, and [`ApiPrincipal::permission_on`] always takes the minimum of
 //! it and the owner's live permission, so no scope can raise what the owner
 //! has.
 
@@ -27,6 +27,7 @@ use anyhow::Result;
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
 use axum::http::{Method, header};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 /// `gqpat_` and 40 lowercase hex, as `access::generate_secret` mints them.
@@ -159,11 +160,19 @@ impl ApiPrincipal {
 
     /// The most this token allows in `area` on `repo_uid` by itself,
     /// ignoring what its owner can do: the lower of its ceiling on the repo
-    /// and what its permissions allow there. `None` if the token does not
-    /// name the repo or holds no permission in `area`.
-    pub fn ceiling(&self, area: Area, repo_uid: &Uid) -> Option<Permission> {
-        let repo = self.token.ceiling_on(repo_uid)?;
-        tier(&self.reach, area).map(|tier| tier.min(repo))
+    /// ([`access::token_ceiling`]) and what its permissions allow there. `None`
+    /// if the token neither names the repo nor has a place holding it, or holds
+    /// no permission in `area`. Reads nothing for a token without places.
+    ///
+    /// # Errors
+    ///
+    /// Storage failures reading where the repo is.
+    pub async fn ceiling(&self, ctx: &AppContext, area: Area, repo_uid: &Uid) -> Result<Option<Permission>> {
+        let Some(tier) = tier(&self.reach, area) else {
+            return Ok(None);
+        };
+        let repo = access::token_ceiling(ctx.backend().as_ref(), &ctx.cipher, &self.token, repo_uid).await?;
+        Ok(repo.map(|repo| tier.min(repo)))
     }
 
     /// The most this token's permissions allow in `area` on any repo, before
@@ -192,7 +201,7 @@ impl ApiPrincipal {
     ///
     /// # Errors
     ///
-    /// Storage failures reading the owner's grants.
+    /// Storage failures reading where the repo is or the owner's grants.
     pub async fn permission_on(
         &self,
         ctx: &AppContext,
@@ -200,7 +209,7 @@ impl ApiPrincipal {
         repo_uid: &Uid,
         full_name: &str,
     ) -> Result<Option<Permission>> {
-        let Some(ceiling) = self.ceiling(area, repo_uid) else {
+        let Some(ceiling) = self.ceiling(ctx, area, repo_uid).await? else {
             return Ok(None);
         };
         let owner =
@@ -240,8 +249,42 @@ impl ApiPrincipal {
         }
     }
 
+    /// Whether the token opens `path` in `repo_uid`, as [`Self::require_path`]
+    /// asks; never for one that isn't a tree path.
+    async fn opens_path(&self, ctx: &AppContext, repo_uid: &Uid, path: &str) -> Result<bool> {
+        let Some(grant) = self.token.api.as_ref() else {
+            return Ok(false);
+        };
+        if validate::validate_tree_path(path).is_err() {
+            return Ok(false);
+        }
+        let Some(allowed) = grant.paths.get(repo_uid) else {
+            return Ok(true);
+        };
+        if allowed.iter().any(|prefix| path_covers(prefix, path)) {
+            return Ok(true);
+        }
+        let place = access::token_place_ceiling(ctx.backend().as_ref(), &ctx.cipher, &self.token, repo_uid).await?;
+        Ok(place.is_some())
+    }
+
+    /// The paths of `repo_uid` the token is confined to right now; `None` when it
+    /// opens all of the repo, or none of it.
+    ///
+    /// # Errors
+    ///
+    /// Storage failures reading where the repo is.
+    pub async fn confined_to(&self, ctx: &AppContext, repo_uid: &Uid) -> Result<Option<&BTreeSet<String>>> {
+        let paths = self.token.api.as_ref().and_then(|grant| grant.paths.get(repo_uid));
+        Ok(match paths {
+            Some(_) if self.opens_path(ctx, repo_uid, "").await? => None,
+            paths => paths,
+        })
+    }
+
     /// Checks that `path` (a tree path in `repo_uid`, `""` for the root) is
-    /// inside the token's path list for that repo, if it has one. A listed
+    /// inside the token's path list for that repo, if it has one and no place of
+    /// the token's holds the repo, which opens all of it. A listed
     /// path covers itself and everything under it, matched by whole
     /// segments: `src/api` covers `src/api/v1.rs`, never `src/apis`. With a
     /// list, the root is outside it, since listing it would show the names
@@ -250,15 +293,12 @@ impl ApiPrincipal {
     /// # Errors
     ///
     /// `invalid_parameter` for a path `validate::validate_tree_path`
-    /// rejects; `forbidden` for a path outside the list.
-    pub fn require_path(&self, repo_uid: &Uid, path: &str) -> Result<(), ApiError> {
+    /// rejects; `forbidden` for a path outside the list; `internal` on storage
+    /// failures.
+    pub async fn require_path(&self, ctx: &AppContext, repo_uid: &Uid, path: &str) -> Result<(), ApiError> {
         validate::validate_tree_path(path).map_err(|e| ApiError::new(ErrorCode::InvalidParameter, e.to_string()))?;
-        let inside = match self.token.api.as_ref().map(|grant| grant.paths.get(repo_uid)) {
-            Some(None) => true,
-            Some(Some(allowed)) => allowed.iter().any(|prefix| path_covers(prefix, path)),
-            None => false,
-        };
-        if inside {
+        let inside = self.opens_path(ctx, repo_uid, path).await;
+        if inside.map_err(|e| ApiError::internal(&e))? {
             Ok(())
         } else {
             Err(ApiError::new(
@@ -267,6 +307,25 @@ impl ApiPrincipal {
             )
             .with_hint("ask for a path under one of the token's paths, listed by whoami"))
         }
+    }
+
+    /// [`Self::require_path`] for what a path list can't narrow. `spans` says what
+    /// that is, as in `a release spans`.
+    ///
+    /// # Errors
+    ///
+    /// `forbidden` for a token confined to paths there, `internal` on storage
+    /// failures.
+    pub async fn require_whole_repo(&self, ctx: &AppContext, repo_uid: &Uid, spans: &str) -> Result<(), ApiError> {
+        let whole = self.opens_path(ctx, repo_uid, "").await;
+        if whole.map_err(|e| ApiError::internal(&e))? {
+            return Ok(());
+        }
+        Err(ApiError::new(
+            ErrorCode::Forbidden,
+            format!("this token is confined to paths in this repo, and {spans} all of it"),
+        )
+        .with_hint("use a token without a path list for this repo"))
     }
 
     /// Whether the token holds `subject` at `level`. One of the instance's
@@ -398,8 +457,13 @@ impl ApiPrincipal {
         if permission < Some(Permission::Reporter) {
             return Err(AccessLost::Repo.into());
         }
-        if permission < Some(needed) || paths.iter().any(|path| principal.require_path(uid, path).is_err()) {
+        if permission < Some(needed) {
             return Err(AccessLost::Permission.into());
+        }
+        for path in paths {
+            if !principal.opens_path(ctx, uid, path).await? {
+                return Err(AccessLost::Permission.into());
+            }
         }
         Ok((principal, config))
     }

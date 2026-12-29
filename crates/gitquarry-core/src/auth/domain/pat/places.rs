@@ -1,0 +1,239 @@
+//! The groups and the personal namespace a token names
+//! ([`PersonalAccessToken::namespaces`]): which it may be given, which it covers
+//! of another's, and which repos they hold.
+
+use super::GrantError;
+use crate::app::AppContext;
+use crate::auth::access;
+use crate::auth::domain::group;
+use crate::auth::entities::{Group, Permission, PersonalAccessToken};
+use crate::storage::entities::OwnerRef;
+use crate::storage::settings;
+use crate::storage::uid::Uid;
+use anyhow::Result;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Bounds the groups read to list what a token reaches.
+pub const MAX_PLACES_PER_TOKEN: usize = 32;
+
+/// Where a new token is to reach: repo uids and place uids, each with the
+/// ceiling it gets there.
+#[derive(Debug, Clone, Default)]
+pub struct Selection {
+    pub repos: BTreeMap<Uid, Permission>,
+    /// As [`PersonalAccessToken::namespaces`].
+    pub namespaces: BTreeMap<Uid, Permission>,
+}
+
+/// The group `uid` and those it is inside, innermost first; empty if there is
+/// no such group.
+async fn enclosing(ctx: &AppContext, uid: &Uid) -> Result<Vec<Group>> {
+    let backend = ctx.backend();
+    match access::resolve_group_uid(backend.as_ref(), &ctx.cipher, uid).await? {
+        Some(group) => access::enclosing_groups(backend.as_ref(), &ctx.cipher, &group.name, uid).await,
+        None => Ok(Vec::new()),
+    }
+}
+
+/// The group `place` if the owner of `token` is a member of it, which is when it
+/// gives the token anything.
+async fn group_in_reach(ctx: &AppContext, token: &PersonalAccessToken, place: &Uid) -> Result<Option<Group>> {
+    let enclosing = enclosing(ctx, place).await?;
+    Ok(access::is_group_member(&token.owner_uid, &enclosing)
+        .then(|| enclosing.into_iter().next())
+        .flatten())
+}
+
+/// What the places of `after` add to what `before` had (`None`: a new token) and
+/// it can't be given. What it already had is left alone, or a token whose owner
+/// left one group could no longer be narrowed.
+///
+/// # Errors
+///
+/// Storage or decryption failures.
+pub(super) async fn refusal(
+    ctx: &AppContext,
+    before: Option<&PersonalAccessToken>,
+    after: &PersonalAccessToken,
+) -> Result<Option<GrantError>> {
+    let had = |place: &Uid| before.and_then(|before| before.namespaces.get(place)).copied();
+    let count = after.namespaces.len();
+    if count > MAX_PLACES_PER_TOKEN && before.is_none_or(|before| before.namespaces.len() < count) {
+        return Ok(Some(GrantError::PlaceCount {
+            max: MAX_PLACES_PER_TOKEN,
+        }));
+    }
+    for (place, &ceiling) in &after.namespaces {
+        if had(place) != Some(ceiling) && ceiling < Permission::Reporter {
+            return Ok(Some(GrantError::PlaceCeiling));
+        }
+        let gains = had(place) < Some(ceiling);
+        if gains && *place != after.owner_uid && group_in_reach(ctx, after, place).await?.is_none() {
+            return Ok(Some(GrantError::UnknownPlace));
+        }
+    }
+    if before.is_none_or(|before| before.namespaces != after.namespaces) && lowers_inside(ctx, after).await? {
+        return Ok(Some(GrantError::LowerInside));
+    }
+    Ok(confined_in_place(ctx, before, after)
+        .await?
+        .then_some(GrantError::PathRepoInPlace))
+}
+
+/// Whether `token` names a group with a lower ceiling than one it is inside.
+/// That reads as if it held the token back there, and wouldn't for a group made
+/// again under the same name.
+async fn lowers_inside(ctx: &AppContext, token: &PersonalAccessToken) -> Result<bool> {
+    if token.namespaces.len() < 2 {
+        return Ok(false);
+    }
+    for (place, ceiling) in &token.namespaces {
+        let enclosing = enclosing(ctx, place).await?;
+        let outside = enclosing
+            .iter()
+            .skip(1)
+            .filter_map(|group| token.namespaces.get(&group.uid));
+        if outside.max() > Some(ceiling) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether `after` confines itself to paths of a repo in a place of its, which
+/// opens all of it, where `before` didn't already.
+async fn confined_in_place(
+    ctx: &AppContext,
+    before: Option<&PersonalAccessToken>,
+    after: &PersonalAccessToken,
+) -> Result<bool> {
+    let Some(grant) = after.api.as_ref().filter(|_| !after.namespaces.is_empty()) else {
+        return Ok(false);
+    };
+    let backend = ctx.backend();
+    let had_paths = before.and_then(|before| before.api.as_ref()).map(|grant| &grant.paths);
+    for (repo, paths) in &grant.paths {
+        let Some((config, _etag)) = settings::find_repo_config(backend.as_ref(), repo.as_str(), &ctx.cipher).await?
+        else {
+            continue;
+        };
+        let Some((place, ceiling)) = access::place_holding(backend.as_ref(), &ctx.cipher, after, &config).await? else {
+            continue;
+        };
+        let already = had_paths.and_then(|had| had.get(repo)) == Some(paths)
+            && before.is_some_and(|before| before.namespaces.get(&place) == Some(&ceiling));
+        if !already {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether the places of `outer` hold every place of `inner`, at no lower a
+/// ceiling: the same one, or a group it is inside.
+pub(super) async fn covered(
+    ctx: &AppContext,
+    outer: &PersonalAccessToken,
+    inner: &PersonalAccessToken,
+) -> Result<bool> {
+    for (namespace, ceiling) in &inner.namespaces {
+        if ceiling_over(ctx, outer, namespace).await? < Some(*ceiling) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// The ceiling `token` has over all of the place `namespace`, by the closest one
+/// it names.
+async fn ceiling_over(ctx: &AppContext, token: &PersonalAccessToken, namespace: &Uid) -> Result<Option<Permission>> {
+    if let Some(&ceiling) = token.namespaces.get(namespace) {
+        return Ok(Some(ceiling));
+    }
+    if token.namespaces.is_empty() {
+        return Ok(None);
+    }
+    let enclosing = enclosing(ctx, namespace).await?;
+    Ok(enclosing
+        .iter()
+        .find_map(|group| token.namespaces.get(&group.uid))
+        .copied())
+}
+
+/// Whether the group `uid` is one of `groups`, or inside one.
+pub(super) async fn is_within(ctx: &AppContext, uid: &Uid, groups: &BTreeSet<Uid>) -> Result<bool> {
+    Ok(enclosing(ctx, uid)
+        .await?
+        .iter()
+        .any(|group| groups.contains(&group.uid)))
+}
+
+/// Whether `inner` has more on a repo both are confined to paths of than a place
+/// of `outer` leaves `outer` there now ([`access::token_ceiling`]).
+pub(super) async fn exceeds_place(
+    ctx: &AppContext,
+    outer: &PersonalAccessToken,
+    inner: &PersonalAccessToken,
+) -> Result<bool> {
+    let Some(grant) = outer.api.as_ref().filter(|_| !outer.namespaces.is_empty()) else {
+        return Ok(false);
+    };
+    let backend = ctx.backend();
+    for repo in grant.paths.keys() {
+        let Some(ceiling) = inner.scopes.get(repo) else {
+            continue;
+        };
+        let place = access::token_place_ceiling(backend.as_ref(), &ctx.cipher, outer, repo).await?;
+        if place.is_some_and(|place| place < *ceiling) {
+            // `inner` in the same place is left with no more than it.
+            let inner_place = access::token_place_ceiling(backend.as_ref(), &ctx.cipher, inner, repo).await?;
+            if inner_place.is_none() {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// What the place `namespace` of `token` is called now; `None` when it gives the
+/// token nothing: a group that is gone, or that its owner is no longer in.
+///
+/// # Errors
+///
+/// Storage or decryption failures.
+pub async fn place_name(ctx: &AppContext, token: &PersonalAccessToken, namespace: &Uid) -> Result<Option<String>> {
+    if *namespace == token.owner_uid {
+        let owner = access::resolve_user_uid(ctx.backend().as_ref(), &ctx.cipher, namespace).await?;
+        return Ok(owner.map(|owner| owner.username));
+    }
+    Ok(group_in_reach(ctx, token, namespace).await?.map(|group| group.name))
+}
+
+/// Every repo `token` names and every one its places may hold, for a listing to
+/// check one by one: by an index that can be behind, so one can be missing, or
+/// have left or been deleted.
+///
+/// # Errors
+///
+/// Storage or decryption failures.
+pub async fn candidate_repos(ctx: &AppContext, token: &PersonalAccessToken) -> Result<BTreeSet<Uid>> {
+    let mut repos: BTreeSet<Uid> = token.scopes.keys().cloned().collect();
+    if token.namespaces.is_empty() {
+        return Ok(repos);
+    }
+    let backend = ctx.backend();
+    let mut groups = Vec::with_capacity(token.namespaces.len());
+    for place in token.namespaces.keys() {
+        if *place == token.owner_uid {
+            let owner = OwnerRef::User(place.clone());
+            repos.extend(settings::list_owned_repo_uids(backend.as_ref(), &owner).await?);
+        } else {
+            groups.extend(group_in_reach(ctx, token, place).await?);
+        }
+    }
+    for group in group::with_subgroups(ctx, groups).await? {
+        let owner = OwnerRef::Group(group.uid);
+        repos.extend(settings::list_owned_repo_uids(backend.as_ref(), &owner).await?);
+    }
+    Ok(repos)
+}

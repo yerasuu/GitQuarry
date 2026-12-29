@@ -152,6 +152,7 @@ impl Editing {
         let change = Edit {
             label: Some(label.to_string()),
             repos: Some(repos),
+            namespaces: None,
             permissions,
             paths,
             lifetime,

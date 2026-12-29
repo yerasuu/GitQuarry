@@ -172,7 +172,7 @@ fn filters(query: Option<&str>) -> Result<Filters, ApiError> {
 }
 
 /// The current name of `repo_uid` if this request may still see events
-/// about it, `None` otherwise. A repo the token names needs `reporter` from
+/// about it, `None` otherwise. A repo the token names or has a place holding needs `reporter` from
 /// the token and its owner both, as any read does. A repo the token made
 /// but has not added is seen at its owner's permission capped by the
 /// token's repo scopes, the cap its create or fork ran under, except by a
@@ -190,7 +190,10 @@ async fn visible_repo(ctx: &AppContext, principal: &ApiPrincipal, repo_uid: &Uid
     }
     let token = principal.token();
     let confined = token.api.as_ref().is_some_and(|grant| !grant.paths.is_empty());
-    let permission = if token.scopes.contains_key(repo_uid) {
+    let place = access::token_place_ceiling(backend.as_ref(), &ctx.cipher, token, repo_uid)
+        .await
+        .map_err(|e| ApiError::internal(&e))?;
+    let permission = if token.scopes.contains_key(repo_uid) || place.is_some() {
         principal
             .permission_on(ctx, Area::Repo, repo_uid, &config.full_name)
             .await

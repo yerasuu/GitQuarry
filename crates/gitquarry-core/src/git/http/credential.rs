@@ -60,10 +60,19 @@ impl Proof {
 /// What `token` gives its owner on the repo `repo_uid` over git, if anything.
 /// An API token is never a git credential (decision #144), so it is refused
 /// like any other secret that isn't one.
-pub(super) fn git_ceiling(token: &PersonalAccessToken, repo_uid: &Uid) -> Option<Permission> {
+///
+/// # Errors
+///
+/// The repo, or a group it is in, can't be read.
+pub(super) async fn git_ceiling(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    token: &PersonalAccessToken,
+    repo_uid: &Uid,
+) -> Result<Option<Permission>> {
     match token.api {
-        Some(_) => None,
-        None => token.ceiling_on(repo_uid),
+        Some(_) => Ok(None),
+        None => access::token_ceiling(backend, cipher, token, repo_uid).await,
     }
 }
 
@@ -149,9 +158,10 @@ impl Credential {
                     }
                 }
             }
-            Proof::Pat { uid, token_hash } => access::reread_pat(backend, cipher, uid, token_hash)
-                .await?
-                .and_then(|token| git_ceiling(&token, repo_uid)),
+            Proof::Pat { uid, token_hash } => match access::reread_pat(backend, cipher, uid, token_hash).await? {
+                Some(token) => git_ceiling(backend, cipher, &token, repo_uid).await?,
+                None => None,
+            },
         };
         Ok(ceiling.ok_or(Denial::Unauthorized))
     }

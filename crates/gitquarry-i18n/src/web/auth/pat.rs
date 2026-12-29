@@ -542,6 +542,26 @@ msg!(path_repo_not_named() {
     Locale::Es => "rutas: una línea nombra un repositorio que el token no incluye. Añádelo al campo de repositorios como propietario/repositorio:permiso.",
     Locale::En => "paths: a line names a repo the token does not. Add it to the repositories field as owner/repo:permission.",
 });
+msg!(path_repo_in_place() {
+    Locale::Es => "rutas: el token llega a un grupo o espacio personal entero que contiene ese repositorio, así que una lista de rutas no lo limitaría. Quita la línea.",
+    Locale::En => "paths: the token reaches a whole group or personal namespace holding that repo, so a path list would not confine it. Remove the line.",
+});
+msg!(unknown_place() {
+    Locale::Es => "un token solo llega a grupos de los que eres miembro y a tu espacio personal.",
+    Locale::En => "a token only reaches groups you are a member of and your personal namespace.",
+});
+msg!(place_count(max: usize) {
+    Locale::Es => "un token nombra como mucho {max} grupos y espacios personales.",
+    Locale::En => "a token names at most {max} groups and personal namespaces.",
+});
+msg!(place_ceiling() {
+    Locale::Es => "el permiso sobre un grupo o espacio personal es como mínimo reporter.",
+    Locale::En => "the permission on a group or personal namespace is reporter at least.",
+});
+msg!(lower_inside() {
+    Locale::Es => "un subgrupo no puede llevar un permiso menor que el del grupo que lo contiene, si el token nombra los dos.",
+    Locale::En => "a subgroup can't have a lower permission than the group it is in, when the token names both.",
+});
 msg!(path_count(max: usize) {
     Locale::Es => "rutas: la lista de rutas de un repositorio lleva de 1 a {max} rutas.",
     Locale::En => "paths: a repo's path list needs 1 to {max} paths.",

@@ -617,7 +617,7 @@ async fn the_repo_ceiling_caps_the_tier_of_each_scope() {
                 for area in AREAS {
                     let expected = tier(scope, area).map(|tier| tier.min(ceiling));
                     assert_eq!(
-                        alice.ceiling(area, &fx.repo),
+                        alice.ceiling(&fx.ctx, area, &fx.repo).await.unwrap(),
                         expected,
                         "{form:?} {scope:?} {area:?} {ceiling:?}"
                     );
@@ -638,7 +638,7 @@ async fn two_scopes_reach_what_the_higher_one_does() {
                 for area in AREAS {
                     let expected = tier(first, area).max(tier(second, area));
                     assert_eq!(
-                        alice.ceiling(area, &fx.repo),
+                        alice.ceiling(&fx.ctx, area, &fx.repo).await.unwrap(),
                         expected,
                         "{form:?} {first:?} {second:?} {area:?}"
                     );

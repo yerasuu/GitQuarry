@@ -1,0 +1,113 @@
+//! What the selection of a [`PersonalAccessToken`] gives on a repo: the repos
+//! it names, and those in the groups and the personal namespace it names
+//! ([`PersonalAccessToken::namespaces`]).
+//!
+//! Which place a repo is in is read from the bucket each time and told by uid
+//! all the way up. A name says nothing: another group or account can have taken
+//! it, and with it the repos somebody left there.
+
+use super::groups::enclosing_groups;
+use super::permissions::is_group_member;
+use super::users::get_user;
+use crate::auth::entities::{Permission, PersonalAccessToken};
+use crate::crypto::Cipher;
+use crate::storage::Backend;
+use crate::storage::entities::{OwnerRef, RepoConfig};
+use crate::storage::settings::find_repo_config;
+use crate::storage::uid::Uid;
+use anyhow::Result;
+
+/// The most the selection of `token` gives on the repo `repo_uid`, for git and
+/// API tokens alike; `None` for a repo it doesn't reach. An API token's
+/// permissions and the owner's own access cap it further.
+///
+/// A repo the token names and that is also in a place of its has the higher of
+/// the two ceilings, unless the token is confined to paths there: then the place
+/// decides alone, as nothing keeps the higher ceiling to those paths.
+///
+/// # Errors
+///
+/// The repo, or a group it is in, can't be read.
+pub async fn token_ceiling(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    token: &PersonalAccessToken,
+    repo_uid: &Uid,
+) -> Result<Option<Permission>> {
+    let named = token.scopes.get(repo_uid).copied();
+    let place = token_place_ceiling(backend, cipher, token, repo_uid).await?;
+    let confined = token
+        .api
+        .as_ref()
+        .is_some_and(|grant| grant.paths.contains_key(repo_uid));
+    Ok(if confined { place.or(named) } else { named.max(place) })
+}
+
+/// The part of [`token_ceiling`] that the places of `token` give, which is
+/// always on the whole repo.
+///
+/// # Errors
+///
+/// As [`token_ceiling`].
+pub(crate) async fn token_place_ceiling(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    token: &PersonalAccessToken,
+    repo_uid: &Uid,
+) -> Result<Option<Permission>> {
+    if token.namespaces.is_empty() {
+        return Ok(None);
+    }
+    let Some((config, _etag)) = find_repo_config(backend, repo_uid.as_str(), cipher).await? else {
+        return Ok(None);
+    };
+    let place = place_holding(backend, cipher, token, &config).await?;
+    Ok(place.map(|(_, ceiling)| ceiling))
+}
+
+/// The place of `token` that the repo of `config` is in, with its ceiling: the
+/// closest one, if several contain it.
+///
+/// The repo has to be where its name says and belong to whoever has that name
+/// now, and a group counts only while the token's owner is a member of it, there
+/// or in one it is inside. What they reach in it some other way, such as a grant
+/// on one repo or the tier they have everywhere, is not enough: whoever is taken
+/// out of a group leaves no token behind in it.
+///
+/// # Errors
+///
+/// The account or a group can't be read.
+pub(crate) async fn place_holding(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    token: &PersonalAccessToken,
+    config: &RepoConfig,
+) -> Result<Option<(Uid, Permission)>> {
+    let Some((namespace, _slug)) = config.full_name.rsplit_once('/') else {
+        return Ok(None);
+    };
+    match &config.owner {
+        Some(OwnerRef::User(uid)) if *uid == token.owner_uid => {
+            let Some(&ceiling) = token.namespaces.get(uid) else {
+                return Ok(None);
+            };
+            let (account, _etag) = get_user(backend, cipher, namespace).await?;
+            Ok(account
+                .filter(|account| account.uid == *uid)
+                .map(|account| (account.uid, ceiling)))
+        }
+        Some(OwnerRef::Group(uid)) => {
+            let enclosing = enclosing_groups(backend, cipher, namespace, uid).await?;
+            let closest = enclosing
+                .iter()
+                .enumerate()
+                .find_map(|(at, group)| Some((at, group, *token.namespaces.get(&group.uid)?)));
+            Ok(closest
+                .filter(|(at, ..)| is_group_member(&token.owner_uid, &enclosing[*at..]))
+                .map(|(_, group, ceiling)| (group.uid.clone(), ceiling)))
+        }
+        // Nobody else's personal namespace is ever a place, and a repo with no
+        // owner on record can't be told by uid from one somebody left there.
+        Some(OwnerRef::User(_)) | None => Ok(None),
+    }
+}

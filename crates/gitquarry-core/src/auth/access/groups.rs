@@ -70,6 +70,33 @@ pub async fn ancestor_group_chain(backend: &dyn Backend, cipher: &Cipher, namesp
     Ok(chain)
 }
 
+/// The group `uid`, which has to be the one called `name`, and those it is
+/// inside, innermost first: [`ancestor_group_chain`] for whoever tells groups by
+/// uid. It stops at a name that isn't of the very group the one before was made
+/// in; empty if `name` isn't `uid`'s.
+///
+/// # Errors
+///
+/// A group can't be read.
+pub async fn enclosing_groups(backend: &dyn Backend, cipher: &Cipher, name: &str, uid: &Uid) -> Result<Vec<Group>> {
+    let mut expected = Some(uid.clone());
+    let mut enclosing = ancestor_group_chain(backend, cipher, name).await?;
+    enclosing.reverse();
+    if enclosing.first().is_none_or(|group| group.name != name) {
+        return Ok(Vec::new());
+    }
+    let linked = enclosing
+        .iter()
+        .take_while(|group| {
+            let is_next = expected.as_ref() == Some(&group.uid);
+            expected.clone_from(&group.parent);
+            is_next
+        })
+        .count();
+    enclosing.truncate(linked);
+    Ok(enclosing)
+}
+
 /// [`super::users::resolve_user_uid`], for [`Group`].
 pub async fn resolve_group_uid(backend: &dyn Backend, cipher: &Cipher, uid: &Uid) -> Result<Option<Group>> {
     Ok(Group::find_by_uid(backend, cipher, uid.as_str())

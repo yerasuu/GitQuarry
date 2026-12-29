@@ -28,4 +28,5 @@ mod auth_name_reuse;
 mod auth_reservations_race;
 mod auth_token_form;
 mod auth_token_permissions;
+mod auth_token_places;
 mod auth_token_widening;

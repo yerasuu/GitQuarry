@@ -309,6 +309,16 @@ fn discovery() -> Vec<(&'static str, Value)> {
                     "expires_at": time_or_null(),
                     "last_used_at": time_or_null(),
                     "scopes": or_null(json!({ "type": "array", "items": reference("Scope") })),
+                    "namespaces": {
+                        "type": "array",
+                        "items": object(json!({
+                            "uid": uid(),
+                            "kind": { "type": "string", "enum": ["group", "user"] },
+                            "namespace": { "type": ["string", "null"], "description": "`null` when it gives the token nothing: the group is gone, or the token's owner is no longer a member." },
+                            "ceiling": reference("Permission"),
+                        })),
+                        "description": "Each group or personal namespace whose repos the token reaches, those to come and those of its subgroups included.",
+                    },
                 })),
                 "scopes": page(object(json!({
                     "repo_uid": uid(),

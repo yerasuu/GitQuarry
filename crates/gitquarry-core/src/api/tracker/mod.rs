@@ -115,15 +115,16 @@ fn require_scope(principal: &ApiPrincipal, op: Operation) -> Result<(), ApiError
 /// # Errors
 ///
 /// `forbidden` for a token whose scopes or ceiling fall short,
-/// `tracker_unavailable` without `[tracker]`.
-pub(in crate::api) fn link_for<'a>(
+/// `tracker_unavailable` without `[tracker]`, `internal` on storage failures.
+pub(in crate::api) async fn link_for<'a>(
     ctx: &'a AppContext,
     principal: &ApiPrincipal,
     uid: &Uid,
     op: Operation,
 ) -> Result<&'a TrackerLink, ApiError> {
     require_scope(principal, op)?;
-    if principal.ceiling(Area::Tracker, uid) < Some(op.needs()) {
+    let ceiling = principal.ceiling(ctx, Area::Tracker, uid).await;
+    if ceiling.map_err(|e| ApiError::internal(&e))? < Some(op.needs()) {
         return Err(
             ApiError::new(ErrorCode::Forbidden, "this token does not allow that on this repo")
                 .with_hint("its ceiling on the repo is too low"),
@@ -163,7 +164,7 @@ impl<'a> Gate<'a> {
         require_scope(principal, op)?;
         let (target, permission) = repo(ctx, principal, Area::Tracker, uid, op).await?;
         let link = ctx.tracker.as_ref().ok_or_else(unavailable)?;
-        let reads_merge_requests = merges::may_read(principal, &target.resolved.uid);
+        let reads_merge_requests = merges::may_read(ctx, principal, &target.resolved.uid).await?;
         Ok(Gate {
             link,
             target,

@@ -652,6 +652,7 @@ async fn the_audit_detail_holds_every_field_before_and_after_and_no_hash() {
     let change = Edit {
         label: Some("ci".to_string()),
         repos: Some(BTreeMap::from([(env.two.clone(), Permission::Reporter)])),
+        namespaces: None,
         permissions: Some(Permissions::from(BTreeSet::from([ApiScope::RepoRead]))),
         paths: BTreeMap::new(),
         lifetime: Some(Lifetime::Days(7)),

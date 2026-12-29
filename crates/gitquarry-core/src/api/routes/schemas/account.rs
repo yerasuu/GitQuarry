@@ -137,6 +137,11 @@ pub(super) fn account() -> Vec<(&'static str, Value)> {
                         "paths": { "type": ["array", "null"], "items": text(), "description": "`null` when the whole repo is open to the token." },
                     })),
                 },
+                "namespaces": {
+                    "type": "array",
+                    "items": object(json!({ "uid": uid(), "ceiling": reference("Permission") })),
+                    "description": "Each group, or the owner for their personal namespace, whose repos the token reaches, those to come and those of its subgroups included.",
+                },
                 "expires_at": time_or_null(),
                 "last_used_at": time_or_null(),
                 "current": { "type": "boolean", "description": "The token this request authenticated with." },

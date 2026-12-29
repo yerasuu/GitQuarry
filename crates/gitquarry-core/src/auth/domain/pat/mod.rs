@@ -7,6 +7,7 @@
 //! same convention federation's own `domain::token::create` follows.
 
 mod edit;
+mod places;
 
 pub(crate) use edit::path_covers;
 pub use edit::{
@@ -14,6 +15,7 @@ pub use edit::{
     plan_edit, preview_edit,
 };
 use edit::{hold_to, lasts_longer};
+pub use places::{MAX_PLACES_PER_TOKEN, Selection, candidate_repos, place_name};
 
 use crate::app::AppContext;
 use crate::auth::access;
@@ -88,16 +90,46 @@ pub enum GrantError {
     NoApiScope,
     NoRepoForScope,
     PathRepoNotNamed,
-    PathCount { max: usize },
+    PathCount {
+        max: usize,
+    },
     RootPath,
+    /// A place that is no group its owner is in, nor their personal namespace.
+    UnknownPlace,
+    PlaceCount {
+        max: usize,
+    },
+    /// A ceiling that lets the token read nothing in a place.
+    PlaceCeiling,
+    /// A group with a lower ceiling than one it is inside.
+    LowerInside,
+    /// A path list for a repo in a place of the token's, which opens all of it.
+    PathRepoInPlace,
 }
 
 impl fmt::Display for GrantError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             GrantError::NoRepoScope => write!(f, "a token needs at least one repo scope"),
+            GrantError::UnknownPlace => write!(
+                f,
+                "a token only reaches groups its owner is a member of and their own personal namespace"
+            ),
+            GrantError::PlaceCount { max } => write!(f, "a token names at most {max} groups and namespaces"),
+            GrantError::PlaceCeiling => write!(f, "the ceiling on a group or namespace is reporter at least"),
+            GrantError::LowerInside => write!(
+                f,
+                "a group inside another one the token names can't have a lower ceiling than that one"
+            ),
+            GrantError::PathRepoInPlace => write!(
+                f,
+                "a path list can't confine the token in a repo of a group or namespace it names, which opens it whole"
+            ),
             GrantError::NoApiScope => write!(f, "an API token needs at least one scope"),
-            GrantError::NoRepoForScope => write!(f, "a token with repo or tracker scopes needs at least one repo"),
+            GrantError::NoRepoForScope => write!(
+                f,
+                "a token with repo or tracker scopes needs at least one repo, group or personal namespace"
+            ),
             GrantError::PathRepoNotNamed => write!(f, "a path list names a repo the token does not"),
             GrantError::PathCount { max } => write!(f, "a repo's path list needs 1 to {max} paths"),
             GrantError::RootPath => write!(
@@ -267,20 +299,29 @@ pub async fn create(
     scopes: BTreeMap<Uid, Permission>,
     lifetime: Lifetime,
 ) -> Result<Option<(PersonalAccessToken, String)>> {
-    check_grant(&scopes, None)?;
-    insert(ctx, owner_uid, label, scopes, None, lifetime).await
+    let selection = Selection {
+        repos: scopes,
+        ..Selection::default()
+    };
+    create_over(ctx, owner_uid, label, selection, None, lifetime).await
 }
 
 /// What [`create`] (`api` is `None`) and [`create_api`] refuse about what a
-/// token covers, for a caller that shows the token before making it. Whether
-/// the owner reaches the repos is not checked, here or there.
+/// token covers, for a caller that shows the token before making it: all but
+/// what takes reading its places, which only making it tells. Whether the owner
+/// reaches the repos is not checked, here or there.
 ///
 /// # Errors
 ///
 /// A [`GrantError`], or an invalid path.
-pub fn check_grant(scopes: &BTreeMap<Uid, Permission>, api: Option<&ApiGrant>) -> Result<()> {
+pub fn check_grant(selection: &Selection, api: Option<&ApiGrant>) -> Result<()> {
+    let Selection {
+        repos: scopes,
+        namespaces,
+    } = selection;
+    let nowhere = scopes.is_empty() && namespaces.is_empty();
     let Some(grant) = api else {
-        if scopes.is_empty() {
+        if nowhere {
             return Err(GrantError::NoRepoScope.into());
         }
         return Ok(());
@@ -288,7 +329,7 @@ pub fn check_grant(scopes: &BTreeMap<Uid, Permission>, api: Option<&ApiGrant>) -
     if grant.translated().permissions.is_empty() {
         return Err(GrantError::NoApiScope.into());
     }
-    if scopes.is_empty() && grant.is_repo_bound() {
+    if nowhere && grant.is_repo_bound() {
         return Err(GrantError::NoRepoForScope.into());
     }
     for (repo_uid, paths) in &grant.paths {
@@ -331,18 +372,30 @@ pub async fn create_api(
     grant: ApiGrant,
     lifetime: Lifetime,
 ) -> Result<Option<(PersonalAccessToken, String)>> {
-    check_grant(&scopes, Some(&grant))?;
-    insert(ctx, owner_uid, label, scopes, Some(grant), lifetime).await
+    let selection = Selection {
+        repos: scopes,
+        ..Selection::default()
+    };
+    create_over(ctx, owner_uid, label, selection, Some(grant), lifetime).await
 }
 
-async fn insert(
+/// [`create`] (`api` is `None`) or [`create_api`] over places as well as repos.
+/// Each place is a group the owner is a member of, or their own personal
+/// namespace, and what the token has there follows both what the place holds and
+/// what its owner can do in it.
+///
+/// # Errors
+///
+/// As those two.
+pub async fn create_over(
     ctx: &AppContext,
     owner_uid: &Uid,
     label: &str,
-    scopes: BTreeMap<Uid, Permission>,
+    selection: Selection,
     api: Option<ApiGrant>,
     lifetime: Lifetime,
 ) -> Result<Option<(PersonalAccessToken, String)>> {
+    check_grant(&selection, api.as_ref())?;
     access::validate_pat_label(label)?;
     let expires_at = lifetime.expires_at(ctx, api.as_ref())?;
 
@@ -353,15 +406,18 @@ async fn insert(
         owner_uid: owner_uid.clone(),
         label: label.to_string(),
         token_hash: access::hash_token(&secret),
-        scopes,
+        scopes: selection.repos,
         created_at: format_unix_secs(now),
         updated_at: None,
         expires_at,
         renewable_until: None,
         last_used_at: None,
         api: api.map(|grant| grant.translated().into_owned()),
-        namespaces: BTreeMap::new(),
+        namespaces: selection.namespaces,
     };
+    if let Some(refused) = places::refusal(ctx, None, &token).await? {
+        return Err(refused.into());
+    }
     access::admit_form(ctx.backend().as_ref(), &ctx.cipher, &token).await?;
 
     let ops = vec![

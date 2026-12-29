@@ -102,7 +102,7 @@ pub(in crate::api) async fn issues(
     number: MrNumber,
 ) -> Result<Json<LinkedIssues>, ApiError> {
     let gate = Gate::open(&ctx, &principal, uid, Access::Read).await?;
-    let link = tracker::link_for(&ctx, &principal, &gate.target.resolved.uid, Operation::Read)?;
+    let link = tracker::link_for(&ctx, &principal, &gate.target.resolved.uid, Operation::Read).await?;
     let mr = existing(&ctx, &gate, number.get()?).await?;
     let issues = tracker_client::merge_request_issues(link, &gate.target.resolved.uid, mr.number)
         .await
@@ -138,7 +138,7 @@ pub(in crate::api) async fn edit_issues(
     write: WriteRequest,
 ) -> Result<Response, ApiError> {
     let gate = Gate::open(&ctx, &principal, uid, Access::Write).await?;
-    let link = tracker::link_for(&ctx, &principal, &gate.target.resolved.uid, Operation::Write)?;
+    let link = tracker::link_for(&ctx, &principal, &gate.target.resolved.uid, Operation::Write).await?;
     let number = number.get()?;
     let (ctx, principal, gate) = (&*ctx, &principal, &gate);
     let response = write

@@ -374,6 +374,7 @@ async fn edit(ctx: &AppContext, user: &User, uid: &str, args: Args) -> Result<()
             [] => None,
             entries => Some(named_repos(ctx, user, entries).await?),
         },
+        namespaces: None,
         permissions: Some(args.scopes)
             .filter(|scopes| !scopes.is_empty())
             .map(Permissions::from),

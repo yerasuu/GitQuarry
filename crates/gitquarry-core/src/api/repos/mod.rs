@@ -212,8 +212,8 @@ pub(in crate::api) fn parse_uid(raw: &str) -> Option<Uid> {
 /// The repo `uid` names, if this request may do `op` on it in `area`, with
 /// the request's effective permission there. A uid the token doesn't name is
 /// refused before anything is read, so the answer can't time whether the
-/// repo exists; a malformed, unknown, soft-deleted or unreadable one is the
-/// same [`no_such_repo`].
+/// repo exists, unless the token has a place it could be in; a malformed,
+/// unknown, soft-deleted or unreadable one is the same [`no_such_repo`].
 ///
 /// # Errors
 ///
@@ -226,9 +226,11 @@ pub(in crate::api) async fn repo(
     RepoUid(uid): RepoUid,
     op: Operation,
 ) -> Result<(Target, Permission), ApiError> {
-    let uid = uid
-        .filter(|uid| principal.ceiling(area, uid).is_some())
-        .ok_or_else(no_such_repo)?;
+    let uid = uid.ok_or_else(no_such_repo)?;
+    let ceiling = principal.ceiling(ctx, area, &uid).await;
+    if ceiling.map_err(|e| ApiError::internal(&e))?.is_none() {
+        return Err(no_such_repo());
+    }
     let resolved = ResolvedRepo {
         remote: ctx.remote_for_uid(&uid),
         uid,
@@ -259,6 +261,6 @@ pub(in crate::api) async fn repo(
 pub(in crate::api) fn no_such_repo() -> ApiError {
     ApiError::new(ErrorCode::NotFound, "no such repo for this token").with_hint(
         "address the repo by its uid, which `GET /_api/v1/repos?full_name=namespace/name` gives; \
-         the token must name it, see whoami",
+         the token must name it, or a group or namespace it is in, see whoami",
     )
 }

@@ -25,6 +25,7 @@ mod api_search;
 mod api_token_audit;
 mod api_token_lifetime;
 mod api_token_matrix;
+mod api_token_places;
 mod api_token_widening;
 mod api_tokens;
 mod api_tracker_auth;

@@ -363,7 +363,7 @@ impl User {
 /// fine-grained `AccessToken` (`.conf/tokens`, owned by
 /// `gitquarry-federation`, resolved via loopback): this one lives
 /// entirely in core, so it works with no `[federation]` config at all.
-/// `scopes` is never empty — same "explicit repos only, never all" rule
+/// `scopes` and `namespaces` are never both empty — same "never all repos" rule
 /// federation's tokens follow — except on an API token whose scopes are
 /// all `packages:*`, `account:*` or `admin:*`, which name no repo. It carries a full [`Permission`] ceiling
 /// per repo instead of a single read/write bool, since core already has
@@ -394,8 +394,8 @@ pub struct PersonalAccessToken {
     #[serde(default)]
     #[entity(index)]
     pub token_hash: String,
-    /// Never empty, but for an API token with no repo-bound scope (see the
-    /// type's doc).
+    /// The repos the token names one by one (see the type's doc for when there
+    /// are none).
     /// Repo uid → the `Permission` ceiling this token grants on
     /// that repo — the actual enforcement (never exceeding `owner_uid`'s own
     /// current permission) happens in `git::http::authorize_impl`.
@@ -429,9 +429,10 @@ pub struct PersonalAccessToken {
     /// API tokens existed have no such key and stay git tokens.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api: Option<ApiGrant>,
-    /// Uid of a group or of a user, for their personal namespace → the ceiling
-    /// this token has on every repo there, those to come included, as
-    /// [`Self::scopes`] has on one. Nothing asks for it yet, so it grants nothing.
+    /// Uid of a group, or of the token's owner for their personal namespace →
+    /// the ceiling this token has on every repo there, those to come and those
+    /// of the groups inside it included, as [`Self::scopes`] has on one. What it
+    /// gives on a repo is `access::token_ceiling`'s to say.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub namespaces: BTreeMap<Uid, Permission>,
 }
@@ -478,13 +479,6 @@ impl PersonalAccessToken {
     pub fn is_new_form(&self) -> bool {
         let by_permissions = self.api.as_ref().is_some_and(|grant| !grant.permissions.is_empty());
         by_permissions || !self.namespaces.is_empty() || self.renewable_until.is_some()
-    }
-
-    /// The most the token's selection gives on the repo `repo_uid`, for git
-    /// and API tokens alike; `None` for a repo it doesn't name. An API token's
-    /// permissions and the owner's own access cap it further.
-    pub fn ceiling_on(&self, repo_uid: &Uid) -> Option<Permission> {
-        self.scopes.get(repo_uid).copied()
     }
 }
 

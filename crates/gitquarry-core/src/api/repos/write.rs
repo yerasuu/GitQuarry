@@ -49,19 +49,6 @@ fn copy_error(e: &anyhow::Error) -> ApiError {
     }
 }
 
-/// Refuses a token confined to paths in `uid` an operation over the whole
-/// repo, which would hand it, or anyone the repo is opened to, the subtrees
-/// it is kept out of.
-fn require_whole_repo(principal: &ApiPrincipal, uid: &Uid, what: &str) -> Result<(), ApiError> {
-    principal.require_path(uid, "").map_err(|_| {
-        ApiError::new(
-            ErrorCode::Forbidden,
-            format!("this token is confined to paths in this repo, and {what} spans all of it"),
-        )
-        .with_hint("use a token without a path list for this repo")
-    })
-}
-
 fn description(raw: Option<&str>) -> Result<Option<Option<String>>, ApiError> {
     raw.map(|d| validate::validate_repo_description(d).map_err(|e| invalid(&e)))
         .transpose()
@@ -91,6 +78,18 @@ async fn record_provenance(ctx: &AppContext, principal: &ApiPrincipal, repo_uid:
         error!(target: "gitquarry::api", token = %token_uid, repo = %repo_uid, error = %without_contents(&e),
             "couldn't record which token made a repo; the token can't add it to its scope");
     }
+}
+
+/// What the token may do on the repo it just made: nothing until it adds it,
+/// unless it was made in a place the token has.
+async fn permission_on_new(
+    ctx: &AppContext,
+    principal: &ApiPrincipal,
+    repo_uid: &Uid,
+    full_name: &str,
+) -> Result<Option<Permission>, ApiError> {
+    let permission = principal.permission_on(ctx, Area::Repo, repo_uid, full_name).await;
+    permission.map_err(|e| ApiError::internal(&e))
 }
 
 fn created(uid: &Uid, body: Resource<RepoBody>) -> Response {
@@ -189,7 +188,8 @@ async fn run_create(ctx: &AppContext, principal: &ApiPrincipal, headers: &Header
             record_provenance(ctx, principal, &resolved.uid).await;
             audit::record(ctx, principal, "repo.create", &resolved.uid, &full_name, None).await;
             let config = stored_config(&resolved).await?;
-            let body = repo_resource(ctx, headers, Some(&resolved.uid), &full_name, &config, None, None);
+            let permission = permission_on_new(ctx, principal, &resolved.uid, &full_name).await?;
+            let body = repo_resource(ctx, headers, Some(&resolved.uid), &full_name, &config, None, permission);
             Ok(created(&resolved.uid, body))
         })
         .await
@@ -216,7 +216,10 @@ pub(in crate::api) async fn fork(
     write: WriteRequest,
 ) -> Result<Response, ApiError> {
     let (source, _) = repo(&ctx, &principal, Area::Contents, uid, Operation::Read).await?;
-    require_whole_repo(&principal, &source.resolved.uid, "a fork")?;
+    // The copy would hand the token the subtrees it is kept out of.
+    principal
+        .require_whole_repo(&ctx, &source.resolved.uid, "a fork spans")
+        .await?;
     if !principal.may(Subject::Fork, Level::Write) {
         return Err(
             ApiError::new(ErrorCode::Forbidden, "forking a repo needs the `repo:write` scope")
@@ -351,7 +354,8 @@ async fn run_fork(
             .await;
             let config = stored_config(&resolved).await?;
             let branch = default_branch(&resolved.remote).await?;
-            let body = repo_resource(ctx, headers, Some(&resolved.uid), &dest, &config, branch, None);
+            let permission = permission_on_new(ctx, principal, &resolved.uid, &dest).await?;
+            let body = repo_resource(ctx, headers, Some(&resolved.uid), &dest, &config, branch, permission);
             Ok(created(&resolved.uid, body))
         })
         .await
@@ -408,7 +412,10 @@ pub(in crate::api) async fn update(
     write: WriteRequest,
 ) -> Result<Response, ApiError> {
     let (target, permission) = repo(&ctx, &principal, Area::Repo, uid, Operation::Admin).await?;
-    require_whole_repo(&principal, &target.resolved.uid, "its settings")?;
+    // They could open to anyone the subtrees the token is kept out of.
+    principal
+        .require_whole_repo(&ctx, &target.resolved.uid, "a change of its settings spans")
+        .await?;
     let (ctx, principal, headers) = (&ctx, &principal, &headers);
     let response = write
         .run(ctx, principal, |mode, body| async move {

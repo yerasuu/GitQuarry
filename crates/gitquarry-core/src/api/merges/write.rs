@@ -108,7 +108,7 @@ pub(in crate::api) async fn create(
                 Some(raw) => {
                     let (source, _) =
                         repo(ctx, principal, Area::Contents, RepoUid::parse(raw), Operation::Read).await?;
-                    require_whole_repo(principal, &source.resolved.uid)?;
+                    require_whole_repo(ctx, principal, &source.resolved.uid).await?;
                     source.resolved.uid
                 }
             };

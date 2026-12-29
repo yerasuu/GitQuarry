@@ -21,6 +21,7 @@ pub mod interrupted;
 pub mod leaving_client;
 mod logs;
 pub mod module_process;
+pub mod namespaces;
 pub mod private_file;
 mod ssh_server;
 mod tracker;

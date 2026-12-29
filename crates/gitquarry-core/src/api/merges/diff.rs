@@ -38,7 +38,7 @@ pub(in crate::api) async fn diff(
         .unwrap_or_default();
     let gate = Gate::open(&ctx, &principal, uid, Access::Read).await?;
     let target = &gate.target.resolved;
-    principal.require_path(&target.uid, &path)?;
+    principal.require_path(&ctx, &target.uid, &path).await?;
     let internal = |e: anyhow::Error| ApiError::internal(&e);
     let mr = mrs::get(&ctx, target, number.get()?)
         .await

@@ -1,5 +1,5 @@
 //! `GET /_api/v1/search` (kb #438): one query across the repos the token
-//! names, for an agent or `gq search`.
+//! names or has a place holding, for an agent or `gq search`.
 //!
 //! Only what is cheap to read for many repos at once is searched across
 //! them: a repo's own config (`type=repos`), its merge requests
@@ -10,7 +10,7 @@
 //! never runs git over every repo a token names.
 //!
 //! Every hit passes the same gate as reading its repo by uid
-//! ([`super::repos::repo`]): a repo the token doesn't name, can't read, or
+//! ([`super::repos::repo`]): a repo the token doesn't reach, can't read, or
 //! that is gone adds nothing, not even to a count. Merge requests and
 //! commits span the whole tree, so a repo where the token is confined to
 //! paths adds none of them, as its own merge request list refuses it.
@@ -27,6 +27,7 @@ use super::repos::{RepoBody, RepoUid, Target, parse_uid, repo};
 use super::resource::{Operation, Resource};
 use super::revision::RevisionRequest;
 use crate::app::AppContext;
+use crate::auth::domain::pat;
 use crate::auth::entities::Permission;
 use crate::client_url;
 use crate::domain::merge_request::StatusFilter;
@@ -250,7 +251,7 @@ struct Hits {
 }
 
 /// `GET /_api/v1/search?type=&q=[&status=&namespace=&repo=&limit=&cursor=]`:
-/// one page of the hits of `q` across the repos the token names and may
+/// one page of the hits of `q` across the repos the token reaches and may
 /// read, in repo uid order, newest first within a repo. `type=code` is
 /// `GET /repos/{repo}/search` with this query string.
 pub(super) async fn search(
@@ -297,13 +298,9 @@ pub(super) async fn search(
     if let Some(raw) = query.repo.as_deref() {
         let (target, permission) = repo(&ctx, &principal, scan.area(), RepoUid::parse(raw), Operation::Read).await?;
         if scan.spans_tree() {
-            principal.require_path(&target.resolved.uid, "").map_err(|_| {
-                ApiError::new(
-                    ErrorCode::Forbidden,
-                    "this token is confined to paths in this repo, and its merge requests and commits span all of it",
-                )
-                .with_hint("use a token without a path list for this repo")
-            })?;
+            principal
+                .require_whole_repo(&ctx, &target.resolved.uid, "its merge requests and commits span")
+                .await?;
         }
         let uid = target.resolved.uid.clone();
         let found = hits(&ctx, &headers, &query, scan, target, permission).await?;
@@ -312,13 +309,12 @@ pub(super) async fn search(
         next = take(found.items, skip, page.limit(), &mut items).map(|skip| Position { repo: uid, skip });
     } else {
         let lower = start.as_ref().map_or(Bound::Unbounded, |p| Bound::Included(&p.repo));
-        let mut named = principal
-            .token()
-            .scopes
-            .range::<Uid, _>((lower, Bound::Unbounded))
-            .peekable();
+        let candidates = pat::candidate_repos(&ctx, principal.token())
+            .await
+            .map_err(|e| ApiError::internal(&e))?;
+        let mut named = candidates.range::<Uid, _>((lower, Bound::Unbounded)).peekable();
         let mut examined = 0;
-        while let Some((uid, _)) = named.next() {
+        while let Some(uid) = named.next() {
             if examined == MAX_SEARCH_REPOS {
                 next = Some(Position {
                     repo: uid.clone(),
@@ -339,7 +335,7 @@ pub(super) async fn search(
                 break;
             }
             if items.len() == page.limit() {
-                next = named.peek().map(|(uid, _)| Position {
+                next = named.peek().map(|uid| Position {
                     repo: (*uid).clone(),
                     skip: 0,
                 });
@@ -395,8 +391,11 @@ async fn readable_hits(
         Err(e) if matches!(e.code(), ErrorCode::NotFound | ErrorCode::Forbidden) => return Ok(all(Vec::new())),
         Err(e) => return Err(e),
     };
-    if scan.spans_tree() && principal.require_path(uid, "").is_err() {
-        return Ok(all(Vec::new()));
+    if scan.spans_tree() {
+        let confined = principal.confined_to(ctx, uid).await;
+        if confined.map_err(|e| ApiError::internal(&e))?.is_some() {
+            return Ok(all(Vec::new()));
+        }
     }
     hits(ctx, headers, query, scan, target, permission).await
 }

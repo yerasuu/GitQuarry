@@ -286,11 +286,22 @@ pub async fn visible_groups(ctx: &AppContext, me: &User) -> Result<PartialListin
 /// Storage or decryption failures.
 pub async fn member_groups(ctx: &AppContext, user_uid: &Uid) -> Result<Vec<Group>> {
     let backend = ctx.backend();
+    let joined = access::list_groups_for_user(backend.as_ref(), &ctx.cipher, user_uid).await?;
+    with_subgroups(ctx, joined).await
+}
+
+/// `groups` and every group inside them, by name, each once.
+///
+/// # Errors
+///
+/// Storage or decryption failures.
+pub(crate) async fn with_subgroups(ctx: &AppContext, groups: Vec<Group>) -> Result<Vec<Group>> {
+    let backend = ctx.backend();
+    let mut frontier = groups;
     let mut groups = Vec::new();
-    // A member of both a group and one of its subgroups reaches that
-    // subgroup twice: through the user index and through its parent.
+    // One of a group and its subgroups can be there from the start, and is
+    // then reached through its parent again.
     let mut seen = std::collections::HashSet::new();
-    let mut frontier = access::list_groups_for_user(backend.as_ref(), &ctx.cipher, user_uid).await?;
     // Breadth-first over the child index, bounded by `MAX_GROUP_DEPTH`
     // levels the same way `ancestor_group_names` bounds the other
     // direction: a subtree can be wide, but never deeper than a group path

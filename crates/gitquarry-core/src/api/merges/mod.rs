@@ -176,21 +176,37 @@ enum Access {
 
 /// Refuses a token confined to paths in `uid`, the target or the source
 /// fork of a merge request, since its diff and merge span all of both.
-fn require_whole_repo(principal: &ApiPrincipal, uid: &Uid) -> Result<(), ApiError> {
-    principal.require_path(uid, "").map_err(|_| {
-        ApiError::new(
-            ErrorCode::Forbidden,
-            "this token is confined to paths in this repo, and a merge request spans all of it",
-        )
-        .with_hint("use a token without a path list for this repo")
-    })
+async fn require_whole_repo(ctx: &AppContext, principal: &ApiPrincipal, uid: &Uid) -> Result<(), ApiError> {
+    principal.require_whole_repo(ctx, uid, "a merge request spans").await
 }
 
 /// Whether a request that may read `uid` in some other area may read its
 /// merge requests too, as [`Gate::open`] decides it for [`Access::Read`].
-pub(super) fn may_read(principal: &ApiPrincipal, uid: &Uid) -> bool {
-    principal.ceiling(Area::MergeRequests, uid) >= Some(Operation::Read.needs())
-        && require_whole_repo(principal, uid).is_ok()
+///
+/// # Errors
+///
+/// `internal` on storage failures.
+pub(super) async fn may_read(ctx: &AppContext, principal: &ApiPrincipal, uid: &Uid) -> Result<bool, ApiError> {
+    if !allows(ctx, principal, Area::MergeRequests, uid, Operation::Read.needs()).await? {
+        return Ok(false);
+    }
+    match require_whole_repo(ctx, principal, uid).await {
+        Ok(()) => Ok(true),
+        Err(e) if e.code() == ErrorCode::Forbidden => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether the token by itself reaches `needed` in `area` on `uid`.
+async fn allows(
+    ctx: &AppContext,
+    principal: &ApiPrincipal,
+    area: Area,
+    uid: &Uid,
+    needed: Permission,
+) -> Result<bool, ApiError> {
+    let ceiling = principal.ceiling(ctx, area, uid).await;
+    Ok(ceiling.map_err(|e| ApiError::internal(&e))? >= Some(needed))
 }
 
 /// A repo the request may act on, and the permission it acts with: the
@@ -212,7 +228,7 @@ impl Gate {
     ) -> Result<Gate, ApiError> {
         let (mut target, permission) = repo(ctx, principal, Area::MergeRequests, uid, Operation::Read).await?;
         let uid = &target.resolved.uid;
-        require_whole_repo(principal, uid)?;
+        require_whole_repo(ctx, principal, uid).await?;
         let (area, message, hint) = match access {
             Access::Read => return Ok(Gate { target, permission }),
             Access::Write => (
@@ -227,7 +243,7 @@ impl Gate {
                  or higher, or leave the merge to someone who may",
             ),
         };
-        if principal.ceiling(area, uid) < Some(Permission::Developer) {
+        if !allows(ctx, principal, area, uid, Permission::Developer).await? {
             return Err(ApiError::new(ErrorCode::Forbidden, message).with_hint(hint));
         }
         target.resolved = principal.guarded(ctx, &target.resolved, area, vec![String::new()]);

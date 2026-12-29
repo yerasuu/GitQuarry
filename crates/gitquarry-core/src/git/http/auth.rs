@@ -373,7 +373,7 @@ pub(super) async fn authenticate(
 /// recognizable by its `gqpat_` prefix, so a real password or a real
 /// federation token never even reaches the hash lookup below. `None` on any
 /// mismatch (wrong prefix, unknown/expired secret, an API token,
-/// `repo_uid` outside the token's `scopes`, or another user's token) —
+/// `repo_uid` outside what the token selects, or another user's token) —
 /// deliberately not distinguished from "not a PAT at all": the caller answers
 /// every one of them alike.
 async fn resolve_local_pat(ctx: &AppContext, presented: Presented<'_>, repo_uid: &Uid) -> Result<Option<Caller>> {
@@ -383,7 +383,7 @@ async fn resolve_local_pat(ctx: &AppContext, presented: Presented<'_>, repo_uid:
     let Some(token) = access::resolve_by_secret(ctx.backend().as_ref(), &ctx.cipher, presented.secret).await? else {
         return Ok(None);
     };
-    let Some(ceiling) = git_ceiling(&token, repo_uid) else {
+    let Some(ceiling) = git_ceiling(ctx.backend().as_ref(), &ctx.cipher, &token, repo_uid).await? else {
         return Ok(None);
     };
     let Some(user) = access::resolve_user_uid(ctx.backend().as_ref(), &ctx.cipher, &token.owner_uid).await? else {

@@ -6,7 +6,7 @@ use super::form::{Access, FILE, PatForm};
 use crate::webui::repo::can_view_repo;
 use axum::http::HeaderMap;
 use gitquarry_core::app::AppContext;
-use gitquarry_core::auth::domain::pat::{self, GrantError, Lifetime, LifetimeError};
+use gitquarry_core::auth::domain::pat::{self, GrantError, Lifetime, LifetimeError, Selection};
 use gitquarry_core::auth::entities::{ApiGrant, Permission};
 use gitquarry_core::storage::settings;
 use gitquarry_core::storage::uid::Uid;
@@ -42,7 +42,11 @@ pub(super) async fn plan(
 ) -> Result<Plan, String> {
     let grant = grant(ctx, headers, form, form.is_api(), locale).await?;
     let lifetime = requested_lifetime(form, ctx.api_limits.max_token_lifetime_days(), locale)?;
-    pat::check_grant(&grant.repos, grant.api.as_ref()).map_err(|e| refusal(&e, locale))?;
+    let selection = Selection {
+        repos: grant.repos.clone(),
+        ..Selection::default()
+    };
+    pat::check_grant(&selection, grant.api.as_ref()).map_err(|e| refusal(&e, locale))?;
     lifetime
         .days_for(ctx, grant.api.as_ref())
         .map_err(|e| refusal(&e.into(), locale))?;
@@ -219,6 +223,11 @@ pub(super) fn refusal(error: &anyhow::Error, locale: Locale) -> String {
         Some(GrantError::PathRepoNotNamed) => t::path_repo_not_named(locale),
         Some(&GrantError::PathCount { max }) => t::path_count(locale, max),
         Some(GrantError::RootPath) => t::root_path(locale),
+        Some(GrantError::UnknownPlace) => t::unknown_place(locale),
+        Some(&GrantError::PlaceCount { max }) => t::place_count(locale, max),
+        Some(GrantError::PlaceCeiling) => t::place_ceiling(locale),
+        Some(GrantError::LowerInside) => t::lower_inside(locale),
+        Some(GrantError::PathRepoInPlace) => t::path_repo_in_place(locale),
         None => failed(error, locale),
     }
 }

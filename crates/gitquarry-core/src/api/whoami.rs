@@ -3,6 +3,7 @@ use super::cursor::{self, Page, PageRequest};
 use super::error::ApiError;
 use crate::app::AppContext;
 use crate::auth::access;
+use crate::auth::domain::pat;
 use crate::auth::entities::{ApiGrant, ApiScope, Permission};
 use crate::auth::token_permissions::{Level, Subject};
 use crate::storage::entities::RepoConfig;
@@ -38,6 +39,18 @@ struct TokenInfo<'a> {
     expires_at: Option<&'a str>,
     last_used_at: Option<&'a str>,
     scopes: Option<BTreeSet<ApiScope>>,
+    namespaces: Vec<PlaceInfo<'a>>,
+}
+
+/// A place whose repos, those to come and those of its subgroups included, the
+/// token reaches with `ceiling`. `namespace` is `null` when it gives the token
+/// nothing: the group is gone, or the token's owner is no longer a member.
+#[derive(Serialize)]
+struct PlaceInfo<'a> {
+    uid: &'a Uid,
+    kind: &'static str,
+    namespace: Option<String>,
+    ceiling: Permission,
 }
 
 /// `repo` and the permissions are `null` while the repo is soft-deleted and
@@ -69,8 +82,9 @@ async fn may_name(ctx: &AppContext, principal: &ApiPrincipal, config: &RepoConfi
     Ok(owner >= Some(Permission::Reporter))
 }
 
-/// `GET /_api/v1/whoami`: the token's owner, the token, and one page of the
-/// repos it names with what it may do on each right now.
+/// `GET /_api/v1/whoami`: the token's owner, the token with the places it
+/// names, and one page of the repos it names one by one with what it may do on
+/// each right now.
 pub(super) async fn handler(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
@@ -108,19 +122,37 @@ pub(super) async fn handler(
         } else {
             (None, None, None)
         };
+        let paths = principal
+            .confined_to(&ctx, repo_uid)
+            .await
+            .map_err(|e| ApiError::internal(&e))?;
         items.push(ScopeInfo {
             repo_uid: repo_uid.clone(),
             repo,
             ceiling,
             permission,
             tracker_permission,
-            paths: token.api.as_ref().and_then(|grant| grant.paths.get(repo_uid)),
+            paths,
         });
     }
     let next_cursor = match (remaining.next(), items.last()) {
         (Some(_), Some(last)) => Some(cursor::seal(&ctx.cipher, &scope, last.repo_uid.as_str())?),
         _ => None,
     };
+
+    let mut namespaces = Vec::with_capacity(token.namespaces.len());
+    for (uid, &ceiling) in &token.namespaces {
+        let namespace = pat::place_name(&ctx, token, uid)
+            .await
+            .map_err(|e| ApiError::internal(&e))?;
+        let kind = if *uid == token.owner_uid { "user" } else { "group" };
+        namespaces.push(PlaceInfo {
+            uid,
+            kind,
+            namespace,
+            ceiling,
+        });
+    }
 
     let body = Whoami {
         user: UserInfo {
@@ -135,6 +167,7 @@ pub(super) async fn handler(
             expires_at: token.expires_at.as_deref(),
             last_used_at: token.last_used_at.as_deref(),
             scopes: token.api.as_ref().map(ApiGrant::names),
+            namespaces,
         },
         scopes: Page { items, next_cursor },
     };

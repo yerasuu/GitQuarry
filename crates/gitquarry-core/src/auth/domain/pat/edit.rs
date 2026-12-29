@@ -6,13 +6,14 @@
 //! for another token of the same owner that could do all of it itself. A token
 //! takes from another, or renames it, only if it could do all the other can.
 
+use super::places;
 use super::{
-    GrantError, Lifetime, LifetimeError, RenewalError, ceiling, check_grant, creation_cap, expiry_after, max_days,
-    risk_max_days, since_creation,
+    GrantError, Lifetime, LifetimeError, RenewalError, Selection, ceiling, check_grant, creation_cap, expiry_after,
+    max_days, risk_max_days, since_creation,
 };
 use crate::app::AppContext;
 use crate::auth::access;
-use crate::auth::entities::{ApiGrant, Group, Permission, PersonalAccessToken};
+use crate::auth::entities::{ApiGrant, Permission, PersonalAccessToken};
 use crate::auth::token_permissions::{Level, Permissions, Reach, Subject, Within};
 use crate::storage::Cas;
 use crate::storage::audit::format_unix_secs;
@@ -30,6 +31,9 @@ pub struct Edit {
     pub label: Option<String>,
     /// Every repo the token is to name, instead of those it names now.
     pub repos: Option<BTreeMap<Uid, Permission>>,
+    /// Every group and personal namespace it is to name, instead of those it
+    /// names now ([`PersonalAccessToken::namespaces`]).
+    pub namespaces: Option<BTreeMap<Uid, Permission>>,
     /// Every permission it is to have, and where.
     pub permissions: Option<Permissions>,
     /// The path lists of the repos named here, an empty one opening the whole
@@ -123,7 +127,8 @@ impl Edited {
     }
 
     /// Whether whoever holds the secret gets anything they didn't have: a
-    /// scope, a repo, a higher ceiling, a path, or more time.
+    /// scope, a repo, a namespace, a higher ceiling, a path, or more time. Going
+    /// from a group to one inside it counts too, which takes reading them to tell.
     pub fn widens(&self) -> bool {
         self.widens_reach() || lasts_longer(self.after.expires_at.as_deref(), self.before.expires_at.as_deref())
     }
@@ -133,8 +138,8 @@ impl Edited {
     }
 
     /// Each thing that changes, as `what: before -> after`, for the audit
-    /// trail and an operator's terminal. Repos go by uid, which no rename
-    /// changes.
+    /// trail and an operator's terminal. Repos and namespaces go by uid, which no
+    /// rename changes.
     pub fn changes(&self) -> Vec<String> {
         let (before, after) = (&self.before, &self.after);
         let mut changes = Vec::new();
@@ -150,6 +155,17 @@ impl Edited {
             let (had, has) = (repo_access(before, repo), repo_access(after, repo));
             if had != has {
                 changes.push(format!("repo {repo}: {had} -> {has}"));
+            }
+        }
+        let places: BTreeSet<_> = before.namespaces.keys().chain(after.namespaces.keys()).collect();
+        for place in places {
+            let ceiling = |token: &PersonalAccessToken| {
+                let ceiling = token.namespaces.get(place);
+                ceiling.map_or_else(|| "none".to_string(), |ceiling| format!("{ceiling:?}").to_lowercase())
+            };
+            let (had, has) = (ceiling(before), ceiling(after));
+            if had != has {
+                changes.push(format!("namespace {place}: {had} -> {has}"));
             }
         }
         if before.expires_at != after.expires_at {
@@ -243,7 +259,8 @@ pub fn covers(outer: &PersonalAccessToken, inner: &PersonalAccessToken) -> bool 
 /// [`covers`], with a group covering those inside it, at whatever depth: for one
 /// token to renew another or give it more. The ceiling that counts over a group is
 /// that of the closest one `outer` names. The groups a permission on them is held
-/// over go by the same rule.
+/// over go by the same rule. A repo `outer` names for some paths, and has as one of
+/// a group as well, counts at what the group leaves it there.
 ///
 /// # Errors
 ///
@@ -253,38 +270,10 @@ pub async fn covers_with_groups(
     outer: &PersonalAccessToken,
     inner: &PersonalAccessToken,
 ) -> Result<bool> {
-    if !covers_but_groups(outer, inner) || !covers_groups_run(ctx, outer, inner).await? {
-        return Ok(false);
-    }
-    for (namespace, ceiling) in &inner.namespaces {
-        if ceiling_over(ctx, outer, namespace).await? < Some(*ceiling) {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
-async fn ceiling_over(ctx: &AppContext, token: &PersonalAccessToken, namespace: &Uid) -> Result<Option<Permission>> {
-    if let Some(&ceiling) = token.namespaces.get(namespace) {
-        return Ok(Some(ceiling));
-    }
-    if token.namespaces.is_empty() {
-        return Ok(None);
-    }
-    let outermost_first = chain_of(ctx, namespace).await?;
-    let mut closest_first = outermost_first.iter().rev();
-    Ok(closest_first
-        .find_map(|group| token.namespaces.get(&group.uid))
-        .copied())
-}
-
-/// The group `uid` after those it is inside; empty if there is none.
-async fn chain_of(ctx: &AppContext, uid: &Uid) -> Result<Vec<Group>> {
-    let backend = ctx.backend();
-    match access::resolve_group_uid(backend.as_ref(), &ctx.cipher, uid).await? {
-        Some(group) => access::ancestor_group_chain(backend.as_ref(), &ctx.cipher, &group.name).await,
-        None => Ok(Vec::new()),
-    }
+    Ok(covers_but_groups(outer, inner)
+        && covers_groups_run(ctx, outer, inner).await?
+        && places::covered(ctx, outer, inner).await?
+        && !places::exceeds_place(ctx, outer, inner).await?)
 }
 
 /// Whether every group `inner` has a permission on is one `outer` has, or is
@@ -297,7 +286,7 @@ async fn covers_groups_run(ctx: &AppContext, outer: &PersonalAccessToken, inner:
         (Some(Within::Listed(outer)), Some(Within::Listed(inner))) => (outer, inner),
     };
     for uid in inner.difference(&outer) {
-        if !chain_of(ctx, uid).await?.iter().any(|group| outer.contains(&group.uid)) {
+        if !places::is_within(ctx, uid, &outer).await? {
             return Ok(false);
         }
     }
@@ -329,7 +318,9 @@ fn covers_repos(outer: &PersonalAccessToken, inner: &PersonalAccessToken) -> boo
     })
 }
 
-/// What `change` makes of `token` now, writing nothing.
+/// What `change` makes of `token` now, writing nothing. Whether the token may be
+/// given the places it names then is only for [`preview_edit`] to say, which reads
+/// them.
 ///
 /// What a new token couldn't be given, an edited one can't either, so whatever
 /// lifetime is asked for has to be within the maximum of what the token can do
@@ -360,6 +351,9 @@ pub fn plan_edit(ctx: &AppContext, token: PersonalAccessToken, change: &Edit) ->
     if let Some(repos) = &change.repos {
         after.scopes.clone_from(repos);
     }
+    if let Some(namespaces) = &change.namespaces {
+        after.namespaces.clone_from(namespaces);
+    }
     match after.api.as_mut() {
         Some(grant) => change_grant(grant, &after.scopes, change)?,
         None if change.permissions.is_some() || !change.paths.is_empty() => return Err(EditError::GitToken),
@@ -368,7 +362,12 @@ pub fn plan_edit(ctx: &AppContext, token: PersonalAccessToken, change: &Edit) ->
     let mut edited = Edited { before: token, after };
     // A token stored under older rules can still be renamed.
     if edited.changes_reach() {
-        check_grant(&edited.after.scopes, edited.after.api.as_ref()).map_err(|e| {
+        let Edited { after, .. } = &edited;
+        let selection = Selection {
+            repos: after.scopes.clone(),
+            namespaces: after.namespaces.clone(),
+        };
+        check_grant(&selection, after.api.as_ref()).map_err(|e| {
             e.downcast::<GrantError>()
                 .map_or_else(|e| EditError::Path(e.to_string()), EditError::Grant)
         })?;
@@ -524,6 +523,13 @@ impl fmt::Display for TokenRefusal {
 
 impl std::error::Error for TokenRefusal {}
 
+/// Whether dropping a place gives the token back a higher ceiling it has on some
+/// paths of a repo there, which the place kept from it.
+async fn uncovers_paths(ctx: &AppContext, edited: &Edited) -> Result<bool> {
+    let Edited { before, after } = edited;
+    Ok(before.namespaces != after.namespaces && places::exceeds_place(ctx, before, after).await?)
+}
+
 /// Why `caller` may not do to the token what `edited` does, if it may not.
 async fn token_refusal(
     ctx: &AppContext,
@@ -535,7 +541,8 @@ async fn token_refusal(
     // Not left to `covers`: `caller` was read before the token was, which may
     // have been narrowed in between.
     if caller.uid == after.uid {
-        return Ok(widens.then_some(TokenRefusal::Itself));
+        let gains = widens || uncovers_paths(ctx, edited).await?;
+        return Ok(gains.then_some(TokenRefusal::Itself));
     }
     let own = caller.owner_uid == after.owner_uid;
     if widens && !own {
@@ -624,7 +631,9 @@ pub async fn preview_edit(
         Err(refused) => return Ok(EditOutcome::Refused(refused)),
     };
     match widening {
-        Widening::Refused if edited.widens() => return Ok(EditOutcome::Widens(edited)),
+        Widening::Refused if edited.widens() || uncovers_paths(ctx, &edited).await? => {
+            return Ok(EditOutcome::Widens(edited));
+        }
         Widening::Refused | Widening::Confirmed => {}
         Widening::ByToken(caller) => {
             if let Some(refused) = token_refusal(ctx, caller, &edited).await? {
@@ -637,6 +646,10 @@ pub async fn preview_edit(
                 hold_to(&mut edited.after, caller);
             }
         }
+    }
+    // Last, so that a token is told nothing of a group it doesn't reach.
+    if let Some(refused) = places::refusal(ctx, Some(&edited.before), &edited.after).await? {
+        return Ok(EditOutcome::Refused(EditError::Grant(refused)));
     }
     Ok(EditOutcome::Edited(edited))
 }
