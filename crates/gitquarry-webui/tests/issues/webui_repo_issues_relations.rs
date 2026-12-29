@@ -342,3 +342,68 @@ async fn a_stored_parent_the_levels_no_longer_allow_is_kept_and_warned_about() {
     assert!(!detail(&f, n[2]).await.contains(warning));
     assert_eq!(stored(&f, n[1]).await.parent, Some(n[0]));
 }
+
+async fn related(f: &TrackerFixture, number: u64) -> Vec<u64> {
+    let related = issue::related(&f.tracker, &f.target, number).await.unwrap().unwrap();
+    related.issues.iter().map(|issue| issue.number).collect()
+}
+
+#[tokio::test]
+async fn the_related_form_saves_only_what_its_reader_changed() {
+    let f = tracker_fixture(&[]).await;
+    let n = issues(&f, &["Mine", "First", "Second", "Meanwhile"]).await;
+    let (app, alice) = login(&f, "alice").await;
+    let number = n[0].to_string();
+    let save = |related: String, was: String| {
+        let fields = [
+            ("repo", "team/proj".to_string()),
+            ("number", number.clone()),
+            ("related", related),
+            ("was", was),
+        ];
+        let (app, alice) = (&app, &alice);
+        async move {
+            let fields: Vec<(&str, &str)> = fields.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            alice.post(app, "/_issues/related", &fields).await
+        }
+    };
+
+    let page = save(format!("#{}", n[1]), String::new()).await;
+    assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
+    let html = detail(&f, n[1]).await;
+    assert!(html.contains(r#"id="issue-related-to""#), "{html}");
+    assert!(html.contains(&format!("#{} Mine</a> (open)", n[0])), "{html}");
+
+    // A page rendered now, saved after another link was made.
+    let was = n[1].to_string();
+    let page = save(format!("{}, {}", n[1], n[3]), was.clone()).await;
+    assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
+    let page = save(n[2].to_string(), was).await;
+    assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
+    assert_eq!(related(&f, n[0]).await, [n[2], n[3]]);
+    assert!(related(&f, n[1]).await.is_empty());
+
+    let page = save(n[0].to_string(), String::new()).await;
+    assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
+    let page = save("two".to_string(), String::new()).await;
+    assert_eq!(page.status, StatusCode::BAD_REQUEST, "{}", page.body);
+    assert_eq!(related(&f, n[0]).await, [n[2], n[3]]);
+}
+
+#[tokio::test]
+async fn below_developer_only_ones_own_issues_are_related() {
+    let f = tracker_fixture(&[]).await;
+    let theirs = issues(&f, &["Theirs"]).await[0];
+    let mine = issue::create(&f.tracker, &f.target, "Mine", "", "bob")
+        .await
+        .unwrap()
+        .number;
+    let (app, bob) = login(&f, "bob").await;
+    for (number, other) in [(theirs, mine), (mine, theirs)] {
+        let (number, other) = (number.to_string(), other.to_string());
+        let fields = [("repo", "team/proj"), ("number", &number), ("related", &other)];
+        let page = bob.post(&app, "/_issues/related", &fields).await;
+        assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.body);
+    }
+    assert!(related(&f, mine).await.is_empty());
+}

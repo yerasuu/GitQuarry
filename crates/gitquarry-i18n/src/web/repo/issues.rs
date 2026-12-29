@@ -142,6 +142,8 @@ msg!(close_open_subtasks_confirm(count: &str) {
     Locale::Es => "subtareas abiertas: {count}. ¿cerrar esta tarea de todos modos?",
     Locale::En => "open subtasks: {count}. close this task anyway?",
 });
+msg!(related_label() { Locale::Es => "relacionada con", Locale::En => "related to" });
+msg!(related_heading() { Locale::Es => "tareas relacionadas", Locale::En => "related tasks" });
 msg!(estimate_label() { Locale::Es => "estimacion", Locale::En => "estimate" });
 msg!(estimate_points(points: u32) { Locale::Es => "{points} puntos", Locale::En => "{points} points" });
 msg!(relations_heading() { Locale::Es => "jerarquia y dependencias", Locale::En => "hierarchy and dependencies" });
@@ -191,6 +193,7 @@ msg!(sidebar_parent() { Locale::Es => "padre", Locale::En => "parent" });
 msg!(sidebar_children_count(count: usize) { Locale::Es => "{count} hijos", Locale::En => "{count} children" });
 msg!(sidebar_blocked_by_count(count: usize) { Locale::Es => "bloqueado por {count}", Locale::En => "blocked by {count}" });
 msg!(sidebar_blocks_count(count: usize) { Locale::Es => "bloquea a {count}", Locale::En => "blocks {count}" });
+msg!(sidebar_related_count(count: usize) { Locale::Es => "relacionada con {count}", Locale::En => "related to {count}" });
 msg!(assignees_picker_hint() {
     Locale::Es => "usuarios separados por comas; vacio para dejar sin asignar",
     Locale::En => "comma-separated usernames; empty for unassigned",

@@ -3,12 +3,12 @@
 //! the only issue either of them writes.
 
 use super::relations::parse_issue_number;
-use super::{require_manage_permission, resolve_target, tracker_unavailable};
+use super::{refused, require_manage_permission, resolve_target, tracker_unavailable};
 use crate::webui::{
     AppError, State_, effective_locale, repo_link, require_csrf, require_login, tracker_client, url_encode,
 };
 use axum::extract::{Form, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Redirect, Response};
 use gitquarry_wire::tracker::{CreateIssueRequest, IssueChangeRequest, IssueFieldChange};
 
@@ -35,19 +35,6 @@ pub(crate) struct AddSubtaskForm {
     child: String,
     #[serde(default)]
     csrf: String,
-}
-
-/// What tracker found wrong with the form's own values goes back to the page
-/// holding it; anything else is [`tracker_client::app_error`]'s.
-fn refused(headers: &HeaderMap, to: &str, e: anyhow::Error) -> AppError {
-    let invalid = e
-        .downcast_ref::<tracker_client::TrackerRefusal>()
-        .is_some_and(|refusal| refusal.status == StatusCode::BAD_REQUEST);
-    if invalid {
-        AppError::flash_back(headers, to, e)
-    } else {
-        tracker_client::app_error(e)
-    }
 }
 
 /// Anyone who can see the repo may file an issue, but only who can edit the

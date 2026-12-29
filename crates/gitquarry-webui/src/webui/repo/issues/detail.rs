@@ -219,6 +219,9 @@ fn render_relations(issue: &IssueSummary, relations: &IssueRelationsDto, repo_na
         @if !relations.blocks.is_empty() {
             p class="muted" { (t::blocks_label(locale)) ": " (issue_ref_links(&relations.blocks, repo_name, locale)) }
         }
+        @if !relations.related.is_empty() {
+            p class="muted" id="issue-related-to" { (t::related_label(locale)) ": " (issue_ref_links(&relations.related, repo_name, locale)) }
+        }
         (render_mentioned_in(&relations.mentioned_in, repo_name, locale))
     }
 }
@@ -271,6 +274,33 @@ fn render_relations_form(
             div class="field" {
                 label for="issue-estimate" { (t::estimate_label(locale)) }
                 input id="issue-estimate" name="estimate" type="number" min="0" max="1000" value=(issue.estimate.map(|n| n.to_string()).unwrap_or_default()) placeholder=(t::estimate_placeholder(locale));
+            }
+            p { button type="submit" { (t::save_button(locale)) } }
+        }
+    }
+}
+
+/// `was` carries what the form was rendered with, so saving it sends only what
+/// its reader changed: a link made meanwhile, or one to an issue that can't be
+/// read and so isn't listed, stays.
+fn render_related_form(
+    issue: &IssueSummary,
+    relations: &IssueRelationsDto,
+    repo_name: &str,
+    csrf_html: &str,
+    locale: Locale,
+) -> Html {
+    let related = number_list(&relations.related, &[], 0);
+    html! {
+        h3 class="subhead" { (t::related_heading(locale)) }
+        form method="post" action="/_issues/related" id="issue-related" {
+            (PreEscaped(csrf_html))
+            input type="hidden" name="repo" value=(repo_name);
+            input type="hidden" name="number" value=(issue.number);
+            input type="hidden" name="was" value=(related);
+            div class="field" {
+                label for="issue-related-numbers" { (t::related_label(locale)) }
+                input id="issue-related-numbers" name="related" size="40" value=(related) placeholder=(t::issue_numbers_placeholder(locale));
             }
             p { button type="submit" { (t::save_button(locale)) } }
         }
@@ -434,6 +464,7 @@ pub async fn render_issue_detail(
                 p { button type="submit" { (t::save_button(locale)) } }
             }
             (render_relations_form(&issue, &relations, repo_name, &csrf_html, locale))
+            (render_related_form(&issue, &relations, repo_name, &csrf_html, locale))
         }
 
         h3 class="subhead" { (t::comments_heading(locale)) }

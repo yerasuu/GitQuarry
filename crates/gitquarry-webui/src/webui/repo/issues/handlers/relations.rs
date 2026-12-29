@@ -36,7 +36,7 @@ pub(super) fn parse_issue_number(raw: &str, locale: Locale) -> Result<u64, AppEr
         .map_err(|_| AppError::bad_request(anyhow::anyhow!("{}", t::not_an_issue_number(locale, trimmed))))
 }
 
-fn parse_issue_numbers(csv: &str, locale: Locale) -> Result<Vec<u64>, AppError> {
+pub(super) fn parse_issue_numbers(csv: &str, locale: Locale) -> Result<Vec<u64>, AppError> {
     csv.split(',')
         .filter(|part| !part.trim().is_empty())
         .map(|part| parse_issue_number(part, locale))

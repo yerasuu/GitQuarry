@@ -4,7 +4,7 @@
 
 use crate::webui::repo::require_writable_repo;
 use crate::webui::{AppError, tracker_client};
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, StatusCode};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::auth::entities::{Permission, User};
 use gitquarry_core::validate;
@@ -18,6 +18,7 @@ mod field;
 mod filters;
 mod moderation;
 mod preview;
+mod related;
 mod relations;
 mod status;
 mod subtasks;
@@ -32,6 +33,7 @@ pub(crate) use field::handler_field_post;
 pub(crate) use filters::{handler_filter_delete_post, handler_filter_save_post};
 pub(crate) use moderation::{handler_lock_post, handler_pin_post};
 pub(crate) use preview::handler_preview_post;
+pub(crate) use related::handler_related_post;
 pub(crate) use relations::handler_relations_post;
 pub(crate) use status::{handler_close_post, handler_reopen_post, handler_transition_post};
 pub(crate) use subtasks::{handler_subtask_add_post, handler_subtask_create_post};
@@ -45,6 +47,19 @@ fn tracker_unavailable(locale: Locale) -> AppError {
         "{}",
         gitquarry_i18n::shared::tracker::tracker_not_configured(locale)
     ))
+}
+
+/// What tracker found wrong with the form's own values goes back to the page
+/// holding it; anything else is [`tracker_client::app_error`]'s.
+fn refused(headers: &HeaderMap, to: &str, e: anyhow::Error) -> AppError {
+    let invalid = e
+        .downcast_ref::<tracker_client::TrackerRefusal>()
+        .is_some_and(|refusal| refusal.status == StatusCode::BAD_REQUEST);
+    if invalid {
+        AppError::flash_back(headers, to, e)
+    } else {
+        tracker_client::app_error(e)
+    }
 }
 
 /// Resolves `repo` and checks the caller can actually see it — same

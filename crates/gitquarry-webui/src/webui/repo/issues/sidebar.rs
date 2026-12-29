@@ -242,7 +242,8 @@ impl Sidebar<'_> {
         let empty = parent.is_none()
             && relations.children.issues.is_empty()
             && relations.blocked_by.is_empty()
-            && relations.blocks.is_empty();
+            && relations.blocks.is_empty()
+            && relations.related.is_empty();
         html! {
             @if empty {
                 span class="muted" { (t::sidebar_relations_none(locale)) }
@@ -259,6 +260,9 @@ impl Sidebar<'_> {
                     }
                     @if !relations.blocks.is_empty() {
                         li { (t::sidebar_blocks_count(locale, relations.blocks.len())) }
+                    }
+                    @if !relations.related.is_empty() {
+                        li { (t::sidebar_related_count(locale, relations.related.len())) }
                     }
                 }
             }
