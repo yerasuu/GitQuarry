@@ -41,7 +41,6 @@ fn before() -> String {
     audit::format_unix_secs(now() - 5000)
 }
 
-/// Dropped before the binary runs: redb holds an exclusive lock.
 async fn instance(dir: &Path) -> AppContext {
     let base = ctx(dir);
     let cipher = bootstrap::get_or_create_cipher(base.backend.as_ref(), PASSPHRASE)

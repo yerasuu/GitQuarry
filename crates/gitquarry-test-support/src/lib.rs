@@ -66,14 +66,9 @@ pub fn backend(root: &Path) -> Arc<dyn Backend> {
 /// `ssh-keygen`, whose private half was thrown away.
 pub const HYBRID_PUBKEY: &str = include_str!("mldsa44_ed25519.pub");
 
-/// The Files driver, whose revision counter is a sidecar on disk: two
-/// instances over one bucket each keep their own view, which is what a
-/// stale-etag race test needs (Redb takes a process-wide file lock).
+/// The deprecated `files` engine, for a bucket whose config names it:
+/// [`backend`] refuses a directory that holds `files` data.
 pub fn files_backend(root: &Path) -> Arc<dyn Backend> {
-    // Deliberately the deprecated Files driver: its revision counter is a
-    // sidecar on disk, so two instances over one bucket each keep their
-    // own view, which is what a stale-etag race test needs (Redb takes a
-    // process-wide file lock).
     #[allow(deprecated)]
     let params = LocalParams::new(root.to_string_lossy(), LocalEngine::Files);
     gitquarry_config::open_bucket(&s3db::BackendConfig::Local(params)).expect("opening the files engine")

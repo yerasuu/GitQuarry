@@ -37,8 +37,7 @@ fn write_config(dir: &Path) -> PathBuf {
     config
 }
 
-/// The instance of [`write_config`]. Drop it before the binary runs: redb holds
-/// an exclusive lock.
+/// The instance of [`write_config`].
 async fn instance(dir: &Path) -> AppContext {
     let base = ctx(dir);
     let cipher = bootstrap::get_or_create_cipher(base.backend.as_ref(), PASSPHRASE)

@@ -19,7 +19,6 @@ const LISTED: &str = "accounts whose stored GPG key is a private one";
 /// Stands for the material no output may show.
 const MATERIAL: &str = "lQOYBGVkeyMATERIALthatMUSTnotBEprinted";
 
-/// Dropped before the binary runs: redb holds an exclusive lock.
 async fn instance(dir: &Path) -> AppContext {
     let base = ctx(dir);
     let cipher = bootstrap::get_or_create_cipher(base.backend.as_ref(), PASSPHRASE)

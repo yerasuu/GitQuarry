@@ -26,8 +26,8 @@ KEY is an OpenSSH public key ('ssh-ed25519 AAAA... comment'), and
 --pubkey-file reads it from a file such as ~/.ssh/id_ed25519.pub. With one the
 account can push over ssh at once.
 
-Works beside a running server, except on a local `redb` bucket, which one
-process at a time can open.";
+Works beside a running server, except on a local `redb` bucket whose
+filesystem has no byte-range locks: stop the server there first.";
 
 struct Args {
     username: String,

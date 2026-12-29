@@ -19,7 +19,6 @@ const PASSPHRASE: &str = "hunter2";
 const LEFT_GROUP: &str = "a group that the repo had left";
 const NO_CONFIG: &str = "without a usable config.json";
 
-/// Dropped before the binary runs: redb holds an exclusive lock.
 async fn instance(dir: &Path) -> AppContext {
     let base = ctx(dir);
     let cipher = bootstrap::get_or_create_cipher(base.backend.as_ref(), PASSPHRASE)

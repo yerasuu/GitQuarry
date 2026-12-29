@@ -19,8 +19,6 @@ const MAIN: &str = "refs/heads/main";
 const DEV: &str = "refs/heads/dev";
 const TOKEN: &str = "test-token-297";
 
-/// An instance over the fixture's bucket; dropped before the binary runs,
-/// since redb holds an exclusive lock.
 async fn instance(dir: &Path, mirrors: &str) -> AppContext {
     let base = ctx(dir);
     let cipher = bootstrap::get_or_create_cipher(base.backend.as_ref(), PASSPHRASE)

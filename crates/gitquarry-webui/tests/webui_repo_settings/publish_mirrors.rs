@@ -671,7 +671,6 @@ async fn a_run_log_the_bucket_kept_is_listed_and_can_be_deleted_again() {
         )
         .await
         .unwrap();
-    // Over the instance's own bucket: the local engine takes one opener.
     let scratch = tempfile::tempdir().unwrap();
     let refusing = AppContext {
         backend: Undeletable::over(Arc::clone(&gq.ctx.backend), &prefix),

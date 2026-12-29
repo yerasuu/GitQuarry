@@ -115,7 +115,6 @@ fn bucket(dir: &Path) -> PathBuf {
 async fn dry_run_counts_every_collection_and_changes_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let bucket = bucket(dir.path());
-    // Dropped before the binary runs: redb holds an exclusive lock.
     plant(backend(&bucket).as_ref()).await;
     let config = config(dir.path(), &bucket, "redb");
     let before = keys(&bucket).await;

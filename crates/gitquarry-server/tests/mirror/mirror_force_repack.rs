@@ -24,8 +24,7 @@ const PASSPHRASE: &str = "hunter2";
 const REPO: &str = "alice/forced";
 const MAIN: &str = "refs/heads/main";
 
-/// An instance over the fixture's bucket; dropped before the binary runs,
-/// since redb holds an exclusive lock. `mirrors` names a fresh cache
+/// An instance over the fixture's bucket. `mirrors` names a fresh cache
 /// directory, so what it reads comes from the bucket.
 async fn instance(dir: &Path, mirrors: &str) -> AppContext {
     let base = ctx(dir);

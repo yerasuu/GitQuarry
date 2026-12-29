@@ -184,7 +184,6 @@ async fn apply_deletes_only_folder_placeholders_and_never_unexpected_data() {
     let bucket = dir.path().join("bucket");
     std::fs::create_dir(&bucket).unwrap();
     {
-        // Dropped before the binary runs: redb holds an exclusive lock.
         let b = backend(&bucket);
         for key in KNOWN.iter().chain(&UNEXPECTED) {
             let _ = b.put_cas(key, b"data".to_vec(), None).await.unwrap();
@@ -302,7 +301,6 @@ async fn a_name_a_move_left_behind_is_reported_and_released_with_apply() {
     let dir = tempfile::tempdir().unwrap();
     let config = write_config(dir.path(), &dir.path().join("bucket"));
     let uid = {
-        // Dropped before the binary runs: redb holds an exclusive lock.
         let base = ctx(dir.path());
         let cipher = bootstrap::get_or_create_cipher(base.backend.as_ref(), "hunter2")
             .await
@@ -474,7 +472,6 @@ async fn a_repo_that_opens_under_no_name_is_put_back_with_apply() {
     let dir = tempfile::tempdir().unwrap();
     let config = write_config(dir.path(), &dir.path().join("bucket"));
     let (alice, stranded, other) = {
-        // Dropped before the binary runs: redb holds an exclusive lock.
         let ctx = opened(dir.path()).await;
         let alice = OwnerRef::User(account(&ctx, "alice", None).await.uid);
         let [stranded, other] = with_a_stranded_repo(&ctx, "alice/proj").await;

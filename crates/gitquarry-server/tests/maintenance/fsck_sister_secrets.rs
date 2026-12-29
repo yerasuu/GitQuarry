@@ -121,7 +121,6 @@ fn assert_reports(text: &str) {
 async fn secrets_without_a_sister_are_deleted_only_when_applied_and_only_if_they_open() {
     for (engine, name) in [(FILES, "files"), (LocalEngine::Redb, "redb")] {
         let dir = tempfile::tempdir().unwrap();
-        // Dropped before the binary runs: redb holds an exclusive lock.
         seed(open(dir.path(), engine).as_ref()).await;
         let before = keys(open(dir.path(), engine).as_ref()).await;
 

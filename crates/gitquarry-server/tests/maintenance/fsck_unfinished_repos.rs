@@ -67,7 +67,6 @@ async fn age_note(bucket: &Path, cipher: &Cipher) {
 async fn deleting_takes_two_applies_a_day_apart() {
     let dir = tempfile::tempdir().unwrap();
     let (bucket, config) = setup(dir.path());
-    // Each backend is dropped before the binary runs: redb locks the bucket.
     let cipher = {
         let b = backend(&bucket);
         let cipher = get_or_create_cipher(b.as_ref(), "hunter2").await.unwrap();

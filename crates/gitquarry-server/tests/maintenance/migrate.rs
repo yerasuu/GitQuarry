@@ -57,8 +57,7 @@ fn migrate_as(config: &Path, actor: &str, args: &[&str]) -> Output {
         .unwrap()
 }
 
-/// The details of the `instance.migrate` entries. The local bucket takes one
-/// process at a time, so no `migrate` can run meanwhile.
+/// The details of the `instance.migrate` entries.
 async fn audited(bucket: &Path) -> Vec<String> {
     audited_in(gitquarry_test_support::backend(bucket)).await
 }
@@ -221,9 +220,6 @@ async fn a_contract_apply_enters_the_audit_trail_but_a_rolling_one_does_not() {
     let out = migrate_as(&config, "deploy", &["--apply"]);
     assert!(out.status.success(), "{}", log_of(&out));
 
-    // One backend, opened after both child processes are done: the local
-    // redb bucket takes an exclusive lock, so an open handle would make the
-    // second child fail to open the bucket at all.
     let backend = gitquarry_test_support::backend(&_bucket);
     let cipher = gitquarry_core::crypto::bootstrap::get_or_create_cipher(backend.as_ref(), "hunter2")
         .await

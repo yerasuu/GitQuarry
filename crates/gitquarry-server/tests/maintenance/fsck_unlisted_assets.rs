@@ -18,7 +18,6 @@ const PASSPHRASE: &str = "hunter2";
 const UID: &str = "0123456789abcdef0123456789abcdef";
 const LISTED: &str = "release asset bytes that no release lists";
 
-/// Dropped before the binary runs: redb holds an exclusive lock.
 async fn instance(dir: &Path) -> AppContext {
     let base = ctx(dir);
     let cipher = bootstrap::get_or_create_cipher(base.backend.as_ref(), PASSPHRASE)

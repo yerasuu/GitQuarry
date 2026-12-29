@@ -34,8 +34,6 @@ fn tools_available() -> bool {
         .all(|tool| Command::new(tool).arg("-V").output().is_ok())
 }
 
-/// The `files` engine, not `redb`: the pre-receive hook opens the bucket
-/// while the server has it open, and redb locks its file to one process.
 async fn open_ctx(root: &Path) -> AppContext {
     let config_path = root.join("gitquarry.toml");
     let config = Config::load_from(&config_path).unwrap();

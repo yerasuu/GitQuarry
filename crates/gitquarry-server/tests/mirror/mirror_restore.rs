@@ -42,10 +42,9 @@ struct Fixture {
     _target_dir: tempfile::TempDir,
 }
 
-/// An instance over the fixture's bucket. Every one must be dropped before
-/// the binary runs: redb holds an exclusive lock. `mirrors` names a fresh
-/// cache directory, so what it reads comes from the bucket, not from packs
-/// an earlier instance left on disk.
+/// An instance over the fixture's bucket. `mirrors` names a fresh cache
+/// directory, so what it reads comes from the bucket, not from packs an
+/// earlier instance left on disk.
 async fn instance(dir: &Path, mirrors: &str) -> AppContext {
     let base = ctx(dir);
     let cipher = bootstrap::get_or_create_cipher(base.backend.as_ref(), PASSPHRASE)

@@ -24,7 +24,6 @@ const SUBGROUPS: &str = ".conf/index/group-path/";
 const KEYS: &str = ".conf/index/pubkey/";
 const SECONDARY: &str = ".conf/index/secondary-email/";
 
-/// Dropped before the binary runs: redb holds an exclusive lock.
 async fn instance(dir: &Path) -> AppContext {
     let base = ctx(dir);
     let cipher = bootstrap::get_or_create_cipher(base.backend.as_ref(), PASSPHRASE)

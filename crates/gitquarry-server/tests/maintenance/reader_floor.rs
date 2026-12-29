@@ -52,7 +52,6 @@ async fn bucket_at(dir: &Path, version: u32, min_reader: u32) -> (PathBuf, Vec<(
         ),
     )
     .unwrap();
-    // Dropped before the binary runs: redb holds an exclusive lock.
     let backend = backend(&bucket);
     let cipher = bootstrap::get_or_create_cipher(backend.as_ref(), PASSPHRASE)
         .await

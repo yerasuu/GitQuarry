@@ -263,7 +263,6 @@ async fn archived_copies_the_bucket_kept_are_listed_and_can_be_purged_again() {
     let mirror = seed(&gq).await;
     let uid = gq.resolved().await.uid;
     let archive = format!("{REPOS_PREFIX}/{uid}/mirrors/.history/");
-    // Over the instance's own bucket: the local engine takes one opener.
     let scratch = tempfile::tempdir().unwrap();
     let refusing = AppContext {
         backend: Undeletable::over(Arc::clone(&gq.ctx.backend), &archive),

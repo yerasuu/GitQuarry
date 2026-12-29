@@ -48,8 +48,6 @@ fn record_as(config: &Path, actor: &str, args: &[&str]) -> Output {
         .unwrap()
 }
 
-/// Opens the bucket, so call it only once no child process is left: redb
-/// takes an exclusive lock.
 async fn entries(bucket: &Path) -> Vec<AuditEntry> {
     let backend = gitquarry_test_support::backend(bucket);
     let cipher = gitquarry_core::crypto::bootstrap::get_or_create_cipher(backend.as_ref(), "hunter2")

@@ -341,8 +341,8 @@ pub async fn run(rest: &[String]) -> Result<()> {
                     "run `gitquarry admin create NAME`",
                 ));
             }
-            // The wizard opens the bucket itself for its round trip, and a
-            // local redb bucket admits one open handle per process.
+            // The wizard builds a server backend of its own, and two at once
+            // would each fill an on-disk cache dir up to `max_bytes`.
             drop(backend);
             drop(spool);
             let web_bind = args.web_bind.clone().unwrap_or_else(|| DEFAULT_WEB_BIND.to_string());

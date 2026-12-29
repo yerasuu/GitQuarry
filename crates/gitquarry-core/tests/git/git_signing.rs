@@ -36,9 +36,7 @@ async fn a_second_instance_on_the_same_bucket_gets_the_same_key() {
     let dir = tempfile::tempdir().unwrap();
     let backend_a = backend(dir.path());
     let first = signing::load_or_create(&*backend_a, &cipher()).await.unwrap();
-    // redb allows only one open Database handle per file per process, so the
-    // first must close before the second opens — otherwise this second
-    // "instance" can't stand in for a genuinely separate process.
+    // Closed first, so the second one finds only what reached the bucket.
     drop(backend_a);
 
     // A separate backend handle over the same bucket: no shared in-memory

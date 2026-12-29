@@ -639,7 +639,7 @@ fn finish(out: std::process::Output) -> Run {
     }
 }
 
-/// A `files` bucket (two processes can share it, unlike redb) holding
+/// A `files` bucket holding
 /// `alice/canary` with a `main` branch and `canary` as its Developer, as
 /// smoke.sh needs, plus what `instance` asks for. `broken.toml` is the same
 /// config plus a tracker that is not running; with `Instance::Tracker` it

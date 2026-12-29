@@ -20,7 +20,6 @@ use std::sync::Arc;
 const PASSPHRASE: &str = "hunter2";
 const REPO: &str = "team/proj";
 
-/// Dropped before the binary runs: redb holds an exclusive lock.
 async fn instance(dir: &Path) -> AppContext {
     let base = ctx(dir);
     let cipher = bootstrap::get_or_create_cipher(base.backend.as_ref(), PASSPHRASE)

@@ -641,7 +641,6 @@ async fn a_restore_across_a_purge_does_not_bring_the_repo_back() {
         async move { purged.delete_all().await.unwrap() },
     ));
     let scratch = tempfile::tempdir().unwrap();
-    // Over the fixture's own bucket: the local engine takes one opener.
     let server = AppContext {
         backend: Arc::clone(&racing) as Arc<dyn Backend>,
         ..ctx(scratch.path())

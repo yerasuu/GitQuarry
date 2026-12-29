@@ -101,9 +101,8 @@ fn start_wizard(config: &Path, mirrors: &Path) -> (Server, u16, String) {
     panic!("the wizard never logged its setup URL");
 }
 
-/// A local redb bucket takes an exclusive lock, so the wizard can only open
-/// it for its round trip once startup has let go of the handle it used to
-/// see that no admin exists yet.
+/// A bucket with a config and no admin yet starts the wizard pre-filled, which
+/// seeds it and hands the port over to the server.
 #[tokio::test]
 async fn a_prefilled_wizard_over_a_local_redb_bucket_completes_and_hands_off() {
     let dir = tempfile::tempdir().unwrap();

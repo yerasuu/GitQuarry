@@ -33,7 +33,6 @@ async fn an_unreadable_bucket_config_fails_startup_instead_of_using_defaults() {
     )
     .unwrap();
     {
-        // Dropped before the binary runs: redb holds an exclusive lock.
         let backend = backend(&bucket);
         let cipher = bootstrap::get_or_create_cipher(backend.as_ref(), PASSPHRASE)
             .await

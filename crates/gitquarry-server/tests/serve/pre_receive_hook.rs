@@ -83,9 +83,7 @@ impl Fixture {
         Self::with_engine(object_format, owner, "redb").await
     }
 
-    /// `engine = "files"` variant for tests that race two hook processes:
-    /// redb holds an exclusive file lock, so only one hook could open the
-    /// bucket at a time and the second one died with an internal error.
+    /// The fixture over either local engine, `redb` or `files`.
     async fn with_engine(object_format: &str, owner: Owner, engine: &str) -> Self {
         Self::with_engine_and_hooks(object_format, owner, engine, "").await
     }
@@ -127,7 +125,6 @@ impl Fixture {
 
         let repo_uid = Uid::new();
         {
-            // Dropped before the binary runs: redb holds an exclusive lock.
             let backend = match engine {
                 "files" => {
                     // Bootstrap with the SAME engine the hook will open:
@@ -202,8 +199,8 @@ impl Fixture {
         "0".repeat(self.base.len())
     }
 
-    /// Opens the bucket the same engine the toml names: a mismatched
-    /// reader either locks the bucket (redb) or refuses its leftovers.
+    /// Opens the bucket with the engine the toml names: s3db refuses a
+    /// directory that holds the other one's data.
     fn reader_backend(&self) -> Arc<dyn Backend> {
         if self.files {
             gitquarry_test_support::files_backend(&self.dir.path().join("bucket"))

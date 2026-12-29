@@ -24,7 +24,6 @@ const UNCHECKED: &str = "avatar images that couldn't be checked, never deleted";
 /// The id of an upload whose record doesn't name it.
 const UPLOAD: &str = "0123456789abcdef0123456789abcdef";
 
-/// Dropped before the binary runs: redb holds an exclusive lock.
 async fn instance(base: AppContext) -> AppContext {
     let cipher = bootstrap::get_or_create_cipher(base.backend.as_ref(), PASSPHRASE)
         .await
