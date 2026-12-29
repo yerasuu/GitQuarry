@@ -72,11 +72,15 @@ pub enum Command {
         #[command(flatten)]
         repo: Target,
     },
-    /// Create an empty repo (instance admins, token with repo:admin)
+    /// Create an empty repo in your namespace or a group you own (token with repo:create)
     #[command(after_help = "\
-A new repo is not added to the token that created it: name it with
-`gq token add-repo` (or grant it on /_account/pat) before reading or writing
-it with this token.
+A new repo is not added to the token that created it: before reading or writing
+it with this token, name it with `gq token add-repo`, if the token may add what
+it creates, or grant it on /_account/pat.
+
+A token can be held to some of your namespaces; `gq api whoami` shows them
+in create_in. With repo:admin and no repo:create, an instance admin creates in
+any namespace, and nobody else in any.
 
 Examples:
   gq repo create api --namespace team --description \"The API\"

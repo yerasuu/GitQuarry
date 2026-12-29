@@ -10,7 +10,7 @@ Personal access tokens, the `/_api/v1` resources, search, committing, discovery,
 works: git tokens clone and push over HTTPS, API tokens work on `/_api/v1`
 and `/_packages/*`. An API token carries scopes, a ceiling per repo and
 optional paths. The page starts from a use (clone and push, read-only CI, `gq`,
-publishing packages), lists the repos you hold a permission on, and says what the
+creating repos, publishing packages), lists the repos you hold a permission on, and says what the
 token will be able to do before you create it. The read-only scopes
 (`repo:read`, `tracker:read`, `packages:read`, `account:read`, `admin:read`) are how a token is kept to
 reading. `repo:write` never merges (see [Merging](#merging) below).
@@ -59,6 +59,39 @@ What withholding `repo:merge` does not stop:
   own rules, and a federation token created with "merge" merges through `/_api/pulls`.
   Don't hand those to an agent that must not merge.
 
+### Creating repos
+
+`repo:create` makes empty repos and does nothing else: a token with only that
+scope names no repo, and reads and changes none, not even those it creates.
+
+- It creates in its owner's personal namespace and in the groups they own, or
+  own through a group they are inside of, checked on each request. An owner who
+  stops owning a group leaves the token with nothing to create there. Being an
+  instance admin adds no namespace.
+- It can be held to some of those when it is made: on `/_account/pat` with "only
+  in these", or with `--create-in` in `gitquarry token create`. A group includes
+  those inside it. A place is the group or account itself, not its name: a new
+  group with the name of a deleted one isn't it.
+- Any other namespace is `forbidden`, the same whether it exists or not.
+- It can be let add the repos it creates to itself ("it may add the repos it
+  creates to itself", or `--add-created`), with `POST /_api/v1/tokens/self/repos`.
+  Then its other scopes work on them, and it needs no repo to begin with: an agent
+  that makes its own repos and touches nothing else.
+- A token that also reaches the group or personal namespace a repo is created in
+  has that repo at once, as every other there.
+
+`GET /_api/v1/whoami` and `/tokens` say it in `create_in`: `null` for nowhere,
+`"own"` for wherever its owner may, `{"listed": [uid...]}` for the chosen places
+and `"instance"` for the older way below. `adds_created` says whether it adds what
+it creates.
+
+`repo:admin` alone still creates as it always did: in any namespace, and only while
+the token's owner is an instance admin. The owner of a group gets nothing new from
+a token with it. A token with both scopes creates where `repo:create` lets it.
+
+On the web anybody signed in creates repos on `/_new`, in the same places as with
+`repo:create`, and an instance admin in any.
+
 ### Managing groups
 
 Creating a subgroup, editing a group's description and adding, changing or
@@ -88,7 +121,7 @@ How long a token may live depends on the most powerful thing it can do:
 | Token with | Default | Maximum | `[api]` key |
 | --- | --- | --- | --- |
 | `admin:read` or `admin:write` | 30 days | 30 days | `max_admin_token_lifetime_days` |
-| `repo:admin` or `groups:write` | 30 days | 90 days | `max_sensitive_token_lifetime_days` |
+| `repo:admin`, `repo:create` or `groups:write` | 30 days | 90 days | `max_sensitive_token_lifetime_days` |
 | anything else, git tokens included | 90 days | 365 days | `max_token_lifetime_days` |
 
 The maximum holds wherever an expiry is set: creating a token on
@@ -133,7 +166,8 @@ through the API too:
 A token answer has `owner_uid`, `label`, `kind` (`git` or `api`), `scopes`,
 `repos` (`[{repo_uid, ceiling, paths}]`), `namespaces` (`[{uid, ceiling}]`, the
 [places](#groups-and-personal-namespaces) it covers), `expires_at`, `last_used_at` and
-`current`, and never a secret or hash. `scopes`, here and in `whoami`, leaves
+`current`, `create_in` and `adds_created` ([creating repos](#creating-repos)), and
+never a secret or hash. `scopes`, here and in `whoami`, leaves
 out those that another one in the list includes: a token made with `repo:read`
 and `repo:write` answers `repo:write`. Another user's token is the same
 `not_found` as a missing one unless an admin with `admin:read` asks.
@@ -266,7 +300,7 @@ changes, and everything in a repo below it:
 | `GET`, `PATCH`, `DELETE /_api/v1/repos/{uid}/releases/{tag}` | One release; edit its title, notes, draft and prerelease flags; delete it and its assets (the tag stays) |
 | `POST /_api/v1/repos/{uid}/releases/{tag}/assets?name=` | Upload the request body as an asset, streamed, up to 2 GiB and within the owner's storage quota (`403 forbidden` past it) |
 | `GET`, `DELETE /_api/v1/repos/{uid}/releases/{tag}/assets/{name}` | Download an asset, delete it |
-| `POST /_api/v1/tokens/self/repos` `{"repos": [uid...], "ceiling"}` | Add repos this token created or forked to its own scope (`repo:admin`; 32 per request, 256 per token; a repeat changes nothing) |
+| `POST /_api/v1/tokens/self/repos` `{"repos": [uid...], "ceiling"}` | Add repos this token created or forked to its own scope (`adds_created`: `repo:admin`, or `repo:create` [with that option](#creating-repos); 32 per request, 256 per token; a repeat changes nothing) |
 
 Users and groups, by uid, with the web UI's rules (`/_users`, `/_groups`):
 

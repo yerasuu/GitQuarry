@@ -22,14 +22,14 @@ gq auth status
 | Command | What it does |
 | --- | --- |
 | `gq auth login --with-token` / `status` / `logout` | Store (from stdin, checked against `/whoami`; in the system keyring if there is one), show, forget a token |
-| `gq repo list` / `view` / `create` / `fork` / `edit` | Repos the token names; create needs `repo:admin` and an instance admin. `edit` makes a repo private or archives it; another visibility, or unarchiving, is done in its settings on the web |
+| `gq repo list` / `view` / `create` / `fork` / `edit` | Repos the token names; create needs `repo:create`, in your namespace or a group you own (or `repo:admin` and an instance admin, in any). `edit` makes a repo private or archives it; another visibility, or unarchiving, is done in its settings on the web |
 | `gq code tree` / `cat` / `log` / `diff` / `search` | Read a repo at any revision; `cat --lines A:B`, `search` is a fixed string |
 | `gq search QUERY [--type repos\|merges\|commits\|code] [--repo NAME] [--namespace NS] [--status S]` | Search across the token's repos (`GET /_api/v1/search`); `--type code` needs `--repo` |
 | `gq code commit --branch B -m MSG --put PATH=FILE --delete PATH --move FROM=TO [--base SHA] [--create-branch]` | Commit local files to a branch that is neither the default nor protected; without `--base`, the branch's head now |
-| `gq token add-repo UID... [--ceiling TIER]` | Name repos this token created or forked in its own scope, by the uid `gq repo create` or `fork` printed (`repo:admin`; 32 per call, 256 per token; a repeat changes nothing) |
+| `gq token add-repo UID... [--ceiling TIER]` | Name repos this token created or forked in its own scope, by the uid `gq repo create` or `fork` printed (`repo:admin`, or `repo:create` made to [add what it creates](api.md#creating-repos); 32 per call, 256 per token; a repeat changes nothing) |
 | `gq token audit [--since TIME] [--action ACTION]` | What this token did (`GET /_api/v1/tokens/self/audit`), newest first |
 | `gq token edit UID [--label TEXT] [--scope SCOPE]... [--repo REPO:TIER]... [--path REPO:PATH]... [--expires-days N]` | Change a token of yours, keeping its secret (`account:write`, or no scope to take from this token itself). This token must have every scope, repo, tier and path the other has, even to take from it or rename it, so it can't edit a git token. The other gets more only if this one also has all it ends up with and lasts as long, and can't be renewed past this one's expiry afterwards. The rest is done on `/_account/pat`; revoking needs only `account:write`. An admin's `admin:write` takes access or time from anyone's that this token covers |
-| `gq token renew [UID] [--days N]` / `revoke [UID] [--yes]` | Push a token's expiry to N days from now (default 90, or 30 with `repo:admin` or `admin:*`), within [the maximum of what it can do](api.md#lifetime), or revoke it (asks first); this token unless a uid is given. Another token is never renewed past this one's expiry, nor can it renew itself past that date afterwards |
+| `gq token renew [UID] [--days N]` / `revoke [UID] [--yes]` | Push a token's expiry to N days from now (default 90, or 30 with `repo:admin`, `repo:create` or `admin:*`), within [the maximum of what it can do](api.md#lifetime), or revoke it (asks first); this token unless a uid is given. Another token is never renewed past this one's expiry, nor can it renew itself past that date afterwards |
 | `gq token list [--user NAME]` / `view UID` | Your tokens (`account:read`), or a user's for an admin (`admin:read`) |
 | `gq user list [--username NAME]` / `view [NAME]` / `edit [NAME]` | Look users up; your own preferences (`--theme`, `--text-size`, `--density`, `--locale`); an admin's `--storage-quota BYTES\|none`. Who is an instance admin is changed on `/_users` |
 | `gq user create NAME` | Create a user (admin, `admin:write`). Nobody can sign in to a new one until an admin adds a password, a key or an email on `/_users`, where they may make it an instance admin too, and where they delete one |
@@ -224,7 +224,7 @@ own:
 At startup `gq mcp` asks the server what the token holds and refuses one with any
 scope but `repo:read`, `repo:write`, `tracker:read`, `tracker:write`,
 `packages:read` and `packages:write` (exit 1), with or without `--allow-write`:
-so `repo:admin`, `repo:merge`, `account:*`, `admin:*` and a scope newer than
+so `repo:admin`, `repo:create`, `repo:merge`, `account:*`, `admin:*` and a scope newer than
 this `gq` are refused. `repo:write` and `tracker:write` are accepted without that
 flag but no tool writes with them, and no tool uses `packages:*` at all. An agent
 that also has a shell could use any of them: leave them out. Only the tools the token can use are offered: the issue ones need a

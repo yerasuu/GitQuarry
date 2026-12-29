@@ -28,6 +28,7 @@ What to give it:
   repo:write, tracker:write  change them too, except merging
   repo:merge                 `gq mr merge`
   repo:admin                 a repo's settings, and `gq repo create` for an instance admin
+  repo:create                `gq repo create` in your namespace and groups, no repo needed
   account:read               `gq token list`, `gq group list`
 Name each repo it needs, as reporter to read or developer to write.
 Paths are optional: a directory or file of a repo, to reach nothing else.

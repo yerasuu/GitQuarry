@@ -51,7 +51,7 @@ Examples:
         /// The token's uid, as `gq token list` shows it
         uid: String,
     },
-    /// Name repos this token created or forked in its own scope (token with repo:admin)
+    /// Name repos this token created or forked in its own scope (repo:admin, or a repo:create that adds them)
     #[command(after_help = "\
 Only repos this very token created or forked can be added; any other repo
 answers not found. A repo is given by the uid `gq repo create` or `gq repo
@@ -132,11 +132,11 @@ Examples:
         #[command(flatten)]
         write: WriteArgs,
     },
-    /// Push a token's expiry to N days from now (default 90, or 30 with repo:admin or admin:*)
+    /// Push a token's expiry to N days from now (default 90, or 30 with repo:admin, repo:create or admin:*)
     #[command(after_help = "\
 Sets the expiry, it doesn't add to it: fewer days than the token has left
 shorten it. The server refuses more days than its maximum for what the token
-can do (30 with admin:read or admin:write, 90 with repo:admin and 365 for the
+can do (30 with admin:read or admin:write, 90 with repo:admin or repo:create, 365 for the
 rest, unless the operator set others), and never renews past the token's
 creation plus that maximum, nor past the expiry an edit cut it to. The default
 stops at both. Scopes, repos and paths never change. An expired token can't
