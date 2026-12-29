@@ -201,33 +201,35 @@ pub(super) fn render_perm_grid_fragment(
                                 (PreEscaped(csrf))
                                 input type="hidden" name="conf_action" value="set_perm";
                                 input type="hidden" name="username" value=(user.username);
-                                label {
-                                    // Checked only in a refused form: `granted`
-                                    // only ever lists rows with a real current
-                                    // permission, so "none" is always the
-                                    // change, never the starting state.
-                                    input type="radio" name="perm" value="none" checked[picked == "none"];
-                                    " " (t::radio_none_label(locale))
-                                }
-                                label {
-                                    input type="radio" name="perm" value="guest" checked[picked == "guest"];
-                                    " " (t::radio_guest_label(locale))
-                                }
-                                label {
-                                    input type="radio" name="perm" value="reporter" checked[picked == "reporter"];
-                                    " " (t::radio_reporter_label(locale))
-                                }
-                                label {
-                                    input type="radio" name="perm" value="developer" checked[picked == "developer"];
-                                    " " (t::radio_developer_label(locale))
-                                }
-                                label {
-                                    input type="radio" name="perm" value="maintainer" checked[picked == "maintainer"];
-                                    " " (t::radio_maintainer_label(locale))
-                                }
-                                label {
-                                    input type="radio" name="perm" value="owner" checked[picked == "owner"];
-                                    " " (t::radio_owner_label(locale))
+                                span class="radio-group" {
+                                    label {
+                                        // Checked only in a refused form: `granted`
+                                        // only ever lists rows with a real current
+                                        // permission, so "none" is always the
+                                        // change, never the starting state.
+                                        input type="radio" name="perm" value="none" checked[picked == "none"];
+                                        " " (t::radio_none_label(locale))
+                                    }
+                                    label {
+                                        input type="radio" name="perm" value="guest" checked[picked == "guest"];
+                                        " " (t::radio_guest_label(locale))
+                                    }
+                                    label {
+                                        input type="radio" name="perm" value="reporter" checked[picked == "reporter"];
+                                        " " (t::radio_reporter_label(locale))
+                                    }
+                                    label {
+                                        input type="radio" name="perm" value="developer" checked[picked == "developer"];
+                                        " " (t::radio_developer_label(locale))
+                                    }
+                                    label {
+                                        input type="radio" name="perm" value="maintainer" checked[picked == "maintainer"];
+                                        " " (t::radio_maintainer_label(locale))
+                                    }
+                                    label {
+                                        input type="radio" name="perm" value="owner" checked[picked == "owner"];
+                                        " " (t::radio_owner_label(locale))
+                                    }
                                 }
                                 (confirm.inline(locale))
                                 button type="submit" { (t::save_button(locale)) }
@@ -243,11 +245,13 @@ pub(super) fn render_perm_grid_fragment(
             (PreEscaped(csrf))
             input type="hidden" name="conf_action" value="set_perm";
             input type="text" name="username" required value=[adding.map(|form| &form.username)] placeholder=(t::username_placeholder(locale));
-            label { input type="radio" name="perm" value="guest" checked[new_tier == "guest"]; " " (t::radio_guest_label(locale)) }
-            label { input type="radio" name="perm" value="reporter" checked[new_tier == "reporter"]; " " (t::radio_reporter_label(locale)) }
-            label { input type="radio" name="perm" value="developer" checked[new_tier == "developer"]; " " (t::radio_developer_label(locale)) }
-            label { input type="radio" name="perm" value="maintainer" checked[new_tier == "maintainer"]; " " (t::radio_maintainer_label(locale)) }
-            label { input type="radio" name="perm" value="owner" checked[new_tier == "owner"]; " " (t::radio_owner_label(locale)) }
+            span class="radio-group" {
+                label { input type="radio" name="perm" value="guest" checked[new_tier == "guest"]; " " (t::radio_guest_label(locale)) }
+                label { input type="radio" name="perm" value="reporter" checked[new_tier == "reporter"]; " " (t::radio_reporter_label(locale)) }
+                label { input type="radio" name="perm" value="developer" checked[new_tier == "developer"]; " " (t::radio_developer_label(locale)) }
+                label { input type="radio" name="perm" value="maintainer" checked[new_tier == "maintainer"]; " " (t::radio_maintainer_label(locale)) }
+                label { input type="radio" name="perm" value="owner" checked[new_tier == "owner"]; " " (t::radio_owner_label(locale)) }
+            }
             (confirm.inline(locale))
             button type="submit" { (t::add_button(locale)) }
         }

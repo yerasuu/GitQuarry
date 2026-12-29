@@ -41,6 +41,9 @@ form button:active { background: var(--surface-4); box-shadow: none; }
    background) — this is the one cross-browser-safe way to tint them without
    rebuilding the control from scratch. */
 input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
+/* A line breaks between options, never between a radio and its own label. */
+.radio-group { display: inline-flex; flex-wrap: wrap; gap: 0.2em 0.8em; }
+.radio-group label { white-space: nowrap; }
 /* Narrow-viewport overrides live in their own `mobile.css` now — see that
    file's own doc comment for why. */
 

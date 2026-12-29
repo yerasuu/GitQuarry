@@ -299,3 +299,15 @@ async fn a_maintainer_another_process_has_just_demoted_changes_nothing() {
         assert!(dave.unwrap().repos.is_empty(), "close_account: {close_account}");
     }
 }
+
+#[tokio::test]
+async fn each_role_radio_stays_on_the_line_of_its_label() {
+    let gq = Instance::new().await;
+    gq.user_with_perm("bob", Permission::Developer).await;
+    let root = gq.login("root").await;
+    let html = gq.get(&settings_url("settings_permissions"), Some(&root)).await.body;
+    // bob's row and the form that adds access.
+    assert_eq!(html.matches(r#"<span class="radio-group">"#).count(), 2, "{html}");
+    let css = gq.get("/_assets/style.css", None).await.body;
+    assert!(css.contains(".radio-group label { white-space: nowrap; }"), "{css}");
+}
