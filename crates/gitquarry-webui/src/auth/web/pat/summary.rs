@@ -4,7 +4,6 @@ use super::editing::{Editing, edit_refusal};
 use super::form::PatForm;
 use super::plan::{Grant, plan, refusal};
 use super::{failed, view};
-use crate::auth::web::reauth::can_reauth;
 use axum::http::HeaderMap;
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
@@ -29,7 +28,7 @@ pub(super) struct Reach {
     scopes: Option<Vec<ApiScope>>,
     repos: Vec<RepoReach>,
     expires_at: Option<String>,
-    /// Saving it takes a password or a 2FA code.
+    /// Saving it takes confirming who its owner is.
     asks_identity: bool,
 }
 
@@ -118,7 +117,7 @@ impl Reach {
     ) -> Result<Self, String> {
         let (change, names) = editing.change(ctx, headers, form, locale).await?;
         let edited = plan_edit(ctx, editing.token.clone(), &change).map_err(|e| edit_refusal(e, locale))?;
-        let asks_identity = edited.widens() && can_reauth(me);
+        let asks_identity = edited.widens();
         let grant = Grant {
             repos: edited.after.scopes,
             names,

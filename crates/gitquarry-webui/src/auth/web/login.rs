@@ -34,8 +34,9 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use gitquarry_core::app::{AppContext, Attempt};
 use gitquarry_core::auth::entities::User;
 use gitquarry_core::storage::uid::Uid;
+use gitquarry_wire::time::unix_secs;
 use maud::html;
-use openidconnect::core::CoreAuthenticationFlow;
+use openidconnect::core::{CoreAuthPrompt, CoreAuthenticationFlow};
 use openidconnect::{AuthorizationCode, CsrfToken, Nonce, PkceCodeChallenge, PkceCodeVerifier, Scope, TokenResponse};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -56,6 +57,9 @@ const LOGIN_CSRF_TTL_SECS: i64 = 600;
 /// Shorter than [`FLOW_TTL_SECS`]: this step is one code entry, not an IdP
 /// round trip.
 const PENDING_TOTP_TTL_SECS: i64 = 300;
+/// How long a sign-in through the provider also confirms who is there, for an
+/// account with nothing else to confirm it with (`super::reauth`).
+const RECENT_SIGN_IN_SECS: u64 = 300;
 
 /// What survives the redirect to the IdP and back: the CSRF/nonce/PKCE
 /// values `openidconnect` generated for this attempt, plus where to send
@@ -74,6 +78,32 @@ struct FlowCookie {
     return_to: String,
     #[serde(default)]
     exp: u64,
+    /// The account a signed-in browser is confirming it is still its owner:
+    /// the round trip must come back as this one, or it changes nothing.
+    /// `None` for a plain login.
+    #[serde(default)]
+    confirm: Option<Uid>,
+}
+
+/// How a session's owner proved who they were.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(super) enum Method {
+    Password,
+    Totp,
+    Passkey,
+    Oidc,
+    /// One that another release seals: reading it must not end the session.
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+struct Authentication {
+    how: Method,
+    /// Unix seconds. `None` when the provider sent the browser back without
+    /// saying when it last asked for a credential: it may have been days ago.
+    at: Option<u64>,
 }
 
 /// Who a session cookie names, before it's resolved against `access.json`
@@ -100,6 +130,10 @@ struct SessionCookie {
     /// nothing.
     #[serde(default)]
     uid: Option<Uid>,
+    /// `None` in a cookie sealed before this field existed, which counts as
+    /// not recently authenticated. A release without the field ignores it.
+    #[serde(default)]
+    auth: Option<Authentication>,
 }
 
 /// What survives the redirect from `/_login` to `/_login_totp` and back: the
@@ -138,11 +172,11 @@ pub(super) fn deadline(ttl_secs: i64) -> u64 {
 /// `true` if `exp` is in the past. Used on the way *in*, so a cookie a
 /// client chose to keep past its `Max-Age` is rejected on its own terms.
 pub(super) fn expired(exp: u64) -> bool {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    exp < now
+    exp < unix_secs()
+}
+
+fn is_recent(at: u64) -> bool {
+    unix_secs().saturating_sub(at) <= RECENT_SIGN_IN_SECS
 }
 
 fn build_session_cookie(
@@ -150,12 +184,14 @@ fn build_session_cookie(
     cipher: &gitquarry_core::crypto::Cipher,
     subject: SessionSubject,
     account: Option<&User>,
+    auth: Authentication,
 ) -> Result<(axum::http::HeaderName, String)> {
     let session = SessionCookie {
         subject,
         exp: deadline(SESSION_TTL.as_secs() as i64),
         epoch: account.map_or(0, |u| u.session_epoch),
         uid: account.map(|u| u.uid.clone()),
+        auth: Some(auth),
     };
     let sealed = cipher.seal(
         SESSION_COOKIE,
@@ -179,6 +215,7 @@ pub(super) fn issue_session(
     headers: &HeaderMap,
     cipher: &gitquarry_core::crypto::Cipher,
     user: &User,
+    how: Method,
     spent: &[&str],
     mut response: Response,
     locale: gitquarry_i18n::Locale,
@@ -188,6 +225,10 @@ pub(super) fn issue_session(
         cipher,
         SessionSubject::Username(user.username.clone()),
         Some(user),
+        Authentication {
+            how,
+            at: Some(unix_secs()),
+        },
     )?;
     let cleared = spent.iter().map(|name| set_cookie(headers, name, "", 0));
     for (header, value) in std::iter::once(session).chain(cleared) {
@@ -460,6 +501,7 @@ pub(crate) async fn handler_login_local(
         &headers,
         &ctx.cipher,
         &user,
+        Method::Password,
         &[],
         Redirect::to(&return_to).into_response(),
         locale,
@@ -608,6 +650,7 @@ pub(crate) async fn handler_login_totp_post(
         &headers,
         &ctx.cipher,
         &user,
+        Method::Totp,
         &[PENDING_TOTP_COOKIE],
         Redirect::to(&pending.return_to).into_response(),
         locale,
@@ -616,6 +659,9 @@ pub(crate) async fn handler_login_totp_post(
 
 /// `GET /_login_oidc`: starts the IdP round trip (was the whole body of
 /// `/_login` before local admin login existed).
+///
+/// With `?confirm=1` a signed-in account confirms it is still its owner: the
+/// provider is asked for a credential even if it remembers the browser.
 pub(crate) async fn handler_login_oidc(
     State(ctx): State_,
     Query(params): Query<HashMap<String, String>>,
@@ -628,16 +674,25 @@ pub(crate) async fn handler_login_oidc(
         .context(gitquarry_i18n::shared::oidc::oidc_not_configured(locale))
         .map_err(AppError::bad_request)?;
 
+    let confirm = if params.contains_key("confirm") {
+        current_user(&ctx, &headers).await.map(|me| me.uid)
+    } else {
+        None
+    };
+
     let (pkce_challenge, pkce_verifier) = PkceCodeChallenge::new_random_sha256();
-    let (auth_url, csrf, nonce) = client
+    let mut request = client
         .authorize_url(
             CoreAuthenticationFlow::AuthorizationCode,
             CsrfToken::new_random,
             Nonce::new_random,
         )
         .add_scope(Scope::new("email".to_string()))
-        .set_pkce_challenge(pkce_challenge)
-        .url();
+        .set_pkce_challenge(pkce_challenge);
+    if confirm.is_some() {
+        request = request.add_prompt(CoreAuthPrompt::Login).set_max_age(Duration::ZERO);
+    }
+    let (auth_url, csrf, nonce) = request.url();
 
     let return_to = params
         .get("return_to")
@@ -649,6 +704,7 @@ pub(crate) async fn handler_login_oidc(
         pkce_verifier: pkce_verifier.secret().clone(),
         return_to,
         exp: deadline(FLOW_TTL_SECS),
+        confirm,
     };
     let sealed = ctx.cipher.seal(
         FLOW_COOKIE,
@@ -675,6 +731,27 @@ pub(crate) struct CallbackParams {
     error_description: Option<String>,
 }
 
+/// The live OIDC round trip this browser started.
+fn open_flow(ctx: &AppContext, headers: &HeaderMap, locale: gitquarry_i18n::Locale) -> Result<FlowCookie, AppError> {
+    let raw = get_cookie(headers, FLOW_COOKIE)
+        .context(gitquarry_i18n::shared::oidc::no_oidc_login_in_progress(locale))
+        .map_err(AppError::bad_request)?;
+    let sealed = B64
+        .decode(raw)
+        .context(gitquarry_i18n::shared::oidc::invalid_oidc_flow_cookie(locale))
+        .map_err(AppError::bad_request)?;
+    let plain = ctx.cipher.open(FLOW_COOKIE, &sealed).map_err(AppError::bad_request)?;
+    let flow: FlowCookie =
+        serde_json::from_slice(&plain).context(gitquarry_i18n::shared::oidc::corrupt_oidc_flow_cookie(locale))?;
+    if expired(flow.exp) {
+        return Err(AppError::bad_request(anyhow::anyhow!(
+            "{}",
+            gitquarry_i18n::shared::oidc::no_oidc_login_in_progress(locale)
+        )));
+    }
+    Ok(flow)
+}
+
 pub(crate) async fn handler_callback(
     State(ctx): State_,
     Query(params): Query<CallbackParams>,
@@ -689,10 +766,18 @@ pub(crate) async fn handler_callback(
 
     if let Some(err) = params.error {
         let desc = params.error_description.unwrap_or_default();
-        return Err(AppError::bad_request(anyhow::anyhow!(
+        let refusal = anyhow::anyhow!(
             "{}",
             gitquarry_i18n::shared::oidc::oidc_provider_rejected_login(locale, &err, &desc)
-        )));
+        );
+        // Whoever was confirming still has a session and a form to go back to.
+        let confirming = open_flow(&ctx, &headers, locale)
+            .ok()
+            .filter(|flow| flow.confirm.is_some() && params.state.as_ref() == Some(&flow.csrf));
+        return Err(match confirming {
+            Some(flow) => AppError::flash_back(&headers, &flow.return_to, refusal),
+            None => AppError::bad_request(refusal),
+        });
     }
     let code = params
         .code
@@ -703,26 +788,7 @@ pub(crate) async fn handler_callback(
         .context(gitquarry_i18n::shared::oidc::missing_state_param(locale))
         .map_err(AppError::bad_request)?;
 
-    let flow_raw = get_cookie(&headers, FLOW_COOKIE)
-        .context(gitquarry_i18n::shared::oidc::no_oidc_login_in_progress(locale))
-        .map_err(AppError::bad_request)?;
-    let flow_sealed = B64
-        .decode(flow_raw)
-        .context(gitquarry_i18n::shared::oidc::invalid_oidc_flow_cookie(locale))
-        .map_err(AppError::bad_request)?;
-    let flow_plain = ctx
-        .cipher
-        .open(FLOW_COOKIE, &flow_sealed)
-        .map_err(AppError::bad_request)?;
-    let flow: FlowCookie =
-        serde_json::from_slice(&flow_plain).context(gitquarry_i18n::shared::oidc::corrupt_oidc_flow_cookie(locale))?;
-    if expired(flow.exp) {
-        return Err(AppError::bad_request(anyhow::anyhow!(
-            "{}",
-            gitquarry_i18n::shared::oidc::no_oidc_login_in_progress(locale)
-        )));
-    }
-
+    let flow = open_flow(&ctx, &headers, locale)?;
     if flow.csrf != state {
         return Err(AppError::bad_request(anyhow::anyhow!(
             "{}",
@@ -776,6 +842,33 @@ pub(crate) async fn handler_callback(
         .ok()
         .flatten();
 
+    let asked_at = claims
+        .auth_time()
+        .map(|at| u64::try_from(at.timestamp()).unwrap_or(0).min(unix_secs()));
+    let asked_at = if let Some(expected) = &flow.confirm {
+        let refuse = |message: String| AppError::flash_back(&headers, &flow.return_to, anyhow::anyhow!(message));
+        // Both ends: somebody else may have signed in here, or at the
+        // provider, since the round trip started.
+        let me = current_user(&ctx, &headers).await;
+        if [&account, &me]
+            .iter()
+            .any(|user| user.as_ref().map(|u| &u.uid) != Some(expected))
+        {
+            return Err(refuse(gitquarry_i18n::shared::oidc::confirmed_as_another_account(
+                locale,
+            )));
+        }
+        // It was told to ask again, so without the claim the answer itself is
+        // the time.
+        let at = asked_at.unwrap_or_else(unix_secs);
+        if !is_recent(at) {
+            return Err(refuse(gitquarry_i18n::shared::oidc::provider_did_not_ask_again(locale)));
+        }
+        Some(at)
+    } else {
+        asked_at
+    };
+
     // An account that enrolled TOTP keeps its second factor whichever door
     // the first one came through — the IdP proved the email, not that this
     // is the person who holds the authenticator.
@@ -814,8 +907,16 @@ pub(crate) async fn handler_callback(
         return Ok(resp);
     }
 
-    let (session_header, session_value) =
-        build_session_cookie(&headers, &ctx.cipher, SessionSubject::Email(email), account.as_ref())?;
+    let (session_header, session_value) = build_session_cookie(
+        &headers,
+        &ctx.cipher,
+        SessionSubject::Email(email),
+        account.as_ref(),
+        Authentication {
+            how: Method::Oidc,
+            at: asked_at,
+        },
+    )?;
     let (clear_header, clear_value) = set_cookie(&headers, FLOW_COOKIE, "", 0);
 
     let mut resp = Redirect::to(&flow.return_to).into_response();
@@ -894,14 +995,27 @@ pub(crate) async fn current_user(ctx: &AppContext, headers: &HeaderMap) -> Optio
     user
 }
 
-async fn current_user_uncached(ctx: &AppContext, headers: &HeaderMap) -> Option<User> {
+/// What the request's session cookie says, unexpired but not yet checked
+/// against the account it names: [`current_user`] does that.
+fn open_session(ctx: &AppContext, headers: &HeaderMap) -> Option<SessionCookie> {
     let raw = get_cookie(headers, SESSION_COOKIE)?;
     let sealed = B64.decode(raw).ok()?;
     let plain = ctx.cipher.open(SESSION_COOKIE, &sealed).ok()?;
     let session: SessionCookie = serde_json::from_slice(&plain).ok()?;
-    if expired(session.exp) {
-        return None;
-    }
+    (!expired(session.exp)).then_some(session)
+}
+
+/// Whether the provider asked the session's owner for a credential within the
+/// last [`RECENT_SIGN_IN_SECS`]. Only for a request [`current_user`] already
+/// resolved to an account.
+pub(super) fn recently_signed_in_by_oidc(ctx: &AppContext, headers: &HeaderMap) -> bool {
+    open_session(ctx, headers)
+        .and_then(|session| session.auth)
+        .is_some_and(|auth| auth.how == Method::Oidc && auth.at.is_some_and(is_recent))
+}
+
+async fn current_user_uncached(ctx: &AppContext, headers: &HeaderMap) -> Option<User> {
+    let session = open_session(ctx, headers)?;
     let user = match session.subject {
         SessionSubject::Email(email) => {
             gitquarry_core::auth::access::resolve_by_email(ctx.backend().as_ref(), &ctx.cipher, &email)

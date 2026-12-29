@@ -10,6 +10,7 @@
 //! resolved server-side, same as every other `/_account/*` section — see
 //! `crate::webui::account_settings_page`'s own doc comment.
 
+mod draft;
 mod editing;
 mod form;
 mod plan;
@@ -17,14 +18,16 @@ mod repos;
 mod summary;
 mod view;
 
+use super::reauth::{Means, Unconfirmed};
 use super::{login, reauth};
 use crate::webui::repo::can_list_repo;
 use crate::webui::{
     AppError, Flash, State_, account_settings_page, csrf_field, effective_locale, federation_ui_active,
-    layout_for_viewer, pat_js_url, require_csrf, require_login,
+    layout_for_viewer, pat_js_url, require_csrf, require_login, url_encode,
 };
+use anyhow::Context;
 use axum::extract::{Form, Query, State};
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, HeaderName};
 use axum::response::{Html, IntoResponse, Response};
 use editing::{Editing, edit_refusal};
 use form::{PatForm, Preset, Preview};
@@ -44,6 +47,9 @@ use std::collections::{BTreeSet, HashMap};
 use summary::Summary;
 use view::Page;
 
+/// The page with the form [`draft`] kept.
+const RESUME_URL: &str = "/_account/pat?resume=1";
+
 #[derive(serde::Deserialize)]
 pub(crate) struct PatQuery {
     /// The [`Preset`] to start the form filled in for; an unknown one is
@@ -53,6 +59,9 @@ pub(crate) struct PatQuery {
     /// The uid of the token to open in the edit form.
     #[serde(default)]
     edit: String,
+    /// Anything, back from the provider: the form [`draft`] kept.
+    #[serde(default)]
+    resume: String,
 }
 
 pub(crate) async fn handler_pat_get(
@@ -60,30 +69,101 @@ pub(crate) async fn handler_pat_get(
     Query(query): Query<PatQuery>,
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
-    let user = match require_login(&ctx, &headers, "/_account/pat").await {
+    let resuming = !query.resume.is_empty();
+    let here = if resuming { RESUME_URL } else { "/_account/pat" };
+    let user = match require_login(&ctx, &headers, here).await {
         Ok(u) => u,
         Err(resp) => return Ok(*resp),
     };
     let locale = effective_locale(&ctx, &headers).await;
+    let draft = resuming.then(|| draft::open(&ctx, &headers, &user)).flatten();
     let preset = Preset::find(&query.preset);
-    let (editing, refused) = match query.edit.as_str() {
+    let edit = match &draft {
+        Some(form) if form.action == "edit" => form.uid.as_str(),
+        Some(_) => "",
+        None => query.edit.as_str(),
+    };
+    let (editing, refused) = match edit {
         "" => (None, None),
         uid => match Editing::open(&ctx, &headers, &user, uid, locale).await {
             Ok(editing) => (Some(editing), None),
             Err(message) => (None, Some(message)),
         },
     };
-    let form = preset.map(Preset::form);
+    let confirmed = t::identity_confirmed(locale);
+    let lost = t::draft_lost(locale);
+    let message = match (&refused, &draft) {
+        (Some(refused), _) => Some(Flash::Err(refused)),
+        // Without a recent sign-in the provider's refusal is on the page.
+        (None, Some(_)) => login::recently_signed_in_by_oidc(&ctx, &headers).then_some(Flash::Ok(&confirmed)),
+        (None, None) => resuming.then_some(Flash::Err(&lost)),
+    };
+    let preset = preset.filter(|_| editing.is_none() && draft.is_none());
+    let form = match draft {
+        // An edit whose token can't be opened any more has no form to go in.
+        Some(form) => (form.action != "edit" || editing.is_some()).then_some(form),
+        None => preset.map(Preset::form),
+    };
     let shown = Shown {
-        form: form.as_ref().filter(|_| editing.is_none()),
+        form: form.as_ref(),
         editing: editing.as_ref(),
-        preset: preset.filter(|_| editing.is_none()),
-        message: refused.as_deref().map(Flash::Err),
+        preset,
+        message,
         created: None,
         summary: &Summary::Empty,
+        sign_in: None,
     };
     let content = page(&ctx, &headers, &user, shown, locale).await?;
-    whole_page(&ctx, &headers, content, locale).await
+    let response = whole_page(&ctx, &headers, content, locale).await?;
+    if resuming {
+        with_cookie(response, draft::forget(&headers), locale)
+    } else {
+        Ok(response)
+    }
+}
+
+fn with_cookie(
+    mut response: Response,
+    (name, value): (HeaderName, String),
+    locale: Locale,
+) -> Result<Response, AppError> {
+    let value = value
+        .parse()
+        .context(gitquarry_i18n::shared::auth::building_set_cookie(locale))?;
+    response.headers_mut().append(name, value);
+    Ok(response)
+}
+
+/// Where a refused form's owner signs in again, back to the form if it is
+/// `kept`.
+fn sign_in_url(kept: bool) -> String {
+    let back = if kept { RESUME_URL } else { "/_account/pat" };
+    format!("/_login_oidc?confirm=1&return_to={}", url_encode(back))
+}
+
+/// Why a token wasn't made or edited.
+enum Failure {
+    Refused(String),
+    /// Only for want of who asks for it; the message says how to confirm it.
+    Unconfirmed(String),
+}
+
+impl From<String> for Failure {
+    fn from(message: String) -> Self {
+        Failure::Refused(message)
+    }
+}
+
+impl Failure {
+    /// `asks` words it for an account that types a password or a code.
+    fn unconfirmed(why: Unconfirmed, means: Means, asks: fn(Locale) -> String, locale: Locale) -> Self {
+        match why {
+            Unconfirmed::Refused(message) => Failure::Refused(message),
+            Unconfirmed::Asks if means.secret => Failure::Unconfirmed(asks(locale)),
+            Unconfirmed::Asks if means.any() => Failure::Unconfirmed(t::asks_confirmation(locale)),
+            Unconfirmed::Asks => Failure::Refused(t::cannot_confirm(locale)),
+        }
+    }
 }
 
 /// What one answer of the page shows besides what is stored.
@@ -96,6 +176,9 @@ struct Shown<'a> {
     message: Option<Flash<'a>>,
     created: Option<&'a NewToken>,
     summary: &'a Summary,
+    /// Where to sign in again through the provider, for a form refused until
+    /// then.
+    sign_in: Option<String>,
 }
 
 async fn page(
@@ -113,7 +196,7 @@ async fn page(
         tokens: &tokens,
         form: shown.form.unwrap_or(&untouched),
         choices: &choices,
-        asks_identity: reauth::can_reauth(me),
+        means: Means::of(ctx, me).await,
         csrf: &csrf_field(headers),
         max_lifetime_days: ctx.api_limits.max_token_lifetime_days(),
         shown,
@@ -179,13 +262,14 @@ fn failed(error: &anyhow::Error, locale: Locale) -> String {
 pub(crate) async fn handler_pat_post(
     State(ctx): State_,
     headers: HeaderMap,
-    Form(form): Form<PatForm>,
+    Form(mut form): Form<PatForm>,
 ) -> Result<Response, AppError> {
     let me = match require_login(&ctx, &headers, "/_account/pat").await {
         Ok(u) => u,
         Err(resp) => return Ok(*resp),
     };
     require_csrf(&headers, &form.csrf)?;
+    form.forget_unknown();
     let locale = effective_locale(&ctx, &headers).await;
 
     let editing = match form.action.as_str() {
@@ -209,6 +293,7 @@ pub(crate) async fn handler_pat_post(
             message: summary.refusal().map(Flash::Err),
             created: None,
             summary: &summary,
+            sign_in: None,
         };
         let content = page(&ctx, &headers, &me, shown, locale).await?;
         return answer(&ctx, &headers, content, locale).await;
@@ -218,15 +303,32 @@ pub(crate) async fn handler_pat_post(
     let outcome = match form.action.as_str() {
         "edit" => match &editing {
             Some(Ok(editing)) => edit_token(&ctx, &headers, &me, &form, editing, locale).await,
-            Some(Err(message)) => Err(message.clone()),
-            None => Err(t::edit_gone(locale)),
+            Some(Err(message)) => Err(message.clone().into()),
+            None => Err(t::edit_gone(locale).into()),
         },
         "create" => create_token(&ctx, &headers, &me, &form, locale).await.map(|new| {
             created = Some(new);
             t::token_created(locale)
         }),
-        "revoke" => revoke_token(&ctx, &me, &form.uid, locale).await,
-        other => Err(gitquarry_i18n::shared::unknown_action(locale, other)),
+        "revoke" => revoke_token(&ctx, &me, &form.uid, locale).await.map_err(Failure::from),
+        other => Err(gitquarry_i18n::shared::unknown_action(locale, other).into()),
+    };
+
+    let mut sign_in = None;
+    let mut kept = None;
+    let outcome = match outcome {
+        Err(Failure::Unconfirmed(mut message)) => {
+            if Means::of(&ctx, &me).await.oidc {
+                kept = draft::keep(&ctx, &headers, &me, &form)?;
+                if kept.is_none() {
+                    message = t::draft_too_long(locale);
+                }
+                sign_in = Some(sign_in_url(kept.is_some()));
+            }
+            Err(message)
+        }
+        Err(Failure::Refused(message)) => Err(message),
+        Ok(message) => Ok(message),
     };
 
     let editing = open_in(&editing).filter(|_| outcome.is_err());
@@ -242,9 +344,14 @@ pub(crate) async fn handler_pat_post(
         }),
         created: created.as_ref(),
         summary: &Summary::Empty,
+        sign_in,
     };
     let content = page(&ctx, &headers, &me, shown, locale).await?;
-    answer(&ctx, &headers, content, locale).await
+    let response = answer(&ctx, &headers, content, locale).await?;
+    match kept {
+        Some(cookie) => with_cookie(response, cookie, locale),
+        None => Ok(response),
+    }
 }
 
 fn open_in(editing: &Option<Result<Editing, String>>) -> Option<&Editing> {
@@ -333,10 +440,14 @@ async fn create_token(
     me: &User,
     form: &PatForm,
     locale: Locale,
-) -> Result<NewToken, String> {
+) -> Result<NewToken, Failure> {
     let Plan { grant, lifetime } = plan(ctx, headers, form, locale).await?;
     let label = form.label.trim();
     access::validate_pat_label(label).map_err(|_| t::invalid_label(locale, access::MAX_PAT_LABEL_LEN))?;
+    let means = Means::of(ctx, me).await;
+    reauth::confirm_identity(ctx, headers, me, means, form.reauth.trim(), locale)
+        .await
+        .map_err(|why| Failure::unconfirmed(why, means, t::create_asks_identity, locale))?;
     let created = match grant.api {
         Some(api) => domain::pat::create_api(ctx, &me.uid, label, grant.repos, api, lifetime).await,
         None => domain::pat::create(ctx, &me.uid, label, grant.repos, lifetime).await,
@@ -346,7 +457,7 @@ async fn create_token(
             record(ctx, me, "pat.create", &token, named(&token)).await;
             Ok(NewToken { token, secret })
         }
-        None => Err(t::try_again(locale)),
+        None => Err(t::try_again(locale).into()),
     }
 }
 
@@ -361,7 +472,7 @@ async fn edit_token(
     form: &PatForm,
     editing: &Editing,
     locale: Locale,
-) -> Result<String, String> {
+) -> Result<String, Failure> {
     let (change, _names) = editing.change(ctx, headers, form, locale).await?;
     let edit = async |widening| {
         domain::pat::edit(ctx, &me.uid, editing.token.uid.as_str(), &change, widening)
@@ -370,12 +481,10 @@ async fn edit_token(
     };
     let mut outcome = edit(Widening::Refused).await?;
     if matches!(outcome, EditOutcome::Widens(_)) {
-        let attempt = form.reauth.trim();
-        // Not a wrong answer, so it doesn't count towards the lockout.
-        if attempt.is_empty() && reauth::can_reauth(me) {
-            return Err(t::edit_asks_identity(locale));
-        }
-        reauth::require_reauth_for_credential_change(ctx, me, attempt, locale).await?;
+        let means = Means::of(ctx, me).await;
+        reauth::confirm_identity(ctx, headers, me, means, form.reauth.trim(), locale)
+            .await
+            .map_err(|why| Failure::unconfirmed(why, means, t::edit_asks_identity, locale))?;
         outcome = edit(Widening::Confirmed).await?;
     }
     match outcome {
@@ -385,8 +494,8 @@ async fn edit_token(
             }
             Ok(t::token_edited(locale))
         }
-        EditOutcome::Refused(refused) => Err(edit_refusal(refused, locale)),
-        EditOutcome::Gone => Err(t::edit_gone(locale)),
-        EditOutcome::Widens(_) | EditOutcome::Conflict => Err(t::try_again(locale)),
+        EditOutcome::Refused(refused) => Err(edit_refusal(refused, locale).into()),
+        EditOutcome::Gone => Err(t::edit_gone(locale).into()),
+        EditOutcome::Widens(_) | EditOutcome::Conflict => Err(t::try_again(locale).into()),
     }
 }

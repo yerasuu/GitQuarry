@@ -6,6 +6,8 @@ use super::Shown;
 use super::editing::Editing;
 use super::form::{Access, FILE, OFFERED_SCOPES, PATH, PATH_KIND, PATH_REPO, PatForm, PathRow, Preset, REPO_ACCESS};
 use super::repos::{RepoChoice, RepoChoices};
+use crate::auth::web::passkey;
+use crate::auth::web::reauth::Means;
 use crate::webui::{PreEscaped, copy_button, field, render_flash, settings_section};
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::pat::{ADMIN_DEFAULT_LIFETIME_DAYS, DEFAULT_LIFETIME_DAYS, MAX_LIFETIME_DAYS};
@@ -27,8 +29,8 @@ pub(super) struct Page<'a> {
     pub(super) repo_names: &'a HashMap<Uid, String>,
     pub(super) form: &'a PatForm,
     pub(super) choices: &'a RepoChoices,
-    /// Whether the viewer has a password or a second factor to confirm with.
-    pub(super) asks_identity: bool,
+    /// What the viewer can confirm who they are with.
+    pub(super) means: Means,
     pub(super) csrf: &'a str,
     pub(super) max_lifetime_days: Option<u32>,
     pub(super) shown: Shown<'a>,
@@ -226,6 +228,7 @@ impl Page<'_> {
                 (self.paths())
                 (self.admin_warning())
                 (self.shown.summary.render(locale))
+                (self.identity(&t::create_identity_hint(locale)))
                 div class="wide pat-actions" {
                     // First, because it is the button Enter presses.
                     button type="submit" { (t::create_button(locale)) }
@@ -268,11 +271,7 @@ impl Page<'_> {
                     (self.admin_warning())
                 }
                 (self.shown.summary.render(locale))
-                @if self.asks_identity {
-                    (field(&reauth::reauth_label(locale), Some(&t::edit_identity_hint(locale)), html! {
-                        input type="password" name="reauth" size="30" autocomplete="current-password";
-                    }))
-                }
+                (self.identity(&t::edit_identity_hint(locale)))
                 div class="wide pat-actions" {
                     button type="submit" { (t::edit_save_button(locale)) }
                     (self.preview_button())
@@ -280,6 +279,32 @@ impl Page<'_> {
                 }
             }
         }
+    }
+
+    /// Where the viewer confirms who they are; `hint` says what for.
+    fn identity(&self, hint: &str) -> Html {
+        let (locale, means) = (self.locale, self.means);
+        if means.secret {
+            return field(
+                &reauth::reauth_label(locale),
+                Some(&format!("{hint} {}", reauth::reauth_hint(locale))),
+                html! { input type="password" name="reauth" size="30" autocomplete="current-password"; },
+            );
+        }
+        field(
+            &reauth::reauth_label(locale),
+            Some(hint),
+            html! {
+                @if means.passkey { (passkey::confirm_control(&t::confirm_with_passkey_button(locale))) }
+                @if means.oidc {
+                    @match &self.shown.sign_in {
+                        Some(url) => p { a class="btn" href=(url) { (t::sign_in_again_button(locale)) } " " (t::sign_in_after_changes_hint(locale)) },
+                        None => p { (t::sign_in_again_hint(locale)) },
+                    }
+                }
+                @if !means.any() { p { (t::cannot_confirm(locale)) } }
+            },
+        )
     }
 
     fn label(&self) -> Html {

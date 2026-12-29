@@ -122,7 +122,7 @@ the secret too. If it may have leaked, revoke it instead.
 
 | Where | What it may change |
 | --- | --- |
-| `/_account/pat` | Everything, on your own tokens. Giving more asks for your password or a 2FA code; an account with neither isn't asked, as for its SSH keys |
+| `/_account/pat` | Everything, on your own tokens. Giving more, like creating a token there, asks you to confirm who you are: with your password or a 2FA code, or, for an account with neither, with a passkey or by signing in through OIDC again if that was more than 5 minutes ago |
 | `gitquarry token edit` on the server | Everything, on any account's. Giving more needs `--yes` |
 | `PATCH /_api/v1/tokens/{token_uid}`, `gq token edit` | The label, and less of the rest, on the owner's own. Giving more is `forbidden`, whatever the calling token holds: a bearer token doesn't prove who sends it |
 

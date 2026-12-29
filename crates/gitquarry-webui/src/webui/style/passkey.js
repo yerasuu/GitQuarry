@@ -22,6 +22,9 @@
 //     and finish against `data-begin-url`/`data-finish-url` with
 //     `data-csrf`; finish answers `{ redirect }` once the session cookie is
 //     set, and the browser goes there.
+//   - `[data-passkey="confirm"]` (inside a form, `/_account/pat`): the same
+//     with the form's own `csrf`; finish answers `{ proof }`, which goes in
+//     the form's `reauth` field, and the form is submitted.
 
 (function () {
   "use strict";
@@ -146,10 +149,8 @@
       .catch((err) => showError(form, err));
   }
 
-  function signIn(scope) {
-    clearError(scope);
-    const csrf = scope.dataset.csrf;
-    postJson(scope.dataset.beginUrl, { csrf })
+  function assertion(scope, csrf) {
+    return postJson(scope.dataset.beginUrl, { csrf })
       .then((resp) => resp.json())
       .then((options) => {
         options.challenge = toBuffer(options.challenge);
@@ -167,15 +168,37 @@
           userHandle: credential.response.userHandle ? toBase64url(credential.response.userHandle) : null,
         }),
       )
-      .then((resp) => resp.json())
+      .then((resp) => resp.json());
+  }
+
+  function signIn(scope) {
+    clearError(scope);
+    assertion(scope, scope.dataset.csrf)
       .then((body) => {
         window.location.assign(body.redirect);
       })
       .catch((err) => showError(scope, err));
   }
 
+  function confirmForm(scope) {
+    clearError(scope);
+    const form = scope.closest("form");
+    assertion(scope, fieldValue(form, "csrf"))
+      .then((body) => {
+        scope.querySelector('[name="reauth"]').value = body.proof;
+        form.requestSubmit();
+      })
+      .catch((err) => showError(scope, err));
+  }
+
   document.addEventListener("click", (event) => {
     const button = event.target.closest("[data-passkey-start]");
+    const confirming = button && button.closest("[data-passkey='confirm']");
+    if (confirming) {
+      event.preventDefault();
+      confirmForm(confirming);
+      return;
+    }
     const scope = button && button.closest("[data-passkey='sign-in']");
     if (scope) {
       event.preventDefault();

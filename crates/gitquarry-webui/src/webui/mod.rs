@@ -558,6 +558,14 @@ fn page_routes(ctx: &Arc<AppContext>) -> Router<Arc<AppContext>> {
             post(crate::auth::web::passkey::handler_remove),
         )
         .route(
+            "/_account/passkeys/confirm/begin",
+            post(crate::auth::web::passkey::handler_confirm_begin),
+        )
+        .route(
+            "/_account/passkeys/confirm/finish",
+            post(crate::auth::web::passkey::handler_confirm_finish),
+        )
+        .route(
             "/_account/keys",
             get(crate::auth::web::keys::handler_keys_get).post(crate::auth::web::keys::handler_keys_post),
         )

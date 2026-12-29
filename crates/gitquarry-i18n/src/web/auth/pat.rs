@@ -33,8 +33,53 @@ msg!(edit_drop_unseen(count: usize) {
     Locale::En => "also take off this token's repos that you can no longer see ({count}). Left unticked, they stay as they are.",
 });
 msg!(edit_identity_hint() {
-    Locale::Es => "Solo hace falta para dar más permisos o más tiempo: tu contraseña actual, o un código 2FA si lo tienes activo.",
-    Locale::En => "Only needed to give more permissions or more time: your current password, or a 2FA code if you have it enabled.",
+    Locale::Es => "Solo hace falta para dar más permisos o más tiempo.",
+    Locale::En => "Only needed to give more permissions or more time.",
+});
+msg!(create_identity_hint() {
+    Locale::Es => "Siempre hace falta para crear un token.",
+    Locale::En => "Always needed to create a token.",
+});
+msg!(create_asks_identity() {
+    Locale::Es => "escribe tu contraseña o un código 2FA en «confirma tu identidad» y crea el token otra vez.",
+    Locale::En => "type your password or a 2FA code under \"confirm it is you\" and create the token again.",
+});
+// For an account with neither a password nor 2FA.
+msg!(asks_confirmation() {
+    Locale::Es => "falta confirmar que eres tú: usa el botón de «confirma tu identidad».",
+    Locale::En => "confirm it is you first, with the button under \"confirm it is you\".",
+});
+msg!(cannot_confirm() {
+    Locale::Es => "esta cuenta no tiene con qué confirmar tu identidad: pon una contraseña o registra una passkey en «seguridad».",
+    Locale::En => "this account has nothing to confirm it is you with: set a password or register a passkey under \"security\".",
+});
+msg!(confirm_with_passkey_button() {
+    Locale::Es => "confirmar con una passkey y guardar",
+    Locale::En => "confirm with a passkey and save",
+});
+msg!(sign_in_again_button() {
+    Locale::Es => "volver a entrar con OIDC",
+    Locale::En => "sign in again with OIDC",
+});
+msg!(sign_in_again_hint() {
+    Locale::Es => "Si no has entrado con OIDC en los últimos 5 minutos, al guardar te pedirá entrar otra vez. Lo que escribas se conserva.",
+    Locale::En => "If you haven't signed in with OIDC in the last 5 minutes, saving asks you to sign in again. What you type is kept.",
+});
+msg!(sign_in_after_changes_hint() {
+    Locale::Es => "Si cambias algo más, guarda otra vez antes de salir.",
+    Locale::En => "If you change anything else, save again before you go.",
+});
+msg!(identity_confirmed() {
+    Locale::Es => "identidad confirmada. Aquí está lo que habías escrito: revísalo y guárdalo.",
+    Locale::En => "identity confirmed. Here is what you had typed: check it and save it.",
+});
+msg!(draft_too_long() {
+    Locale::Es => "falta confirmar que eres tú, y esto es demasiado largo para conservarlo mientras tanto: cópialo, vuelve a entrar con OIDC y rellénalo en los 5 minutos siguientes.",
+    Locale::En => "confirm it is you first. This form is too long to be kept meanwhile: copy it, sign in again with OIDC and fill it in within 5 minutes.",
+});
+msg!(draft_lost() {
+    Locale::Es => "lo que habías escrito ya no está guardado; rellena el formulario otra vez.",
+    Locale::En => "what you had typed is no longer kept; fill the form in again.",
 });
 msg!(edit_asks_identity() {
     Locale::Es => "estos cambios dan al token más permisos o más tiempo. Escribe tu contraseña o un código 2FA en «confirma tu identidad» y guarda otra vez.",

@@ -3,7 +3,7 @@
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use gitquarry_test_support::{Session, ctx, send, user};
+use gitquarry_test_support::{PASSWORD, Page, Session, ctx, send, user};
 use std::sync::Arc;
 
 /// `/_account/pat` as `session` sees it, which has to render.
@@ -11,6 +11,13 @@ async fn pat_page(app: &axum::Router, session: &Session) -> String {
     let page = session.get(app, "/_account/pat").await;
     assert_eq!(page.status, StatusCode::OK, "GET /_account/pat");
     page.body
+}
+
+/// `fields` with the password every new token takes.
+async fn post_pat(app: &axum::Router, session: &Session, fields: &[(&str, &str)]) -> Page {
+    let mut all = fields.to_vec();
+    all.push(("reauth", PASSWORD));
+    session.post(app, "/_account/pat", &all).await
 }
 
 /// Owned by its namespace's user, since the form lists repositories from their
@@ -76,6 +83,7 @@ async fn create_and_revoke_share_one_async_target() {
         ("pat_action", "create"),
         ("label", "ci"),
         ("scopes", "alice/proj:developer"),
+        ("reauth", PASSWORD),
     ];
     // As `style/app.js` sends a `data-async` submit, which gets back just
     // the fragment its target names.
@@ -121,7 +129,7 @@ async fn revoking_removes_the_token_from_the_list() {
         ("label", "ci"),
         ("scopes", "alice/proj:reporter"),
     ];
-    session.post(&app, "/_account/pat", &fields).await;
+    post_pat(&app, &session, &fields).await;
 
     let html = pat_page(&app, &session).await;
     // A control named `action` would shadow the `data-async` form's own
@@ -248,7 +256,7 @@ async fn a_refusal_names_the_field_and_its_format() {
         ];
         fields.retain(|(field, _)| *field != name);
         fields.push((name, value));
-        let html = session.post(&app, "/_account/pat", &fields).await.body;
+        let html = post_pat(&app, &session, &fields).await.body;
         let start = html
             .find("flash-err")
             .unwrap_or_else(|| panic!("{name}={value}: {html}"));
@@ -268,7 +276,7 @@ async fn a_wildcard_scope_is_refused() {
     let (app, session) = app_with_alice(dir.path()).await;
 
     let fields = [("pat_action", "create"), ("label", "ci"), ("scopes", "*:owner")];
-    let html = session.post(&app, "/_account/pat", &fields).await.body;
+    let html = post_pat(&app, &session, &fields).await.body;
     assert!(html.contains("can't scope to all repos"), "{html}");
     assert!(html.contains("no tokens yet"), "{html}");
 }
@@ -285,7 +293,7 @@ async fn a_refused_token_is_shown_as_an_error_and_a_created_one_as_a_success() {
         ("repo:read", "1"),
         ("scopes", ""),
     ];
-    let html = session.post(&app, "/_account/pat", &refused).await.body;
+    let html = post_pat(&app, &session, &refused).await.body;
     assert!(html.contains("flash-err"), "{html}");
     assert!(!html.contains("flash-ok"), "{html}");
 
@@ -295,7 +303,7 @@ async fn a_refused_token_is_shown_as_an_error_and_a_created_one_as_a_success() {
         ("kind", "api"),
         ("packages:read", "1"),
     ];
-    let html = session.post(&app, "/_account/pat", &created).await.body;
+    let html = post_pat(&app, &session, &created).await.body;
     assert!(html.contains("flash-ok"), "{html}");
     assert!(!html.contains("flash-err"), "{html}");
 }
@@ -346,7 +354,7 @@ async fn an_api_token_is_created_with_its_scopes_and_paths() {
         ("tracker:write", "1"),
         ("paths", "alice/proj:services/api\r\nalice/proj:docs\r\n"),
     ];
-    let html = session.post(&app, "/_account/pat", &fields).await.body;
+    let html = post_pat(&app, &session, &fields).await.body;
     let secret = revealed_secret(&html).to_string();
     assert!(
         html.contains("API <code>repo:read</code> <code>tracker:write</code>"),
@@ -385,7 +393,7 @@ async fn the_merge_scope_has_a_box_of_its_own() {
             ("scopes", "alice/proj:developer"),
             (scope, "1"),
         ];
-        let html = session.post(&app, "/_account/pat", &fields).await.body;
+        let html = post_pat(&app, &session, &fields).await.body;
         assert!(html.contains(&format!("API <code>{scope}</code></td>")), "{html}");
     }
 }
@@ -406,7 +414,7 @@ async fn bad_paths_and_paths_on_a_git_token_are_refused() {
         ]
     };
     for paths in ["alice/proj:../etc", "alice/proj:/abs", "alice/other:src", "no-colon"] {
-        let html = session.post(&app, "/_account/pat", &api(paths)).await.body;
+        let html = post_pat(&app, &session, &api(paths)).await.body;
         assert!(!html.contains("<pre>"), "{paths}: {html}");
     }
     let no_scope = [
@@ -415,7 +423,7 @@ async fn bad_paths_and_paths_on_a_git_token_are_refused() {
         ("kind", "api"),
         ("scopes", "alice/proj:developer"),
     ];
-    let html = session.post(&app, "/_account/pat", &no_scope).await.body;
+    let html = post_pat(&app, &session, &no_scope).await.body;
     assert!(html.contains("at least one scope"), "{html}");
     let git = [
         ("pat_action", "create"),
@@ -423,7 +431,7 @@ async fn bad_paths_and_paths_on_a_git_token_are_refused() {
         ("scopes", "alice/proj:developer"),
         ("paths", "alice/proj:src"),
     ];
-    let html = session.post(&app, "/_account/pat", &git).await.body;
+    let html = post_pat(&app, &session, &git).await.body;
     assert!(html.contains("paths apply only to API tokens"), "{html}");
     assert!(pat_page(&app, &session).await.contains("no tokens yet"));
 }
@@ -442,7 +450,7 @@ async fn a_packages_token_is_created_without_a_repo() {
         ("scopes", ""),
         ("packages:write", "1"),
     ];
-    let html = session.post(&app, "/_account/pat", &packages).await.body;
+    let html = post_pat(&app, &session, &packages).await.body;
     revealed_secret(&html);
     assert!(html.contains("API <code>packages:write</code>"), "{html}");
 
@@ -456,7 +464,7 @@ async fn a_packages_token_is_created_without_a_repo() {
             ("repo:read", "1"),
         ],
     ] {
-        let html = session.post(&app, "/_account/pat", fields).await.body;
+        let html = post_pat(&app, &session, fields).await.body;
         assert!(html.contains("needs at least one repo"), "{fields:?}: {html}");
     }
 }
@@ -535,10 +543,10 @@ async fn without_a_maximum_the_form_offers_no_expiry_and_defaults_to_ninety_days
         ]
     };
     for (lifetime, days) in [("90", ""), ("30", ""), ("never", ""), ("custom", "7"), ("", "")] {
-        let html = session.post(&app, "/_account/pat", &create(lifetime, days)).await.body;
+        let html = post_pat(&app, &session, &create(lifetime, days)).await.body;
         assert!(html.contains("flash-ok"), "{lifetime}/{days}: {html}");
     }
-    let custom = session.post(&app, "/_account/pat", &create("custom", "")).await.body;
+    let custom = post_pat(&app, &session, &create("custom", "")).await.body;
     assert!(custom.contains("flash-err"), "{custom}");
 
     let stored: Vec<Option<String>> = expiries(&ctx)
@@ -588,16 +596,16 @@ async fn under_a_maximum_the_form_offers_it_instead_of_no_expiry_and_refuses_mor
         ]
     };
     for (lifetime, days) in [("never", ""), ("custom", "61"), ("90", "")] {
-        let html = session.post(&app, "/_account/pat", &create(lifetime, days)).await.body;
+        let html = post_pat(&app, &session, &create(lifetime, days)).await.body;
         assert!(html.contains("flash-err"), "{lifetime}/{days}: {html}");
     }
-    let above = session.post(&app, "/_account/pat", &create("custom", "61")).await.body;
+    let above = post_pat(&app, &session, &create("custom", "61")).await.body;
     assert!(above.contains("at most 60 days"), "{above}");
     assert!(expiries(&ctx).await.is_empty());
 
-    let html = session.post(&app, "/_account/pat", &create("max", "")).await.body;
+    let html = post_pat(&app, &session, &create("max", "")).await.body;
     assert!(html.contains("flash-ok"), "{html}");
-    let html = session.post(&app, "/_account/pat", &create("", "")).await.body;
+    let html = post_pat(&app, &session, &create("", "")).await.body;
     assert!(html.contains("flash-ok"), "{html}");
     let stored = expiries(&ctx).await;
     assert_eq!(stored.len(), 2);
@@ -635,11 +643,11 @@ async fn an_absent_maximum_offers_a_year_and_no_token_without_an_expiry() {
             ("expires_days", ""),
         ]
     };
-    let never = session.post(&app, "/_account/pat", &create("never")).await.body;
+    let never = post_pat(&app, &session, &create("never")).await.body;
     assert!(never.contains("flash-err"), "{never}");
     assert!(expiries(&ctx).await.is_empty());
 
-    let html = session.post(&app, "/_account/pat", &create("max")).await.body;
+    let html = post_pat(&app, &session, &create("max")).await.body;
     assert!(html.contains("flash-ok"), "{html}");
     assert_eq!(expiries(&ctx).await[0].as_deref().unwrap()[..10], day_in(365));
 }
@@ -665,7 +673,7 @@ async fn an_admin_token_lives_thirty_days_by_default_and_warns() {
             ("lifetime", lifetime),
             ("expires_days", ""),
         ];
-        let html = session.post(&app, "/_account/pat", &fields).await.body;
+        let html = post_pat(&app, &session, &fields).await.body;
         assert!(html.contains("flash-ok"), "{scope}/{lifetime}: {html}");
         html
     };
@@ -726,7 +734,7 @@ async fn a_repo_the_session_cannot_open_answers_exactly_like_a_missing_one() {
             ("scopes", scopes.as_str()),
             ("paths", paths.as_str()),
         ];
-        let page = session.post(&app, "/_account/pat", &fields).await;
+        let page = post_pat(&app, &session, &fields).await;
         assert!(page.body.contains("flash-err"), "{repo}: {}", page.body);
         (page.status, page.body.replace(repo, "REPO"))
     };
@@ -748,7 +756,7 @@ async fn a_repo_anyone_can_open_is_still_accepted() {
     for repo in ["bob/open", "bob/by-link"] {
         let scopes = format!("{repo}:reporter");
         let fields = [("pat_action", "create"), ("label", "ci"), ("scopes", scopes.as_str())];
-        let html = session.post(&app, "/_account/pat", &fields).await.body;
+        let html = post_pat(&app, &session, &fields).await.body;
         assert!(html.contains("flash-ok"), "{repo}: {html}");
     }
 }
@@ -770,7 +778,7 @@ async fn the_page_stops_naming_a_repo_once_its_owner_revokes_the_grant() {
         ("label", "ci"),
         ("scopes", "bob/secret:reporter"),
     ];
-    session.post(&app, "/_account/pat", &fields).await;
+    post_pat(&app, &session, &fields).await;
     let html = pat_page(&app, &session).await;
     assert!(html.contains("<code>bob/secret:reporter</code>"), "{html}");
 
@@ -828,7 +836,7 @@ async fn the_answers_follow_the_viewers_language() {
             "no puede llevar la raíz del repositorio",
         ),
     ] {
-        let html = spanish.post(&app, "/_account/pat", &create(&extra)).await.body;
+        let html = post_pat(&app, &spanish, &create(&extra)).await.body;
         assert!(html.contains(answer), "{extra:?}: {html}");
     }
 
@@ -837,7 +845,7 @@ async fn the_answers_follow_the_viewers_language() {
     let start = html.find(marker).unwrap() + marker.len();
     let uid = &html[start..start + html[start..].find('"').unwrap()];
     let revoke = [("pat_action", "revoke"), ("uid", uid)];
-    let html = spanish.post(&app, "/_account/pat", &revoke).await.body;
+    let html = post_pat(&app, &spanish, &revoke).await.body;
     assert!(html.contains("revocado."), "{html}");
 }
 
@@ -866,7 +874,7 @@ async fn creating_and_revoking_a_token_is_audited() {
         ("label", "ci"),
         ("scopes", "alice/proj:reporter"),
     ];
-    let html = alice.post(&app, "/_account/pat", &create).await.body;
+    let html = post_pat(&app, &alice, &create).await.body;
     let secret = revealed_secret(&html).to_string();
     let tokens = gitquarry_core::auth::access::list_tokens_for_owner(backend.as_ref(), cipher, &owner)
         .await
@@ -874,9 +882,9 @@ async fn creating_and_revoking_a_token_is_audited() {
     let uid = tokens[0].uid.as_str();
     let revoke = [("pat_action", "revoke"), ("uid", uid)];
     // Somebody else's token and one already gone: nothing was revoked.
-    bob.post(&app, "/_account/pat", &revoke).await;
-    alice.post(&app, "/_account/pat", &revoke).await;
-    alice.post(&app, "/_account/pat", &revoke).await;
+    post_pat(&app, &bob, &revoke).await;
+    post_pat(&app, &alice, &revoke).await;
+    post_pat(&app, &alice, &revoke).await;
 
     let mut entries = gitquarry_core::storage::audit::list_recent(&backend, cipher)
         .await
@@ -925,7 +933,7 @@ async fn a_copy_left_in_the_bucket_is_not_said_to_be_of_the_token_just_revoked()
     .unwrap();
 
     let revoke = [("pat_action", "revoke"), ("uid", token.uid.as_str())];
-    let html = alice.post(&app, "/_account/pat", &revoke).await.body;
+    let html = post_pat(&app, &alice, &revoke).await.body;
 
     assert!(html.contains("or of another revoked token's"), "{html}");
 }
@@ -958,7 +966,7 @@ async fn a_refused_form_keeps_what_was_typed_and_a_created_one_starts_over() {
         ("path:0", "docs/index.md"),
         ("paths", "alice/proj:src"),
     ];
-    let html = session.post(&app, "/_account/pat", &fields).await.body;
+    let html = post_pat(&app, &session, &fields).await.body;
     assert!(html.contains("flash-err"), "{html}");
     for kept in [
         r#"value="my &quot;agent&quot;""#,
@@ -979,7 +987,7 @@ async fn a_refused_form_keeps_what_was_typed_and_a_created_one_starts_over() {
 
     fields.retain(|(name, _)| *name != "expires_days");
     fields.push(("expires_days", "7"));
-    let html = session.post(&app, "/_account/pat", &fields).await.body;
+    let html = post_pat(&app, &session, &fields).await.body;
     assert!(html.contains("flash-ok"), "{html}");
     let form = between(&html, r#"id="create-token""#, "</form>");
     assert!(!form.contains("my &quot;"), "{form}");
@@ -1044,7 +1052,7 @@ async fn repos_and_paths_picked_from_the_lists_make_the_token() {
         ("path_repo:1", ""),
         ("path:1", ""),
     ];
-    let html = session.post(&app, "/_account/pat", &fields).await.body;
+    let html = post_pat(&app, &session, &fields).await.body;
     assert!(
         html.contains("<code>alice/proj:developer</code> (<code>services/api</code>)"),
         "{html}"
@@ -1057,7 +1065,7 @@ async fn repos_and_paths_picked_from_the_lists_make_the_token() {
         ("repo_access:alice/proj", "write"),
         ("scopes", "alice/proj:reporter"),
     ];
-    let html = session.post(&app, "/_account/pat", &both).await.body;
+    let html = post_pat(&app, &session, &both).await.body;
     assert!(html.contains("<code>alice/proj:reporter</code>"), "{html}");
 }
 
@@ -1085,7 +1093,7 @@ async fn a_path_row_is_refused_by_what_is_wrong_with_it() {
             ("path_repo:0", repo),
             ("path:0", path),
         ];
-        let html = session.post(&app, "/_account/pat", &fields).await.body;
+        let html = post_pat(&app, &session, &fields).await.body;
         assert!(html.contains("flash-err"), "{repo}:{path}: {html}");
         assert!(html.contains(answer), "{repo}:{path}: {html}");
     }
@@ -1102,7 +1110,7 @@ async fn a_picked_repo_that_is_not_listed_is_kept_by_hand() {
         ("label", ""),
         ("repo_access:bob/open", "read"),
     ];
-    let html = session.post(&app, "/_account/pat", &fields).await.body;
+    let html = post_pat(&app, &session, &fields).await.body;
     assert!(
         html.contains(r#"name="scopes" size="60" value="bob/open:reporter""#),
         "{html}"
@@ -1143,7 +1151,7 @@ async fn the_summary_says_what_the_token_would_do_and_creates_nothing() {
     let summary = async |extra: &[(&str, &str)]| {
         let mut fields = vec![("pat_action", "create"), ("label", "x"), ("preview", "summary")];
         fields.extend_from_slice(extra);
-        session.post(&app, "/_account/pat", &fields).await.body
+        post_pat(&app, &session, &fields).await.body
     };
 
     let git = summary(&[("repo_access:alice/proj", "read")]).await;
@@ -1203,7 +1211,7 @@ async fn the_summary_button_answers_the_page_with_the_form_kept() {
         ("repo_access:alice/proj", "write"),
         ("preview", "page"),
     ];
-    let html = session.post(&app, "/_account/pat", &fields).await.body;
+    let html = post_pat(&app, &session, &fields).await.body;
     assert!(html.contains("<html"), "{html}");
     assert!(
         html.contains("<code>alice/proj</code>: at most, read and write."),

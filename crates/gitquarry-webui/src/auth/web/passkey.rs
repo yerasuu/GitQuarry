@@ -1,6 +1,7 @@
 //! Passkeys (WebAuthn) in the web UI: registering one from
 //! `/_account/security`, removing it again, signing in with one alone from
-//! `/_login`, and using one in place of the TOTP code at `/_login_totp`. The ceremonies themselves are
+//! `/_login`, using one in place of the TOTP code at `/_login_totp`, and
+//! confirming with one who asks for an access token. The ceremonies themselves are
 //! `style/passkey.js` calling `navigator.credentials`; this module hands it
 //! the options, keeps the challenge in a sealed single-use cookie, and has
 //! [`gitquarry_core::auth::domain::passkey`] check and store what comes back.
@@ -25,9 +26,10 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use gitquarry_auth_crypto::webauthn::{self, RelyingParty};
 use gitquarry_core::app::{AppContext, Attempt};
-use gitquarry_core::auth::entities::User;
+use gitquarry_core::auth::entities::{Passkey, User};
 use gitquarry_core::auth::{access, domain};
 use gitquarry_core::storage;
+use gitquarry_core::storage::uid::Uid;
 use gitquarry_i18n::Locale;
 use maud::{Html as Markup, html};
 use serde::de::DeserializeOwned;
@@ -41,6 +43,10 @@ const CHALLENGE_COOKIE: &str = "passkey-challenge";
 const CHALLENGE_TTL_SECS: i64 = 300;
 /// What the browser is told to give the user, matching the cookie's life.
 const CEREMONY_TIMEOUT_MS: i64 = CHALLENGE_TTL_SECS * 1000;
+/// The AAD a [`Proof`] is sealed under.
+const PROOF: &str = "identity-proof";
+/// `passkey.js` submits the form as soon as it holds the proof.
+const PROOF_TTL_SECS: i64 = 60;
 const SECURITY_URL: &str = "/_account/security";
 const SECTION_ID: &str = "passkeys-section";
 
@@ -78,6 +84,7 @@ enum Purpose {
     Register,
     Login,
     SecondFactor,
+    ConfirmIdentity,
 }
 
 /// What a begin step leaves for its finish step. Sealed under
@@ -675,7 +682,15 @@ async fn login_finish(ctx: &AppContext, headers: &HeaderMap, body: &[u8]) -> Res
     )
     .await;
     let return_to = login::safe_return_to(&form.return_to);
-    login::issue_session(headers, &ctx.cipher, &user, &[], redirect_json(return_to), locale)
+    login::issue_session(
+        headers,
+        &ctx.cipher,
+        &user,
+        login::Method::Passkey,
+        &[],
+        redirect_json(return_to),
+        locale,
+    )
 }
 
 /// The account a pending-TOTP login is for, and its passkeys, when the
@@ -684,7 +699,7 @@ async fn second_factor_passkeys(
     ctx: &AppContext,
     headers: &HeaderMap,
     locale: Locale,
-) -> Result<Option<(User, Vec<gitquarry_core::auth::entities::Passkey>)>, AppError> {
+) -> Result<Option<(User, Vec<Passkey>)>, AppError> {
     let pending = login::open_pending_totp(ctx, headers, locale)?;
     let Some(user) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, &pending.username)
         .await?
@@ -719,17 +734,27 @@ pub(crate) async fn handler_second_factor_begin(
         return Err(did_not_work(locale));
     };
     let (challenge, cookie) = plant_challenge(&ctx, &headers, Purpose::SecondFactor, Some(&user.username))?;
-    let options = serde_json::json!({
+    let options = request_options(&challenge, &rp, "preferred", &passkeys);
+    with_cookie(axum::Json(options).into_response(), cookie, locale)
+}
+
+/// `PublicKeyCredentialRequestOptions` for one of an account's own `passkeys`.
+fn request_options(
+    challenge: &str,
+    rp: &RelyingParty,
+    user_verification: &str,
+    passkeys: &[Passkey],
+) -> serde_json::Value {
+    serde_json::json!({
         "challenge": challenge,
         "rpId": rp.id,
-        "userVerification": "preferred",
+        "userVerification": user_verification,
         "allowCredentials": passkeys
             .iter()
             .map(|p| serde_json::json!({ "type": "public-key", "id": p.credential_id }))
             .collect::<Vec<_>>(),
         "timeout": CEREMONY_TIMEOUT_MS,
-    });
-    with_cookie(axum::Json(options).into_response(), cookie, locale)
+    })
 }
 
 /// `POST /_login_totp/passkey/finish`: completes the pending login exactly
@@ -788,8 +813,134 @@ async fn second_factor_finish(ctx: &AppContext, headers: &HeaderMap, body: &[u8]
         headers,
         &ctx.cipher,
         &user,
+        login::Method::Passkey,
         &[login::PENDING_TOTP_COOKIE],
         redirect_json(&pending.return_to),
         locale,
     )
+}
+
+/// What a confirmation leaves in the page's form for its submit to hand back:
+/// that this very session's owner answered with a passkey just now.
+#[derive(Serialize, Deserialize)]
+struct Proof {
+    uid: Uid,
+    /// Digest of the session cookie it was made under, so that it is worth
+    /// nothing in another session of the same account.
+    session: String,
+    /// The challenge it answered, which makes it good for one use.
+    challenge: String,
+    exp: u64,
+}
+
+fn session_digest(headers: &HeaderMap) -> Option<String> {
+    get_cookie(headers, login::SESSION_COOKIE).map(|cookie| crate::webui::csrf_token(&cookie))
+}
+
+/// Whether `me` could confirm who they are with a passkey: passkeys on and at
+/// least one registered.
+pub(super) async fn can_confirm(ctx: &AppContext, me: &User) -> anyhow::Result<bool> {
+    Ok(relying_party(ctx).await.is_some() && !domain::passkey::list(ctx, &me.uid).await?.is_empty())
+}
+
+/// Spends `sealed`, the answer of [`handler_confirm_finish`]: `true` once, for
+/// the account and the session it was given to.
+pub(super) fn spend_proof(ctx: &AppContext, headers: &HeaderMap, me: &User, sealed: &str) -> bool {
+    let proof = B64
+        .decode(sealed)
+        .ok()
+        .and_then(|sealed| ctx.cipher.open(PROOF, &sealed).ok())
+        .and_then(|plain| serde_json::from_slice::<Proof>(&plain).ok());
+    proof.is_some_and(|proof| {
+        proof.uid == me.uid
+            && Some(&proof.session) == session_digest(headers).as_ref()
+            && !login::expired(proof.exp)
+            // Apart from the challenge itself, which the finish step spent.
+            && first_use(&format!("{PROOF}:{}", proof.challenge))
+    })
+}
+
+/// The control that confirms with a passkey the form it is in: `passkey.js`
+/// fills in its `reauth` field and submits the form.
+pub(super) fn confirm_control(label: &str) -> Markup {
+    html! {
+        div data-passkey="confirm" data-begin-url="/_account/passkeys/confirm/begin" data-finish-url="/_account/passkeys/confirm/finish" hidden {
+            input type="hidden" name="reauth";
+            button type="button" data-passkey-start { (label) }
+            div class="field-error" data-passkey-flash hidden {}
+        }
+        script src=(crate::webui::passkey_js_url()) defer {}
+    }
+}
+
+/// `POST /_account/passkeys/confirm/begin`: request options for the signed-in
+/// account's own passkeys, to confirm it is still its owner at the keyboard.
+pub(crate) async fn handler_confirm_begin(
+    State(ctx): State_,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, AppError> {
+    let locale = effective_locale(&ctx, &headers).await;
+    let rp = require_rp(&ctx, locale).await?;
+    let me = match require_login(&ctx, &headers, SECURITY_URL).await {
+        Ok(user) => user,
+        Err(resp) => return Ok(*resp),
+    };
+    let form: CsrfOnly = parse_json(&body, locale)?;
+    require_csrf(&headers, &form.csrf)?;
+    let passkeys = domain::passkey::list(&ctx, &me.uid).await?;
+    if passkeys.is_empty() {
+        return Err(did_not_work(locale));
+    }
+    let (challenge, cookie) = plant_challenge(&ctx, &headers, Purpose::ConfirmIdentity, Some(&me.username))?;
+    let options = request_options(&challenge, &rp, "required", &passkeys);
+    with_cookie(axum::Json(options).into_response(), cookie, locale)
+}
+
+/// `POST /_account/passkeys/confirm/finish`: answers `{ proof }`, for the
+/// `reauth` field of the form being confirmed (see [`spend_proof`]).
+pub(crate) async fn handler_confirm_finish(State(ctx): State_, headers: HeaderMap, body: Bytes) -> Response {
+    let outcome = confirm_finish(&ctx, &headers, &body).await;
+    clear_challenge(&headers, outcome)
+}
+
+async fn confirm_finish(ctx: &AppContext, headers: &HeaderMap, body: &[u8]) -> Result<Response, AppError> {
+    let locale = effective_locale(ctx, headers).await;
+    let rp = require_rp(ctx, locale).await?;
+    let me = match require_login(ctx, headers, SECURITY_URL).await {
+        Ok(user) => user,
+        Err(resp) => return Ok(*resp),
+    };
+    let form: AssertionForm = parse_json(body, locale)?;
+    require_csrf(headers, &form.csrf)?;
+    let challenge = take_challenge(ctx, headers, Purpose::ConfirmIdentity, Some(&me.username), locale)?;
+    let assertion = form.assertion(locale)?;
+    let passkey = match domain::passkey::verify(ctx, &rp, &challenge, &assertion, Some(&me.uid), true).await? {
+        Ok((_, passkey)) => passkey,
+        Err(refusal) => {
+            warn!(target: "webui::passkey", user = %me.username, credential = %assertion.credential_id, refusal = %refusal, "passkey confirmation refused");
+            return Err(did_not_work(locale));
+        }
+    };
+    let proof = Proof {
+        uid: me.uid,
+        session: session_digest(headers).ok_or_else(|| did_not_work(locale))?,
+        challenge,
+        exp: login::deadline(PROOF_TTL_SECS),
+    };
+    let sealed = ctx.cipher.seal(
+        PROOF,
+        &serde_json::to_vec(&proof)?,
+        gitquarry_core::crypto::CompressionStrategy::None,
+    )?;
+    gitquarry_core::storage::audit::record(
+        ctx.backend().as_ref(),
+        &ctx.cipher,
+        &me.username,
+        "passkey.confirm",
+        &me.username,
+        Some(passkey.label),
+    )
+    .await;
+    Ok(axum::Json(serde_json::json!({ "proof": B64.encode(sealed) })).into_response())
 }

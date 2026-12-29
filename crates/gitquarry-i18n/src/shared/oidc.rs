@@ -128,6 +128,24 @@ msg!(
 );
 
 msg!(
+    /// `auth::web::login::handler_callback`: a signed-in account went to the
+    /// provider to confirm who it is, and another one came back.
+    confirmed_as_another_account() {
+        Locale::Es => "has entrado en el provider con otra cuenta: vuelve a intentarlo con la de esta sesión",
+        Locale::En => "you signed in at the provider with another account: try again with the one of this session",
+    }
+);
+
+msg!(
+    /// `auth::web::login::handler_callback`: the provider was told to ask for
+    /// the credential again, and its `auth_time` says it didn't.
+    provider_did_not_ask_again() {
+        Locale::Es => "el provider OIDC no volvió a pedirte la contraseña: cierra la sesión allí e inténtalo de nuevo",
+        Locale::En => "the OIDC provider didn't ask for your password again: sign out there and try again",
+    }
+);
+
+msg!(
     /// `auth::web::login::handler_callback`: the verified `id_token` had no
     /// `email` claim (the provider needs the `email` scope requested).
     id_token_missing_email_claim() {

@@ -18,21 +18,23 @@ const MAX_FILLED_ROWS: usize = 8;
 /// The [`PATH_KIND`] of a single file; any other value is a directory.
 pub(super) const FILE: &str = "file";
 
-#[derive(Default, serde::Deserialize)]
+/// Serialized only to be kept in the browser ([`super::draft`]), so a field
+/// that must not outlive its request is `skip_serializing`.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct PatForm {
     /// Not `action` on the wire: a control named `action` shadows the
     /// `data-async` form's own `.action` property, so `style/app.js` would
     /// post to `[object HTMLInputElement]` (see `webui::actions`).
     #[serde(rename = "pat_action")]
     pub(super) action: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     pub(super) csrf: String,
     #[serde(default)]
     pub(super) uid: String,
     /// Which part of the page to answer with, without creating anything; see
     /// [`PatForm::preview`]. Its own field, since a form without JavaScript
     /// sends the hidden `pat_action` whichever button was pressed.
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     preview: String,
     #[serde(default)]
     pub(super) label: String,
@@ -50,9 +52,10 @@ pub(crate) struct PatForm {
     kind: String,
     #[serde(default)]
     pub(super) paths: String,
-    /// The password or 2FA code of an edit that widens the token; never sent
-    /// back in an answer.
-    #[serde(default)]
+    /// What its owner confirms who they are with, see
+    /// [`crate::auth::web::reauth::confirm_identity`]; never sent back in an
+    /// answer.
+    #[serde(default, skip_serializing)]
     pub(super) reauth: String,
     /// Ticked to take off the token the repos the form can't show.
     #[serde(default)]
@@ -108,6 +111,17 @@ pub(super) struct PathRow<'a> {
 }
 
 impl PatForm {
+    /// Drops what was posted under a name no control of the form has, so that
+    /// nothing else is kept with it.
+    pub(super) fn forget_unknown(&mut self) {
+        self.named.retain(|name, _| {
+            OFFERED_SCOPES.iter().any(|scope| scope.as_str() == name)
+                || [REPO_ACCESS, PATH_KIND, PATH_REPO, PATH]
+                    .iter()
+                    .any(|prefix| name.starts_with(prefix))
+        });
+    }
+
     pub(super) fn preview(&self) -> Option<Preview> {
         match self.preview.as_str() {
             "" => None,
