@@ -192,7 +192,7 @@ pub async fn render_board(
             div class="empty-state" { div class="empty-state-title" { (t::no_columns_hint(locale)) } }
         }
         (filter.bar(&format!("/{}", url_encode(repo_name)), &label_names, &milestones, &assignees, locale))
-        div class="board-columns" data-move-url=[can_drag.then_some("/_board/move_card")]
+        div class="board-columns full-bleed" data-move-url=[can_drag.then_some("/_board/move_card")]
             data-repo=[can_drag.then_some(repo_name)] {
             @for (index, column) in board.columns.iter().enumerate() {
                 (render_column(&page, index, column, &filter))
