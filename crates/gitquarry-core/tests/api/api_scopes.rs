@@ -39,7 +39,7 @@ async fn edit_user(ctx: &AppContext, username: &str, edit: impl FnOnce(&mut User
 fn grant(scopes: &[ApiScope]) -> ApiGrant {
     ApiGrant {
         scopes: scopes.iter().copied().collect(),
-        paths: BTreeMap::new(),
+        ..ApiGrant::default()
     }
 }
 
@@ -230,6 +230,7 @@ async fn a_path_outside_the_list_is_a_403() {
     let grant = ApiGrant {
         scopes: BTreeSet::from([ApiScope::RepoRead]),
         paths: BTreeMap::from([(mono.clone(), BTreeSet::from(["services/api".to_string()]))]),
+        ..ApiGrant::default()
     };
     let (_, secret) = domain::pat::create_api(&ctx, &alice.uid, "agent", scopes, grant, Lifetime::Default)
         .await
@@ -275,6 +276,7 @@ async fn create_api_validates_scopes_and_paths_at_the_edge() {
     let with_paths = |repo: &Uid, paths: &[&str]| ApiGrant {
         scopes: BTreeSet::from([ApiScope::RepoRead]),
         paths: BTreeMap::from([(repo.clone(), paths.iter().map(|p| p.to_string()).collect())]),
+        ..ApiGrant::default()
     };
 
     let no_scope = domain::pat::create_api(&ctx, &alice.uid, "agent", scopes(), grant(&[]), Lifetime::Default).await;

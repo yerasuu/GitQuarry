@@ -216,10 +216,10 @@ pub fn check_grant(scopes: &BTreeMap<Uid, Permission>, api: Option<&ApiGrant>) -
         }
         return Ok(());
     };
-    if grant.scopes.is_empty() {
+    if grant.translated().permissions.is_empty() {
         return Err(GrantError::NoApiScope.into());
     }
-    if scopes.is_empty() && grant.scopes.iter().any(|scope| scope.is_repo_bound()) {
+    if scopes.is_empty() && grant.is_repo_bound() {
         return Err(GrantError::NoRepoForScope.into());
     }
     for (repo_uid, paths) in &grant.paths {
@@ -255,7 +255,8 @@ pub fn lifetime_for(ctx: &AppContext, api: Option<&ApiGrant>, asked: Lifetime) -
 }
 
 /// [`create`] for a `/_api/v1` and `/_packages/*` token, which git-smart-HTTP
-/// refuses. `grant` needs at least one scope, `scopes` at least one repo
+/// refuses, stored by permissions whichever way `grant` says them. `grant`
+/// needs at least one scope or permission, `scopes` at least one repo
 /// unless no scope is repo-bound (`packages:*` caps a namespace,
 /// `account:*` and `admin:*` an account, not a repo), and each of its path lists has to name a repo in `scopes` and
 /// hold only non-root paths `validate::validate_tree_path` accepts: a path is matched against request paths by whole segments, so
@@ -301,8 +302,10 @@ async fn insert(
         updated_at: None,
         expires_at,
         last_used_at: None,
-        api,
+        api: api.map(|grant| grant.translated().into_owned()),
+        namespaces: BTreeMap::new(),
     };
+    access::admit_form(ctx.backend().as_ref(), &ctx.cipher, &token).await?;
 
     let ops = vec![
         token.create_op()?,

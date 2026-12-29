@@ -85,6 +85,7 @@ impl Fixture {
             } else {
                 BTreeMap::from([(self.repo.clone(), paths.iter().map(ToString::to_string).collect())])
             },
+            ..ApiGrant::default()
         };
         let repos = BTreeMap::from([(self.repo.clone(), Permission::Owner)]);
         let secret = pat::create_api(&self.ctx, &user.unwrap().uid, "agent", repos, grant, Lifetime::Default)

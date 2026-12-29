@@ -15,7 +15,7 @@ use crate::api::write::{Mode, WriteRequest, parse};
 use crate::app::AppContext;
 use crate::auth::access;
 use crate::auth::domain::pat::{self, Edit, EditError, EditOutcome, Lifetime, Renewal, RenewalError, Widening};
-use crate::auth::entities::{ApiScope, Permission, PersonalAccessToken};
+use crate::auth::entities::{ApiGrant, ApiScope, Permission, PersonalAccessToken};
 use crate::auth::token_permissions::{Level, Subject};
 use crate::storage::uid::Uid;
 use axum::Json;
@@ -55,7 +55,7 @@ fn token_resource(headers: &HeaderMap, principal: &ApiPrincipal, token: &Persona
         owner_uid: token.owner_uid.clone(),
         label: token.label.clone(),
         kind: if grant.is_some() { "api" } else { "git" },
-        scopes: grant.map(|grant| grant.scopes.clone()),
+        scopes: grant.map(ApiGrant::names),
         repos: token
             .scopes
             .iter()

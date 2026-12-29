@@ -95,7 +95,7 @@ impl Fixture {
             .unwrap();
         let mut grant = ApiGrant {
             scopes: scopes.iter().copied().collect(),
-            paths: BTreeMap::new(),
+            ..ApiGrant::default()
         };
         if !grant_paths.is_empty() {
             let paths = grant_paths.iter().map(|p| p.to_string()).collect::<BTreeSet<_>>();
@@ -277,7 +277,7 @@ async fn a_token_that_does_not_name_the_repo_gets_not_found() {
         .unwrap();
     let grant = ApiGrant {
         scopes: WRITE.iter().copied().collect(),
-        paths: BTreeMap::new(),
+        ..ApiGrant::default()
     };
     let secret = domain::pat::create_api(
         &fx.ctx,
@@ -1169,6 +1169,7 @@ async fn a_token_confined_on_the_source_fork_cannot_open_a_merge_request_from_it
             let grant = ApiGrant {
                 scopes: WRITE.iter().copied().collect(),
                 paths,
+                ..ApiGrant::default()
             };
             let secret = domain::pat::create_api(ctx, bob, "agent", repos, grant, Lifetime::Default)
                 .await
@@ -1235,7 +1236,7 @@ async fn a_source_fork_is_named_only_to_a_token_that_may_see_it() {
     let naming_both = async |owner: &Uid| {
         let grant = ApiGrant {
             scopes: WRITE.iter().copied().collect(),
-            paths: BTreeMap::new(),
+            ..ApiGrant::default()
         };
         let repos = BTreeMap::from([
             (fx.repo.clone(), Permission::Owner),

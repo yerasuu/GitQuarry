@@ -94,7 +94,9 @@ impl Edited {
     }
 
     fn changes_reach(&self) -> bool {
-        self.before.scopes != self.after.scopes || self.before.api != self.after.api
+        let (before, after) = (&self.before, &self.after);
+        let grant = |token: &PersonalAccessToken| token.api.as_ref().map(|grant| grant.translated().into_owned());
+        before.scopes != after.scopes || before.namespaces != after.namespaces || grant(before) != grant(after)
     }
 
     /// Whether whoever holds the secret gets anything they didn't have: a
@@ -116,9 +118,9 @@ impl Edited {
         if before.label != after.label {
             changes.push(format!("label: {:?} -> {:?}", before.label, after.label));
         }
-        if !scopes(before).eq(scopes(after)) {
-            let names = |token| scopes(token).map(ApiScope::as_str).collect::<Vec<_>>().join(",");
-            changes.push(format!("scopes: {} -> {}", names(before), names(after)));
+        let (had, has) = (scopes(before), scopes(after));
+        if had != has {
+            changes.push(format!("scopes: {had} -> {has}"));
         }
         let repos: BTreeSet<_> = before.scopes.keys().chain(after.scopes.keys()).collect();
         for repo in repos {
@@ -146,9 +148,10 @@ impl Edited {
     }
 }
 
-/// None for a git token.
-fn scopes(token: &PersonalAccessToken) -> impl Iterator<Item = ApiScope> {
-    token.api.iter().flat_map(|grant| grant.scopes.iter().copied())
+/// Empty for a git token.
+fn scopes(token: &PersonalAccessToken) -> String {
+    let names = token.api.as_ref().map(ApiGrant::names).unwrap_or_default();
+    names.into_iter().map(ApiScope::as_str).collect::<Vec<_>>().join(",")
 }
 
 /// `None` when the whole repo is open to the token.
@@ -184,16 +187,26 @@ pub(crate) fn path_covers(prefix: &str, path: &str) -> bool {
 }
 
 /// Whether `inner` reaches nothing `outer` doesn't: both are of the same kind,
-/// every scope of `inner` is implied by one of `outer`, and every repo it
-/// names is one `outer` names, at no lower a ceiling and with no path left
-/// out. Expiry is not looked at.
+/// every permission of `inner` is one of `outer`, in every place, and every repo
+/// and namespace it names is one `outer` names, at no lower a ceiling and with
+/// no path left out. Expiry is not looked at.
 ///
 /// The one answer to that question, for an edit that would widen a token and
 /// for a token that renews another.
 pub fn covers(outer: &PersonalAccessToken, inner: &PersonalAccessToken) -> bool {
-    let same_kind = outer.api.is_some() == inner.api.is_some();
-    let scopes_within = scopes(inner).all(|scope| scopes(outer).any(|held| held.implies(scope)));
-    same_kind && scopes_within && covers_repos(outer, inner)
+    let permitted = match (&outer.api, &inner.api) {
+        (None, None) => true,
+        (Some(outer), Some(inner)) => outer.permits_all_of(inner),
+        (Some(_), None) | (None, Some(_)) => false,
+    };
+    permitted && covers_repos(outer, inner) && covers_namespaces(outer, inner)
+}
+
+fn covers_namespaces(outer: &PersonalAccessToken, inner: &PersonalAccessToken) -> bool {
+    inner
+        .namespaces
+        .iter()
+        .all(|(namespace, ceiling)| outer.namespaces.get(namespace) >= Some(ceiling))
 }
 
 fn covers_repos(outer: &PersonalAccessToken, inner: &PersonalAccessToken) -> bool {
@@ -261,9 +274,17 @@ pub fn plan_edit(ctx: &AppContext, token: PersonalAccessToken, change: &Edit) ->
 }
 
 fn change_grant(grant: &mut ApiGrant, repos: &BTreeMap<Uid, Permission>, change: &Edit) -> Result<(), EditError> {
-    if let Some(scopes) = &change.scopes {
-        grant.scopes.clone_from(scopes);
-    }
+    *grant = match &change.scopes {
+        Some(scopes) => {
+            let named = ApiGrant {
+                scopes: scopes.clone(),
+                paths: std::mem::take(&mut grant.paths),
+                ..ApiGrant::default()
+            };
+            named.translated().into_owned()
+        }
+        None => grant.translated().into_owned(),
+    };
     grant.paths.retain(|repo, _| repos.contains_key(repo));
     for (repo, paths) in &change.paths {
         if !repos.contains_key(repo) {
@@ -339,9 +360,10 @@ pub enum EditOutcome {
     Conflict,
 }
 
-/// Applies `change` to the token `token_uid` of `owner_uid`. The secret stays
-/// the same, and every request made with it is judged by the new terms as soon
-/// as it would have been refused by a revocation.
+/// Applies `change` to the token `token_uid` of `owner_uid`, which is stored by
+/// permissions from then on if it is an API one. The secret stays the same, and
+/// every request made with it is judged by the new terms as soon as it would
+/// have been refused by a revocation.
 ///
 /// Read-modify-write under the token's etag, retried on a lost race: whether
 /// it widens, and whether it has expired, is decided on the very record the
@@ -377,6 +399,7 @@ pub async fn edit(
         if !edited.is_change() {
             return Ok(EditOutcome::Edited(edited));
         }
+        access::admit_form(backend.as_ref(), &ctx.cipher, &edited.after).await?;
         // Before the write, as `add_created_repos` counts on: the token could
         // otherwise name a repo it made again, right after losing it.
         for repo in edited.before.scopes.keys() {

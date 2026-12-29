@@ -46,7 +46,7 @@ async fn leave(path: impl FnOnce(&Uid) -> String, suffix: &'static str) {
         .unwrap();
     let grant = ApiGrant {
         scopes: BTreeSet::from([ApiScope::RepoAdmin]),
-        paths: BTreeMap::new(),
+        ..ApiGrant::default()
     };
     let repos = BTreeMap::from([(source.uid.clone(), Permission::Owner)]);
     let (_, secret) = pat::create_api(&ctx, &alice.unwrap().uid, "agent", repos, grant, Lifetime::Default)

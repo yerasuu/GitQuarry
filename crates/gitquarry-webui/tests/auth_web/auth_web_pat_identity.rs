@@ -262,7 +262,7 @@ async fn no_kind_of_account_makes_or_widens_a_token_unconfirmed() {
 
         let grant = ApiGrant {
             scopes: BTreeSet::from([ApiScope::PackagesRead]),
-            paths: BTreeMap::new(),
+            ..ApiGrant::default()
         };
         let owner = env.user(name).await.uid;
         let (token, _) = pat::create_api(&env.ctx, &owner, "agent", BTreeMap::new(), grant, Lifetime::Default)

@@ -150,7 +150,7 @@ async fn token(ctx: &AppContext, scopes: &[ApiScope]) -> String {
     }
     let grant = ApiGrant {
         scopes: scopes.iter().copied().collect(),
-        paths: BTreeMap::new(),
+        ..ApiGrant::default()
     };
     pat::create_api(ctx, &alice.uid, "npm", repos, grant, Lifetime::Default)
         .await

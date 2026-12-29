@@ -75,6 +75,7 @@ impl Env {
         let grant = ApiGrant {
             scopes: scopes.iter().copied().collect(),
             paths,
+            ..ApiGrant::default()
         };
         let (token, secret) = domain::pat::create_api(&self.ctx, owner, "agent", repos, grant, Lifetime::Default)
             .await

@@ -42,6 +42,7 @@ pub use web::{Page, Session, post_form, send};
 use futures::future::BoxFuture;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::auth::domain::user::{self, NewUser};
+use gitquarry_core::auth::entities::{ApiGrant, ApiScope, PersonalAccessToken};
 use gitquarry_core::config::{LocalEngine, LocalParams};
 use gitquarry_core::crypto::Cipher;
 use gitquarry_core::maintenance::repack::KeptObject;
@@ -49,6 +50,7 @@ use gitquarry_core::storage::entities::RepoConfig;
 use gitquarry_core::storage::settings;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{Backend, Cas};
+use s3db::Entity;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -350,4 +352,18 @@ pub fn federation_state(root: &Path, core_url: &str) -> Arc<gitquarry_federation
         peer_transport: gitquarry_federation::validate::PeerTransport::AllowInsecure,
         peer_repos: Default::default(),
     })
+}
+
+/// Stores the API token `uid` as releases up to 0.8.0 did: `scopes` by name, and
+/// none of the fields they don't know.
+pub async fn stored_by_names(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, scopes: &[ApiScope]) {
+    let (token, etag) = PersonalAccessToken::get(backend, cipher, uid.as_str()).await.unwrap();
+    let mut token = token.unwrap();
+    token.api = Some(ApiGrant {
+        scopes: scopes.iter().copied().collect(),
+        paths: token.api.unwrap().paths,
+        ..ApiGrant::default()
+    });
+    let stored = token.put(backend, cipher, etag.as_deref()).await.unwrap();
+    assert_eq!(stored, Cas::Ok);
 }

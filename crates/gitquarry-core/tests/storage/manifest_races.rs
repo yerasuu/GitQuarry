@@ -386,7 +386,7 @@ impl Fixture {
             .unwrap();
         let grant = ApiGrant {
             scopes: [ApiScope::RepoRead, ApiScope::RepoWrite].into(),
-            paths: BTreeMap::new(),
+            ..ApiGrant::default()
         };
         let repos = BTreeMap::from([(self.repo.uid.clone(), Permission::Owner)]);
         let (_, secret) = pat::create_api(&self.ctx, &user.unwrap().uid, "agent", repos, grant, Lifetime::Default)

@@ -96,7 +96,9 @@ through the API too:
 
 A token answer has `owner_uid`, `label`, `kind` (`git` or `api`), `scopes`,
 `repos` (`[{repo_uid, ceiling, paths}]`), `expires_at`, `last_used_at` and
-`current`, and never a secret or hash. Another user's token is the same
+`current`, and never a secret or hash. `scopes`, here and in `whoami`, leaves
+out those that another one in the list includes: a token made with `repo:read`
+and `repo:write` answers `repo:write`. Another user's token is the same
 `not_found` as a missing one unless an admin with `admin:read` asks.
 
 Under a maximum, renewing can't keep a token alive for good: however often

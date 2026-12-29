@@ -170,7 +170,7 @@ async fn an_api_token_reaches_no_git_endpoint_whatever_its_scope() {
     for (n, scope) in ApiScope::ALL.into_iter().enumerate() {
         let grant = ApiGrant {
             scopes: [scope].into(),
-            paths: BTreeMap::new(),
+            ..ApiGrant::default()
         };
         let repos = server.repos(Permission::Owner);
         let (_, secret) = pat::create_api(&server.ctx, &server.alice, "agent", repos, grant, Lifetime::Default)

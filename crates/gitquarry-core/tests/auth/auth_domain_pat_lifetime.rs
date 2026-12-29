@@ -55,7 +55,7 @@ async fn create(
 ) -> anyhow::Result<(PersonalAccessToken, String)> {
     let grant = ApiGrant {
         scopes: [ApiScope::RepoRead].into_iter().collect(),
-        paths: BTreeMap::new(),
+        ..ApiGrant::default()
     };
     Ok(
         domain::pat::create_api(ctx, owner, "agent", scopes.clone(), grant, lifetime)
@@ -112,7 +112,7 @@ async fn an_admin_token_has_a_shorter_default_lifetime() {
                 let before = now();
                 let grant = ApiGrant {
                     scopes: BTreeSet::from([scope]),
-                    paths: BTreeMap::new(),
+                    ..ApiGrant::default()
                 };
                 let (token, _) = domain::pat::create_api(&ctx, &owner, "ops", BTreeMap::new(), grant, lifetime)
                     .await

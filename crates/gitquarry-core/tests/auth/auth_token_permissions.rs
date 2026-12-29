@@ -2,13 +2,14 @@
 //! read as.
 
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope};
-use gitquarry_core::auth::token_permissions::{CATALOGUE, CreateIn, Level, Place, Reach, Risk};
-use std::collections::{BTreeMap, BTreeSet};
+use gitquarry_core::auth::token_permissions::{CATALOGUE, CreateIn, Level, Place, Reach, Risk, Subject, Within};
+use gitquarry_core::storage::uid::Uid;
+use std::collections::BTreeSet;
 
 fn reach(scopes: &[ApiScope]) -> Reach {
     Reach::from(&ApiGrant {
         scopes: scopes.iter().copied().collect(),
-        paths: BTreeMap::new(),
+        ..ApiGrant::default()
     })
 }
 
@@ -64,7 +65,11 @@ fn each_stored_scope_is_read_as_these_permissions_and_no_other() {
         let reach = reach(&[scope]);
         assert_eq!(held(&reach), permissions.into_iter().collect(), "{scope:?}");
         let made_repos = scope == ApiScope::RepoAdmin;
-        assert_eq!(reach.create_in(), made_repos.then_some(CreateIn::Instance), "{scope:?}");
+        assert_eq!(
+            reach.create_in(),
+            made_repos.then_some(&CreateIn::Instance),
+            "{scope:?}"
+        );
         assert_eq!(reach.adds_created(), made_repos, "{scope:?}");
     }
 }
@@ -78,4 +83,78 @@ fn several_scopes_are_read_as_all_of_their_permissions() {
         }
     }
     assert!(held(&reach(&[])).is_empty());
+}
+
+/// The names of `scopes` that say the same with none left over.
+fn fewest(scopes: &BTreeSet<ApiScope>) -> BTreeSet<ApiScope> {
+    let implied = |scope: ApiScope| scopes.iter().any(|&other| other != scope && other.implies(scope));
+    scopes.iter().copied().filter(|&scope| !implied(scope)).collect()
+}
+
+/// Over every set of names there is: what a surface that speaks them shows of a
+/// token translates back to that token, and to nothing it doesn't hold.
+#[test]
+fn a_translated_grant_is_named_by_what_it_came_from() {
+    for bits in 1..1u32 << ApiScope::ALL.len() {
+        let scopes: BTreeSet<_> = ApiScope::ALL
+            .into_iter()
+            .enumerate()
+            .filter(|(at, _)| bits & (1 << at) != 0)
+            .map(|(_, scope)| scope)
+            .collect();
+        let older = ApiGrant {
+            scopes: scopes.clone(),
+            ..ApiGrant::default()
+        };
+        let translated = older.translated().into_owned();
+        assert!(!translated.is_older_form());
+        assert_eq!(translated.names(), fewest(&scopes));
+        assert_eq!(older.names(), fewest(&scopes));
+        let named = ApiGrant {
+            scopes: translated.names(),
+            ..ApiGrant::default()
+        };
+        assert_eq!(*named.translated(), translated, "{scopes:?}");
+        assert_eq!(
+            held(&Reach::from(&translated)),
+            held(&Reach::from(&older)),
+            "{scopes:?}"
+        );
+    }
+}
+
+/// Until the endpoints ask where a permission is held, a token that holds it
+/// over some places only must not have it over all of them.
+#[test]
+fn a_permission_held_over_a_list_of_places_is_not_held_everywhere() {
+    let everything = ApiGrant {
+        permissions: CATALOGUE.iter().map(|entry| (entry.subject, Level::Write)).collect(),
+        create_in: Some(CreateIn::Instance),
+        packages_in: Some(Within::Own),
+        groups: Some(Within::Own),
+        ..ApiGrant::default()
+    };
+    let confined = [Subject::RepoCreate, Subject::Packages, Subject::Groups];
+    let whole = Reach::from(&everything);
+    assert!(confined.iter().all(|&subject| whole.holds(subject, Level::Write)));
+
+    let some = || Within::Listed(BTreeSet::from([Uid::new()]));
+    let listed = ApiGrant {
+        create_in: Some(CreateIn::Listed(BTreeSet::from([Uid::new()]))),
+        packages_in: Some(some()),
+        groups: Some(some()),
+        ..everything.clone()
+    };
+    let nowhere = ApiGrant {
+        create_in: None,
+        packages_in: None,
+        groups: None,
+        ..everything
+    };
+    for grant in [listed, nowhere] {
+        let reach = Reach::from(&grant);
+        assert!(confined.iter().all(|&subject| !reach.holds(subject, Level::Read)));
+        assert_eq!(reach.create_in(), None);
+        assert!(reach.holds(Subject::Contents, Level::Write));
+    }
 }

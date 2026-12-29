@@ -280,7 +280,7 @@ impl ApiPrincipal {
 
     /// Where the token makes repos, `None` for nowhere. Whether its owner may
     /// make them there is still to be asked.
-    pub fn create_in(&self) -> Option<CreateIn> {
+    pub fn create_in(&self) -> Option<&CreateIn> {
         self.reach.create_in()
     }
 

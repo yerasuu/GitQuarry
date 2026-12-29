@@ -34,7 +34,7 @@ impl Env {
             .uid;
         let grant = ApiGrant {
             scopes: [ApiScope::RepoRead].into(),
-            paths: BTreeMap::new(),
+            ..ApiGrant::default()
         };
         let repos = BTreeMap::from([(repo.clone(), Permission::Owner)]);
         let secret = pat::create_api(&ctx, &alice.uid, "agent", repos, grant, Lifetime::Default)

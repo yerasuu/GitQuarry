@@ -71,6 +71,7 @@ impl Env {
         let grant = ApiGrant {
             scopes: scopes.iter().copied().collect::<BTreeSet<_>>(),
             paths,
+            ..ApiGrant::default()
         };
         let secret = domain::pat::create_api(&self.ctx, owner, "agent", repos, grant, Lifetime::Default)
             .await

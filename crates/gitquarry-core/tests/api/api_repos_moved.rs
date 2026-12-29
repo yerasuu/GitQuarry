@@ -67,7 +67,7 @@ impl Env {
     async fn token(&self, owner: &User, scope: ApiScope, repo: &Uid) -> String {
         let grant = ApiGrant {
             scopes: [scope].into_iter().collect(),
-            paths: BTreeMap::new(),
+            ..ApiGrant::default()
         };
         let repos = BTreeMap::from([(repo.clone(), Permission::Owner)]);
         let created = pat::create_api(&self.ctx, &owner.uid, "agent", repos, grant, Lifetime::Default).await;

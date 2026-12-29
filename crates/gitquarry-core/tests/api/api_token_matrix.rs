@@ -18,6 +18,7 @@ use gitquarry_core::auth::domain;
 use gitquarry_core::auth::domain::pat::Lifetime;
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission};
 use gitquarry_core::config::ApiSection;
+use gitquarry_core::migrations::{Mode, token_permissions};
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_i18n::Locale;
@@ -245,8 +246,20 @@ const CASES: &[Case] = &[
     case("renew_token_by_uid", "/tokens/{self}/renew", ACCOUNT_WRITE),
 ];
 
+/// How the token of a request got to be stored as it is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Form {
+    /// Made by this release.
+    Made,
+    /// Left by 0.8.0.
+    Older,
+    /// Left by 0.8.0 and then migrated.
+    Migrated,
+}
+
 /// Everything the token's owner has, and `bob`, a stranger to it.
 struct Fixture {
+    form: Form,
     ctx: Arc<AppContext>,
     owner: Uid,
     owner_is_admin: bool,
@@ -272,7 +285,7 @@ async fn git_token(ctx: &AppContext, owner: &Uid, repo: &Uid) -> Uid {
         .uid
 }
 
-async fn fixture(dir: &Path, owner_is_admin: bool) -> Fixture {
+async fn fixture(dir: &Path, owner_is_admin: bool, form: Form) -> Fixture {
     let section = ApiSection {
         requests_per_minute: 1200,
         ..ApiSection::default()
@@ -313,6 +326,7 @@ async fn fixture(dir: &Path, owner_is_admin: bool) -> Fixture {
         ("{comment}", "00000000000000000000000000000001-0123abcd".to_string()),
     ];
     Fixture {
+        form,
         ctx,
         owner: alice,
         owner_is_admin,
@@ -326,13 +340,23 @@ impl Fixture {
     async fn token(&self, scopes: &[ApiScope], ceiling: Permission) -> (Uid, String) {
         let grant = ApiGrant {
             scopes: scopes.iter().copied().collect(),
-            paths: BTreeMap::new(),
+            ..ApiGrant::default()
         };
         let repos = BTreeMap::from([(self.repo.clone(), ceiling)]);
         let (token, secret) = domain::pat::create_api(&self.ctx, &self.owner, "agent", repos, grant, Lifetime::Default)
             .await
             .unwrap()
             .unwrap();
+        let backend = self.ctx.backend();
+        if self.form != Form::Made {
+            gitquarry_test_support::stored_by_names(backend.as_ref(), &self.ctx.cipher, &token.uid, scopes).await;
+        }
+        if self.form == Form::Migrated {
+            let migrated = token_permissions::run(&backend, &self.ctx.cipher, Mode::Apply)
+                .await
+                .unwrap();
+            assert_eq!((migrated.changed, migrated.incomplete), (1, 0));
+        }
         (token.uid, secret)
     }
 
@@ -403,9 +427,9 @@ impl Fixture {
 }
 
 /// Every write is a dry run, which is refused as the write itself is.
-async fn walk_every_operation(owner_is_admin: bool) {
+async fn walk_every_operation(owner_is_admin: bool, form: Form) {
     let dir = tempfile::tempdir().unwrap();
-    let fx = fixture(dir.path(), owner_is_admin).await;
+    let fx = fixture(dir.path(), owner_is_admin, form).await;
     let methods = fx.operations().await;
     let walked: BTreeSet<&str> = CASES.iter().map(|case| case.operation).collect();
     let documented: BTreeSet<&str> = methods.keys().map(String::as_str).collect();
@@ -440,13 +464,24 @@ async fn walk_every_operation(owner_is_admin: bool) {
 }
 
 #[tokio::test]
-async fn a_users_token_reaches_what_its_scope_always_did() {
-    walk_every_operation(false).await;
+async fn a_token_made_now_reaches_what_its_scope_always_did() {
+    for owner_is_admin in [false, true] {
+        walk_every_operation(owner_is_admin, Form::Made).await;
+    }
 }
 
 #[tokio::test]
-async fn an_admins_token_reaches_what_its_scope_always_did() {
-    walk_every_operation(true).await;
+async fn a_token_an_older_release_stored_reaches_what_it_did_there() {
+    for owner_is_admin in [false, true] {
+        walk_every_operation(owner_is_admin, Form::Older).await;
+    }
+}
+
+#[tokio::test]
+async fn a_migrated_token_reaches_what_it_did_before() {
+    for owner_is_admin in [false, true] {
+        walk_every_operation(owner_is_admin, Form::Migrated).await;
+    }
 }
 
 /// The tier `scope` gives in `area` on a repo named at `owner`.
@@ -469,28 +504,31 @@ fn packages_tier(scope: ApiScope) -> Option<Permission> {
     }
 }
 
+const FORMS: [Form; 3] = [Form::Made, Form::Older, Form::Migrated];
 const AREAS: [Area; 3] = [Area::Repo, Area::Merge, Area::Tracker];
 
 #[tokio::test]
 async fn the_repo_ceiling_caps_the_tier_of_each_scope() {
-    let dir = tempfile::tempdir().unwrap();
-    let fx = fixture(dir.path(), false).await;
-    for scope in ApiScope::ALL {
-        for ceiling in [
-            Permission::Guest,
-            Permission::Reporter,
-            Permission::Developer,
-            Permission::Maintainer,
-            Permission::Owner,
-        ] {
-            let alice = fx.principal(&[scope], ceiling).await;
-            for area in AREAS {
-                let expected = tier(scope, area).map(|tier| tier.min(ceiling));
-                assert_eq!(
-                    alice.ceiling(area, &fx.repo),
-                    expected,
-                    "{scope:?} {area:?} {ceiling:?}"
-                );
+    for form in FORMS {
+        let dir = tempfile::tempdir().unwrap();
+        let fx = fixture(dir.path(), false, form).await;
+        for scope in ApiScope::ALL {
+            for ceiling in [
+                Permission::Guest,
+                Permission::Reporter,
+                Permission::Developer,
+                Permission::Maintainer,
+                Permission::Owner,
+            ] {
+                let alice = fx.principal(&[scope], ceiling).await;
+                for area in AREAS {
+                    let expected = tier(scope, area).map(|tier| tier.min(ceiling));
+                    assert_eq!(
+                        alice.ceiling(area, &fx.repo),
+                        expected,
+                        "{form:?} {scope:?} {area:?} {ceiling:?}"
+                    );
+                }
             }
         }
     }
@@ -498,20 +536,26 @@ async fn the_repo_ceiling_caps_the_tier_of_each_scope() {
 
 #[tokio::test]
 async fn two_scopes_reach_what_the_higher_one_does() {
-    let dir = tempfile::tempdir().unwrap();
-    let fx = fixture(dir.path(), false).await;
-    for (at, first) in ApiScope::ALL.into_iter().enumerate() {
-        for &second in &ApiScope::ALL[at + 1..] {
-            let alice = fx.principal(&[first, second], Permission::Owner).await;
-            for area in AREAS {
-                let expected = tier(first, area).max(tier(second, area));
-                assert_eq!(alice.ceiling(area, &fx.repo), expected, "{first:?} {second:?} {area:?}");
+    for form in FORMS {
+        let dir = tempfile::tempdir().unwrap();
+        let fx = fixture(dir.path(), false, form).await;
+        for (at, first) in ApiScope::ALL.into_iter().enumerate() {
+            for &second in &ApiScope::ALL[at + 1..] {
+                let alice = fx.principal(&[first, second], Permission::Owner).await;
+                for area in AREAS {
+                    let expected = tier(first, area).max(tier(second, area));
+                    assert_eq!(
+                        alice.ceiling(area, &fx.repo),
+                        expected,
+                        "{form:?} {first:?} {second:?} {area:?}"
+                    );
+                }
+                assert_eq!(
+                    alice.packages_ceiling(),
+                    packages_tier(first).max(packages_tier(second)),
+                    "{form:?} {first:?} {second:?}"
+                );
             }
-            assert_eq!(
-                alice.packages_ceiling(),
-                packages_tier(first).max(packages_tier(second)),
-                "{first:?} {second:?}"
-            );
         }
     }
 }

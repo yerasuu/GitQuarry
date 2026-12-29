@@ -181,7 +181,7 @@ async fn a_token_opens_nothing_once_a_move_dropped_its_owners_grant() {
     let scopes = BTreeMap::from([(proj.clone(), Permission::Developer)]);
     let grant = ApiGrant {
         scopes: ApiScope::ALL.into_iter().collect(),
-        paths: BTreeMap::new(),
+        ..ApiGrant::default()
     };
     let (_token, git) = domain::pat::create(&ctx, &bob, "git", scopes.clone(), Lifetime::Default)
         .await
@@ -373,7 +373,7 @@ async fn an_api_token_is_refused_over_git_http() {
     let scopes = BTreeMap::from([(proj, Permission::Owner)]);
     let grant = ApiGrant {
         scopes: ApiScope::ALL.into_iter().collect(),
-        paths: BTreeMap::new(),
+        ..ApiGrant::default()
     };
     let (_token, secret) = domain::pat::create_api(&ctx, &owner_uid, "agent", scopes, grant, Lifetime::Default)
         .await

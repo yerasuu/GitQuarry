@@ -178,6 +178,7 @@ impl Server {
         let grant = ApiGrant {
             scopes: held.iter().copied().collect(),
             paths: confined,
+            ..ApiGrant::default()
         };
         gitquarry_core::auth::domain::pat::create_api(&self.ctx, &self.alice, "cli", scopes, grant, Lifetime::Default)
             .await
@@ -197,7 +198,7 @@ impl Server {
             .uid;
         let grant = ApiGrant {
             scopes: scopes.iter().copied().collect(),
-            paths: BTreeMap::new(),
+            ..ApiGrant::default()
         };
         gitquarry_core::auth::domain::pat::create_api(
             &self.ctx,

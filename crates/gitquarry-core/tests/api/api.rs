@@ -32,7 +32,7 @@ async fn repo(ctx: &AppContext, full_name: &str) -> Uid {
 fn every_scope() -> ApiGrant {
     ApiGrant {
         scopes: ApiScope::ALL.into_iter().collect(),
-        paths: BTreeMap::new(),
+        ..ApiGrant::default()
     }
 }
 
@@ -87,7 +87,14 @@ async fn whoami_names_the_user_the_token_and_its_capped_permission() {
     assert_eq!(body["scopes"]["items"][0]["permission"], "reporter");
     assert_eq!(body["scopes"]["items"][0]["tracker_permission"], "reporter");
     assert_eq!(body["scopes"]["items"][0]["paths"], Value::Null);
-    assert_eq!(body["token"]["scopes"].as_array().unwrap().len(), ApiScope::ALL.len());
+    let scopes = [
+        "repo:admin",
+        "tracker:write",
+        "packages:write",
+        "account:write",
+        "admin:write",
+    ];
+    assert_eq!(body["token"]["scopes"], serde_json::json!(scopes));
     assert_eq!(body["scopes"]["next_cursor"], Value::Null);
     assert!(!page.body.contains(&secret), "the secret must never be echoed");
 }

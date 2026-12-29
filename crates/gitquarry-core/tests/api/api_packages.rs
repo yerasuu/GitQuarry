@@ -88,7 +88,7 @@ impl Env {
     async fn token(&self, scope: ApiScope) -> (Uid, String) {
         let grant = ApiGrant {
             scopes: [scope].into(),
-            paths: BTreeMap::new(),
+            ..ApiGrant::default()
         };
         let (token, secret) = pat::create_api(
             &self.ctx,

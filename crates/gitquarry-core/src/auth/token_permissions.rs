@@ -6,24 +6,33 @@
 //! their ceilings) and its permissions. A git token has no permissions, and
 //! its selection is all there is to it.
 //!
-//! Tokens are stored with the twelve older [`ApiScope`] names. Each is read
-//! as the permissions that let a token do what that name always did, and
-//! nothing writes the new form yet. A permission no name is translated into
-//! reaches no stored token, so an endpoint that asks for a new one is out of
-//! reach of every token made before it.
+//! Up to 0.8.0 tokens were stored with the twelve older [`ApiScope`] names. Each
+//! is read as the permissions that let a token do what that name always did
+//! ([`ApiGrant::translated`]), whether the record is ever rewritten or not. A
+//! permission no name is translated into reaches none of those tokens, so an
+//! endpoint that asks for a new one is out of reach of every token made before
+//! it.
 
 use super::entities::{ApiGrant, ApiScope, Permission};
-use std::collections::BTreeMap;
+use crate::storage::uid::Uid;
+use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// How much of a [`Subject`] a permission opens. `Write` implies `Read`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+///
+/// Its names and those of [`Subject`], [`Within`] and [`CreateIn`] are what is
+/// stored, so a released one is never renamed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Level {
     Read,
     Write,
 }
 
 /// What a permission is about.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Subject {
     /// Code, history, diffs, code search; commits through the API.
     Contents,
@@ -194,13 +203,48 @@ pub const CATALOGUE: &[Entry] = {
 };
 
 /// Where [`Subject::RepoCreate`] lets a token make repos.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CreateIn {
     /// Any namespace, and only while the owner is an instance admin: what
     /// `repo:admin` always meant. Owning a group is not enough, so its owner's
     /// older tokens don't start making repos there.
     Instance,
+    /// Wherever the owner may, by whatever they are.
+    Own,
+    /// The groups and personal namespaces with these uids.
+    Listed(BTreeSet<Uid>),
+}
+
+impl CreateIn {
+    fn covers(&self, other: &CreateIn) -> bool {
+        match (self, other) {
+            (CreateIn::Instance, CreateIn::Instance) | (CreateIn::Own, CreateIn::Own | CreateIn::Listed(_)) => true,
+            (CreateIn::Listed(outer), CreateIn::Listed(inner)) => inner.is_subset(outer),
+            (CreateIn::Instance | CreateIn::Listed(_), _) | (CreateIn::Own, CreateIn::Instance) => false,
+        }
+    }
+}
+
+/// Which of the groups and namespaces its owner reaches a token's permission
+/// is held over.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Within {
+    /// All of them, those to come included.
+    Own,
+    /// Those with these uids.
+    Listed(BTreeSet<Uid>),
+}
+
+impl Within {
+    fn covers(&self, other: &Within) -> bool {
+        match (self, other) {
+            (Within::Own, _) => true,
+            (Within::Listed(outer), Within::Listed(inner)) => inner.is_subset(outer),
+            (Within::Listed(_), Within::Own) => false,
+        }
+    }
 }
 
 /// What a token holds, whatever form it is stored in.
@@ -217,92 +261,203 @@ impl Reach {
     }
 
     /// Where the token makes repos, `None` for nowhere.
-    pub fn create_in(&self) -> Option<CreateIn> {
-        self.create_in.filter(|_| self.holds(Subject::RepoCreate, Level::Write))
+    pub fn create_in(&self) -> Option<&CreateIn> {
+        self.create_in
+            .as_ref()
+            .filter(|_| self.holds(Subject::RepoCreate, Level::Write))
     }
 
     /// Whether the token may name, by itself, the repos it made.
     pub fn adds_created(&self) -> bool {
         self.adds_created
     }
-
-    fn allow(&mut self, subject: Subject, level: Level) {
-        let held = self.permissions.entry(subject).or_insert(level);
-        *held = level.max(*held);
-    }
-
-    fn translate(&mut self, scope: ApiScope) {
-        use Level::{Read, Write};
-        let permissions: &[(Subject, Level)] = match scope {
-            ApiScope::RepoRead => &[
-                (Subject::Contents, Read),
-                (Subject::MergeRequests, Read),
-                (Subject::Releases, Read),
-            ],
-            ApiScope::RepoWrite => &[
-                (Subject::Contents, Write),
-                (Subject::MergeRequests, Write),
-                (Subject::Releases, Write),
-                (Subject::Fork, Write),
-            ],
-            ApiScope::RepoMerge => &[
-                (Subject::Contents, Read),
-                (Subject::MergeRequests, Read),
-                (Subject::Releases, Read),
-                (Subject::Merge, Write),
-            ],
-            ApiScope::RepoAdmin => {
-                self.create_in = Some(CreateIn::Instance);
-                self.adds_created = true;
-                &[
-                    (Subject::Contents, Write),
-                    (Subject::MergeRequests, Write),
-                    (Subject::Releases, Write),
-                    (Subject::Fork, Write),
-                    (Subject::Merge, Write),
-                    (Subject::Settings, Write),
-                    (Subject::RepoCreate, Write),
-                ]
-            }
-            ApiScope::TrackerRead => &[(Subject::Issues, Read)],
-            ApiScope::TrackerWrite => &[(Subject::Issues, Write)],
-            ApiScope::PackagesRead => &[(Subject::Packages, Read)],
-            ApiScope::PackagesWrite => &[(Subject::Packages, Write)],
-            ApiScope::AccountRead => &[
-                (Subject::Profile, Read),
-                (Subject::Tokens, Read),
-                (Subject::Groups, Read),
-            ],
-            // TODO(#1342): `groups` becomes read-only here once `groups:write`
-            // can be given on its own.
-            ApiScope::AccountWrite => &[
-                (Subject::Profile, Write),
-                (Subject::Tokens, Write),
-                (Subject::Groups, Write),
-            ],
-            ApiScope::AdminRead => &[
-                (Subject::AdminUsers, Read),
-                (Subject::AdminGroups, Read),
-                (Subject::AdminTokens, Read),
-            ],
-            ApiScope::AdminWrite => &[
-                (Subject::AdminUsers, Write),
-                (Subject::AdminGroups, Write),
-                (Subject::AdminTokens, Write),
-            ],
-        };
-        for &(subject, level) in permissions {
-            self.allow(subject, level);
-        }
-    }
 }
 
 impl From<&ApiGrant> for Reach {
     fn from(grant: &ApiGrant) -> Self {
-        let mut reach = Reach::default();
-        for &scope in &grant.scopes {
-            reach.translate(scope);
+        let ApiGrant {
+            mut permissions,
+            create_in,
+            packages_in,
+            groups,
+            adds_created,
+            scopes: _,
+            paths: _,
+        } = grant.translated().into_owned();
+        // TODO(#1312, #1342, #1344): no endpoint asks which namespace or group a
+        // permission is held over yet. Until it does, one held over anything
+        // but all of them is not held, or its list would be passed over.
+        permissions.retain(|subject, _| match subject.place() {
+            Place::Namespaces if *subject == Subject::RepoCreate => create_in == Some(CreateIn::Instance),
+            Place::Namespaces => packages_in == Some(Within::Own),
+            Place::Groups => groups == Some(Within::Own),
+            Place::Repos | Place::Account | Place::Instance => true,
+        });
+        Reach {
+            permissions,
+            create_in,
+            adds_created,
         }
-        reach
     }
+}
+
+/// The permissions a token needs to do what `scope` always let it.
+fn permissions_of(scope: ApiScope) -> &'static [(Subject, Level)] {
+    use Level::{Read, Write};
+    match scope {
+        ApiScope::RepoRead => &[
+            (Subject::Contents, Read),
+            (Subject::MergeRequests, Read),
+            (Subject::Releases, Read),
+        ],
+        ApiScope::RepoWrite => &[
+            (Subject::Contents, Write),
+            (Subject::MergeRequests, Write),
+            (Subject::Releases, Write),
+            (Subject::Fork, Write),
+        ],
+        ApiScope::RepoMerge => &[
+            (Subject::Contents, Read),
+            (Subject::MergeRequests, Read),
+            (Subject::Releases, Read),
+            (Subject::Merge, Write),
+        ],
+        ApiScope::RepoAdmin => &[
+            (Subject::Contents, Write),
+            (Subject::MergeRequests, Write),
+            (Subject::Releases, Write),
+            (Subject::Fork, Write),
+            (Subject::Merge, Write),
+            (Subject::Settings, Write),
+            (Subject::RepoCreate, Write),
+        ],
+        ApiScope::TrackerRead => &[(Subject::Issues, Read)],
+        ApiScope::TrackerWrite => &[(Subject::Issues, Write)],
+        ApiScope::PackagesRead => &[(Subject::Packages, Read)],
+        ApiScope::PackagesWrite => &[(Subject::Packages, Write)],
+        ApiScope::AccountRead => &[
+            (Subject::Profile, Read),
+            (Subject::Tokens, Read),
+            (Subject::Groups, Read),
+        ],
+        // TODO(#1342): `groups` becomes read-only here once `groups:write`
+        // can be given on its own.
+        ApiScope::AccountWrite => &[
+            (Subject::Profile, Write),
+            (Subject::Tokens, Write),
+            (Subject::Groups, Write),
+        ],
+        ApiScope::AdminRead => &[
+            (Subject::AdminUsers, Read),
+            (Subject::AdminGroups, Read),
+            (Subject::AdminTokens, Read),
+        ],
+        ApiScope::AdminWrite => &[
+            (Subject::AdminUsers, Write),
+            (Subject::AdminGroups, Write),
+            (Subject::AdminTokens, Write),
+        ],
+    }
+}
+
+impl ApiGrant {
+    /// Whether it is stored as releases up to 0.8.0 did, by [`ApiScope`] names.
+    pub fn is_older_form(&self) -> bool {
+        !self.scopes.is_empty()
+    }
+
+    /// This grant by permissions, with no [`Self::scopes`]: what every token is
+    /// judged by, and the form a token is written in when it is made or edited.
+    /// It never holds more than the names it is translated from always gave.
+    pub fn translated(&self) -> Cow<'_, ApiGrant> {
+        if !self.is_older_form() {
+            return Cow::Borrowed(self);
+        }
+        let mut translated = ApiGrant {
+            paths: self.paths.clone(),
+            ..ApiGrant::default()
+        };
+        for &scope in &self.scopes {
+            translated.give(scope);
+        }
+        Cow::Owned(translated)
+    }
+
+    fn give(&mut self, scope: ApiScope) {
+        for &(subject, level) in permissions_of(scope) {
+            let held = self.permissions.entry(subject).or_insert(level);
+            *held = level.max(*held);
+        }
+        match scope {
+            ApiScope::RepoAdmin => {
+                self.create_in = Some(CreateIn::Instance);
+                self.adds_created = true;
+            }
+            ApiScope::PackagesRead | ApiScope::PackagesWrite => self.packages_in = Some(Within::Own),
+            ApiScope::AccountRead | ApiScope::AccountWrite => self.groups = Some(Within::Own),
+            ApiScope::RepoRead
+            | ApiScope::RepoWrite
+            | ApiScope::RepoMerge
+            | ApiScope::TrackerRead
+            | ApiScope::TrackerWrite
+            | ApiScope::AdminRead
+            | ApiScope::AdminWrite => {}
+        }
+    }
+
+    /// The fewest [`ApiScope`] names that say what it holds, for the surfaces
+    /// that still speak them: one that another of them implies is left out, as
+    /// is whatever no name says.
+    pub fn names(&self) -> BTreeSet<ApiScope> {
+        let held: Vec<_> = ApiScope::ALL
+            .into_iter()
+            .filter(|&scope| {
+                let mut named = ApiGrant::default();
+                named.give(scope);
+                self.permits_all_of(&named)
+            })
+            .collect();
+        held.iter()
+            .copied()
+            .filter(|&scope| !held.iter().any(|&other| other != scope && other.implies(scope)))
+            .collect()
+    }
+
+    /// Whether it holds every permission `inner` does, wherever `inner` holds
+    /// it. Says nothing of the repos of either, nor of [`Self::paths`].
+    pub(crate) fn permits_all_of(&self, inner: &ApiGrant) -> bool {
+        let (outer, inner) = (self.translated(), inner.translated());
+        let permissions = inner
+            .permissions
+            .iter()
+            .all(|(subject, level)| outer.permissions.get(subject) >= Some(level));
+        permissions
+            && covers_place(outer.create_in.as_ref(), inner.create_in.as_ref(), CreateIn::covers)
+            && covers_place(outer.packages_in.as_ref(), inner.packages_in.as_ref(), Within::covers)
+            && covers_place(outer.groups.as_ref(), inner.groups.as_ref(), Within::covers)
+            && (outer.adds_created || !inner.adds_created)
+    }
+
+    /// Whether any of its permissions is over the instance.
+    pub fn administers_instance(&self) -> bool {
+        self.has_any_over(Place::Instance)
+    }
+
+    /// Whether any of its permissions is over the repos the token names, so
+    /// that it needs to name one.
+    pub fn is_repo_bound(&self) -> bool {
+        self.has_any_over(Place::Repos)
+    }
+
+    fn has_any_over(&self, place: Place) -> bool {
+        self.translated()
+            .permissions
+            .keys()
+            .any(|subject| subject.place() == place)
+    }
+}
+
+/// `None` is nowhere.
+fn covers_place<T>(outer: Option<&T>, inner: Option<&T>, covers: impl Fn(&T, &T) -> bool) -> bool {
+    inner.is_none_or(|inner| outer.is_some_and(|outer| covers(outer, inner)))
 }

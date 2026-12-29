@@ -63,6 +63,7 @@ impl Env {
         let grant = ApiGrant {
             scopes: [ApiScope::RepoRead].into_iter().collect(),
             paths: BTreeMap::from([(self.proj.clone(), BTreeSet::from(["docs".to_string()]))]),
+            ..ApiGrant::default()
         };
         let repos = BTreeMap::from([(self.proj.clone(), Permission::Reporter)]);
         let (token, secret) = domain::pat::create_api(&self.ctx, &self.owner, "agent", repos, grant, lifetime)
@@ -159,8 +160,7 @@ async fn renewing_extends_the_expiry_within_the_maximum_and_nothing_else() {
     assert_eq!(after.token_hash, before_renewal.token_hash);
     assert_eq!(after.label, before_renewal.label);
     let (grant, was) = (after.api.unwrap(), before_renewal.api.unwrap());
-    assert_eq!(grant.scopes, was.scopes);
-    assert_eq!(grant.paths, was.paths);
+    assert_eq!(grant, was);
 
     let renewals = env.actions().await;
     assert_eq!(

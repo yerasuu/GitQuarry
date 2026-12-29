@@ -89,6 +89,7 @@ impl Env {
         let grant = ApiGrant {
             scopes: scopes.iter().copied().collect(),
             paths,
+            ..ApiGrant::default()
         };
         let repos = repos.iter().map(|uid| ((*uid).clone(), Permission::Owner)).collect();
         let secret = domain::pat::create_api(&self.ctx, &self.alice, "agent", repos, grant, Lifetime::Default)

@@ -9,6 +9,7 @@
 //! the two entities' shapes allow.
 
 use crate::auth::entities::{PersonalAccessToken, PersonalAccessTokenIndexes};
+use crate::migrations;
 use crate::storage::INDEX_PREFIX;
 use crate::storage::audit::format_unix_secs;
 use crate::storage::uid::Uid;
@@ -221,9 +222,25 @@ pub(crate) async fn reread_pat(
     Ok(stored.filter(|stored| stored.token_hash == token_hash && !has_expired(stored)))
 }
 
+/// Raises the bucket's reader floor for `token` if it needs it. To be called
+/// before a write that may put a token in the new form, so that no release that
+/// would spoil it ever opens the bucket; one that keeps the form the stored
+/// token has doesn't need it.
+///
+/// # Errors
+///
+/// The floor couldn't be raised: `token` must not be written then.
+pub(crate) async fn admit_form(backend: &dyn Backend, cipher: &Cipher, token: &PersonalAccessToken) -> Result<()> {
+    if token.is_new_form() {
+        migrations::raise_reader_floor(backend, cipher, migrations::TOKEN_READER_FLOOR).await?;
+    }
+    Ok(())
+}
+
 /// Best-effort refresh of `token.last_used_at` — called on every successful
 /// PAT authorization; a failure here never blocks the request that
-/// triggered it.
+/// triggered it. The token keeps the form it is stored in: using one never
+/// takes away the way back to the release that made it.
 pub(crate) async fn touch_pat_last_used(backend: &dyn Backend, cipher: &Cipher, token: &PersonalAccessToken) {
     let Ok((Some(mut fresh), etag)) = PersonalAccessToken::get(backend, cipher, token.uid.as_str()).await else {
         return;

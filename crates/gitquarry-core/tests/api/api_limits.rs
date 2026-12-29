@@ -48,7 +48,7 @@ async fn owner(ctx: &AppContext) -> Owner {
 async fn token(ctx: &AppContext, owner: &Owner) -> String {
     let grant = ApiGrant {
         scopes: ApiScope::ALL.into_iter().collect(),
-        paths: BTreeMap::new(),
+        ..ApiGrant::default()
     };
     let scopes = BTreeMap::from([(owner.proj.clone(), Permission::Reporter)]);
     domain::pat::create_api(ctx, &owner.alice, "agent", scopes, grant, Lifetime::Default)
@@ -286,7 +286,7 @@ async fn the_page_size_is_capped_by_config() {
         .uid;
     let grant = ApiGrant {
         scopes: ApiScope::ALL.into_iter().collect(),
-        paths: BTreeMap::new(),
+        ..ApiGrant::default()
     };
     let scopes = BTreeMap::from([(owner.proj, Permission::Reporter), (other, Permission::Reporter)]);
     let (_, secret) = domain::pat::create_api(&ctx, &owner.alice, "agent", scopes, grant, Lifetime::Default)
@@ -324,6 +324,7 @@ async fn a_response_over_the_byte_cap_is_a_400_response_too_large() {
     let grant = ApiGrant {
         scopes: ApiScope::ALL.into_iter().collect(),
         paths: BTreeMap::from([(owner.proj.clone(), paths)]),
+        ..ApiGrant::default()
     };
     let scopes = BTreeMap::from([(owner.proj.clone(), Permission::Reporter)]);
     let (_, secret) = domain::pat::create_api(&ctx, &owner.alice, "agent", scopes, grant, Lifetime::Default)

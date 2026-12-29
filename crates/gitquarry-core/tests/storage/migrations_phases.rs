@@ -19,6 +19,7 @@ fn every_registered_migration_is_classified_as_documented() {
             ("repo-permission-index", Phase::Expand),
             ("reader-floor", Phase::Expand),
             ("stored-formats", Phase::Contract),
+            ("token-permissions", Phase::Contract),
         ]
     );
 }

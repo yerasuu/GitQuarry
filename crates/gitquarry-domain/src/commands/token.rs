@@ -265,6 +265,7 @@ async fn create(ctx: &AppContext, user: &User, args: Args, destination: Destinat
         let grant = ApiGrant {
             scopes: args.scopes,
             paths,
+            ..ApiGrant::default()
         };
         pat::create_api(ctx, &user.uid, &label, repos, grant, lifetime).await?
     };
@@ -310,7 +311,7 @@ async fn list(ctx: &AppContext, user: &User) -> Result<()> {
             repos.push(format!("{name}:{}", format!("{permission:?}").to_lowercase()));
         }
         let scopes = token.api.as_ref().map(|grant| {
-            let names: Vec<_> = grant.scopes.iter().map(|scope| scope.as_str()).collect();
+            let names: Vec<_> = grant.names().into_iter().map(|scope| scope.as_str()).collect();
             names.join(",")
         });
         let stamp = |at: &Option<String>| at.clone().unwrap_or_else(|| "never".to_string());

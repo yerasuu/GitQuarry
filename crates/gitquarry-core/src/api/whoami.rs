@@ -3,7 +3,7 @@ use super::cursor::{self, Page, PageRequest};
 use super::error::ApiError;
 use crate::app::AppContext;
 use crate::auth::access;
-use crate::auth::entities::{ApiScope, Permission};
+use crate::auth::entities::{ApiGrant, ApiScope, Permission};
 use crate::auth::token_permissions::{Level, Subject};
 use crate::storage::entities::RepoConfig;
 use crate::storage::settings;
@@ -37,7 +37,7 @@ struct TokenInfo<'a> {
     created_at: &'a str,
     expires_at: Option<&'a str>,
     last_used_at: Option<&'a str>,
-    scopes: Option<&'a BTreeSet<ApiScope>>,
+    scopes: Option<BTreeSet<ApiScope>>,
 }
 
 /// `repo` and the permissions are `null` while the repo is soft-deleted and
@@ -134,7 +134,7 @@ pub(super) async fn handler(
             created_at: &token.created_at,
             expires_at: token.expires_at.as_deref(),
             last_used_at: token.last_used_at.as_deref(),
-            scopes: token.api.as_ref().map(|grant| &grant.scopes),
+            scopes: token.api.as_ref().map(ApiGrant::names),
         },
         scopes: Page { items, next_cursor },
     };

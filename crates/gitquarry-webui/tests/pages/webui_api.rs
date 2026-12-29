@@ -55,7 +55,7 @@ async fn the_web_ui_router_applies_the_api_rate_limit() {
         .uid;
     let grant = ApiGrant {
         scopes: ApiScope::ALL.into_iter().collect(),
-        paths: BTreeMap::new(),
+        ..ApiGrant::default()
     };
     let (_, secret) = domain::pat::create_api(
         &ctx,

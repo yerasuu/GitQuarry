@@ -79,7 +79,7 @@ async fn leave(client: Client) {
                 .unwrap();
             let grant = ApiGrant {
                 scopes: [ApiScope::RepoWrite, ApiScope::RepoMerge].into(),
-                paths: BTreeMap::new(),
+                ..ApiGrant::default()
             };
             let repos = BTreeMap::from([(proj.uid.clone(), Permission::Owner)]);
             let (_, secret) = pat::create_api(&ctx, &alice.unwrap().uid, "agent", repos, grant, Lifetime::Default)

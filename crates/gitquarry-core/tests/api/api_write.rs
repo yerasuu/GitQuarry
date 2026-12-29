@@ -102,7 +102,7 @@ impl Env {
     async fn token(&self) -> String {
         let grant = ApiGrant {
             scopes: ApiScope::ALL.into_iter().collect(),
-            paths: BTreeMap::new(),
+            ..ApiGrant::default()
         };
         let scopes = BTreeMap::from([(self.proj.clone(), Permission::Developer)]);
         domain::pat::create_api(&self.ctx, &self.owner, "agent", scopes, grant, Lifetime::Default)

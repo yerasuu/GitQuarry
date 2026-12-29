@@ -6,6 +6,7 @@
 //! `crate::auth::access::User`-style paths keep working.
 
 use crate::auth::access::key_fingerprint;
+use crate::auth::token_permissions::{CreateIn, Level, Subject, Within};
 use crate::storage::uid::Uid;
 use s3db::Entity;
 use serde::{Deserialize, Serialize};
@@ -357,9 +358,22 @@ pub struct PersonalAccessToken {
     /// API tokens existed have no such key and stay git tokens.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api: Option<ApiGrant>,
+    /// Uid of a group or of a user, for their personal namespace → the ceiling
+    /// this token has on every repo there, those to come included, as
+    /// [`Self::scopes`] has on one. Nothing asks for it yet, so it grants nothing.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub namespaces: BTreeMap<Uid, Permission>,
 }
 
 impl PersonalAccessToken {
+    /// Whether it says something releases up to 0.8.0 don't read: they would
+    /// take it for a token that may do less, and drop the rest when they write
+    /// it back, as each use of it does. A git token over named repos never does.
+    pub fn is_new_form(&self) -> bool {
+        let by_permissions = self.api.as_ref().is_some_and(|grant| !grant.permissions.is_empty());
+        by_permissions || !self.namespaces.is_empty()
+    }
+
     /// The most the token's selection gives on the repo `repo_uid`, for git
     /// and API tokens alike; `None` for a repo it doesn't name. An API token's
     /// permissions and the owner's own access cap it further.
@@ -374,21 +388,34 @@ impl PersonalAccessToken {
 /// neither can raise anything.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ApiGrant {
-    /// Never empty for a stored token: `domain::pat::create_api` refuses one.
+    /// What the token may do as releases up to 0.8.0 stored it, and as a caller
+    /// may still ask for it. Where it isn't empty it is all that counts, by
+    /// [`ApiGrant::translated`]; a token made or edited since has it empty and
+    /// [`Self::permissions`] instead. Always written, since those releases can't
+    /// load a record without it.
     pub scopes: BTreeSet<ApiScope>,
+    /// One of the two is never empty for a stored token:
+    /// `domain::pat::create_api` refuses it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub permissions: BTreeMap<Subject, Level>,
     /// Repo uid → the subtrees the token is confined to on that repo; a repo
     /// absent here is open in full. Every entry passed
     /// `validate::validate_tree_path` and is never empty (the root), and
     /// every key is also a key of [`PersonalAccessToken::scopes`].
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub paths: BTreeMap<Uid, BTreeSet<String>>,
-}
-
-impl ApiGrant {
-    /// Whether any of its scopes is an instance administration one.
-    pub fn administers_instance(&self) -> bool {
-        self.scopes.iter().any(|scope| scope.is_instance_admin())
-    }
+    /// Where [`Subject::RepoCreate`] is held.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub create_in: Option<CreateIn>,
+    /// Where [`Subject::Packages`] is held.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub packages_in: Option<Within>,
+    /// Where [`Subject::Groups`] is held.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub groups: Option<Within>,
+    /// Whether the token may name, by itself, the repos it made.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub adds_created: bool,
 }
 
 /// The scope names are the wire form in stored tokens and in `/_api/v1`

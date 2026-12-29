@@ -138,10 +138,7 @@ impl Reach {
         let mut repos = Vec::new();
         // Package, account and admin scopes never reach into a repo, even one
         // the token names.
-        let reaches_repos = grant
-            .api
-            .as_ref()
-            .is_none_or(|grant| grant.scopes.iter().any(|scope| scope.is_repo_bound()));
+        let reaches_repos = grant.api.as_ref().is_none_or(ApiGrant::is_repo_bound);
         if reaches_repos {
             for (uid, ceiling) in &grant.repos {
                 let Some(name) = grant.names.remove(uid) else {
@@ -162,7 +159,7 @@ impl Reach {
             repos.sort_by(|a, b| a.name.cmp(&b.name));
         }
         Ok(Reach {
-            scopes: grant.api.map(|grant| grant.scopes.into_iter().collect()),
+            scopes: grant.api.map(|grant| grant.names().into_iter().collect()),
             repos,
             expires_at,
             asks_identity: false,
@@ -214,8 +211,8 @@ impl Reach {
 /// The highest permission a scope of `grant` asks for on a repo.
 fn needed(grant: &ApiGrant) -> Option<Permission> {
     grant
-        .scopes
-        .iter()
+        .names()
+        .into_iter()
         .filter_map(|scope| match scope {
             ApiScope::RepoAdmin => Some(Permission::Maintainer),
             ApiScope::RepoWrite | ApiScope::RepoMerge | ApiScope::TrackerWrite => Some(Permission::Developer),

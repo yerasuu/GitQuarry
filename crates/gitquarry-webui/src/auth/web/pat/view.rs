@@ -170,7 +170,7 @@ impl Page<'_> {
                                     None => { (t::kind_git(locale)) }
                                     Some(grant) => {
                                         (t::kind_api(locale))
-                                        @for scope in &grant.scopes { " " code { (scope.as_str()) } }
+                                        @for scope in grant.names() { " " code { (scope.as_str()) } }
                                     }
                                 }
                             }

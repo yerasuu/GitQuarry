@@ -9,7 +9,7 @@ use axum::http::HeaderMap;
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::pat::{Edit, EditError, RenewalError};
-use gitquarry_core::auth::entities::{Permission, PersonalAccessToken, User};
+use gitquarry_core::auth::entities::{ApiGrant, Permission, PersonalAccessToken, User};
 use gitquarry_core::storage::settings;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_i18n::Locale;
@@ -99,8 +99,8 @@ impl Editing {
             );
         }
         form.confine(&paths);
-        for scope in self.token.api.iter().flat_map(|grant| &grant.scopes) {
-            form.tick(*scope);
+        for scope in self.token.api.iter().flat_map(ApiGrant::names) {
+            form.tick(scope);
         }
         form
     }

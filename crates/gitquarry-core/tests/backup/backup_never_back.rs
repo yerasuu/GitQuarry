@@ -176,7 +176,10 @@ async fn a_snapshot_of_a_migrated_bucket_leaves_what_the_live_one_has_pending() 
     let waiting = migrations::awaiting_contract(restored.live.as_ref(), &restored.cipher)
         .await
         .unwrap();
-    assert_eq!(waiting.iter().map(|m| m.name).collect::<Vec<_>>(), ["stored-formats"]);
+    assert_eq!(
+        waiting.iter().map(|m| m.name).collect::<Vec<_>>(),
+        ["stored-formats", "token-permissions"]
+    );
 }
 
 #[tokio::test]

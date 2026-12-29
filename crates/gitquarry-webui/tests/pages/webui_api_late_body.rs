@@ -84,7 +84,7 @@ impl World {
             .unwrap();
         let grant = ApiGrant {
             scopes: [scope].into(),
-            paths: BTreeMap::new(),
+            ..ApiGrant::default()
         };
         let repos = BTreeMap::from([(self.proj.uid.clone(), Permission::Owner)]);
         let owner = owner.unwrap().uid;

@@ -640,7 +640,7 @@ async fn a_personal_token_is_taken_as_its_owners_password() {
     let reader = git_token(Permission::Reporter).await;
     let grant = ApiGrant {
         scopes: [ApiScope::RepoAdmin].into(),
-        paths: BTreeMap::new(),
+        ..ApiGrant::default()
     };
     let scopes = BTreeMap::from([(repo.clone(), Permission::Owner)]);
     let created = pat::create_api(&ctx, &alice.uid, "api", scopes, grant, Lifetime::Default).await;

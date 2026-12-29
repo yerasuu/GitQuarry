@@ -79,6 +79,7 @@ pub(super) async fn grant(
         Some(ApiGrant {
             scopes: form.api_scopes(),
             paths: resolve_paths(ctx, headers, form, locale).await?,
+            ..ApiGrant::default()
         })
     } else if form.names_paths() {
         return Err(t::paths_on_git_token(locale));

@@ -76,6 +76,7 @@ impl Env {
         let grant = ApiGrant {
             scopes: BTreeSet::from([ApiScope::RepoWrite]),
             paths: BTreeMap::from([(self.proj.clone(), BTreeSet::from(["src".to_string()]))]),
+            ..ApiGrant::default()
         };
         let repos = std::iter::once(&self.proj)
             .chain(more.iter().copied())
@@ -206,7 +207,7 @@ async fn each_field_is_narrowed_without_a_password() {
     assert_eq!(stored.label, "reader");
     assert_eq!(stored.scopes[&env.proj], Permission::Reporter);
     let grant = stored.api.unwrap();
-    assert_eq!(grant.scopes, BTreeSet::from([ApiScope::RepoRead]));
+    assert_eq!(grant.names(), BTreeSet::from([ApiScope::RepoRead]));
     assert_eq!(grant.paths[&env.proj], BTreeSet::from(["src/api".to_string()]));
     assert!(stored.expires_at < token.expires_at);
     let edits = env.edits().await;

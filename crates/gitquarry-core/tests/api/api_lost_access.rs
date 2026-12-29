@@ -85,7 +85,7 @@ async fn world() -> World {
     merge_request::create(&elsewhere, &proj, new, Locale::En).await.unwrap();
     let grant = ApiGrant {
         scopes: [ApiScope::RepoWrite, ApiScope::RepoMerge].into(),
-        paths: BTreeMap::new(),
+        ..ApiGrant::default()
     };
     let repos = BTreeMap::from([(proj.uid.clone(), Permission::Owner)]);
     let (token, secret) = pat::create_api(&elsewhere, &bob.uid, "agent", repos, grant, Lifetime::Default)

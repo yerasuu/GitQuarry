@@ -82,7 +82,7 @@ impl Fixture {
             .unwrap();
         let mut grant = ApiGrant {
             scopes: scopes.iter().copied().collect(),
-            paths: BTreeMap::new(),
+            ..ApiGrant::default()
         };
         if !grant_paths.is_empty() {
             let paths = grant_paths.iter().map(|p| p.to_string()).collect::<BTreeSet<_>>();

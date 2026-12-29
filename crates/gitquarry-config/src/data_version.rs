@@ -11,7 +11,7 @@ use serde::Deserialize;
 /// can open. Bump it in the same commit that adds a migration to
 /// `gitquarry_core::migrations::MIGRATIONS`, never on its own, and add the
 /// release to the table in that module's docs.
-pub const CURRENT_DATA_VERSION: u32 = 4;
+pub const CURRENT_DATA_VERSION: u32 = 5;
 
 /// Deliberately not `.schema.json`, which is `s3db::migrate`'s own
 /// per-collection bookkeeping key — this is the bucket-wide counter, and two

@@ -112,7 +112,7 @@ impl Lab {
             .unwrap();
         let grant = ApiGrant {
             scopes: [ApiScope::RepoWrite].into_iter().collect(),
-            paths: BTreeMap::new(),
+            ..ApiGrant::default()
         };
         let repos = BTreeMap::from([(self.repo.uid.clone(), Permission::Owner)]);
         let (_, secret) = pat::create_api(&self.ctx, &alice.unwrap().uid, "agent", repos, grant, Lifetime::Default)

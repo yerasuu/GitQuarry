@@ -85,7 +85,7 @@ impl Fixture {
     async fn token(&self, scopes: &[ApiScope], paths: &[&str]) -> String {
         let mut grant = ApiGrant {
             scopes: scopes.iter().copied().collect(),
-            paths: BTreeMap::new(),
+            ..ApiGrant::default()
         };
         if !paths.is_empty() {
             let paths = paths.iter().map(|p| p.to_string()).collect::<BTreeSet<_>>();

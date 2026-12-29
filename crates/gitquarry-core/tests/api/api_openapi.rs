@@ -56,7 +56,7 @@ async fn fixture(dir: &Path) -> Fixture {
     work.push(&resolved, "refs/heads/main").await;
     let grant = ApiGrant {
         scopes: ApiScope::ALL.into_iter().collect(),
-        paths: BTreeMap::new(),
+        ..ApiGrant::default()
     };
     let repos = BTreeMap::from([(resolved.uid.clone(), Permission::Owner)]);
     let secret = domain::pat::create_api(&ctx, &alice.uid, "agent", repos, grant, Lifetime::Default)

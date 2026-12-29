@@ -4,7 +4,9 @@
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use gitquarry_core::maintenance::lfs::lfs_stats;
-use gitquarry_core::migrations::{self, CURRENT_DATA_VERSION, PREVIOUS_RELEASE_REVISION, STREAM_READER_FLOOR, Step};
+use gitquarry_core::migrations::{
+    self, CURRENT_DATA_VERSION, Migration, Outcome, PREVIOUS_RELEASE_REVISION, STREAM_READER_FLOOR, Step,
+};
 use gitquarry_core::storage::Backend;
 use gitquarry_core::storage::remote::Remote;
 use gitquarry_core::storage::uid::Uid;
@@ -110,6 +112,14 @@ fn seal_unbound(key: &str, plain: &[u8]) -> Vec<u8> {
     sealed
 }
 
+/// Of `stored-formats` among those that ran.
+fn outcome_in<'a>(ran: &'a [(&Migration, Outcome)]) -> &'a Outcome {
+    &ran.iter()
+        .find(|(migration, _)| migration.name == "stored-formats")
+        .unwrap()
+        .1
+}
+
 async fn sealed_bytes(bucket: &Bucket, key: &str) -> Vec<u8> {
     bucket.backend.get(key).await.unwrap().0
 }
@@ -130,7 +140,10 @@ async fn a_start_reads_what_the_previous_release_stored_and_leaves_it_alone() {
     let waiting = migrations::awaiting_contract(bucket.backend.as_ref(), &bucket.cipher)
         .await
         .unwrap();
-    assert_eq!(waiting.iter().map(|m| m.name).collect::<Vec<_>>(), ["stored-formats"]);
+    assert_eq!(
+        waiting.iter().map(|m| m.name).collect::<Vec<_>>(),
+        ["stored-formats", "token-permissions"]
+    );
 }
 
 #[tokio::test]
@@ -142,14 +155,14 @@ async fn the_contract_step_seals_it_again_and_shuts_the_previous_release_out() {
     let planned = migrations::plan(&bucket.backend, &bucket.cipher, Step::Contract)
         .await
         .unwrap();
-    assert_eq!(planned.last().unwrap().1.changed, 1, "{planned:?}");
+    assert_eq!(outcome_in(&planned).changed, 1, "{planned:?}");
     assert_eq!(bucket.revision().await, (0, 0));
 
     let applied = migrations::run_pending(&bucket.backend, &bucket.cipher, Step::Contract)
         .await
         .unwrap();
 
-    assert_eq!(applied.last().unwrap().1.changed, 1, "{applied:?}");
+    assert_eq!(outcome_in(&applied).changed, 1, "{applied:?}");
     assert_eq!(bucket.layout(&key).await, SealedLayout::BoundStream);
     assert_eq!(bucket.download().await, CONTENT);
     assert_eq!(bucket.revision().await, (CURRENT_DATA_VERSION, STREAM_READER_FLOOR));
@@ -198,7 +211,7 @@ async fn a_large_object_is_sealed_again_too() {
         .await
         .unwrap();
 
-    let outcome = &applied.last().unwrap().1;
+    let outcome = outcome_in(&applied);
     assert_eq!((outcome.changed, outcome.incomplete), (1, 0), "{outcome:?}");
     assert_eq!(bucket.layout(&key).await, SealedLayout::BoundStream);
     assert!(bucket.download().await == content);
@@ -290,7 +303,7 @@ async fn the_dry_run_names_each_step_once() {
         .await
         .unwrap();
 
-    let summary = &planned.last().unwrap().1.summary;
+    let summary = &outcome_in(&planned).summary;
     assert_eq!(summary.matches("move-tombstones").count(), 1, "{summary}");
 }
 

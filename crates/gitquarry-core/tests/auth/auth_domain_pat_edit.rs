@@ -53,6 +53,7 @@ impl Env {
         let grant = ApiGrant {
             scopes: BTreeSet::from([ApiScope::RepoWrite]),
             paths: BTreeMap::from([(self.one.clone(), paths(&["src"]))]),
+            ..ApiGrant::default()
         };
         let repos = BTreeMap::from([(self.one.clone(), Permission::Developer)]);
         pat::create_api(&self.ctx, &self.owner, "agent", repos, grant, lifetime)
@@ -180,7 +181,7 @@ async fn each_field_is_narrowed_without_confirmation_and_the_secret_stays() {
     assert_eq!(stored.label, "ci");
     assert_eq!(stored.scopes[one], Permission::Reporter);
     let grant = stored.api.as_ref().unwrap();
-    assert_eq!(grant.scopes, BTreeSet::from([ApiScope::RepoRead]));
+    assert_eq!(grant.names(), BTreeSet::from([ApiScope::RepoRead]));
     assert_eq!(grant.paths[one], paths(&["src/api", "src/web"]));
     expires_in(&stored, 7);
 }

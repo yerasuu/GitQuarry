@@ -83,7 +83,7 @@ impl Fixture {
             scopes: [ApiScope::RepoRead, ApiScope::RepoWrite, ApiScope::RepoAdmin]
                 .into_iter()
                 .collect(),
-            paths: BTreeMap::new(),
+            ..ApiGrant::default()
         };
         if !paths.is_empty() {
             let paths: BTreeSet<String> = paths.iter().map(|p| p.to_string()).collect();
