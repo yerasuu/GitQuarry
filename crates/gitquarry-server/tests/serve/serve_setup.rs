@@ -4,7 +4,12 @@
 //! container it only stops on a signal it handles, which outside of one shows
 //! as an exit status instead of a death by that signal.
 
+use axum::http::Method;
+use gitquarry_core::auth::access::namespace_reservation_key;
+use gitquarry_core::auth::entities::User;
+use gitquarry_test_support::fake_s3::FakeS3;
 use gitquarry_test_support::module_process::{HeldRequest, free_port, listens};
+use s3db::Entity;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -89,6 +94,7 @@ fn start_wizard(config: &Path, mirrors: &Path) -> (Server, u16, String) {
                 .arg("--mirrors-dir")
                 .arg(mirrors)
                 .env("GITQUARRY_CONFIG", config)
+                .env("XDG_DATA_HOME", mirrors.with_file_name("data"))
                 .stdout(Stdio::null())
                 .stderr(Stdio::piped())
                 .spawn()
@@ -218,6 +224,61 @@ fn a_submit_under_way_finishes_before_the_wizard_stops() {
     let status = server.wait_exit(Duration::from_secs(10));
     assert_eq!(status.code(), Some(0), "{status}");
     assert!(config.is_file());
+}
+
+/// No connection is left to wait for then, only the submit itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_submit_whose_browser_left_finishes_before_the_wizard_stops() {
+    let dir = tempfile::tempdir().unwrap();
+    let endpoint = FakeS3::start().await;
+    let url = endpoint.params().endpoint_url.unwrap();
+    let config = dir.path().join("gitquarry.toml");
+    gitquarry_test_support::private_file::write_private(
+        &config,
+        format!(
+            "[buckets.main]\ndriver = \"s3\"\nbucket = \"bucket\"\nregion = \"us-east-1\"\nendpoint_url = \"{url}\"\n\
+             access_key_id = \"id\"\nsecret_access_key = \"secret\"\npath_style = true\nallow_insecure_http = true\n\
+             passphrase = \"hunter2\"\n"
+        ),
+    )
+    .unwrap();
+    let (mut server, web, token) = start_wizard(&config, &dir.path().join("mirrors"));
+    let held = endpoint.hold_next(Method::PUT, namespace_reservation_key("admin").unwrap());
+    let fields = [
+        ("token", token.as_str()),
+        ("name", "main"),
+        ("driver", "s3"),
+        ("s3_bucket", "bucket"),
+        ("s3_region", "us-east-1"),
+        ("s3_endpoint_url", &url),
+        ("s3_access_key_id", "id"),
+        ("s3_path_style", "1"),
+        ("admin_username", "admin"),
+        ("admin_password", "pw"),
+        ("admin_password_confirm", "pw"),
+    ];
+    let submit = reqwest::Client::new()
+        .post(format!("http://127.0.0.1:{web}/_setup"))
+        .form(&fields)
+        .send();
+    let browser = tokio::spawn(submit);
+    let reached = tokio::time::timeout(STARTUP, held.reached()).await;
+    reached.expect("the submit never reserved the name");
+    browser.abort();
+    assert!(browser.await.unwrap_err().is_cancelled());
+
+    server.signal("TERM");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while listens(server.0.id(), web) {
+        assert!(Instant::now() < deadline, "still accepting after SIGTERM");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    held.let_go();
+
+    let status = server.wait_exit(STARTUP);
+    assert_eq!(status.code(), Some(0), "{status}");
+    let admin = User::COLLECTION.key("admin").unwrap();
+    assert!(endpoint.stored(&admin).is_some(), "the submit was cut");
 }
 
 #[test]

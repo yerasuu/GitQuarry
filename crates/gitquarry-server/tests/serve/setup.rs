@@ -2,19 +2,21 @@
 //! drives it: `setup::run` serves the form, a POST either re-renders it with
 //! a 400 or completes setup and hands back the outcome.
 
+use axum::http::Method;
 use gitquarry::setup::{self, Prefill, WizardOutcome};
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::entities::User;
 use gitquarry_core::config::{BackendConfig, BucketConfig, LocalEngine, LocalParams, S3Params};
 use gitquarry_core::shutdown::Grace;
-use gitquarry_test_support::fake_s3::FakeS3;
+use gitquarry_test_support::fake_s3::{FakeS3, HeldAnswer};
 use gitquarry_test_support::module_process::HeldRequest;
 use gitquarry_wire::shutdown::Signals;
 use s3db::Entity;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::task::JoinHandle;
 
 struct Wizard {
@@ -136,6 +138,30 @@ impl Wizard {
             .await
             .unwrap();
         (resp.status().as_u16(), resp.text().await.unwrap())
+    }
+
+    /// Submits `fields` and leaves once `held` is reached. Returns when the
+    /// wizard has closed the connection, so it knows that the browser left.
+    async fn leave_at(&self, held: &HeldAnswer, fields: &[(&str, &str)]) {
+        let mut with_token = vec![("token", self.token.as_str())];
+        with_token.extend_from_slice(fields);
+        let body = encode(&with_token);
+        let address = self.base.strip_prefix("http://").unwrap();
+        let mut browser = tokio::net::TcpStream::connect(address).await.unwrap();
+        let request = format!(
+            "POST /_setup HTTP/1.1\r\nHost: x\r\nContent-Type: application/x-www-form-urlencoded\r\n\
+             Content-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        browser.write_all(request.as_bytes()).await.unwrap();
+        let limit = Duration::from_secs(60);
+        let reached = tokio::time::timeout(limit, held.reached()).await;
+        reached.expect("the submit never got there");
+        browser.shutdown().await.unwrap();
+        let mut answer = Vec::new();
+        let closed = tokio::time::timeout(limit, browser.read_to_end(&mut answer)).await;
+        closed.expect("the wizard never noticed that the browser left").unwrap();
+        assert!(answer.is_empty(), "{}", String::from_utf8_lossy(&answer));
     }
 }
 
@@ -888,6 +914,64 @@ async fn the_admin_inherits_no_federation_token() {
     assert_eq!(access::list_usernames(backend.as_ref()).await.unwrap(), ["admin"]);
     let resolved = gitquarry_federation::access::resolve_by_token(backend.as_ref(), cipher, &secret).await;
     assert!(resolved.unwrap().is_none());
+    let entries = gitquarry_core::storage::audit::list_recent(backend, cipher)
+        .await
+        .unwrap();
+    let is_revocation = |e: &&gitquarry_core::storage::audit::AuditEntry| {
+        e.action == "federation_token.revoke" && e.target == token.uid.as_str()
+    };
+    assert_eq!(entries.iter().filter(is_revocation).count(), 1, "{entries:?}");
+}
+
+/// The token no longer exists, so a retry would find nothing left to audit.
+#[tokio::test]
+async fn a_submit_whose_browser_left_is_finished_and_audits_what_it_revoked() {
+    let dir = tempfile::tempdir().unwrap();
+    let endpoint = FakeS3::start().await;
+    let params = endpoint.params();
+    let url = params.endpoint_url.clone().unwrap();
+    let bucket_cfg = BucketConfig {
+        backend: BackendConfig::S3(params),
+        passphrase: "hunter2".to_string().into(),
+        resilience: Default::default(),
+    };
+    let token = {
+        let mut live = bucket_cfg.clone();
+        live.resilience.local_dir = dir.path().join("local");
+        let backend = gitquarry_core::storage::build_backend(&live).unwrap().backend;
+        let cipher = gitquarry_core::crypto::bootstrap::get_or_create_cipher(backend.as_ref(), "hunter2")
+            .await
+            .unwrap();
+        let repos = std::collections::BTreeSet::from([gitquarry_wire::Uid::new()]);
+        let created =
+            gitquarry_federation::domain::token::create(backend.as_ref(), &cipher, "admin", "ci", repos, true, None);
+        created.await.unwrap().unwrap().0
+    };
+    let mut prefill = Prefill {
+        name: "main".to_string(),
+        bucket_cfg,
+    };
+    prefill.bucket_cfg.resilience.local_dir = dir.path().join("spool");
+    let wizard = start(&dir.path().join("gitquarry.toml"), Some(prefill)).await;
+    let fields = with_admin(&[
+        ("driver", "s3"),
+        ("s3_bucket", "bucket"),
+        ("s3_region", "us-east-1"),
+        ("s3_endpoint_url", &url),
+        ("s3_access_key_id", "id"),
+        ("s3_path_style", "1"),
+    ]);
+    let held = endpoint.hold_next(Method::DELETE, format!(".conf/tokens/{}", token.uid));
+
+    wizard.leave_at(&held, &fields).await;
+    held.let_go();
+
+    let outcome = tokio::time::timeout(Duration::from_secs(60), wizard.handle)
+        .await
+        .expect("the submit was cut when its browser left");
+    let outcome = outcome.unwrap().unwrap();
+    let (backend, cipher) = (&outcome.backend, &outcome.cipher);
+    assert_eq!(access::list_usernames(backend.as_ref()).await.unwrap(), ["admin"]);
     let entries = gitquarry_core::storage::audit::list_recent(backend, cipher)
         .await
         .unwrap();

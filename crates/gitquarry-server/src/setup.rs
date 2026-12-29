@@ -39,7 +39,7 @@ use gitquarry_core::auth::entities::{User, UserIndexes};
 use gitquarry_core::auth::federation_token;
 use gitquarry_core::config::{self, BackendConfig, BucketConfig, LocalEngine, LocalParams, R2Params, S3Params};
 use gitquarry_core::crypto::Cipher;
-use gitquarry_core::shutdown::Grace;
+use gitquarry_core::shutdown::{Grace, Shutdown};
 use gitquarry_core::storage::{self, Backend, Cas, audit, settings};
 use gitquarry_domain::commands::operator;
 use gitquarry_webui::webui::{esc, layout, non_empty};
@@ -86,6 +86,8 @@ struct WizardState {
     // only sends once, and this wizard only ever completes once ([`run`]
     // closes it right after).
     result_tx: Mutex<Option<oneshot::Sender<WizardOutcome>>>,
+    /// Counts the submits under way, also those whose browser left.
+    submits: Shutdown,
 }
 
 type State_ = axum::extract::State<Arc<WizardState>>;
@@ -128,6 +130,7 @@ pub async fn run(
         token,
         prefill,
         result_tx: Mutex::new(Some(result_tx)),
+        submits: Shutdown::default(),
     });
 
     let app = Router::new()
@@ -176,7 +179,7 @@ pub async fn run(
             // It only fails when the wizard is closing already.
             let _ = stop_tx.send(());
             tokio::select! {
-                served = tokio::time::timeout(grace.duration(), &mut server) => match served {
+                served = tokio::time::timeout(grace.duration(), closed(&mut server, &state.submits)) => match served {
                     Ok(served) => served.context("setup wizard failed while closing")?,
                     Err(tokio::time::error::Elapsed { .. }) => warn!("grace expired: cutting a setup request still running"),
                 },
@@ -188,7 +191,7 @@ pub async fn run(
 
     let _ = stop_tx.send(());
     tokio::select! {
-        served = tokio::time::timeout(HANDOFF_LIMIT, &mut server) => match served {
+        served = tokio::time::timeout(HANDOFF_LIMIT, closed(&mut server, &state.submits)) => match served {
             Ok(served) => served.context("setup wizard failed while closing")?,
             Err(tokio::time::error::Elapsed { .. }) => {
                 warn!("a request to the setup wizard is still open: starting the server without waiting for it");
@@ -197,6 +200,15 @@ pub async fn run(
         () = signals.recv() => return Ok(None),
     }
     Ok(Some(outcome))
+}
+
+/// Resolves once `server`, already told to stop, has closed every connection
+/// and no submit is left, which one whose browser left outlives its own.
+async fn closed(server: impl Future<Output = std::io::Result<()>>, submits: &Shutdown) -> std::io::Result<()> {
+    let served = server.await;
+    submits.begin_drain();
+    submits.wait_idle().await;
+    served
 }
 
 #[derive(Deserialize)]
@@ -322,7 +334,20 @@ async fn handler_post(State(state): State_, Form(form): Form<WizardForm>) -> Res
         )
             .into_response();
     }
-    match try_setup(&state, &form).await {
+    // hyper drops this handler when the browser leaves, which would cut a submit
+    // between revoking a token and auditing it, or between the admin and the config.
+    let submits = state.submits.clone();
+    match submits.run_to_end(async move { submit(&state, &form).await }).await {
+        Ok(response) => response,
+        Err(e) => {
+            tracing::error!(error = %e, "setup wizard: a submit was cut short");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
+}
+
+async fn submit(state: &WizardState, form: &WizardForm) -> Response {
+    match try_setup(state, form).await {
         Ok((outcome, unsaved)) => {
             if !unsaved.is_empty() {
                 warn!(
@@ -358,7 +383,7 @@ async fn handler_post(State(state): State_, Form(form): Form<WizardForm>) -> Res
                 Html(render_form(
                     Some(&without_contents(&e)),
                     state.prefill.is_some(),
-                    &FieldValues::from(&form),
+                    &FieldValues::from(form),
                     &state.token,
                 )),
             )

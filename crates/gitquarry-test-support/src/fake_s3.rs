@@ -11,6 +11,7 @@ use s3db::{BackendConfig, S3Params};
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
+use tokio::sync::Notify;
 
 const BUCKET: &str = "bucket";
 
@@ -21,6 +22,27 @@ struct Objects {
     lose_next_put_reply: bool,
     hides_nested: bool,
     rival: Option<(String, Bytes)>,
+    held: Option<(Method, String, Arc<Signals>)>,
+}
+
+#[derive(Default)]
+struct Signals {
+    reached: Notify,
+    resume: Notify,
+}
+
+/// A request that [`FakeS3::hold_next`] keeps without an answer.
+pub struct HeldAnswer(Arc<Signals>);
+
+impl HeldAnswer {
+    /// Resolves once the request has had its effect and waits for its answer.
+    pub async fn reached(&self) {
+        self.0.reached.notified().await;
+    }
+
+    pub fn let_go(&self) {
+        self.0.resume.notify_one();
+    }
 }
 
 /// Objects by key, without range reads or multipart uploads, and with listings of a
@@ -85,6 +107,14 @@ impl FakeS3 {
     /// Another client stores `body` at `key` right before the next `PUT` there.
     pub fn beat_next_put(&self, key: impl Into<String>, body: impl Into<Bytes>) {
         self.objects.lock().expect("the fake S3 objects").rival = Some((key.into(), body.into()));
+    }
+
+    /// The next `method` on a key that starts with `prefix` is done, and answered
+    /// only once let go.
+    pub fn hold_next(&self, method: Method, prefix: impl Into<String>) -> HeldAnswer {
+        let signals = Arc::<Signals>::default();
+        self.objects.lock().expect("the fake S3 objects").held = Some((method, prefix.into(), Arc::clone(&signals)));
+        HeldAnswer(signals)
     }
 }
 
@@ -155,8 +185,22 @@ async fn object(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    let held = objects
+        .lock()
+        .expect("the fake S3 objects")
+        .held
+        .take_if(|(held, prefix, _)| *held == method && key.starts_with(prefix.as_str()));
+    let response = answer(&objects, &method, key, &headers, body);
+    if let Some((_, _, signals)) = held {
+        signals.reached.notify_one();
+        signals.resume.notified().await;
+    }
+    response
+}
+
+fn answer(objects: &Mutex<Objects>, method: &Method, key: String, headers: &HeaderMap, body: Bytes) -> Response {
     let mut objects = objects.lock().expect("the fake S3 objects");
-    if method == Method::PUT
+    if *method == Method::PUT
         && let Some((_, body)) = objects.rival.take_if(|(rival, _)| *rival == key)
     {
         objects.written += 1;
@@ -164,7 +208,7 @@ async fn object(
         objects.by_key.insert(key.clone(), (etag, body));
     }
     let etag = objects.by_key.get(&key).map(|(etag, _)| etag.clone());
-    match method {
+    match *method {
         Method::PUT => {
             let expected = headers.get(header::IF_MATCH).and_then(|value| value.to_str().ok());
             let create = headers.contains_key(header::IF_NONE_MATCH);
