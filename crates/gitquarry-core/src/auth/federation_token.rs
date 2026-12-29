@@ -12,7 +12,7 @@ use anyhow::Context;
 use gitquarry_wire::Uid;
 use gitquarry_wire::ipc::SignedRequestBuilderExt;
 use gitquarry_wire::time::{format_unix_secs, unix_secs};
-use s3db::{Backend, Cipher, Collection, Entity};
+use s3db::{Backend, Cipher, Collection, Entity, ErrorKind};
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize)]
@@ -95,15 +95,26 @@ pub enum ArchivedCopies {
     Kept,
 }
 
-/// In the chain of an error of [`revoke_tokens_of`] after which some of the
-/// owner's tokens may be revoked without federation having told which. Whoever
-/// asked has to audit that ([`crate::auth::domain::token_revocations`]).
+/// In the chain of an error of [`revoke_tokens_of`] or
+/// [`revoke_stored_tokens_of`] after which tokens may be revoked that neither
+/// added to its list. Whoever asked has to audit that
+/// ([`crate::auth::domain::token_revocations`]): no retry finds them again.
 #[derive(Debug)]
-pub struct RevocationUnconfirmed;
+pub enum RevocationUnconfirmed {
+    /// Any of the owner's: federation didn't tell which.
+    ByFederation,
+    /// This one, whose delete the bucket didn't confirm.
+    ByBucket(Uid),
+}
 
 impl std::fmt::Display for RevocationUnconfirmed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("federation didn't confirm it: some of the tokens may be revoked already, its log says which")
+        match self {
+            Self::ByFederation => f.write_str(
+                "federation didn't confirm it: some of the tokens may be revoked already, its log says which",
+            ),
+            Self::ByBucket(uid) => write!(f, "the bucket didn't confirm it: token {uid} may be revoked already"),
+        }
     }
 }
 
@@ -115,7 +126,7 @@ impl std::fmt::Display for RevocationUnconfirmed {
 ///
 /// Federation unreachable or answering anything but 200: some of `owner`'s
 /// tokens may still be live. A 200 that can't be read is an error too.
-/// [`RevocationUnconfirmed`] if federation may have got the request and no
+/// [`RevocationUnconfirmed::ByFederation`] if federation may have got the request and no
 /// readable answer came: it goes on revoking without core, and only its log
 /// names those tokens.
 pub async fn revoke_tokens_of(
@@ -139,7 +150,7 @@ pub async fn revoke_tokens_of(
             if e.is_connect() {
                 anyhow::Error::new(e).context("federation is unreachable")
             } else {
-                anyhow::Error::new(e).context(RevocationUnconfirmed)
+                anyhow::Error::new(e).context(RevocationUnconfirmed::ByFederation)
             }
         })?;
     let status = resp.status();
@@ -149,14 +160,14 @@ pub async fn revoke_tokens_of(
         if answer.is_err() && status.is_server_error() {
             // It failed half-way without saying at which token: its task
             // panicked, or it is an older one, which says why in plain text.
-            return Err(refused.context(RevocationUnconfirmed));
+            return Err(refused.context(RevocationUnconfirmed::ByFederation));
         }
         revoked.extend(answer.unwrap_or_default().tokens);
         return Err(refused);
     }
     let answer = answer
         .context("reading federation's answer about revoked tokens")
-        .context(RevocationUnconfirmed)?;
+        .context(RevocationUnconfirmed::ByFederation)?;
     revoked.extend(answer.tokens);
     Ok(if answer.copies_kept {
         ArchivedCopies::Kept
@@ -222,7 +233,8 @@ impl TokenInUse {
 /// # Errors
 ///
 /// The tokens couldn't be listed, read or deleted, so some of `owner`'s may
-/// still be there.
+/// still be there. [`RevocationUnconfirmed::ByBucket`] if the one it stopped at
+/// may be gone all the same.
 pub async fn revoke_stored_tokens_of(
     backend: &dyn Backend,
     cipher: &Cipher,
@@ -237,7 +249,16 @@ pub async fn revoke_stored_tokens_of(
         if token.owner != owner {
             continue;
         }
-        StoredToken::COLLECTION.delete(backend, cipher, &uid).await?;
+        if let Err(e) = StoredToken::COLLECTION.delete(backend, cipher, &uid).await {
+            // Any other kind says that nothing was deleted. A lost answer has no
+            // kind of its own: the driver leaves it unclassified.
+            let may_be_gone = matches!(ErrorKind::of(&e), ErrorKind::Unconfirmed | ErrorKind::Other);
+            return Err(if may_be_gone {
+                e.context(RevocationUnconfirmed::ByBucket(token.uid))
+            } else {
+                e
+            });
+        }
         revoked.push(token.uid.clone());
         // Found again by the archived copy.
         let _ = token.release_token_hash(backend, cipher).await;

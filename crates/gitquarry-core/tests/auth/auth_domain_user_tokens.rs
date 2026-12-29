@@ -4,11 +4,15 @@
 use super::auth_domain_user_delete::{with_federation, with_federation_at};
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
+use gitquarry_core::auth::domain::token_revocations;
 use gitquarry_core::auth::domain::user::{self, NewUser};
 use gitquarry_core::storage::{Cas, list_all_keys};
+use gitquarry_federation::entities::AccessToken;
 use gitquarry_i18n::Locale;
+use gitquarry_test_support::fake_s3::FakeS3;
 use gitquarry_test_support::undeletable::refusing_deletes;
 use gitquarry_wire::Uid;
+use s3db::Entity;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -129,6 +133,61 @@ async fn no_account_is_created_over_a_token_the_bucket_keeps() {
     assert_no_alice(&ctx).await;
     assert!(resolves(&ctx, &secret).await);
     assert_eq!(revoked, Vec::<Uid>::new());
+}
+
+/// What the audit trail gets of a change to `owner` that ended in `error`.
+fn trail_of(owner: &str, revoked: &[Uid], error: &anyhow::Error) -> Vec<String> {
+    token_revocations::to_audit(owner, revoked, Some(error))
+        .into_iter()
+        .map(|entry| format!("{} {} {}", entry.action, entry.target, entry.detail))
+        .collect()
+}
+
+/// The token is gone, so no retry finds it to audit it (#1339).
+#[tokio::test]
+async fn a_token_whose_delete_the_bucket_never_confirms_is_audited_as_unconfirmed() {
+    let dir = tempfile::tempdir().unwrap();
+    let endpoint = FakeS3::start().await;
+    let ctx = endpoint.serve(gitquarry_test_support::ctx(dir.path()));
+    gitquarry_test_support::account(&ctx, "bob", None).await;
+    let (of_alice, alices) = token_of(&ctx, "alice").await;
+    let (of_bob, bobs) = token_of(&ctx, "bob").await;
+    let mut revoked = Vec::new();
+
+    // On an endpoint without conditional deletes, a delete is a `PUT` of a marker.
+    endpoint.lose_put_reply_at(AccessToken::COLLECTION.key(of_alice.as_str()).unwrap());
+    let not_created = create_alice(&ctx, &mut revoked).await.unwrap_err();
+    endpoint.lose_put_reply_at(AccessToken::COLLECTION.key(of_bob.as_str()).unwrap());
+    let not_deleted = user::delete(&ctx, "bob").await.unwrap_err();
+
+    assert_no_alice(&ctx).await;
+    for secret in [alices, bobs] {
+        assert!(!resolves(&ctx, &secret).await);
+    }
+    let unconfirmed = |uid, owner| {
+        let detail = format!("action=revoke, owner={owner}, no answer from the bucket");
+        [format!("federation_token.unconfirmed {uid} {detail}")]
+    };
+    assert_eq!(
+        trail_of("alice", &revoked, &not_created),
+        unconfirmed(of_alice, "alice")
+    );
+    assert_eq!(trail_of("bob", &[], &not_deleted), unconfirmed(of_bob, "bob"));
+}
+
+#[tokio::test]
+async fn a_token_whose_delete_the_bucket_denies_is_not_audited() {
+    let dir = tempfile::tempdir().unwrap();
+    let endpoint = FakeS3::start().await;
+    let ctx = endpoint.serve(gitquarry_test_support::ctx(dir.path()));
+    let (uid, secret) = token_of(&ctx, "alice").await;
+    let mut revoked = Vec::new();
+
+    endpoint.refuse_writes_from(AccessToken::COLLECTION.key(uid.as_str()).unwrap());
+    let error = create_alice(&ctx, &mut revoked).await.unwrap_err();
+
+    assert!(resolves(&ctx, &secret).await);
+    assert_eq!(trail_of("alice", &revoked, &error), Vec::<String>::new());
 }
 
 /// Asking for a name that is taken must not cost its holder their tokens.

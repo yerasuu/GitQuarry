@@ -52,8 +52,8 @@ impl std::fmt::Display for ArchivedCredentialsKept {
 }
 
 /// In the chain of an error of [`delete`] that left the user in place, with the
-/// uids of the federation tokens it did revoke, unless the federation that did
-/// it didn't say ([`federation_token::RevocationUnconfirmed`]). Whoever asked
+/// uids of the federation tokens it did revoke, except those nobody confirmed
+/// ([`federation_token::RevocationUnconfirmed`]). Whoever asked
 /// has to audit either ([`super::token_revocations`]): no retry finds them again.
 #[derive(Debug)]
 pub struct FederationTokensRevoked(pub Vec<Uid>);

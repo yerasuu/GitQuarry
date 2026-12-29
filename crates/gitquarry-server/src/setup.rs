@@ -35,6 +35,7 @@ use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::get;
 use gitquarry_auth_crypto::password as pw;
 use gitquarry_core::auth::access;
+use gitquarry_core::auth::domain::token_revocations;
 use gitquarry_core::auth::entities::{User, UserIndexes};
 use gitquarry_core::auth::federation_token;
 use gitquarry_core::config::{self, BackendConfig, BucketConfig, LocalEngine, LocalParams, R2Params, S3Params};
@@ -747,9 +748,9 @@ async fn seed_admin_user(
     }
     let mut revoked = Vec::new();
     let tokens = federation_token::revoke_stored_tokens_of(backend, cipher, username, &mut revoked).await;
-    for uid in &revoked {
-        let (actor, owner) = (operator::actor(), Some(format!("owner={username}")));
-        audit::record(backend, cipher, &actor, "federation_token.revoke", uid.as_str(), owner).await;
+    for entry in token_revocations::to_audit(username, &revoked, tokens.as_ref().err()) {
+        let (actor, detail) = (operator::actor(), Some(entry.detail));
+        audit::record(backend, cipher, &actor, entry.action, &entry.target, detail).await;
     }
     if let Err(e) = tokens {
         access::release_namespace(backend, username).await;

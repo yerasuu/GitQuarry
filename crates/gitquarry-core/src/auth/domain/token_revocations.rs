@@ -16,8 +16,8 @@ pub struct Entry {
 /// The entries that [`super::user::create`] or [`super::user::delete`] of
 /// `owner` leaves its caller to record, whatever it returned: `revoked` is what
 /// a creation added to its own, and `failure` its error, which may name more
-/// tokens or say that federation never told which it revoked. That last entry
-/// names the account, the only thing known of those tokens.
+/// tokens or say that a revocation was never confirmed. That last entry names
+/// the token or, if federation didn't tell which they were, the account.
 pub fn to_audit(owner: &str, revoked: &[Uid], failure: Option<&anyhow::Error>) -> Vec<Entry> {
     let by_failure = failure
         .and_then(|e| e.downcast_ref())
@@ -31,11 +31,15 @@ pub fn to_audit(owner: &str, revoked: &[Uid], failure: Option<&anyhow::Error>) -
             detail: format!("owner={owner}"),
         })
         .collect();
-    if failure.is_some_and(|e| e.is::<RevocationUnconfirmed>()) {
+    if let Some(unconfirmed) = failure.and_then(|e| e.downcast_ref()) {
+        let (target, silent) = match unconfirmed {
+            RevocationUnconfirmed::ByFederation => (owner.to_string(), "federation"),
+            RevocationUnconfirmed::ByBucket(uid) => (uid.to_string(), "the bucket"),
+        };
         entries.push(Entry {
             action: "federation_token.unconfirmed",
-            target: owner.to_string(),
-            detail: format!("action=revoke, owner={owner}, no answer from federation"),
+            target,
+            detail: format!("action=revoke, owner={owner}, no answer from {silent}"),
         });
     }
     entries

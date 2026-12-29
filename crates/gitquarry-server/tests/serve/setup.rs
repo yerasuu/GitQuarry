@@ -9,6 +9,7 @@ use gitquarry_core::auth::access;
 use gitquarry_core::auth::entities::User;
 use gitquarry_core::config::{BackendConfig, BucketConfig, LocalEngine, LocalParams, S3Params};
 use gitquarry_core::shutdown::Grace;
+use gitquarry_federation::entities::AccessToken;
 use gitquarry_test_support::fake_s3::{FakeS3, HeldAnswer};
 use gitquarry_test_support::module_process::HeldRequest;
 use gitquarry_webui::webui::startup_link::LinkOutput;
@@ -1008,6 +1009,20 @@ async fn a_renamed_entry_gets_the_default_spool_directory_of_its_new_name() {
     assert_eq!(outcome.bucket_cfg.resilience.local_dir, default_dir("renamed"));
 }
 
+/// A federation token, and its secret, that an earlier `admin` left in the bucket.
+async fn left_token(bucket_cfg: &BucketConfig, local_dir: &Path) -> (AccessToken, String) {
+    let mut live = bucket_cfg.clone();
+    live.resilience.local_dir = local_dir.to_path_buf();
+    let backend = gitquarry_core::storage::build_backend(&live).unwrap().backend;
+    let cipher = gitquarry_core::crypto::bootstrap::get_or_create_cipher(backend.as_ref(), "hunter2")
+        .await
+        .unwrap();
+    let repos = std::collections::BTreeSet::from([gitquarry_wire::Uid::new()]);
+    let created =
+        gitquarry_federation::domain::token::create(backend.as_ref(), &cipher, "admin", "ci", repos, true, None);
+    created.await.unwrap().unwrap()
+}
+
 /// Every account of the bucket was deleted by a version that left their tokens,
 /// so the wizard's admin takes a name one of them is still under.
 #[tokio::test]
@@ -1021,19 +1036,7 @@ async fn the_admin_inherits_no_federation_token() {
         passphrase: "hunter2".to_string().into(),
         resilience: Default::default(),
     };
-    let (token, secret) = {
-        let mut live = bucket_cfg.clone();
-        live.resilience.local_dir = dir.path().join("local");
-        let backend = gitquarry_core::storage::build_backend(&live).unwrap().backend;
-        let cipher = gitquarry_core::crypto::bootstrap::get_or_create_cipher(backend.as_ref(), "hunter2")
-            .await
-            .unwrap();
-        let repos = std::collections::BTreeSet::from([gitquarry_wire::Uid::new()]);
-        gitquarry_federation::domain::token::create(backend.as_ref(), &cipher, "admin", "ci", repos, true, None)
-            .await
-            .unwrap()
-            .unwrap()
-    };
+    let (token, secret) = left_token(&bucket_cfg, &dir.path().join("local")).await;
     let prefill = Prefill {
         name: "main".to_string(),
         bucket_cfg,
@@ -1070,18 +1073,7 @@ async fn a_submit_whose_browser_left_is_finished_and_audits_what_it_revoked() {
         passphrase: "hunter2".to_string().into(),
         resilience: Default::default(),
     };
-    let token = {
-        let mut live = bucket_cfg.clone();
-        live.resilience.local_dir = dir.path().join("local");
-        let backend = gitquarry_core::storage::build_backend(&live).unwrap().backend;
-        let cipher = gitquarry_core::crypto::bootstrap::get_or_create_cipher(backend.as_ref(), "hunter2")
-            .await
-            .unwrap();
-        let repos = std::collections::BTreeSet::from([gitquarry_wire::Uid::new()]);
-        let created =
-            gitquarry_federation::domain::token::create(backend.as_ref(), &cipher, "admin", "ci", repos, true, None);
-        created.await.unwrap().unwrap().0
-    };
+    let (token, _secret) = left_token(&bucket_cfg, &dir.path().join("local")).await;
     let mut prefill = Prefill {
         name: "main".to_string(),
         bucket_cfg,
@@ -1114,4 +1106,42 @@ async fn a_submit_whose_browser_left_is_finished_and_audits_what_it_revoked() {
         e.action == "federation_token.revoke" && e.target == token.uid.as_str()
     };
     assert_eq!(entries.iter().filter(is_revocation).count(), 1, "{entries:?}");
+}
+
+/// The next submit finds no token to revoke, so this is the only trace of it (#1339).
+#[tokio::test]
+async fn a_token_whose_delete_the_bucket_never_confirms_is_audited_as_unconfirmed() {
+    let dir = tempfile::tempdir().unwrap();
+    let endpoint = FakeS3::start().await;
+    let url = endpoint.params().endpoint_url.unwrap();
+    let mut prefill = fake_s3_prefill(&endpoint);
+    // A retry would find the token gone, and take that for the answer.
+    prefill.bucket_cfg.resilience.max_retries = 0;
+    prefill.bucket_cfg.resilience.local_dir = dir.path().join("spool");
+    let (token, _secret) = left_token(&prefill.bucket_cfg, &dir.path().join("local")).await;
+    let wizard = start(&dir.path().join("gitquarry.toml"), Some(prefill)).await;
+    let fields = fake_s3_fields(&url);
+
+    // On an endpoint without conditional deletes, a delete is a `PUT` of a marker.
+    endpoint.lose_put_reply_at(AccessToken::COLLECTION.key(token.uid.as_str()).unwrap());
+    let (status, html) = wizard.post(&fields).await;
+    assert_eq!(status, 400, "{html}");
+    assert!(html.contains("admin not created"), "{html}");
+    let (status, html) = wizard.post(&fields).await;
+    assert_eq!(status, 200, "{html}");
+
+    let outcome = wizard.handle.await.unwrap().unwrap();
+    let entries = gitquarry_core::storage::audit::list_recent(&outcome.backend, &outcome.cipher)
+        .await
+        .unwrap();
+    let trail: Vec<_> = entries
+        .iter()
+        .filter(|e| e.action.starts_with("federation_token."))
+        .map(|e| (e.action.as_str(), e.target.as_str(), e.detail.as_deref()))
+        .collect();
+    let detail = "action=revoke, owner=admin, no answer from the bucket";
+    assert_eq!(
+        trail,
+        [("federation_token.unconfirmed", token.uid.as_str(), Some(detail))]
+    );
 }
