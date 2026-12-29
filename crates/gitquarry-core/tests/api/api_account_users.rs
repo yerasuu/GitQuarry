@@ -16,7 +16,7 @@ use gitquarry_core::crypto::CompressionStrategy;
 use gitquarry_core::domain::repo;
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::audit;
-use gitquarry_core::storage::entities::Visibility;
+use gitquarry_core::storage::entities::{OwnerRef, Visibility};
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_test_support::{Page, account, avatar, avatar_owners, send};
 use s3db::Entity;
@@ -924,4 +924,37 @@ async fn a_revocation_federation_never_started_is_not_audited() {
     // Its federation is on a port nothing listens on.
     let unreachable = gitquarry_test_support::lab_peers(dir.path());
     assert_eq!(trail_of_refused_changes(unreachable).await, Vec::<String>::new());
+}
+
+/// Deleting a user and taking the name again would hand over their private
+/// repos (#1418).
+#[tokio::test]
+async fn a_token_does_not_reach_a_users_repos_by_recreating_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path());
+    let root = env.user("root", true).await;
+    let carol = env.user("carol", false).await;
+    let admin = env.token(&root, &[ApiScope::AdminWrite]).await;
+    let owner = Some(OwnerRef::User(carol.uid.clone()));
+    let secret = repo::create(&env.ctx, "carol/secret", None, owner, None, Visibility::Private)
+        .await
+        .unwrap()
+        .unwrap();
+    ok(&env.call(Method::DELETE, &user_uri(&carol), &admin, None).await);
+
+    for (uri, body) in [
+        ("/_api/v1/users", json!({ "username": "carol" })),
+        ("/_api/v1/groups", json!({ "name": "carol" })),
+    ] {
+        for uri in [format!("{uri}?dry_run=true"), uri.to_string()] {
+            let page = env.call(Method::POST, &uri, &admin, Some(body.clone())).await;
+            refused(&page, StatusCode::CONFLICT, "already_exists");
+            let message = json(&page)["message"].to_string();
+            assert!(message.contains("left repos under `carol`"), "{uri}: {message}");
+        }
+    }
+    assert!(env.stored("carol").await.is_none());
+    let (config, _etag) = secret.remote.get_repo_config().await.unwrap();
+    assert_eq!(config.full_name, "carol/secret");
+    assert!(config.deleted_at.is_none());
 }

@@ -423,6 +423,9 @@ async fn taken_refusal(
     {
         return Ok(auth::name_already_taken(locale, username));
     }
+    if settings::repos_left_under(backend, &ctx.cipher, username).await? {
+        return Ok(auth::repos_left_under_name(locale, username));
+    }
     if let Some(pubkey) = pubkey {
         let fingerprint = access::key_fingerprint(pubkey)?;
         if email.is_empty()

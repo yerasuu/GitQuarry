@@ -79,8 +79,9 @@ fn is_user_gone(e: &anyhow::Error) -> bool {
 /// transaction — either all of them land, or none do, with no manual
 /// rollback-on-failure dance needed in between. `None` if any of those keys
 /// is already claimed by something else (a user, a group, or a pre-existing
-/// index entry), or if a repo with no namespace is called `username`, since its
-/// name would make it the new account's — the transaction's `Cas::Conflict` doesn't distinguish
+/// index entry), if a repo with no namespace is called `username`, since its
+/// name would make it the new account's, or if a deleted account or group left
+/// repos under the name ([`settings::repos_left_under`]) — the transaction's `Cas::Conflict` doesn't distinguish
 /// which one lost, so every such case collapses to the same "already taken"
 /// outcome `username`-only conflicts used to have on their own.
 /// Bundled so [`create`] doesn't cross clippy's `too_many_arguments` --
@@ -123,6 +124,7 @@ pub async fn create(ctx: &AppContext, new_user: NewUser<'_>, revoked: &mut Vec<U
     if settings::repo_name_claim(ctx.backend().as_ref(), &ctx.cipher, username)
         .await?
         .is_some()
+        || settings::repos_left_under(ctx.backend().as_ref(), &ctx.cipher, username).await?
     {
         return Ok(None);
     }

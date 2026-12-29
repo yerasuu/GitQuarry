@@ -146,6 +146,16 @@ async fn create_nests_a_subgroup_under_its_parent_path() {
 async fn create_refuses_a_path_an_existing_repo_already_holds() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = gitquarry_test_support::ctx(dir.path());
+    let creator = Uid::new();
+    let _ = create(&ctx, "acme", None, creator.clone(), None, gitquarry_i18n::Locale::En)
+        .await
+        .unwrap()
+        .unwrap();
+    let parent = gitquarry_core::auth::access::get_group(ctx.backend().as_ref(), &ctx.cipher, "acme")
+        .await
+        .unwrap()
+        .0
+        .unwrap();
     gitquarry_core::domain::repo::create(
         &ctx,
         "acme/team",
@@ -157,16 +167,6 @@ async fn create_refuses_a_path_an_existing_repo_already_holds() {
     .await
     .unwrap()
     .unwrap();
-    let creator = Uid::new();
-    let _ = create(&ctx, "acme", None, creator.clone(), None, gitquarry_i18n::Locale::En)
-        .await
-        .unwrap()
-        .unwrap();
-    let parent = gitquarry_core::auth::access::get_group(ctx.backend().as_ref(), &ctx.cipher, "acme")
-        .await
-        .unwrap()
-        .0
-        .unwrap();
     assert!(
         create(&ctx, "team", None, creator, Some(&parent), gitquarry_i18n::Locale::En)
             .await

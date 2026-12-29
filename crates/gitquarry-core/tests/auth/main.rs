@@ -24,6 +24,7 @@ mod auth_domain_user_gpg_keys;
 mod auth_domain_user_tokens;
 mod auth_domain_user_totp;
 mod auth_forget_history_race;
+mod auth_name_reuse;
 mod auth_reservations_race;
 mod auth_token_form;
 mod auth_token_permissions;

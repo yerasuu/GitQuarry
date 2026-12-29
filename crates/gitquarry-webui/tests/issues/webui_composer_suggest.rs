@@ -6,7 +6,8 @@ use axum::http::StatusCode;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::{group, user};
 use gitquarry_core::auth::entities::Permission;
-use gitquarry_core::storage::entities::Visibility;
+use gitquarry_core::domain::repo;
+use gitquarry_core::storage::entities::{OwnerRef, Visibility};
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::{Session, TrackerFixture, tracker_fixture};
 use gitquarry_tracker::domain::issue;
@@ -188,7 +189,8 @@ async fn composer_js_ships_the_completion_and_the_forms_carry_its_urls() {
 }
 
 /// Turns `team`, the namespace of the fixture's public `team/proj`, into a
-/// group owned by `olga`, with `gina` as a `Guest` member.
+/// group owned by `olga`, with `gina` as a `Guest` member. The repo is moved
+/// away meanwhile: a new group can't take a name with repos under it.
 async fn team_group(f: &TrackerFixture) {
     let ctx = &f.ctx;
     for name in ["olga", "gina"] {
@@ -199,6 +201,7 @@ async fn team_group(f: &TrackerFixture) {
         .unwrap()
         .0
         .unwrap();
+    move_repo(f, "team/proj", "olga/proj", OwnerRef::User(olga.uid.clone())).await;
     let _ = group::create(ctx, "team", None, olga.uid, None, Locale::En)
         .await
         .unwrap()
@@ -211,6 +214,14 @@ async fn team_group(f: &TrackerFixture) {
     let _ = access::put_group(ctx.backend().as_ref(), &ctx.cipher, team, etag.as_deref())
         .await
         .unwrap();
+    move_repo(f, "olga/proj", "team/proj", OwnerRef::Group(team.uid.clone())).await;
+}
+
+async fn move_repo(f: &TrackerFixture, from: &str, to: &str, owner: OwnerRef) {
+    let _ = repo::rename(&f.ctx, &f.repo, from, to, owner, None, Locale::En)
+        .await
+        .unwrap()
+        .expect("the repo's new name is taken");
 }
 
 #[tokio::test]

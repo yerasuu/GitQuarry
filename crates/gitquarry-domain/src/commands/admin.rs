@@ -6,7 +6,7 @@ use anyhow::{Context, Result, bail};
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::token_revocations;
 use gitquarry_core::auth::domain::user::{self, NewUser};
-use gitquarry_core::storage::audit;
+use gitquarry_core::storage::{audit, settings};
 use gitquarry_core::validate::validate_secondary_email;
 use gitquarry_i18n::Locale;
 use std::path::PathBuf;
@@ -111,6 +111,15 @@ pub async fn run(rest: &[String]) -> Result<()> {
         .await;
     }
     if created?.is_none() {
+        let backend = ctx.backend();
+        if !access::namespace_reserved(backend.as_ref(), &ctx.cipher, username).await?
+            && settings::repos_left_under(backend.as_ref(), &ctx.cipher, username).await?
+        {
+            bail!(
+                "{}",
+                gitquarry_i18n::shared::auth::repos_left_under_name(Locale::En, username)
+            );
+        }
         bail!(
             "'{username}', its email or its ssh key is already taken by an account, a group or a repo; nothing was created"
         );

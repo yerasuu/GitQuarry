@@ -608,3 +608,34 @@ async fn a_revocation_federation_never_answers_is_audited_as_unconfirmed() {
         ]
     );
 }
+
+#[tokio::test]
+async fn a_name_whose_deleted_account_left_repos_is_refused_saying_so() {
+    use gitquarry_core::storage::entities::{OwnerRef, Visibility};
+    use gitquarry_i18n::Locale::En;
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, app, carol) = setup(dir.path()).await;
+    let owner = OwnerRef::User(user(&ctx, "alice").await.uid);
+    let private = Visibility::Private;
+    let created = gitquarry_core::domain::repo::create(&ctx, "alice/secret", None, Some(owner), None, private).await;
+    assert!(created.unwrap().is_some());
+    domain::user::delete(&ctx, "alice").await.unwrap();
+    let refusal = maud::html! { (gitquarry_i18n::shared::auth::repos_left_under_name(En, "alice")) }.into_string();
+
+    let add_user = [
+        ("user_action", "add_user"),
+        ("reauth", PASSWORD),
+        ("username", "alice"),
+        ("email", "alice@example.com"),
+    ];
+    let page = carol.post(&app, "/_users", &add_user).await;
+    assert!(page.body.contains(&refusal), "{}", page.body);
+    let add_group = [("group_action", "add_group"), ("reauth", PASSWORD), ("name", "alice")];
+    let page = carol.post(&app, "/_groups", &add_group).await;
+    assert!(page.body.contains(&refusal), "{}", page.body);
+
+    let backend = ctx.backend();
+    let (account, _etag) = access::get_user(backend.as_ref(), &ctx.cipher, "alice").await.unwrap();
+    let (group, _etag) = access::get_group(backend.as_ref(), &ctx.cipher, "alice").await.unwrap();
+    assert!(account.is_none() && group.is_none());
+}

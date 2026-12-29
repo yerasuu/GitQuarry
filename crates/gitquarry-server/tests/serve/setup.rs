@@ -692,6 +692,16 @@ async fn an_admin_name_taken_by_a_repo_or_a_group_is_refused_until_another_is_ty
         );
         assert!(claimed.await.unwrap());
         gitquarry_test_support::repo_config(backend.as_ref(), &cipher, &uid, "site").await;
+        let left = gitquarry_core::storage::uid::Uid::new();
+        let claimed = gitquarry_core::storage::settings::claim_repo_name_self_healing(
+            backend.as_ref(),
+            &cipher,
+            "ana/secret",
+            &left,
+            |_| async { Ok(true) },
+        );
+        assert!(claimed.await.unwrap());
+        gitquarry_test_support::repo_config(backend.as_ref(), &cipher, &left, "ana/secret").await;
         assert!(
             access::reserve_namespace(backend.as_ref(), &cipher, "team", "group")
                 .await
@@ -713,10 +723,14 @@ async fn an_admin_name_taken_by_a_repo_or_a_group_is_refused_until_another_is_ty
         wizard.post(&fields).await
     };
 
-    for taken in ["site", "team"] {
+    for (taken, reason) in [
+        ("site", "is already taken"),
+        ("team", "is already taken"),
+        ("ana", "deleted account or group left repos under"),
+    ] {
         let (status, html) = submit(taken).await;
         assert_eq!(status, 400, "{taken}: {html}");
-        assert!(html.contains("is already taken"), "{taken}: {html}");
+        assert!(html.contains(reason), "{taken}: {html}");
         assert!(html.contains(r#"name="admin_username""#), "{taken}: {html}");
         assert!(!wizard.handle.is_finished(), "{taken}");
     }

@@ -26,7 +26,8 @@ use std::collections::{BTreeMap, BTreeSet};
 /// create-only [`txn::run`] transaction — same reasoning as
 /// [`crate::auth::domain::user::create`]: either all land or none does.
 /// `None` if the resulting path is already taken (by a user, a group, a repo,
-/// or a stray namespace entry), or if `parent` was deleted meanwhile.
+/// or a stray namespace entry), if a deleted account or group left repos under
+/// it ([`settings::repos_left_under`]), or if `parent` was deleted meanwhile.
 ///
 /// A repo's name and a deleted parent are other objects than the ones written
 /// here, so both are checked again after the write, and [`delete`] and
@@ -70,6 +71,7 @@ pub async fn create(
     if settings::repo_name_claim(ctx.backend().as_ref(), &ctx.cipher, &name)
         .await?
         .is_some()
+        || settings::repos_left_under(ctx.backend().as_ref(), &ctx.cipher, &name).await?
     {
         return Ok(None);
     }

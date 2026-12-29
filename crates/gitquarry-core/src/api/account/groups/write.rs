@@ -1,5 +1,5 @@
 use super::{Found, Names, by_name, by_uid, group_resource, lookup, not_manager, path};
-use crate::api::account::{PathUids, edit_conflict, forbidden, invalid, nullable, require_any};
+use crate::api::account::{PathUids, check_namespace, edit_conflict, forbidden, invalid, nullable, require_any};
 use crate::api::audit;
 use crate::api::auth::ApiPrincipal;
 use crate::api::error::{ApiError, ErrorCode};
@@ -11,7 +11,7 @@ use crate::auth::access;
 use crate::auth::domain::group as domain;
 use crate::auth::entities::{Group, Permission};
 use crate::auth::token_permissions::{Level, Subject};
-use crate::storage::{Cas, settings};
+use crate::storage::Cas;
 use crate::validate;
 use axum::Json;
 use axum::extract::State;
@@ -82,16 +82,7 @@ pub(in crate::api) async fn create_group(
             let description = description(body.description.as_deref())?.flatten();
             let me = principal.user().uid.clone();
             if mode == Mode::DryRun {
-                let backend = ctx.backend();
-                let reserved = access::namespace_reserved(backend.as_ref(), &ctx.cipher, &name)
-                    .await
-                    .map_err(|e| ApiError::internal(&e))?;
-                let repo = settings::repo_name_claim(backend.as_ref(), &ctx.cipher, &name)
-                    .await
-                    .map_err(|e| ApiError::internal(&e))?;
-                if reserved || repo.is_some() {
-                    return Err(taken(&name));
-                }
+                check_namespace(ctx, &name, taken(&name)).await?;
                 let preview = Group {
                     name,
                     description,
@@ -105,10 +96,13 @@ pub(in crate::api) async fn create_group(
                 let answer = group_resource(ctx, headers, principal, &preview, &chain, None, &mut names).await?;
                 return Ok(Json(answer).into_response());
             }
-            let _ = domain::create(ctx, &body.name, description, me, parent_group, Locale::DEFAULT)
+            let created = domain::create(ctx, &body.name, description, me, parent_group, Locale::DEFAULT)
                 .await
-                .map_err(|e| ApiError::internal(&e))?
-                .ok_or_else(|| taken(&name))?;
+                .map_err(|e| ApiError::internal(&e))?;
+            if created.is_none() {
+                check_namespace(ctx, &name, taken(&name)).await?;
+                return Err(taken(&name));
+            }
             let created = by_name(ctx, principal, &name).await?.ok_or_else(|| taken(&name))?;
             audit::record_account(ctx, principal, "group.add_group", &name, None).await;
             let answer = created.resource(ctx, headers, principal).await?;

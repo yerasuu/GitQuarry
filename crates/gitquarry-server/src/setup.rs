@@ -703,7 +703,7 @@ enum AdminSeed {
 /// # Errors
 ///
 /// `username` is already a repo's or a group's, whose pages would become the
-/// account's, or the federation tokens an earlier account left under it, which
+/// account's, it still has the repos of a deleted account or group under it, or the federation tokens an earlier account left under it, which
 /// would become the admin's, couldn't be revoked: nothing is created then, so
 /// the wizard has to stay open for another try or the bucket would be left
 /// without an admin. The same if another account's record got in first: whoever
@@ -725,6 +725,10 @@ async fn seed_admin_user(
     ensure!(
         settings::repo_name_claim(backend, cipher, username).await?.is_none(),
         taken()
+    );
+    ensure!(
+        !settings::repos_left_under(backend, cipher, username).await?,
+        gitquarry_i18n::shared::auth::repos_left_under_name(gitquarry_i18n::Locale::DEFAULT, username)
     );
     if !access::reserve_namespace(backend, cipher, username, "user").await? {
         // Another wizard run against the same fresh bucket may have won

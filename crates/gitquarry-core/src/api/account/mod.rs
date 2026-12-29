@@ -25,7 +25,10 @@ pub(super) use users::{create_user, delete_user, list_users, update_user, view_u
 use super::auth::ApiPrincipal;
 use super::error::{ApiError, ErrorCode};
 use super::repos::parse_uid;
+use crate::app::AppContext;
+use crate::auth::access;
 use crate::auth::token_permissions::{Level, Subject};
+use crate::storage::settings;
 use crate::storage::uid::Uid;
 use axum::extract::{FromRequestParts, RawPathParams};
 use axum::http::request::Parts;
@@ -104,4 +107,36 @@ fn edit_conflict(what: &'static str) -> ApiError {
         format!("the {what} changed while this request ran"),
     )
     .with_hint("read it again and retry under a new Idempotency-Key")
+}
+
+/// Whether a new account or top-level group may take `name`, for a dry run and
+/// for telling why its creation was refused.
+///
+/// # Errors
+///
+/// `taken` if a user, a group or a repo has it, or `already_exists` if a
+/// deleted account or group left repos under it.
+async fn check_namespace(ctx: &AppContext, name: &str, taken: ApiError) -> Result<(), ApiError> {
+    let backend = ctx.backend();
+    let (backend, cipher) = (backend.as_ref(), &ctx.cipher);
+    let reserved = access::namespace_reserved(backend, cipher, name)
+        .await
+        .map_err(|e| ApiError::internal(&e))?;
+    let repo = settings::repo_name_claim(backend, cipher, name)
+        .await
+        .map_err(|e| ApiError::internal(&e))?;
+    if reserved || repo.is_some() {
+        return Err(taken);
+    }
+    if settings::repos_left_under(backend, cipher, name)
+        .await
+        .map_err(|e| ApiError::internal(&e))?
+    {
+        return Err(ApiError::new(
+            ErrorCode::AlreadyExists,
+            format!("a deleted account or group left repos under `{name}`, which the new one would own"),
+        )
+        .with_hint("pick another name, or have an admin move or purge those repos first"));
+    }
+    Ok(())
 }

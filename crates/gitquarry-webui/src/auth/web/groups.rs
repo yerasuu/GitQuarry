@@ -31,8 +31,8 @@ use axum::response::{IntoResponse, Redirect, Response};
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain;
 use gitquarry_core::auth::entities::{Group, Permission, User};
-use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::uid::Uid;
+use gitquarry_core::storage::{Cas, settings};
 use gitquarry_core::validate::validate_repo_description;
 use maud::{Html, html};
 use std::collections::HashMap;
@@ -353,7 +353,19 @@ async fn apply_groups_action(
                     Err(e) => return Ok(Err(e.to_string())),
                 };
             let path = full_group_path(&form.parent, &form.name);
-            Ok(cas.ok_or_else(|| gitquarry_i18n::shared::auth::name_already_taken(locale, &path)))
+            if let Some(cas) = cas {
+                return Ok(Ok(cas));
+            }
+            let backend = ctx.backend();
+            Ok(Err(
+                if !access::namespace_reserved(backend.as_ref(), &ctx.cipher, &path).await?
+                    && settings::repos_left_under(backend.as_ref(), &ctx.cipher, &path).await?
+                {
+                    gitquarry_i18n::shared::auth::repos_left_under_name(locale, &path)
+                } else {
+                    gitquarry_i18n::shared::auth::name_already_taken(locale, &path)
+                },
+            ))
         }
         "delete_group" => {
             if !me.is_admin {

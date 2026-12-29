@@ -517,6 +517,13 @@ but some grant could not be removed, it is reported as failed and audited
 with `grants=left`; run the same command again, which then plans that repo
 with no target and only drops what is left.
 
+Deleting an account or a group keeps its repos, soft-deleted ones included, and
+until they are moved or purged nobody can take the name again, as an account
+or as a top-level group: whoever did would own them. `repos list --name
+'NAME/*'` shows them. An account or group that took such a name before 0.9.0
+no longer owns the repos the earlier account left; an admin still reaches
+them, and `repos grant` or a move gives them to whoever should have them.
+
 A moved or renamed repo keeps answering under its former names, from the web
 form or from `move` alike: its pages and its git and LFS reads over HTTP
 answer with a redirect to the new address (301, or 307 for a POST), and an SSH

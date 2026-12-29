@@ -1539,6 +1539,7 @@ async fn an_archived_repo_takes_no_merge_request_change_and_shows_no_form() {
 #[tokio::test]
 async fn an_archived_fork_can_still_be_the_source_of_a_merge_request() {
     let f = fixture().await;
+    add_user(&f.ctx, "carol", None).await;
     let fork = gitquarry_test_support::repo(&f.ctx, "carol/proj").await;
     let (mut config, etag) = fork.remote.get_repo_config().await.unwrap();
     config.forked_from = Some(f.repo.uid.clone());
@@ -1553,7 +1554,6 @@ async fn an_archived_fork_can_still_be_the_source_of_a_merge_request() {
     .await
     .unwrap();
     f.work.push(&fork, "refs/heads/main").await;
-    add_user(&f.ctx, "carol", None).await;
     let carol = login(&f.app, "carol").await;
     let fields = [
         ("repo_uid", f.repo.uid.as_str()),

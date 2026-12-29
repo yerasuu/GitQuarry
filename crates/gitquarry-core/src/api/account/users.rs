@@ -3,7 +3,7 @@
 //! own account (`account:*`), and administer every account as `/_users`
 //! does (`admin:*`, instance admins only).
 
-use super::{PathUids, edit_conflict, forbidden, invalid, nullable, require_any};
+use super::{PathUids, check_namespace, edit_conflict, forbidden, invalid, nullable, require_any};
 use crate::api::audit;
 use crate::api::auth::ApiPrincipal;
 use crate::api::cursor::{self, Page, PageRequest, PartialPage};
@@ -19,7 +19,6 @@ use crate::auth::entities::User;
 use crate::auth::token_permissions::{Level, Subject};
 use crate::auth::username_lookups::Lookup;
 use crate::storage::Cas;
-use crate::storage::settings;
 use crate::storage::uid::Uid;
 use axum::Json;
 use axum::extract::State;
@@ -407,18 +406,9 @@ pub(in crate::api) async fn create_user(
                     "leave `email` and `pubkey` out; an admin adds them on /_users or with `gitquarry user`",
                 ));
             }
-            let backend = ctx.backend();
             let is_admin = body.is_admin.unwrap_or(false);
             if mode == Mode::DryRun {
-                let reserved = access::namespace_reserved(backend.as_ref(), &ctx.cipher, &body.username)
-                    .await
-                    .map_err(|e| ApiError::internal(&e))?;
-                let repo = settings::repo_name_claim(backend.as_ref(), &ctx.cipher, &body.username)
-                    .await
-                    .map_err(|e| ApiError::internal(&e))?;
-                if reserved || repo.is_some() {
-                    return Err(taken());
-                }
+                check_namespace(ctx, &body.username, taken()).await?;
                 let preview = User {
                     username: body.username.clone(),
                     is_admin,
@@ -438,7 +428,10 @@ pub(in crate::api) async fn create_user(
             let mut revoked = Vec::new();
             let created = user::create(ctx, new_user, &mut revoked).await;
             record_revocations(ctx, principal, &body.username, &revoked, created.as_ref().err()).await;
-            let _ = created.map_err(|e| ApiError::internal(&e))?.ok_or_else(taken)?;
+            if created.map_err(|e| ApiError::internal(&e))?.is_none() {
+                check_namespace(ctx, &body.username, taken()).await?;
+                return Err(taken());
+            }
             let (user, _) = stored(ctx, &body.username).await?;
             audit::record_account(
                 ctx,

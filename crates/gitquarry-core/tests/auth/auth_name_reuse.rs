@@ -1,0 +1,132 @@
+//! What a deleted account leaves under its name goes to nobody who takes the
+//! name afterwards (#1418, CWE-269).
+
+use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::auth::access;
+use gitquarry_core::auth::domain::user::NewUser;
+use gitquarry_core::auth::domain::{group, user};
+use gitquarry_core::auth::entities::{Group, Permission, User};
+use gitquarry_core::domain::repo;
+use gitquarry_core::storage::Cas;
+use gitquarry_core::storage::entities::{OwnerRef, Visibility};
+use gitquarry_core::storage::uid::Uid;
+use gitquarry_i18n::Locale;
+use gitquarry_test_support::account;
+use std::collections::BTreeMap;
+
+async fn private_repo(ctx: &AppContext, name: &str, owner: Option<OwnerRef>) -> ResolvedRepo {
+    repo::create(ctx, name, None, owner, None, Visibility::Private)
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+async fn takes_name(ctx: &AppContext, username: &str) -> bool {
+    let new_user = NewUser {
+        username,
+        email: None,
+        pubkey: None,
+        password_plain: None,
+        is_admin: false,
+        repos_field: "",
+        locale: Locale::En,
+    };
+    let created = user::create(ctx, new_user, &mut Vec::new()).await.unwrap();
+    created.is_some()
+}
+
+async fn takes_name_as_group(ctx: &AppContext, name: &str) -> bool {
+    let created = group::create(ctx, name, None, Uid::new(), None, Locale::En).await;
+    created.unwrap().is_some()
+}
+
+async fn permission(ctx: &AppContext, user: &User, repo: &str) -> Option<Permission> {
+    access::effective_permission_for_user(ctx.backend().as_ref(), &ctx.cipher, user, repo)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_name_is_not_taken_again_while_its_repos_are_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+    let ana = account(&ctx, "ana", None).await;
+    let bob = account(&ctx, "bob", None).await;
+    let own = || Some(OwnerRef::User(ana.uid.clone()));
+    let kept = private_repo(&ctx, "ana/kept", own()).await;
+    let trashed = private_repo(&ctx, "ana/trashed", own()).await;
+    repo::delete(&ctx, &trashed, "ana/trashed").await.unwrap();
+    user::delete(&ctx, "ana").await.unwrap();
+
+    assert!(!takes_name(&ctx, "ana").await);
+    assert!(!takes_name_as_group(&ctx, "ana").await);
+    // Only the name with the repos is held back.
+    assert!(takes_name(&ctx, "an").await);
+    let to_bob = OwnerRef::User(bob.uid.clone());
+    repo::rename(&ctx, &kept, "ana/kept", "bob/kept", to_bob, None, Locale::En)
+        .await
+        .unwrap();
+    assert!(!takes_name(&ctx, "ana").await, "a soft-deleted repo can be restored");
+
+    repo::purge(&ctx, &trashed, "ana/trashed").await.unwrap();
+    assert!(takes_name(&ctx, "ana").await);
+    assert_eq!(permission(&ctx, &bob, "bob/kept").await, Some(Permission::Owner));
+}
+
+#[tokio::test]
+async fn a_name_a_deleted_group_left_repos_under_is_not_taken_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+    assert!(takes_name_as_group(&ctx, "acme").await);
+    private_repo(&ctx, "acme/proj", None).await;
+    group::delete(&ctx, "acme", Locale::En).await.unwrap();
+
+    assert!(!takes_name(&ctx, "acme").await);
+    assert!(!takes_name_as_group(&ctx, "acme").await);
+}
+
+/// An account or group that got the name before creating it was refused.
+#[tokio::test]
+async fn whoever_already_took_the_name_does_not_own_the_earlier_repos() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+    let ana = account(&ctx, "ana", None).await;
+    private_repo(&ctx, "ana/old", Some(OwnerRef::User(ana.uid.clone()))).await;
+    private_repo(&ctx, "ana/of-a-group", Some(OwnerRef::Group(Uid::new()))).await;
+    private_repo(&ctx, "ana/of-nobody", None).await;
+    assert_eq!(permission(&ctx, &ana, "ana/old").await, Some(Permission::Owner));
+    assert_eq!(permission(&ctx, &ana, "ana/of-nobody").await, Some(Permission::Owner));
+
+    let successor = User {
+        uid: Uid::new(),
+        ..ana.clone()
+    };
+    private_repo(&ctx, "ana/new", Some(OwnerRef::User(successor.uid.clone()))).await;
+    for foreign in ["ana/old", "ana/of-a-group"] {
+        assert_eq!(permission(&ctx, &successor, foreign).await, None, "{foreign}");
+        let uid = ctx.resolve_repo(foreign).await.unwrap().unwrap().uid;
+        let backend = ctx.backend();
+        let held = access::holds_repo_grant(backend.as_ref(), &ctx.cipher, &successor, foreign, &uid).await;
+        assert!(!held.unwrap(), "{foreign}");
+    }
+    assert_eq!(permission(&ctx, &successor, "ana/new").await, Some(Permission::Owner));
+    assert_eq!(
+        permission(&ctx, &successor, "ana/not-yet").await,
+        Some(Permission::Owner)
+    );
+
+    let member = account(&ctx, "eve", None).await;
+    let usurper = Group {
+        uid: Uid::new(),
+        name: "ana".to_string(),
+        members: BTreeMap::from([(member.uid.clone(), Permission::Owner)]),
+        ..Group::default()
+    };
+    let stored = access::put_group(ctx.backend().as_ref(), &ctx.cipher, &usurper, None).await;
+    assert_eq!(stored.unwrap(), Cas::Ok);
+    assert_eq!(permission(&ctx, &member, "ana/old").await, None);
+    assert_eq!(
+        permission(&ctx, &member, "ana/of-nobody").await,
+        Some(Permission::Owner)
+    );
+}

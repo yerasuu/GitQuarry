@@ -94,6 +94,26 @@ async fn admin_create_refuses_what_the_users_page_would() {
 }
 
 #[tokio::test]
+async fn admin_create_refuses_a_name_whose_deleted_account_left_repos() {
+    use gitquarry_core::storage::entities::OwnerRef;
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::new(dir.path(), "");
+    instance.ok(&["init"], "");
+    instance.ok(&["admin", "create", "root"], "pw");
+    let ctx = instance.ctx().await;
+    let ana = gitquarry_test_support::account(&ctx, "ana", None).await;
+    let owner = Some(OwnerRef::User(ana.uid));
+    let created = repo::create(&ctx, "ana/secret", None, owner, None, Visibility::Private).await;
+    assert!(created.unwrap().is_some());
+    gitquarry_core::auth::domain::user::delete(&ctx, "ana").await.unwrap();
+
+    let error = instance.refused(&["admin", "create", "ana"], "pw");
+    assert!(error.contains("left repos under 'ana/'"), "{error}");
+    let ctx = instance.ctx().await;
+    assert_eq!(access::list_usernames(ctx.backend().as_ref()).await.unwrap(), ["root"]);
+}
+
+#[tokio::test]
 async fn admin_create_takes_one_public_key_and_says_nothing_of_a_private_one() {
     let dir = tempfile::tempdir().unwrap();
     let instance = Instance::new(dir.path(), "");

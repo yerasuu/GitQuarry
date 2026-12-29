@@ -251,6 +251,45 @@ pub async fn claimed_repo_names(backend: &dyn Backend) -> Result<Vec<String>> {
     names_indexed_under(backend, "repo-name").await
 }
 
+/// Whether repos are still stored under `namespace`, a top-level name nobody
+/// holds: those of a deleted account or group, soft-deleted ones included.
+/// Whoever took the name would reach them, so nobody may until they are moved
+/// or purged. Always `false` for a subgroup path, whose repos the owners of the
+/// parent group, the only ones who can create it, already own.
+///
+/// # Errors
+///
+/// The index couldn't be listed, or what a repo under the name is couldn't be
+/// read.
+pub async fn repos_left_under(backend: &dyn Backend, cipher: &Cipher, namespace: &str) -> Result<bool> {
+    if namespace.contains('/') {
+        return Ok(false);
+    }
+    let prefix = format!("{namespace}/");
+    let names = claimed_repo_names(backend).await?;
+    for name in names.iter().filter(|name| name.starts_with(&prefix)) {
+        let Some(uid) = repo_name_claim(backend, cipher, name)
+            .await?
+            .filter(|uid| !uid.is_empty())
+        else {
+            continue;
+        };
+        let left = match find_repo_config(backend, uid.as_str(), cipher).await? {
+            Some((config, _etag)) => config.full_name.is_empty() || config.full_name == *name,
+            // A repo that lost its config is still one; a claim that a purge or
+            // a failed creation left behind has no manifest either.
+            None => {
+                let manifest = format!("{}/{uid}/{}", super::REPOS_PREFIX, super::remote::MANIFEST_SUFFIX);
+                super::is_stored(backend, &manifest).await?
+            }
+        };
+        if left {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// The repo names that have an entry in `index`, one of the base64 ones, sorted.
 async fn names_indexed_under(backend: &dyn Backend, index: &str) -> Result<Vec<String>> {
     let prefix = format!("{}/{index}/", super::INDEX_PREFIX);

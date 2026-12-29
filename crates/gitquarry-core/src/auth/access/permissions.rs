@@ -8,20 +8,23 @@ use crate::auth::entities::{Group, Permission, User};
 use crate::crypto::Cipher;
 use crate::storage::Backend;
 use crate::storage::entities::OwnerRef;
+use crate::storage::settings::{find_repo_config, resolve_repo_name};
 use crate::storage::uid::Uid;
 use anyhow::Result;
 
 /// `username`'s effective permission for `repo` (identified by both its
 /// display path, for namespace/group matching, and its stable `repo_uid`,
 /// for the explicit-grant/default lookups on `user.repos`), given their own
-/// `User` record and — only if `repo`'s namespace names a [`Group`] — that
+/// `User` record, the `owner` its config names and — only if `repo`'s namespace names a [`Group`] — that
 /// group's own record plus every group it is nested under (`chain`,
 /// outermost first, from `access::ancestor_group_chain`). Resolves
 /// namespace/group inheritance: an explicit per-repo grant on the user wins
 /// first; then — per this module's "namespace is a username or a group,
 /// never both" invariant — implicit `Owner` if `repo`'s namespace *is*
 /// `username` itself (their own personal repo, same as creating it through
-/// `/_new` already assumes — they can delete/transfer it, not just push);
+/// `/_new` already assumes — they can delete/transfer it, not just push) and
+/// `owner` isn't somebody else, as it is in a repo left by a deleted account
+/// or group whose name this one took;
 /// else the highest tier any group in the chain grants them, which is
 /// [`Group::role_of`] (group-wide, GitLab-shaped, and inherited downward: a
 /// member of `acme` holds that tier in `acme/team` too) raised by any legacy
@@ -36,21 +39,42 @@ use anyhow::Result;
 /// `acme` with a repo whose name contains a slash (nothing can create that —
 /// `RepoConfig::full_name` is always `<namespace>/<slug>` with a
 /// single-segment slug).
-fn effective_permission(user: &User, chain: &[Group], repo: &str, repo_uid: &Uid) -> Option<Permission> {
-    repo_grant(user, chain, repo, repo_uid).or(user.default_permission)
+fn effective_permission(
+    user: &User,
+    chain: &[Group],
+    repo: &str,
+    repo_uid: &Uid,
+    owner: Option<&OwnerRef>,
+) -> Option<Permission> {
+    repo_grant(user, chain, repo, repo_uid, owner).or(user.default_permission)
 }
 
 /// What [`effective_permission`] resolves before `default_permission`: the
 /// explicit per-repo grant, ownership of the personal namespace, or what the
 /// group chain grants. `None` means the user holds no grant on the repo, even
 /// when their default tier would let them read it.
-fn repo_grant(user: &User, chain: &[Group], repo: &str, repo_uid: &Uid) -> Option<Permission> {
+fn repo_grant(
+    user: &User,
+    chain: &[Group],
+    repo: &str,
+    repo_uid: &Uid,
+    owner: Option<&OwnerRef>,
+) -> Option<Permission> {
     if let Some(perm) = user.repos.get(repo_uid) {
         return Some(*perm);
     }
     if let Some((namespace, _repo_local)) = repo.rsplit_once('/') {
+        // A name can pass to another account or group; a uid never does.
+        let account = match owner {
+            Some(OwnerRef::User(uid)) => Some(uid),
+            Some(OwnerRef::Group(_)) | None => None,
+        };
         if namespace == user.username {
-            return Some(Permission::Owner);
+            let own = owner.is_none() || account == Some(&user.uid);
+            return own.then_some(Permission::Owner);
+        }
+        if account.is_some() {
+            return None;
         }
         let inherited = chain
             .iter()
@@ -103,7 +127,19 @@ pub async fn approval_counts(
     Ok(grant.is_some_and(|permission| permission > Permission::Guest))
 }
 
-/// [`repo_grant`], with the group chain read from the bucket.
+/// The owner that `repo_uid`'s config names; `None` for a repo that has none,
+/// or that doesn't exist.
+async fn stored_owner(backend: &dyn Backend, cipher: &Cipher, repo_uid: &Uid) -> Result<Option<OwnerRef>> {
+    if repo_uid.is_empty() {
+        return Ok(None);
+    }
+    let found = find_repo_config(backend, repo_uid.as_str(), cipher).await?;
+    Ok(found
+        .and_then(|(config, _etag)| config.owner)
+        .filter(|(OwnerRef::User(uid) | OwnerRef::Group(uid))| !uid.is_empty()))
+}
+
+/// [`repo_grant`], with the group chain and the owner read from the bucket.
 async fn stored_repo_grant(
     backend: &dyn Backend,
     cipher: &Cipher,
@@ -115,7 +151,8 @@ async fn stored_repo_grant(
         Some((ns, _)) => ancestor_group_chain(backend, cipher, ns).await?,
         None => Vec::new(),
     };
-    Ok(repo_grant(user, &chain, repo, repo_uid))
+    let owner = stored_owner(backend, cipher, repo_uid).await?;
+    Ok(repo_grant(user, &chain, repo, repo_uid, owner.as_ref()))
 }
 
 /// `true` if `user` can manage the innermost group of `chain` — add/remove
@@ -180,8 +217,8 @@ pub fn can_manage_repo_members(perm: Option<Permission>, is_admin: bool) -> bool
 /// or an earlier `get_user` a few lines up) and would otherwise re-fetch
 /// the exact same record by `username` right back through
 /// [`effective_permission_for`]. Fetches nothing but (only if the repo's
-/// namespace names a group) that one group's record, never the rest of the
-/// bucket's users/groups. See [`effective_permission`] for the actual
+/// namespace names a group) that one group's record and the repo's own config,
+/// never the rest of the bucket's users/groups. See [`effective_permission`] for the actual
 /// decision logic.
 pub async fn effective_permission_for_user(
     backend: &dyn Backend,
@@ -200,10 +237,9 @@ pub async fn effective_permission_for_user(
     // actual "can I push to create this" answer for a not-yet-existing
     // personal repo) don't depend on the repo existing at all, so
     // resolution failing here must never gate the whole function.
-    let repo_uid = crate::storage::settings::resolve_repo_name(backend, cipher, repo)
-        .await?
-        .unwrap_or_default();
-    Ok(effective_permission(user, &chain, repo, &repo_uid))
+    let repo_uid = resolve_repo_name(backend, cipher, repo).await?.unwrap_or_default();
+    let owner = stored_owner(backend, cipher, &repo_uid).await?;
+    Ok(effective_permission(user, &chain, repo, &repo_uid, owner.as_ref()))
 }
 
 /// [`effective_permission_for_user`], for a caller that only has `username`

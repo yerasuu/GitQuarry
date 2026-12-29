@@ -770,8 +770,8 @@ async fn a_branch_another_process_has_just_written_keeps_its_pack() {
 #[tokio::test]
 async fn a_file_another_process_has_just_listed_in_a_record_is_kept() {
     let lab = Lab::new().await;
-    let (repo, _) = pushed_repo(&lab, "alice/repo").await;
     gitquarry_test_support::user(&lab.ctx, "alice", false).await;
+    let (repo, _) = pushed_repo(&lab, "alice/repo").await;
     lab.publish(&[UNNAMED]).await;
     let mut release = ReleaseMeta {
         tag: "v1".to_string(),

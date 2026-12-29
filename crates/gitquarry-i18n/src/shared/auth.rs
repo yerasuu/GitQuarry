@@ -176,6 +176,15 @@ msg!(
 );
 
 msg!(
+    /// A free username or group name whose previous holder, deleted since, left
+    /// repos under it.
+    repos_left_under_name(name: &str) {
+        Locale::Es => "una cuenta o un grupo eliminado dejó repos bajo '{name}/', que pasarían a quien use ese nombre: muévelos o púrgalos antes, o elige otro nombre",
+        Locale::En => "a deleted account or group left repos under '{name}/', which would pass to whoever takes the name: move or purge them first, or pick another name",
+    }
+);
+
+msg!(
     /// A username rate-limited by `LoginAttempts` — confirmed duplicated
     /// verbatim across `auth::web::login`'s password-form and TOTP-step handlers.
     too_many_failed_attempts() {
