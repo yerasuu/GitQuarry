@@ -13,6 +13,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 pub enum Before {
     /// Of the whole object, not as a file.
     Get,
+    /// Of the whole object as a file, which is how a read past the caches asks.
+    Download,
     Put,
     /// To any key that starts with the one given: the uid of what is being
     /// created isn't known beforehand.
@@ -78,7 +80,7 @@ impl Interrupted {
     async fn reached(&self, call: Before, key: &str) {
         let on_key = match call {
             Before::Upload | Before::PutUnder => key.starts_with(&self.key),
-            Before::Get | Before::Put | Before::Delete => key == self.key,
+            Before::Get | Before::Download | Before::Put | Before::Delete => key == self.key,
         };
         if call == self.call && on_key && self.when.as_ref().is_none_or(|holds| holds()) {
             if self.calls.fetch_add(1, Ordering::SeqCst) < self.skips {
@@ -94,7 +96,7 @@ impl Interrupted {
 
 /// `ctx`'s bucket as a server with its files under `scratch` sees it, where
 /// another process archives the repo right before the first look at its config
-/// once `when` holds.
+/// past the caches once `when` holds.
 pub fn archived_meanwhile(
     ctx: &AppContext,
     uid: &Uid,
@@ -114,7 +116,7 @@ pub fn archived_meanwhile(
     let there = resolved(&elsewhere);
     let archiving = Interrupted::new(
         Arc::clone(&ctx.backend),
-        Before::Get,
+        Before::Download,
         format!("{REPOS_PREFIX}/{uid}/.conf/config.json"),
         async move { crate::set_archived(&elsewhere, &there, true).await },
     );
@@ -160,6 +162,7 @@ impl Backend for Interrupted {
         self.inner.put_stream(key, source).await
     }
     async fn get_stream(&self, key: &str, dest: &Path) -> anyhow::Result<()> {
+        self.reached(Before::Download, key).await;
         self.inner.get_stream(key, dest).await
     }
     async fn get_range(&self, key: &str, offset: u64, len: u64) -> anyhow::Result<Vec<u8>> {
