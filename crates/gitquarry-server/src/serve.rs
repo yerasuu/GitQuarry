@@ -26,6 +26,8 @@ use gitquarry_webui::webui;
 use gitquarry_webui::webui::startup_link::{LinkOutput, PRINT_VAR};
 use gitquarry_wire::shutdown::Signals;
 use gitquarry_wire::without_contents;
+use s3db::ErrorKind;
+use s3db::backend::is_permanent;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tracing::{error, info, warn};
@@ -257,7 +259,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
     // process, no restart needed to pick up what it just wrote.
     let (
         bucket,
-        _bucket_cfg,
+        bucket_cfg,
         backend,
         spool,
         cipher,
@@ -341,10 +343,10 @@ pub async fn run(rest: &[String]) -> Result<()> {
         let cipher =
             gitquarry_core::crypto::bootstrap::get_or_create_cipher(backend.as_ref(), bucket_cfg.passphrase.expose())
                 .await
-                .context(
-                    "couldn't reach the storage backend to read/create the bucket's encryption config \
-                 (retries already exhausted -- check the endpoint is up and reachable, not just this process)",
-                )?;
+                .map_err(|e| {
+                    let what = encryption_config_failure(&e);
+                    e.context(what)
+                })?;
         // Config exists and connects fine, but the bucket itself has never
         // had an admin user created (infra-as-code wrote `gitquarry.toml`
         // ahead of the first real deploy, or it points at a brand-new
@@ -801,6 +803,9 @@ pub async fn run(rest: &[String]) -> Result<()> {
             .spawn_periodic(webui::bootstrap::hold_link(Arc::clone(&ctx), link));
     }
 
+    ctx.shutdown
+        .spawn_periodic(crate::write_check::warn_if_refused(bucket_cfg.backend));
+
     // Detached too: it reads every mirror on disk, and a push that comes first
     // keeps those of its own repo.
     ctx.shutdown
@@ -940,6 +945,18 @@ fn setup_link_path(web_bind: &str) -> PathBuf {
 
 fn link_output(print: bool, path: PathBuf) -> LinkOutput {
     if print { LinkOutput::Log } else { LinkOutput::File(path) }
+}
+
+/// Sends the operator to the network only for a store that didn't answer: a wrong
+/// passphrase or a request that was turned down says what is wrong by itself.
+fn encryption_config_failure(e: &anyhow::Error) -> &'static str {
+    let is_answered = is_permanent(e) || !matches!(ErrorKind::of(e), ErrorKind::Unconfirmed | ErrorKind::Other);
+    if is_answered {
+        "couldn't open or create the bucket's encryption config"
+    } else {
+        "couldn't reach the storage backend to read/create the bucket's encryption config (retries already \
+         exhausted -- check the endpoint is up and reachable, not just this process)"
+    }
 }
 
 const INIT_THEN_ADMIN: &str = "run `gitquarry init` and `gitquarry admin create NAME`";

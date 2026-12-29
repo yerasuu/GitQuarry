@@ -1,5 +1,6 @@
 //! Setup, startup and the running server.
 
+mod bucket_writes;
 mod child_env;
 mod config_check;
 mod graceful_shutdown;

@@ -16,3 +16,4 @@ pub mod serve;
 pub mod setup;
 mod shutdown;
 pub mod unsaved_refs;
+mod write_check;
