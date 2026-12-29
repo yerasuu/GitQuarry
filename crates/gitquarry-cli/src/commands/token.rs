@@ -99,8 +99,9 @@ the place of all the token has; --path takes the place of one repo's paths.
 This token must have every scope, repo, tier and path the other has, even to
 take from it or rename it, so it never edits a git token. A new scope or repo,
 a higher tier, another path or a later expiry is refused unless this token
-also has all that the other ends up with and expires no sooner. No token gives
-itself more, though it takes from itself with no scope. For the rest open
+also has all that the other ends up with and expires no sooner, and no token
+renews the other past this one's expiry afterwards. No token gives itself
+more, though it takes from itself with no scope. For the rest open
 /_account/pat, or revoke the other. An expired token can't be edited.
 `gq token view UID` shows what one has. An instance admin with admin:write
 takes access or time from anyone's token this one covers, and leaves its label.
@@ -142,6 +143,8 @@ new one on /_account/pat, or with `gitquarry token create` on the server.
 
 With a uid, another token of yours (account:write), and only one that
 reaches no further than this one: no scope, repo, ceiling or path it lacks.
+Never past this one's own expiry: more days are refused, and the default stops
+there. From then on no token, itself included, renews the other past that date.
 
 Examples:
   gq token renew

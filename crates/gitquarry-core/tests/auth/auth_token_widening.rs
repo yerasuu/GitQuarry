@@ -418,7 +418,12 @@ async fn a_token_given_more_never_outlives_the_one_that_gave_it() {
     let short = target(as_is).await;
     assert_eq!(env.denied(&giver, &short, &for_days(41)).await, outlives);
     let longer = env.given(env.edit(&giver, &short, &for_days(39)).await);
-    assert_eq!(longer.after.renewable_until, None, "it reaches no more than it did");
+    assert_eq!(longer.after.renewable_until.as_ref(), Some(&until));
+    let renewed = pat::renew(&env.ctx, &short.uid, Some(41)).await.unwrap();
+    assert!(
+        matches!(&renewed, Renewal::Refused(RenewalError::PastCut { .. })),
+        "{renewed:?}"
+    );
 
     // More reach for one that already lasts longer, or for ever.
     for expires_at in [None, Some("2999-01-01T00:00:00Z".to_string())] {
@@ -450,7 +455,8 @@ async fn a_token_given_more_never_outlives_the_one_that_gave_it() {
 
     // One that never expires bounds nobody.
     let forever = env.rewrite(&giver, |token| token.expires_at = None).await;
-    env.given(env.edit(&forever, &target(as_is).await, &for_days(60)).await);
+    let given = env.given(env.edit(&forever, &target(as_is).await, &for_days(60)).await);
+    assert_eq!(given.after.renewable_until, None);
 }
 
 /// Condition 4, by what the permissions of the result are worth.

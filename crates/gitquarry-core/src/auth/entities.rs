@@ -352,8 +352,9 @@ pub struct PersonalAccessToken {
     pub expires_at: Option<String>,
     /// `format_unix_secs`-formatted: the latest any token may take
     /// [`Self::expires_at`] to, itself by renewing or another by editing it.
-    /// Set where an edit cut its life short, or a token gave it more to reach;
-    /// only an edit by someone who confirmed who they are takes it past this.
+    /// Set where an edit cut its life short, or another token renewed it or
+    /// gave it more reach or time; only an edit by someone who confirmed who
+    /// they are takes it past this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub renewable_until: Option<String>,
     #[serde(default)]

@@ -281,6 +281,10 @@ fn renewal_refused(refused: RenewalError) -> ApiError {
         }
         RenewalError::PastCut { .. } => ApiError::new(ErrorCode::Forbidden, refused.to_string())
             .with_hint("ask for fewer `days`; the token's owner extends it on /_account/pat, confirming who they are"),
+        RenewalError::PastRenewer { .. } => ApiError::new(ErrorCode::Forbidden, refused.to_string()).with_hint(
+            "ask for `days` that end sooner, renew it with itself (`POST /tokens/self/renew`), or its owner extends \
+             it on /_account/pat, confirming who they are",
+        ),
         RenewalError::PastCap { .. } | RenewalError::NoCreationTime | RenewalError::Expired => {
             ApiError::new(ErrorCode::Forbidden, refused.to_string())
                 .with_hint("create a new token (/_account/pat, or `gitquarry token create` on the server)")
@@ -292,7 +296,8 @@ fn renewal_refused(refused: RenewalError) -> ApiError {
 /// `POST /tokens/self/renew`, for another of the owner's own tokens, with
 /// `account:write`. Only a token this one covers: an API token whose
 /// scopes, repos, ceilings and paths are all within this one's, so a token
-/// can't keep a wider one alive. An admin renews nobody else's.
+/// can't keep a wider one alive, and never past its own expiry, then or by
+/// itself later ([`pat::renew_by_token`]). An admin renews nobody else's.
 pub(in crate::api) async fn renew_token(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
@@ -326,9 +331,9 @@ pub(in crate::api) async fn renew_token(
             let (previous, expires_at) = match mode {
                 Mode::DryRun => (
                     token.expires_at.clone(),
-                    pat::renewal_expires_at(ctx, &token, body.days).map_err(renewal_refused)?,
+                    pat::renewal_by_token(ctx, principal.token(), &token, body.days).map_err(renewal_refused)?,
                 ),
-                Mode::Apply => match pat::renew(ctx, &token.uid, body.days)
+                Mode::Apply => match pat::renew_by_token(ctx, principal.token(), &token.uid, body.days)
                     .await
                     .map_err(|e| ApiError::internal(&e))?
                 {
@@ -441,6 +446,7 @@ fn edit_refused(refused: EditError) -> ApiError {
         EditError::Expiry(
             RenewalError::PastCap { .. }
             | RenewalError::PastCut { .. }
+            | RenewalError::PastRenewer { .. }
             | RenewalError::NoCreationTime
             | RenewalError::Expired,
         )

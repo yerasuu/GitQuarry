@@ -13,6 +13,7 @@ pub use edit::{
     Edit, EditError, EditOutcome, Edited, EditedBy, TokenRefusal, Widening, covers, covers_with_groups, edit,
     plan_edit, preview_edit,
 };
+use edit::{hold_to, lasts_longer};
 
 use crate::app::AppContext;
 use crate::auth::access;
@@ -459,6 +460,11 @@ pub enum RenewalError {
     PastCut {
         until: String,
     },
+    /// The token would last past `until`, when the other one renewing it
+    /// expires ([`renewal_by_token`]).
+    PastRenewer {
+        until: String,
+    },
     /// It no longer opens anything, and a renewal would bring it back.
     Expired,
 }
@@ -473,8 +479,11 @@ impl fmt::Display for RenewalError {
             ),
             RenewalError::PastCut { until } => write!(
                 f,
-                "an edit of this token left it until {until} at most, and no token renews it past that"
+                "an edit or renewal of this token left it until {until} at most, and no token renews it past that"
             ),
+            RenewalError::PastRenewer { until } => {
+                write!(f, "a token can't renew another past its own expiry, which is {until}")
+            }
             RenewalError::NoCreationTime => write!(f, "this token has no creation time to renew it from"),
             RenewalError::Expired => write!(f, "this token has expired, and an expired token is never renewed"),
         }
@@ -506,6 +515,35 @@ pub fn renewal_expires_at(
             // A cut already behind leaves nothing to renew.
             if days.is_some() || until <= format_unix_secs(unix_secs()).as_str() {
                 return Err(RenewalError::PastCut {
+                    until: until.to_string(),
+                });
+            }
+            Ok(until.to_string())
+        }
+        _ => Ok(wanted),
+    }
+}
+
+/// The `expires_at` [`renew_by_token`] would give `token` now: that of
+/// [`renewal_expires_at`], and if `caller` is another token, never later than
+/// `caller` itself expires. An explicit `days` past that is refused and the
+/// default is cut to it, unless `token` already lasts longer: a renewal that
+/// names no days would otherwise shorten it.
+///
+/// # Errors
+///
+/// [`RenewalError`] as above.
+pub fn renewal_by_token(
+    ctx: &AppContext,
+    caller: &PersonalAccessToken,
+    token: &PersonalAccessToken,
+    days: Option<u32>,
+) -> Result<String, RenewalError> {
+    let wanted = renewal_expires_at(ctx, token, days)?;
+    match caller.expires_at.as_deref() {
+        Some(until) if caller.uid != token.uid && wanted.as_str() > until => {
+            if days.is_some() || lasts_longer(token.expires_at.as_deref(), Some(until)) {
+                return Err(RenewalError::PastRenewer {
                     until: until.to_string(),
                 });
             }
@@ -576,6 +614,39 @@ pub enum Renewal {
 /// Storage or decryption failures; the outcomes a caller answers
 /// differently are [`Renewal`] variants.
 pub async fn renew(ctx: &AppContext, token_uid: &Uid, days: Option<u32>) -> Result<Renewal> {
+    renew_as(ctx, None, token_uid, days).await
+}
+
+/// [`renew`] asked for by the token `caller`, to [`renewal_by_token`]. Another
+/// token than itself is left unable to renew past `caller`'s expiry afterwards
+/// ([`PersonalAccessToken::renewable_until`]), or it would go on by itself from
+/// where `caller` had to stop. The caller has checked that `caller` covers it.
+///
+/// # Errors
+///
+/// As [`renew`].
+pub async fn renew_by_token(
+    ctx: &AppContext,
+    caller: &PersonalAccessToken,
+    token_uid: &Uid,
+    days: Option<u32>,
+) -> Result<Renewal> {
+    renew_as(
+        ctx,
+        Some(caller).filter(|caller| &caller.uid != token_uid),
+        token_uid,
+        days,
+    )
+    .await
+}
+
+/// `other`: the token that renews this one, if it isn't itself.
+async fn renew_as(
+    ctx: &AppContext,
+    other: Option<&PersonalAccessToken>,
+    token_uid: &Uid,
+    days: Option<u32>,
+) -> Result<Renewal> {
     const MAX_ATTEMPTS: u32 = 5;
     let backend = ctx.backend();
     for attempt in 1..=MAX_ATTEMPTS {
@@ -584,11 +655,20 @@ pub async fn renew(ctx: &AppContext, token_uid: &Uid, days: Option<u32>) -> Resu
         else {
             return Ok(Renewal::Gone);
         };
-        let expires_at = match renewal_expires_at(ctx, &token, days) {
+        let planned = match other {
+            Some(other) => renewal_by_token(ctx, other, &token, days),
+            None => renewal_expires_at(ctx, &token, days),
+        };
+        let expires_at = match planned {
             Ok(expires_at) => expires_at,
             Err(refused) => return Ok(Renewal::Refused(refused)),
         };
         let previous = token.expires_at.replace(expires_at.clone());
+        if let Some(other) = other
+            && hold_to(&mut token, other)
+        {
+            access::admit_form(backend.as_ref(), &ctx.cipher, &token).await?;
+        }
         token.updated_at = Some(format_unix_secs(unix_secs()));
         match token.put(backend.as_ref(), &ctx.cipher, etag.as_deref()).await? {
             Cas::Ok => return Ok(Renewal::Renewed { previous, expires_at }),

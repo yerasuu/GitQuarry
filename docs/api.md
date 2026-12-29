@@ -83,8 +83,9 @@ A token manages its own lifetime through the API, with no particular scope:
 Both take `?dry_run=true` and `Idempotency-Key` like every write, and are
 recorded in the audit log (`pat.renew`, `pat.revoke`; a renewal also in the
 token's own trail). An expired token can't renew itself: mint a new one. Nor
-does a token whose expiry was brought forward renew itself past that date (see
-[Editing a token](#editing-a-token)).
+does a token whose expiry was brought forward renew itself past that date, nor
+one that another token renewed or gave more to, past the expiry that other token
+had then (see [Editing a token](#editing-a-token)).
 
 The owner's other tokens, and for an instance admin everyone's, are managed
 through the API too:
@@ -95,7 +96,7 @@ through the API too:
 | `GET /_api/v1/users/{user_uid}/tokens` | One user's tokens: your own with `account:read`, anyone's for an admin with `admin:read` |
 | `PATCH /_api/v1/tokens/{token_uid}` `{"label", "scopes", "repos", "expires_days"}` | Change one of your own tokens (`account:write`) that has no more than the calling token, and give it no more than that; an admin with `admin:write` gives less access or time to anyone's that the calling token covers (see [Editing a token](#editing-a-token)) |
 | `GET`, `DELETE /_api/v1/tokens/{token_uid}` | One token; revoke it (your own with `account:write`, anyone's for an admin with `admin:write`) |
-| `POST /_api/v1/tokens/{token_uid}/renew` `{"days": N}` | Renew another token of yours (`account:write`), only one that reaches no further than the calling token: no scope that its own don't include (`repo:write` includes `repo:read`), and no repo, higher ceiling or path outside its own. An expired token is never renewed |
+| `POST /_api/v1/tokens/{token_uid}/renew` `{"days": N}` | Renew another token of yours (`account:write`), only one that reaches no further than the calling token: no scope that its own don't include (`repo:write` includes `repo:read`), and no repo, higher ceiling or path outside its own. Never past the calling token's expiry: more days than that is `forbidden`, and so is a renewal without `days` of a token that already lasts longer; otherwise the default stops there. After it, no token renews the other past that date, itself included. An expired token is never renewed |
 
 A token answer has `owner_uid`, `label`, `kind` (`git` or `api`), `scopes`,
 `repos` (`[{repo_uid, ceiling, paths}]`), `expires_at`, `last_used_at` and
@@ -145,8 +146,8 @@ To give the other more, all of this must hold too:
 - It has every scope, repo, ceiling and path the other ends up with, not just
   the ones added.
 - The other ends up expiring no later than it does. A token given more access
-  can't be renewed past that date either.
-- The other isn't taken past a date an earlier edit set as its latest.
+  or more time can't be renewed past that date either, not even by itself.
+- The other isn't taken past a date an earlier edit or renewal set as its latest.
 - It isn't the same token: none gives itself more.
 
 An instance admin gives another user's token less access or less time through
@@ -169,7 +170,8 @@ choose no lifetime, a later expiry is brought forward.
 
 An edit that brings the expiry forward also sets the latest the token can be
 renewed until, by itself or by another token: more days than that are
-`forbidden`, and the default stops there. Only its owner, confirming who they
+`forbidden`, and the default stops there. Another token that renews it or gives
+it more access or time sets that date too, to its own expiry. Only its owner, confirming who they
 are on `/_account/pat`, or `gitquarry token edit --yes` takes it further, which
 lifts the limit. A repo taken off a
 token that created it can't be added back by the token itself.

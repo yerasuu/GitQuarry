@@ -95,11 +95,12 @@ it fails with nothing written there unless it is run with
 `gitquarry backup --raise-replica-floor`. See [Rollback blocked by the reader floor](self-update-concept.md#rollback-blocked-by-the-reader-floor).
 
 The floor of 0.9.0 is raised without its migration too: making an API token, or
-editing one, records floor 5 before the token is stored. Using or renewing a
-token of 0.8.0 leaves it in the form it had, and tokens for git over chosen
-repositories are stored as 0.8.0 does, so neither raises it. Editing any token
-to expire sooner does: 0.8.0 would drop the date it can't be renewed past. Until
-the first API token is made or edited, a token is made to expire sooner, or the
+editing one, records floor 5 before the token is stored. Using a
+token of 0.8.0, or renewing it with itself, leaves it in the form it had, and
+tokens for git over chosen repositories are stored as 0.8.0 does, so neither raises it. Editing any token
+to expire sooner does, and so does renewing a token with another that expires:
+0.8.0 would drop the date it can't be renewed past. Until the first API token is
+made or edited, a token is made to expire sooner or renewed by another, or the
 contract step runs on a bucket that has any, 0.8.0 can be started again on the
 bucket; from then on it refuses to. The replica made by 0.8.0 is protected in
 the same way as above, also from a token stored while a backup is under way:

@@ -221,7 +221,7 @@ pub(super) fn token_uid_routes() -> Vec<Route> {
                         "One of the owner's own, with `account:write`, and only if this token has every scope, repo, \
                          ceiling and path the other has, so never a git token. It gets more scopes, repos, paths, \
                          time or a higher ceiling only if this token also has all that it ends up with and expires \
-                         no sooner; no token gives itself more, and this one takes from itself with no scope. An \
+                         no sooner, and then no token renews it past this one's expiry; no token gives itself more, and this one takes from itself with no scope. An \
                          instance admin with `admin:write` takes access or time from anyone's that this token \
                          covers. Anything else is `forbidden`, as is an expired token: the owner edits the rest on \
                          `/_account/pat`.",
@@ -247,7 +247,9 @@ pub(super) fn token_uid_routes() -> Vec<Route> {
                     .doc(
                         "Renew another of the owner's tokens",
                         "As `POST /tokens/self/renew`, with `account:write`, for a token whose scopes, repos, \
-                         ceilings and paths are all within this one's; a wider one is `forbidden`.",
+                         ceilings and paths are all within this one's; a wider one is `forbidden`. Never past this \
+                         one's expiry: more `days` than that is `forbidden`, the default stops there, and from \
+                         then on no token renews the other past it either, itself included.",
                     )
                     .needs(Scope(AccountWrite))
                     .body(Body::Json("TokenRenew")),

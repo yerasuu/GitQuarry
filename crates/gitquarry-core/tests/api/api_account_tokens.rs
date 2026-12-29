@@ -466,7 +466,9 @@ async fn a_token_renews_only_a_token_it_covers() {
     assert_eq!(stored.expires_at.as_deref(), json(&renewed)["expires_at"].as_str());
     // `account:write` includes `account:read`.
     let implied = env.token(&alice.uid, &[ApiScope::AccountRead]).await;
-    let page = env.call(Method::POST, &renew(&implied), &renewer, None).await;
+    let page = env
+        .call(Method::POST, &renew(&implied), &renewer, Some(r#"{"days":10}"#))
+        .await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
 
     let whole_repo = env

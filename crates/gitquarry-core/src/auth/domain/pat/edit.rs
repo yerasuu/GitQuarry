@@ -206,12 +206,22 @@ fn repo_access(token: &PersonalAccessToken, repo: &Uid) -> String {
 }
 
 /// `None` is a token that never expires.
-fn lasts_longer(expiry: Option<&str>, than: Option<&str>) -> bool {
+pub(super) fn lasts_longer(expiry: Option<&str>, than: Option<&str>) -> bool {
     match (expiry, than) {
         (_, None) => false,
         (None, Some(_)) => true,
         (Some(expiry), Some(than)) => expiry > than,
     }
+}
+
+/// Brings [`PersonalAccessToken::renewable_until`] of `token` forward to when
+/// `giver` expires, never back. Whether it changed.
+pub(super) fn hold_to(token: &mut PersonalAccessToken, giver: &PersonalAccessToken) -> bool {
+    let held = lasts_longer(token.renewable_until.as_deref(), giver.expires_at.as_deref());
+    if held {
+        token.renewable_until.clone_from(&giver.expires_at);
+    }
+    held
 }
 
 /// Whether `path` is `prefix` or under it, by whole segments: `src/api`
@@ -491,7 +501,7 @@ impl fmt::Display for TokenRefusal {
             ),
             TokenRefusal::PastCut { until } => write!(
                 f,
-                "an earlier edit left this token until {until} at most, and no token takes it past that"
+                "an earlier edit or renewal left this token until {until} at most, and no token takes it past that"
             ),
         }
     }
@@ -565,10 +575,10 @@ pub enum EditOutcome {
 
 /// How [`edit`] would end if it wrote `token` now, writing nothing.
 ///
-/// A token given more reach by another can't be renewed past the expiry of that
-/// other either ([`PersonalAccessToken::renewable_until`]): what a token was
-/// given to do for some days, or had cut to them, would otherwise go on in one
-/// it had passed it all to.
+/// A token given more reach or time by another can't be renewed past the expiry
+/// of that other either ([`PersonalAccessToken::renewable_until`]): what a token
+/// was given to do for some days, or had cut to them, would otherwise go on in
+/// one it had passed it all to.
 ///
 /// # Errors
 ///
@@ -590,9 +600,8 @@ pub async fn preview_edit(
             if let Some(refused) = token_refusal(ctx, caller, &edited).await? {
                 return Ok(EditOutcome::Denied(refused));
             }
-            let cut = edited.after.renewable_until.as_deref();
-            if edited.widens_reach() && lasts_longer(cut, caller.expires_at.as_deref()) {
-                edited.after.renewable_until.clone_from(&caller.expires_at);
+            if edited.widens() {
+                hold_to(&mut edited.after, caller);
             }
         }
     }

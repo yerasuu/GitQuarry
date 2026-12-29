@@ -441,6 +441,87 @@ async fn a_token_cut_short_does_not_live_on_in_another_it_gives_its_reach_to() {
     assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.body);
 }
 
+/// Whoever holds a token with days left can't leave another working after it.
+#[tokio::test]
+async fn a_token_renews_another_no_further_than_its_own_expiry() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path()).await;
+    let read = [(&env.one, Permission::Reporter)];
+    let short = env.token(&env.alice, GIVER, &read, 10).await;
+    let until = env.stored(&short).await.expires_at;
+    let renew_self = "/_api/v1/tokens/self/renew";
+
+    for (body, within) in [("{}", false), (r#"{"days":5}"#, true)] {
+        let agent = env.token(&env.alice, &[ApiScope::RepoRead], &read, 2).await;
+        let uri = format!("{}/renew", agent.uri());
+        let dry = format!("{uri}?dry_run=true");
+        let before = env.stored(&agent).await;
+        for uri in [&dry, &uri] {
+            let page = env.call(Method::POST, uri, &short, r#"{"days":11}"#).await;
+            assert_eq!(page.status, StatusCode::FORBIDDEN, "{uri}: {}", page.body);
+            assert!(page.body.contains("past its own expiry"), "{}", page.body);
+        }
+        let planned = env.call(Method::POST, &dry, &short, body).await;
+        assert_eq!(planned.status, StatusCode::OK, "{}", planned.body);
+        let stored = env.stored(&agent).await;
+        assert_eq!(
+            (&stored.expires_at, &stored.renewable_until),
+            (&before.expires_at, &None)
+        );
+
+        let page = env.call(Method::POST, &uri, &short, body).await;
+        assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+        let stored = env.stored(&agent).await;
+        assert_eq!(stored.expires_at < until, within, "{body}");
+        assert!(stored.expires_at <= until, "{body}");
+        assert_eq!(stored.renewable_until, until, "{body}");
+
+        // Nor does it go on by itself, or with one that lasts longer.
+        let long = env.token(&env.alice, GIVER, &read, 40).await;
+        for (uri, by) in [(renew_self, &agent), (uri.as_str(), &long)] {
+            let page = env.call(Method::POST, uri, by, r#"{"days":11}"#).await;
+            assert_eq!(page.status, StatusCode::FORBIDDEN, "{uri}: {}", page.body);
+            let page = env.call(Method::POST, uri, by, "{}").await;
+            assert_eq!(page.status, StatusCode::OK, "{uri}: {}", page.body);
+            assert_eq!(env.stored(&agent).await.expires_at, until);
+        }
+    }
+}
+
+/// It asked for no days, so nothing says it wants the other to end sooner.
+#[tokio::test]
+async fn a_renewal_without_days_does_not_shorten_a_token_that_outlasts_the_one_asking() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path()).await;
+    let read = [(&env.one, Permission::Reporter)];
+    let short = env.token(&env.alice, GIVER, &read, 10).await;
+    let agent = env.token(&env.alice, &[ApiScope::RepoRead], &read, 30).await;
+    let expires_at = env.stored(&agent).await.expires_at;
+
+    let page = env
+        .call(Method::POST, &format!("{}/renew", agent.uri()), &short, "{}")
+        .await;
+    assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.body);
+    let stored = env.stored(&agent).await;
+    assert_eq!((stored.expires_at, stored.renewable_until), (expires_at, None));
+}
+
+/// By its uid it is still itself, which nothing but the maximum holds back.
+#[tokio::test]
+async fn a_token_renewing_itself_by_its_uid_is_not_held_to_its_old_expiry() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path()).await;
+    let itself = env.token(&env.alice, &[ApiScope::AccountWrite], &[], 10).await;
+    let before = env.stored(&itself).await.expires_at;
+
+    let uri = format!("{}/renew", itself.uri());
+    let page = env.call(Method::POST, &uri, &itself, r#"{"days":60}"#).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let stored = env.stored(&itself).await;
+    assert!(stored.expires_at > before);
+    assert_eq!(stored.renewable_until, None);
+}
+
 /// Who asked is read again once its body has arrived, and a token narrowed or
 /// revoked by then gives nothing.
 #[tokio::test]

@@ -241,6 +241,25 @@ async fn renewing_an_older_token_keeps_its_form() {
     assert_eq!(env.floor().await, 0);
 }
 
+/// Another token's renewal leaves a cut that 0.8.0 would drop.
+#[tokio::test]
+async fn the_floor_is_raised_before_another_token_renews_an_older_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path()).await;
+    let (uid, _) = env.older(&[ApiScope::RepoWrite]).await;
+    let (caller, _) = env.older(&[ApiScope::RepoWrite]).await;
+    let caller = env.stored(&caller).await;
+    let (watched, seen) = env.watched(dir.path(), Before::Put, format!(".conf/pat/{uid}.json"));
+    assert_eq!(env.floor().await, 0);
+
+    let renewed = pat::renew_by_token(&watched, &caller, &uid, Some(7)).await.unwrap();
+
+    assert!(matches!(renewed, Renewal::Renewed { .. }), "{renewed:?}");
+    assert_eq!(seen.get(), Some(&TOKEN_READER_FLOOR));
+    let record = env.record(&uid).await;
+    assert_eq!(record["renewable_until"].as_str(), caller.expires_at.as_deref());
+}
+
 #[tokio::test]
 async fn an_edit_that_changes_nothing_writes_nothing() {
     let dir = tempfile::tempdir().unwrap();
