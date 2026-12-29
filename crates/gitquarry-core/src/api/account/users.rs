@@ -13,6 +13,7 @@ use crate::api::resource::{Id, IfMatch, Resource, Stamps};
 use crate::api::write::{Mode, WriteRequest, parse};
 use crate::app::AppContext;
 use crate::auth::access;
+use crate::auth::domain::token_revocations;
 use crate::auth::domain::user::{self, NewUser, Preference};
 use crate::auth::entities::User;
 use crate::auth::username_lookups::Lookup;
@@ -464,7 +465,7 @@ pub(in crate::api) async fn create_user(
             };
             let mut revoked = Vec::new();
             let created = user::create(ctx, new_user, &mut revoked).await;
-            record_revoked_tokens(ctx, principal, &body.username, &revoked).await;
+            record_revocations(ctx, principal, &body.username, &revoked, created.as_ref().err()).await;
             let _ = created.map_err(|e| ApiError::internal(&e))?.ok_or_else(taken)?;
             let (user, _) = stored(ctx, &body.username).await?;
             audit::record_account(
@@ -527,9 +528,7 @@ pub(in crate::api) async fn delete_user(
                 let kept = match user::delete(ctx, &target.username).await {
                     Ok(()) => None,
                     Err(e) => {
-                        if let Some(user::FederationTokensRevoked(tokens)) = e.downcast_ref() {
-                            record_revoked_tokens(ctx, principal, &target.username, tokens).await;
-                        }
+                        record_revocations(ctx, principal, &target.username, &[], Some(&e)).await;
                         Some(kept_after_delete(&e).ok_or_else(|| ApiError::internal(&e))?)
                     }
                 };
@@ -544,11 +543,17 @@ pub(in crate::api) async fn delete_user(
     Ok(response)
 }
 
-/// Audits the federation `tokens` of `owner` that a change to the account revoked.
-async fn record_revoked_tokens(ctx: &AppContext, principal: &ApiPrincipal, owner: &str, tokens: &[Uid]) {
-    for uid in tokens {
-        let owner = Some(format!("owner={owner}"));
-        audit::record_account(ctx, principal, "federation_token.revoke", uid.as_str(), owner).await;
+/// Audits what creating or deleting `owner` did to their federation tokens; see
+/// [`token_revocations::to_audit`].
+async fn record_revocations(
+    ctx: &AppContext,
+    principal: &ApiPrincipal,
+    owner: &str,
+    revoked: &[Uid],
+    failure: Option<&anyhow::Error>,
+) {
+    for entry in token_revocations::to_audit(owner, revoked, failure) {
+        audit::record_account(ctx, principal, entry.action, &entry.target, Some(entry.detail)).await;
     }
 }
 

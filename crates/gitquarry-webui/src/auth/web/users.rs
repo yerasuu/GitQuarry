@@ -20,9 +20,8 @@ use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain;
-use gitquarry_core::auth::domain::user::{
-    AlreadyClaimed, ArchivedCredentialsKept, AvatarImageKept, FederationTokensRevoked,
-};
+use gitquarry_core::auth::domain::token_revocations;
+use gitquarry_core::auth::domain::user::{AlreadyClaimed, ArchivedCredentialsKept, AvatarImageKept};
 use gitquarry_core::auth::entities::{Permission, User};
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::settings;
@@ -192,16 +191,16 @@ pub(crate) async fn handler_users_post(
         _ => None,
     };
 
-    let mut revoked = Vec::new();
-    let applied = apply_users_action(&ctx, &form, locale, &mut revoked).await;
-    for uid in &revoked {
+    let mut revocations = Vec::new();
+    let applied = apply_users_action(&ctx, &form, locale, &mut revocations).await;
+    for entry in revocations {
         gitquarry_core::storage::audit::record(
             ctx.backend().as_ref(),
             &ctx.cipher,
             &actor,
-            "federation_token.revoke",
-            uid.as_str(),
-            Some(format!("owner={}", form.username.trim())),
+            entry.action,
+            &entry.target,
+            Some(entry.detail),
         )
         .await;
     }
@@ -390,20 +389,22 @@ async fn taken_refusal(
 /// exceptional errors (backend/storage via bare `?`) — this whole route is
 /// already admin-gated by the caller, so there's no separate authorization
 /// class to keep apart here the way `groups::apply_groups_action` does.
-/// Adds to `revoked` the federation tokens revoked by a user creation taken
-/// back or a deletion that failed, for the caller to audit.
+/// Adds to `revocations` what a user creation or deletion did to federation
+/// tokens, also when it fails, for the caller to audit: a rejected creation
+/// comes back as its message alone.
 pub(crate) async fn apply_users_action(
     ctx: &gitquarry_core::app::AppContext,
     form: &UsersForm,
     locale: gitquarry_i18n::Locale,
-    revoked: &mut Vec<Uid>,
+    revocations: &mut Vec<token_revocations::Entry>,
 ) -> Result<Result<Cas, String>, AppError> {
     Ok(match form.action.as_str() {
         "add_user" => {
             let username = form.username.trim();
             let pubkey = non_empty(form.pubkey.trim().to_string());
             let password = non_empty(form.password.clone());
-            let cas = match domain::user::create(
+            let mut revoked = Vec::new();
+            let created = domain::user::create(
                 ctx,
                 domain::user::NewUser {
                     username,
@@ -414,10 +415,11 @@ pub(crate) async fn apply_users_action(
                     repos_field: &form.repos,
                     locale,
                 },
-                revoked,
+                &mut revoked,
             )
-            .await
-            {
+            .await;
+            revocations.extend(token_revocations::to_audit(username, &revoked, created.as_ref().err()));
+            let cas = match created {
                 Ok(cas) => cas,
                 Err(e) => return Ok(Err(refusal(&e, locale))),
             };
@@ -428,9 +430,7 @@ pub(crate) async fn apply_users_action(
         }
         "delete_user" => {
             domain::user::delete(ctx, &form.username).await.inspect_err(|e| {
-                if let Some(FederationTokensRevoked(tokens)) = e.downcast_ref() {
-                    revoked.extend_from_slice(tokens);
-                }
+                revocations.extend(token_revocations::to_audit(&form.username, &[], Some(e)));
             })?;
             Ok(Cas::Ok)
         }

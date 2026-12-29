@@ -4,6 +4,7 @@
 use super::{operator, public_key, secret_input};
 use anyhow::{Context, Result, bail};
 use gitquarry_core::auth::access;
+use gitquarry_core::auth::domain::token_revocations;
 use gitquarry_core::auth::domain::user::{self, NewUser};
 use gitquarry_core::storage::audit;
 use gitquarry_core::validate::validate_secondary_email;
@@ -98,14 +99,14 @@ pub async fn run(rest: &[String]) -> Result<()> {
     };
     let mut revoked = Vec::new();
     let created = user::create(&ctx, new_user, &mut revoked).await;
-    for uid in &revoked {
+    for entry in token_revocations::to_audit(username, &revoked, created.as_ref().err()) {
         audit::record(
             ctx.backend().as_ref(),
             &ctx.cipher,
             &operator::actor(),
-            "federation_token.revoke",
-            uid.as_str(),
-            Some(format!("owner={username}")),
+            entry.action,
+            &entry.target,
+            Some(entry.detail),
         )
         .await;
     }

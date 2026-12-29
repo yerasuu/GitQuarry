@@ -860,3 +860,70 @@ async fn the_tokens_revoked_before_a_creation_are_audited() {
     assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
     assert_eq!(env.audited_revocations().await, [token.uid.to_string()]);
 }
+
+/// What the trail says of federation tokens once `alice` has asked to create
+/// `dave` and to delete `carol`, and the federation of `ctx` let neither go ahead.
+async fn trail_of_refused_changes(ctx: AppContext) -> Vec<String> {
+    let env = Env { ctx: Arc::new(ctx) };
+    let alice = env.user("alice", true).await;
+    let carol = env.user("carol", false).await;
+    let admin = env.token(&alice, &[ApiScope::AdminWrite]).await;
+
+    let body = json!({ "username": "dave" });
+    let created = env.call(Method::POST, "/_api/v1/users", &admin, Some(body)).await;
+    let deleted = env.call(Method::DELETE, &user_uri(&carol), &admin, None).await;
+
+    for page in [created, deleted] {
+        refused(&page, StatusCode::INTERNAL_SERVER_ERROR, "internal");
+    }
+    assert!(env.stored("dave").await.is_none());
+    assert!(env.stored("carol").await.is_some());
+    let entries = audit::list_recent(&env.ctx.backend(), &env.ctx.cipher).await.unwrap();
+    let mut trail: Vec<_> = entries
+        .into_iter()
+        .filter(|e| e.action.starts_with("federation_token."))
+        .map(|e| format!("{} {} {} {}", e.actor, e.action, e.target, e.detail.unwrap_or_default()))
+        .collect();
+    trail.sort();
+    trail
+}
+
+const UNCONFIRMED: [&str; 2] = [
+    "alice federation_token.unconfirmed carol action=revoke, owner=carol, no answer from federation",
+    "alice federation_token.unconfirmed dave action=revoke, owner=dave, no answer from federation",
+];
+
+/// The tokens may be revoked all the same, and only federation's log says so (#1334).
+#[tokio::test]
+async fn a_revocation_federation_never_answers_is_audited_as_unconfirmed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mute = axum::Router::new().fallback(std::future::pending::<()>);
+    let ctx = gitquarry_test_support::federation_served_by(gitquarry_test_support::ctx(dir.path()), mute).await;
+
+    assert_eq!(trail_of_refused_changes(ctx).await, UNCONFIRMED);
+}
+
+/// A 200 means they are all revoked and a 500 that some may be; neither says which.
+#[tokio::test]
+async fn a_revocation_whose_answer_names_no_tokens_is_audited_as_unconfirmed() {
+    for status in [StatusCode::OK, StatusCode::INTERNAL_SERVER_ERROR] {
+        let dir = tempfile::tempdir().unwrap();
+        let garbled = axum::Router::new().fallback(move || async move { (status, "not JSON") });
+        let ctx = gitquarry_test_support::federation_served_by(gitquarry_test_support::ctx(dir.path()), garbled).await;
+
+        assert_eq!(trail_of_refused_changes(ctx).await, UNCONFIRMED, "{status}");
+    }
+}
+
+#[tokio::test]
+async fn a_revocation_federation_never_started_is_not_audited() {
+    let dir = tempfile::tempdir().unwrap();
+    let refusing = axum::Router::new().fallback(|| async { (StatusCode::UNAUTHORIZED, "bad signature") });
+    let ctx = gitquarry_test_support::federation_served_by(gitquarry_test_support::ctx(dir.path()), refusing).await;
+    assert_eq!(trail_of_refused_changes(ctx).await, Vec::<String>::new());
+
+    let dir = tempfile::tempdir().unwrap();
+    // Its federation is on a port nothing listens on.
+    let unreachable = gitquarry_test_support::lab_peers(dir.path());
+    assert_eq!(trail_of_refused_changes(unreachable).await, Vec::<String>::new());
+}

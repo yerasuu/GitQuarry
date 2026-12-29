@@ -549,3 +549,42 @@ async fn the_tokens_an_undone_creation_revoked_are_audited() {
         [("carol", "federation_token.revoke", "t1", Some("owner=alice"))]
     );
 }
+
+/// The tokens may be revoked all the same, and only federation's log says so (#1334).
+#[tokio::test]
+async fn a_revocation_federation_never_answers_is_audited_as_unconfirmed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mute = axum::Router::new().fallback(std::future::pending::<()>);
+    let ctx = Arc::new(gitquarry_test_support::federation_served_by(ctx(dir.path()), mute).await);
+    for (name, is_admin) in [("carol", true), ("alice", false)] {
+        gitquarry_test_support::user(&ctx, name, is_admin).await;
+    }
+    let app = gitquarry_webui::webui::router(Arc::clone(&ctx));
+    let carol = Session::login(&app, "carol").await;
+
+    for (action, username) in [("add_user", "bob"), ("delete_user", "alice")] {
+        let fields = [("user_action", action), ("username", username)];
+        carol.post(&app, "/_users", &fields).await;
+    }
+
+    user(&ctx, "alice").await;
+    let (bob, _etag) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, "bob")
+        .await
+        .unwrap();
+    assert!(bob.is_none());
+    let audited = gitquarry_core::storage::audit::list_recent(&ctx.backend(), &ctx.cipher)
+        .await
+        .unwrap();
+    let mut trail: Vec<_> = audited
+        .into_iter()
+        .map(|e| format!("{} {} {} {}", e.actor, e.action, e.target, e.detail.unwrap_or_default()))
+        .collect();
+    trail.sort();
+    assert_eq!(
+        trail,
+        [
+            "carol federation_token.unconfirmed alice action=revoke, owner=alice, no answer from federation",
+            "carol federation_token.unconfirmed bob action=revoke, owner=bob, no answer from federation",
+        ]
+    );
+}

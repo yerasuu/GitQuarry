@@ -53,7 +53,8 @@ impl std::fmt::Display for ArchivedCredentialsKept {
 
 /// In the chain of an error of [`delete`] that left the user in place, with the
 /// uids of the federation tokens it did revoke, unless the federation that did
-/// it didn't say. Whoever asked has to audit them: no retry finds them again.
+/// it didn't say ([`federation_token::RevocationUnconfirmed`]). Whoever asked
+/// has to audit either ([`super::token_revocations`]): no retry finds them again.
 #[derive(Debug)]
 pub struct FederationTokensRevoked(pub Vec<Uid>);
 
@@ -102,7 +103,7 @@ pub struct NewUser<'a> {
 /// left under the name, which would pass to it: a deletion by an older version
 /// leaves them, and so does one that runs while a token is being created. Adds
 /// them to `revoked`, also when nothing is created: whoever asked has to audit
-/// them, since no retry finds them again.
+/// them ([`super::token_revocations`]), since no retry finds them again.
 ///
 /// # Errors
 ///

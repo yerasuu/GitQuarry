@@ -9,4 +9,5 @@ mod claims;
 pub mod group;
 pub mod passkey;
 pub mod pat;
+pub mod token_revocations;
 pub mod user;

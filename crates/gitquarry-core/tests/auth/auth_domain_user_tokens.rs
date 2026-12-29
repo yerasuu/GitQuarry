@@ -100,20 +100,11 @@ async fn no_account_is_created_while_federation_is_unreachable() {
 /// the error must not take the tokens for untouched (#1240).
 #[tokio::test]
 async fn a_federation_that_got_the_request_and_never_answers_is_not_called_unreachable() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base_url = format!("http://{}", listener.local_addr().unwrap());
-    let app = axum::Router::new().fallback(std::future::pending::<()>);
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let dir = tempfile::tempdir().unwrap();
     let calm = gitquarry_test_support::ctx(dir.path());
     gitquarry_test_support::account(&calm, "bob", None).await;
-    let mut ctx = with_federation_at(calm, base_url);
-    let link = ctx.federation.as_mut().unwrap();
-    link.http = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(std::time::Duration::from_millis(500))
-        .build()
-        .unwrap();
+    let mute = axum::Router::new().fallback(std::future::pending::<()>);
+    let ctx = gitquarry_test_support::federation_served_by(calm, mute).await;
 
     let not_created = create_alice(&ctx, &mut Vec::new()).await.unwrap_err();
     let not_deleted = user::delete(&ctx, "bob").await.unwrap_err();

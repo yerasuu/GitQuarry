@@ -155,6 +155,31 @@ pub fn lab_peers(root: &Path) -> AppContext {
     }
 }
 
+/// `ctx` with `app` as its federation, which core stops waiting for after a
+/// second. With `Router::new().fallback(std::future::pending::<()>)` it gets
+/// every request and answers none.
+pub async fn federation_served_by(ctx: AppContext, app: axum::Router) -> AppContext {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("binding a loopback port");
+    let addr = listener.local_addr().expect("the port just bound");
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(1))
+        .build()
+        .expect("building an http client");
+    AppContext {
+        federation: Some(gitquarry_core::app::FederationLink {
+            base_url: format!("http://{addr}"),
+            internal_token: "unused".to_string(),
+            http,
+            peer_transport: gitquarry_core::peer_guard::PeerTransport::SecureOnly,
+        }),
+        ..ctx
+    }
+}
+
 /// The live, public repo `full_name`, with its config but no manifest, as one
 /// nothing was pushed to: a test puts its own refs with a create-only write.
 /// `AppContext::create_repo` alone leaves no config, and nothing serves that.

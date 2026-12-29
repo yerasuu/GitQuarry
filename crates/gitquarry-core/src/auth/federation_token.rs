@@ -95,6 +95,18 @@ pub enum ArchivedCopies {
     Kept,
 }
 
+/// In the chain of an error of [`revoke_tokens_of`] after which some of the
+/// owner's tokens may be revoked without federation having told which. Whoever
+/// asked has to audit that ([`crate::auth::domain::token_revocations`]).
+#[derive(Debug)]
+pub struct RevocationUnconfirmed;
+
+impl std::fmt::Display for RevocationUnconfirmed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("federation didn't confirm it: some of the tokens may be revoked already, its log says which")
+    }
+}
+
 /// `POST /_internal-out/tokens/revoke-owner` — revokes every federation
 /// token `owner` holds, before `user::delete` and `user::create` do anything
 /// else. Adds to `revoked` those federation says it revoked, also when it fails.
@@ -102,9 +114,10 @@ pub enum ArchivedCopies {
 /// # Errors
 ///
 /// Federation unreachable or answering anything but 200: some of `owner`'s
-/// tokens may still be live. A 200 that can't be read is an error too. If
-/// federation may have got the request and no answer came, the error says so:
-/// it goes on revoking without core, and only its log names those tokens.
+/// tokens may still be live. A 200 that can't be read is an error too.
+/// [`RevocationUnconfirmed`] if federation may have got the request and no
+/// readable answer came: it goes on revoking without core, and only its log
+/// names those tokens.
 pub async fn revoke_tokens_of(
     federation: &FederationLink,
     owner: &str,
@@ -123,21 +136,27 @@ pub async fn revoke_tokens_of(
         .await
         .map_err(|e| {
             // Without a connection federation never got the request.
-            let outcome = if e.is_connect() {
-                "federation is unreachable"
+            if e.is_connect() {
+                anyhow::Error::new(e).context("federation is unreachable")
             } else {
-                "federation didn't confirm it: some of the tokens may be revoked already, its log says which"
-            };
-            anyhow::Error::new(e).context(outcome)
+                anyhow::Error::new(e).context(RevocationUnconfirmed)
+            }
         })?;
     let status = resp.status();
     let answer = resp.json::<RevokeOwnerAnswer>().await;
     if !status.is_success() {
-        // An older federation says why in plain text, with no tokens to tell of.
+        let refused = anyhow::anyhow!("federation answered {status}");
+        if answer.is_err() && status.is_server_error() {
+            // It failed half-way without saying at which token: its task
+            // panicked, or it is an older one, which says why in plain text.
+            return Err(refused.context(RevocationUnconfirmed));
+        }
         revoked.extend(answer.unwrap_or_default().tokens);
-        anyhow::bail!("federation answered {status}");
+        return Err(refused);
     }
-    let answer = answer.context("reading federation's answer about revoked tokens")?;
+    let answer = answer
+        .context("reading federation's answer about revoked tokens")
+        .context(RevocationUnconfirmed)?;
     revoked.extend(answer.tokens);
     Ok(if answer.copies_kept {
         ArchivedCopies::Kept
