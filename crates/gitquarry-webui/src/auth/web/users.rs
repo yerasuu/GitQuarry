@@ -192,7 +192,8 @@ pub struct UsersForm {
 /// Whether the admin has to confirm who they are for `action`. The others give
 /// nobody more than they had, and can be undone, which a deletion can't. Taking
 /// a repo permission away may give more: it may have been what kept the user
-/// below their default one.
+/// below their default one. Taking a key away can lock out whoever signs in with
+/// nothing else.
 fn needs_confirmation(action: &str) -> bool {
     matches!(
         action,
@@ -201,6 +202,7 @@ fn needs_confirmation(action: &str) -> bool {
             | "set_email"
             | "disable_totp"
             | "add_pubkey"
+            | "remove_pubkey"
             | "toggle_admin"
             | "toggle_federation_moderator"
             | "add_repo_perm"
@@ -736,6 +738,7 @@ fn render_user(user: &User, repo_names: &HashMap<Uid, (String, String)>, forms: 
                                         input type="hidden" name="user_action" value="remove_pubkey";
                                         input type="hidden" name="username" value=(user.username);
                                         input type="hidden" name="fingerprint" value=(fp);
+                                        (confirm.inline(locale))
                                         button type="submit" { (t::delete_button(locale)) }
                                     }
                                 }

@@ -18,14 +18,20 @@ use serde_json::{Value, json};
 const USERS: &str = "/_users";
 const PUBKEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK787z0ABFAXS4w2j6x8H+c/+hhOEFYZwauXxV9nstMy alice@laptop";
 
+const OTHERS_KEY: &str =
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIF/eNuSOJPnnZTiICbidjAhs/Urs4VMNQrlRLSWOFuMA other@laptop";
+
 /// [`Env`] with each of its accounts an administrator, except `other`, who has
-/// 2FA and a default permission to lose.
+/// 2FA, a key and a default permission to lose.
 async fn admins() -> Env {
     let env = Env::new().await;
     for name in ["pass", "code", "key", "oidc", "nothing"] {
         let _ = domain::user::toggle_admin(&env.ctx, name, En).await.unwrap();
     }
     env.set_totp("other", true).await;
+    let _ = domain::user::add_pubkey(&env.ctx, "other", OTHERS_KEY, En)
+        .await
+        .unwrap();
     let _ = domain::user::set_repo_perm(&env.ctx, "other", "*", Some(Permission::Reporter), En)
         .await
         .unwrap();
@@ -51,6 +57,7 @@ async fn submit(env: &Env, session: &Session, path: &str, fields: &[(&str, &str)
 async fn no_kind_of_admin_changes_an_account_unconfirmed() {
     let env = admins().await;
     let before = accounts(&env).await;
+    let fingerprint = access::key_fingerprint(OTHERS_KEY).unwrap();
     for name in ["pass", "code", "key", "oidc", "nothing"] {
         let session = env.session(name, None).await;
         // A guess at a password or a code makes the next one wait.
@@ -67,6 +74,7 @@ async fn no_kind_of_admin_changes_an_account_unconfirmed() {
                 ("set_email", "other", "email", "mallory@example.com"),
                 ("disable_totp", "other", "", ""),
                 ("add_pubkey", "other", "pubkey", PUBKEY),
+                ("remove_pubkey", "other", "fingerprint", fingerprint.as_str()),
                 ("toggle_admin", "other", "", ""),
                 ("toggle_federation_moderator", "other", "", ""),
                 ("remove_repo_perm", "other", "repo", "*"),
@@ -110,6 +118,25 @@ async fn an_admin_confirms_an_account_change_with_what_they_sign_in_with() {
     let oidc = env.session("oidc", Some(recent)).await;
     submit(&env, &oidc, USERS, &toggle, "").await;
     assert!(env.user("other").await.is_federation_moderator);
+}
+
+#[tokio::test]
+async fn a_key_of_somebody_else_is_removed_once_confirmed() {
+    let env = admins().await;
+    let session = env.session("pass", None).await;
+    let html = session.get(&env.app, USERS).await.body;
+    let (_, form) = html.split_once(r#"value="remove_pubkey""#).unwrap();
+    let form = form.split("</form>").next().unwrap();
+    assert!(form.contains(r#"name="reauth""#), "{form}");
+
+    let fingerprint = access::key_fingerprint(OTHERS_KEY).unwrap();
+    let remove = [
+        ("user_action", "remove_pubkey"),
+        ("username", "other"),
+        ("fingerprint", fingerprint.as_str()),
+    ];
+    submit(&env, &session, USERS, &remove, PASSWORD).await;
+    assert!(env.user("other").await.pubkeys.is_empty());
 }
 
 #[tokio::test]
