@@ -1,11 +1,13 @@
 //! `/_api/v1/groups/{group_uid}/members…`: who belongs to a group and at
-//! what tier, changed by whoever runs it, as on `/_groups`. A change that
-//! would leave the group with no `owner` is `last_owner`, since nobody but
-//! an instance admin could run it again.
+//! what tier, changed by its owners' tokens up to [`HIGHEST`]. Whoever holds a
+//! leaked token could otherwise make themselves an owner and stay one once it
+//! is revoked, so the tiers above, and members of a group its admin doesn't
+//! own, are left to `/_groups`, which confirms who asks. That also keeps every
+//! group an owner.
 
 use super::write::unchanged;
-use super::{Found, lookup, not_manager};
-use crate::api::account::{PathUids, invalid, require_any, users};
+use super::{Found, lookup};
+use crate::api::account::{PathUids, forbidden, invalid, require_any, users};
 use crate::api::audit;
 use crate::api::auth::ApiPrincipal;
 use crate::api::error::{ApiError, ErrorCode};
@@ -29,31 +31,34 @@ fn no_such_member() -> ApiError {
         .with_hint("`GET /_api/v1/groups/{group_uid}` lists its members")
 }
 
-/// Refuses a change that takes `user_uid` (to `role`, or out when `None`)
-/// from the group's last `owner` to anything else.
-fn keeps_an_owner(group: &Group, user_uid: &Uid, role: Option<Permission>) -> Result<(), ApiError> {
-    let mut members = group.effective_members();
-    if members.get(user_uid) != Some(&Permission::Owner) || role == Some(Permission::Owner) {
-        return Ok(());
+/// The highest tier a token gives, and the highest of a member it changes or
+/// removes.
+const HIGHEST: Permission = Permission::Developer;
+
+/// Refuses to change `user_uid`, whose tier in `group` is above [`HIGHEST`].
+fn within_reach(group: &Group, user_uid: &Uid) -> Result<(), ApiError> {
+    if group.role_of(user_uid) > Some(HIGHEST) {
+        return Err(forbidden(
+            "a token can't change or remove a `maintainer` or an `owner` of a group",
+            "an owner of the group does it on /_groups, confirming who they are",
+        ));
     }
-    members.remove(user_uid);
-    if members.values().any(|&p| p == Permission::Owner) {
-        return Ok(());
-    }
-    Err(
-        ApiError::new(ErrorCode::LastOwner, "this would leave the group without an owner")
-            .with_hint("make another member an owner first, then retry"),
-    )
+    Ok(())
 }
 
-/// The group, if the request runs it.
+/// The group, if its owner's token may change its members. `admin:write` isn't
+/// enough: it would open every repo of every group, which an admin's token
+/// never reaches by itself.
 async fn managed(ctx: &AppContext, principal: &ApiPrincipal, uids: &PathUids) -> Result<Found, ApiError> {
     require_any(principal, Subject::Groups, Subject::AdminGroups, Level::Write)?;
     let found = lookup(ctx, principal, uids).await?;
-    if found.manageable(principal) {
+    if found.owned(principal) {
         Ok(found)
     } else {
-        Err(not_manager())
+        Err(forbidden(
+            "changing a group's members takes its `owner` role and `groups:write` over it, for an instance admin too",
+            "an owner of the group or an instance admin does it on /_groups, confirming who they are",
+        ))
     }
 }
 
@@ -67,7 +72,13 @@ async fn set_role(
     role: Permission,
     mode: Mode,
 ) -> Result<Response, ApiError> {
-    keeps_an_owner(&found.group, &user.uid, Some(role))?;
+    if role > HIGHEST {
+        return Err(forbidden(
+            "a token gives no role above `developer` in a group",
+            "an owner of the group gives it on /_groups, confirming who they are",
+        ));
+    }
+    within_reach(&found.group, &user.uid)?;
     let mut group = found.group.clone();
     match mode {
         Mode::Apply => domain::set_member(ctx, &mut group, &user.username, permission_name(role), Locale::DEFAULT)
@@ -161,7 +172,9 @@ struct NoFields {}
 
 /// `DELETE /_api/v1/groups/{group_uid}/members/{user_uid}`: drops the
 /// member, legacy grants included (`domain::group::remove_member_uid`),
-/// and answers the group. Also reaches a member whose user is gone.
+/// and answers the group. Also reaches a member whose user is gone. Out of the
+/// group a user has their default permission on its repos, so one whose
+/// default is above [`HIGHEST`] stays: their role is what holds them below it.
 pub(in crate::api) async fn remove_member(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
@@ -175,12 +188,21 @@ pub(in crate::api) async fn remove_member(
     if !found.group.effective_members().contains_key(&user_uid) {
         return Err(no_such_member());
     }
+    let default = users::by_uid(&ctx, &user_uid)
+        .await?
+        .and_then(|user| user.default_permission);
     let (ctx, principal, headers) = (&ctx, &principal, &headers);
     let response = write
         .run(ctx, principal, |mode, body| async move {
             parse::<NoFields>(&body)?;
             unchanged(ctx, headers, principal, &found, &if_match).await?;
-            keeps_an_owner(&found.group, &user_uid, None)?;
+            within_reach(&found.group, &user_uid)?;
+            if default > Some(HIGHEST) {
+                return Err(forbidden(
+                    "without this role the user would have more access to the group's repos, not less",
+                    "an owner of the group removes them on /_groups, confirming who they are",
+                ));
+            }
             let mut group = found.group.clone();
             match mode {
                 Mode::Apply => domain::remove_member_uid(ctx, &mut group, &user_uid).await,

@@ -1,7 +1,8 @@
 //! What each of the twelve stored scope names lets a token do, over every
 //! operation of the route table. The table here is the contract: however the
-//! server decides, a token made before keeps this reach and gains nothing. The
-//! one thing it lost is that `account:write` ran its owner's groups.
+//! server decides, a token made before keeps this reach and gains nothing. It
+//! lost that `account:write` ran its owner's groups, and that `admin:write`
+//! changed the members of any group and who is an instance admin.
 
 use ApiScope::{
     AccountRead, AccountWrite, AdminRead, AdminWrite, PackagesRead, PackagesWrite, RepoAdmin, RepoMerge, RepoRead,
@@ -212,6 +213,7 @@ const CASES: &[Case] = &[
     case("update_user", "/users/{bob}", NONE)
         .body(r#"{"storage_quota_bytes":1}"#)
         .or_admin(ADMIN_WRITE),
+    case("update_user", "/users/{bob}", NONE).body(r#"{"is_admin":true}"#),
     case("delete_user", "/users/{bob}", NONE).or_admin(ADMIN_WRITE),
     case("list_user_tokens", "/users/{my_uid}/tokens", ACCOUNT_READ).or_admin(ADMIN_READ),
     case("list_user_tokens", "/users/{bob}/tokens", NONE).or_admin(ADMIN_READ),
@@ -230,13 +232,9 @@ const CASES: &[Case] = &[
         .body(r#"{"storage_quota_bytes":1}"#)
         .or_admin(ADMIN_WRITE),
     case("delete_group", "/groups/{group}", NONE).or_admin(ADMIN_WRITE),
-    case("add_group_member", "/groups/{group}/members", NONE)
-        .body(r#"{"user":"{bob}","role":"owner"}"#)
-        .or_admin(ADMIN_WRITE),
-    case("update_group_member", "/groups/{group}/members/{my_uid}", NONE)
-        .body(r#"{"role":"owner"}"#)
-        .or_admin(ADMIN_WRITE),
-    case("remove_group_member", "/groups/{group}/members/{my_uid}", NONE).or_admin(ADMIN_WRITE),
+    case("add_group_member", "/groups/{group}/members", NONE).body(r#"{"user":"{bob}","role":"guest"}"#),
+    case("update_group_member", "/groups/{group}/members/{member}", NONE).body(r#"{"role":"guest"}"#),
+    case("remove_group_member", "/groups/{group}/members/{member}", NONE),
     // An admin's reach is over anyone's tokens, not over a list of their own.
     case("list_tokens", "/tokens", ACCOUNT_READ),
     case("get_token", "/tokens/{my_token}", ACCOUNT_READ).or_admin(ADMIN_READ),
@@ -334,6 +332,15 @@ async fn fixture(dir: &Path, owner_is_admin: bool, form: Form) -> Fixture {
         .0
         .unwrap()
         .uid;
+    let member = account(&ctx, "member", None).await.uid;
+    let (team, etag) = access::get_group(backend.as_ref(), &ctx.cipher, "team").await.unwrap();
+    let mut team = team.unwrap();
+    domain::group::set_member(&ctx, &mut team, "member", "developer", Locale::DEFAULT)
+        .await
+        .unwrap();
+    let _ = access::put_group(backend.as_ref(), &ctx.cipher, &team, etag.as_deref())
+        .await
+        .unwrap();
     let bobs_repo = create_repo(&ctx, "bob/proj").await;
     let captures = vec![
         ("{uid}", repo.to_string()),
@@ -344,6 +351,7 @@ async fn fixture(dir: &Path, owner_is_admin: bool, form: Form) -> Fixture {
         ("{bob}", bob.to_string()),
         ("{bobs_token}", git_token(&ctx, &bob, &bobs_repo).await.to_string()),
         ("{group}", group.to_string()),
+        ("{member}", member.to_string()),
         ("{comment}", "00000000000000000000000000000001-0123abcd".to_string()),
     ];
     Fixture {

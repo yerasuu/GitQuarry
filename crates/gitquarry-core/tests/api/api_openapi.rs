@@ -302,6 +302,25 @@ async fn the_document_asks_groups_write_for_running_a_group() {
 }
 
 #[tokio::test]
+async fn the_document_offers_no_power_to_a_token() {
+    let dir = tempfile::tempdir().unwrap();
+    let fixture = fixture(dir.path()).await;
+    let spec = fixture.get("/_api/v1/openapi.json").await;
+    let schemas = &spec["components"]["schemas"];
+    for schema in ["UserCreate", "UserUpdate"] {
+        assert!(!properties(&spec, &schemas[schema]).contains("is_admin"), "{schema}");
+    }
+    for schema in ["GroupMemberAdd", "GroupMemberUpdate"] {
+        let roles = &schemas[schema]["properties"]["role"]["enum"];
+        assert_eq!(
+            *roles,
+            serde_json::json!(["guest", "reporter", "developer"]),
+            "{schema}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn every_error_code_is_in_the_document_with_its_status() {
     let dir = tempfile::tempdir().unwrap();
     let fixture = fixture(dir.path()).await;

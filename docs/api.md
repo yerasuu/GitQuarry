@@ -63,7 +63,14 @@ What withholding `repo:merge` does not stop:
 
 Creating a subgroup, editing a group's description and adding, changing or
 removing its members need the `groups:write` permission, and an owner of the
-group or of one it is inside. An instance admin does it with `admin:write`.
+group or of one it is inside. An instance admin does the first two with
+`admin:write`, but not the members.
+
+No token gives power in a group. It gives a role up to `developer`, and doesn't
+change or remove a `maintainer` or an `owner`, nor remove a user whose default
+permission would then give them more than `developer`. Those are `forbidden`: an
+owner of the group or an instance admin does them on `/_groups`, which asks to
+confirm who they are.
 
 No scope includes `groups:write`. `account:write` used to manage every group its
 owner runs, and so could make anybody an owner of them and reach repos the token
@@ -228,13 +235,13 @@ Users and groups, by uid, with the web UI's rules (`/_users`, `/_groups`):
 | Request | What it does |
 | --- | --- |
 | `GET /_api/v1/users?username=` | Look a user up (`account:read`); without `username`, every user, for an admin with `admin:read` |
-| `POST /_api/v1/users` `{username, is_admin}` | Create a user, whom nobody can sign in as until an admin adds a password, a key or an email on `/_users` (admin, `admin:write`). A token can't give any of them: `email` or `pubkey` here is `403 forbidden` |
-| `GET`, `PATCH`, `DELETE /_api/v1/users/{user_uid}` | One user; your own preferences (`text_size`, `theme`, `density`, `locale`, `favorites_public`; `account:write`); `is_admin` and `storage_quota_bytes` (admin, `admin:write`); delete (admin, `admin:write`) |
+| `POST /_api/v1/users` `{username}` | Create a user, whom nobody can sign in as until an admin adds a password, a key or an email on `/_users` (admin, `admin:write`). A token can't give any of them, nor make an instance admin: `email`, `pubkey` or `is_admin` here is `403 forbidden` |
+| `GET`, `PATCH`, `DELETE /_api/v1/users/{user_uid}` | One user; your own preferences (`text_size`, `theme`, `density`, `locale`, `favorites_public`; `account:write`); `storage_quota_bytes` (admin, `admin:write`); `is_admin` is `403 forbidden`, an admin changes it on `/_users`; delete (admin, `admin:write`) |
 | `GET /_api/v1/groups?name=` | The groups you belong to and their subgroups (`account:read`), every group for an admin (`admin:read`); `name` looks one up by path |
 | `POST /_api/v1/groups` `{name, parent, description}` | A subgroup of a group you own ([`groups:write`](#managing-groups)), or a top-level group (admin, `admin:write`); you become its owner |
-| `GET`, `PATCH`, `DELETE /_api/v1/groups/{group_uid}` | One group (`account:read`); its description (its owners, `groups:write`), `storage_quota_bytes` (admin, `admin:write`); delete it once it has no subgroups (admin, `admin:write`) |
-| `POST /_api/v1/groups/{group_uid}/members` `{user, role}` | Add a member, or set the role of one (the group's owners, `groups:write`) |
-| `PATCH`, `DELETE /_api/v1/groups/{group_uid}/members/{user_uid}` | Change a member's role, remove a member (the group's owners, `groups:write`) |
+| `GET`, `PATCH`, `DELETE /_api/v1/groups/{group_uid}` | One group (`account:read`); its description (its owners, `groups:write`, or an admin, `admin:write`), `storage_quota_bytes` (admin, `admin:write`); delete it once it has no subgroups (admin, `admin:write`) |
+| `POST /_api/v1/groups/{group_uid}/members` `{user, role}` | Add a member, or set the role of one, up to `developer` (the group's owners, [`groups:write`](#managing-groups)) |
+| `PATCH`, `DELETE /_api/v1/groups/{group_uid}/members/{user_uid}` | Change the role of a member up to `developer`, or remove them (the group's owners, [`groups:write`](#managing-groups)) |
 
 A user answer always has `username`; its `account` (email, admin flag,
 quota, preferences, whether a password and 2FA are set, never their
@@ -242,9 +249,7 @@ secrets) is `null` unless it is your own with `account:read` or you are an
 admin with `admin:read`. A group answer has `name` (its path),
 `parent_uid`, `description`, `storage_quota_bytes`, your own `role` (the
 highest over its chain) and its `members`, by username. A group you can't see is the same
-`not_found` as a missing one. A change that would leave a group with no
-owner is `last_owner`; an admin can't revoke their own admin flag or delete
-their own account here.
+`not_found` as a missing one. An admin can't delete their own account here.
 
 Every write through the API is in the audit log under the token's owner, with
 `by=token:UID` naming the token that made it, and in the token's own trail.
@@ -693,7 +698,6 @@ when `gitquarry-artifacts` does.
 | `edit_conflict` | 409 | The thing changed between read and write; nothing written. |
 | `precondition_failed` | 412 | `If-Match` names an older version of the resource; nothing written. |
 | `invalid_state` | 409 | The merge request's status or draft state, or a group's subgroups, don't allow the action. |
-| `last_owner` | 409 | The change would leave a group without an owner; nothing written. |
 | `stale_head` | 409 | The review or commit names a branch head that is no longer current. |
 | `merge_blocked` | 409 | A gate refuses the merge for now. |
 | `merge_conflict` | 409 | The merge would conflict; nothing written. |

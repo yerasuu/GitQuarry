@@ -757,7 +757,8 @@ gitquarry admin create alice --pubkey-file ~/.ssh/id_ed25519.pub
 gitquarry token create --user alice --label setup --scope admin:write --out setup.token
 ```
 
-That token manages users, groups and tokens through the API. A token with
+That token manages users, groups and tokens through the API, but gives nobody
+power: an instance admin is made with `gitquarry user admin set`. A token with
 `repo:*` or `tracker:*` scopes has to name a repo that exists, so the first
 repo comes from `gitquarry repo create alice/<repo>`, or from a push over ssh
 to `ssh://git@host:2222/alice/<repo>` with `allow_push_create = true`, which
@@ -779,8 +780,9 @@ follows within 10 seconds, or half a minute for a webhook; the settings that
 need a restart are in `gitquarry settings --help`.
 
 What still needs a browser, and so the web UI on for a while (`--set
-web.enabled=true --web-bind 127.0.0.1:8080` keeps it private): registering a
-passkey, an avatar, and in the tracker the columns of a board, saved filters
+web.enabled=true --web-bind 127.0.0.1:8080` keeps it private): giving, changing
+or removing a maintainer or an owner of a group, registering a passkey, an
+avatar, and in the tracker the columns of a board, saved filters
 and locking or pinning an issue. Editing or deleting a merge request comment,
 stars, watched repos and display preferences are only in the pages too.
 

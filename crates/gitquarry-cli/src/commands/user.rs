@@ -70,27 +70,25 @@ Examples:
     /// Create a user, with no way to sign in yet (instance admins, token with admin:write)
     #[command(after_help = "\
 Nobody can sign in to the account until an admin gives it a password, a key
-or an email on /_users: no token can do that.
+or an email on /_users. Making it an instance admin is done there too: no
+token can do either.
 
 Examples:
   gq user create carol
-  gq user create ops --admin --dry-run --json")]
+  gq user create ops --dry-run --json")]
     Create {
         username: String,
-        /// Make the user an instance admin
-        #[arg(long)]
-        admin: bool,
         #[command(flatten)]
         write: WriteArgs,
     },
-    /// Change your preferences (account:write) or, as an admin, a user's admin flag and quota (admin:write)
+    /// Change your preferences (account:write) or, as an admin, a user's quota (admin:write)
     #[command(after_help = "\
-Preferences are changed only on your own account. --admin and
---storage-quota are for instance admins, never on their own admin flag.
+Preferences are changed only on your own account. --storage-quota is for
+instance admins. Who is an instance admin is changed on /_users, not here.
 
 Examples:
   gq user edit --theme dark --text-size lg
-  gq user edit bob --admin true --storage-quota 10737418240
+  gq user edit bob --storage-quota 10737418240
   gq user edit bob --storage-quota none --dry-run --json")]
     Edit {
         /// The username (default: the token's owner)
@@ -107,8 +105,6 @@ Examples:
         /// Show your favorites on your profile
         #[arg(long, value_name = "true|false")]
         favorites_public: Option<bool>,
-        #[arg(long, value_name = "true|false")]
-        admin: Option<bool>,
         /// Bytes the user may store, or `none` for no limit
         #[arg(long, value_name = "BYTES|none", value_parser = quota)]
         storage_quota: Option<Value>,
@@ -173,12 +169,9 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
             let body = client.get(client.url(&["users", &uid])?).await?;
             ctx.out.show(&body, describe);
         }
-        Command::Create { username, admin, write } => {
+        Command::Create { username, write } => {
             let mut fields = Map::new();
             fields.insert("username".into(), json!(username));
-            if admin {
-                fields.insert("is_admin".into(), json!(true));
-            }
             let url = client.url(&["users"])?;
             let body = client
                 .write(Method::POST, url, Some(&Value::Object(fields)), &write)
@@ -193,7 +186,6 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
             density,
             locale,
             favorites_public,
-            admin,
             storage_quota,
             write,
         } => {
@@ -203,11 +195,10 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
             insert(&mut fields, "density", density.map(|v| json!(density_str(v))));
             insert(&mut fields, "locale", locale.map(|v| json!(locale_str(v))));
             insert(&mut fields, "favorites_public", favorites_public.map(Value::from));
-            insert(&mut fields, "is_admin", admin.map(Value::from));
             insert(&mut fields, "storage_quota_bytes", storage_quota);
             if fields.is_empty() {
                 return Err(Error::usage("nothing to change").with_hint(
-                    "pass --text-size, --theme, --density, --locale, --favorites-public, --admin or --storage-quota",
+                    "pass --text-size, --theme, --density, --locale, --favorites-public or --storage-quota",
                 ));
             }
             let uid = user_or_self(&client, username.as_deref()).await?;

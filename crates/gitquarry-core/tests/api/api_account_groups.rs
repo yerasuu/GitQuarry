@@ -1,7 +1,7 @@
 //! `/_api/v1/groups…` as a client sees it, through `api::router`: a group
 //! is seen by the members of its chain and run by its owners, an unseen
-//! one is the same `not_found` as a missing one, a group never loses its
-//! last owner, and top-level groups, deletion and quotas stay admin-only.
+//! one is the same `not_found` as a missing one, no token gives a role above
+//! `developer`, and top-level groups, deletion and quotas stay admin-only.
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
@@ -292,7 +292,7 @@ async fn members_of_the_chain_see_a_group_and_nobody_else_learns_it_exists() {
 }
 
 #[tokio::test]
-async fn an_owner_runs_the_members_and_never_drops_the_last_owner() {
+async fn an_owners_token_runs_the_members_up_to_developer() {
     let dir = tempfile::tempdir().unwrap();
     let env = Env::new(dir.path());
     let alice = env.user("alice", false).await;
@@ -306,129 +306,171 @@ async fn an_owner_runs_the_members_and_never_drops_the_last_owner() {
     let members = format!("{}/members", uri(&team));
 
     let add_carol = json!({ "user": carol.uid.as_str(), "role": "reporter" });
-    refused(
-        &env.call(Method::POST, &members, &maintainer, Some(add_carol.clone()))
-            .await,
-        StatusCode::FORBIDDEN,
-        "forbidden",
-    );
-    refused(
-        &env.call(Method::POST, &members, &owner_reader, Some(add_carol.clone()))
-            .await,
-        StatusCode::FORBIDDEN,
-        "forbidden",
-    );
-    let dry = ok(&env
-        .call(
-            Method::POST,
-            &format!("{members}?dry_run=true"),
-            &owner,
-            Some(add_carol.clone()),
-        )
-        .await);
+    for secret in [&maintainer, &owner_reader] {
+        let page = env.call(Method::POST, &members, secret, Some(add_carol.clone())).await;
+        refused(&page, StatusCode::FORBIDDEN, "forbidden");
+    }
+    let dry = format!("{members}?dry_run=true");
+    let dry = ok(&env.call(Method::POST, &dry, &owner, Some(add_carol.clone())).await);
     assert_eq!(role(&dry, &carol), "reporter");
     assert!(!env.stored("team").await.unwrap().members.contains_key(&carol.uid));
     let added = ok(&env.call(Method::POST, &members, &owner, Some(add_carol)).await);
     assert_eq!(role(&added, &carol), "reporter");
-    assert_eq!(
-        env.stored("team").await.unwrap().members[&carol.uid],
-        Permission::Reporter
-    );
 
-    refused(
-        &env.call(
-            Method::POST,
-            &members,
-            &owner,
-            Some(json!({ "user": Uid::new().as_str(), "role": "guest" })),
-        )
-        .await,
-        StatusCode::NOT_FOUND,
-        "not_found",
-    );
-    refused(
-        &env.call(
-            Method::POST,
-            &members,
-            &owner,
-            Some(json!({ "user": carol.uid.as_str(), "role": "boss" })),
-        )
-        .await,
-        StatusCode::BAD_REQUEST,
-        "invalid_parameter",
-    );
+    for (body, status, code) in [
+        (
+            json!({ "user": Uid::new().as_str(), "role": "guest" }),
+            StatusCode::NOT_FOUND,
+            "not_found",
+        ),
+        (
+            json!({ "user": carol.uid.as_str(), "role": "boss" }),
+            StatusCode::BAD_REQUEST,
+            "invalid_parameter",
+        ),
+    ] {
+        refused(
+            &env.call(Method::POST, &members, &owner, Some(body)).await,
+            status,
+            code,
+        );
+    }
 
-    let promoted = ok(&env
-        .call(
-            Method::PATCH,
-            &member_uri(&team, &bob),
-            &owner,
-            Some(json!({ "role": "owner" })),
-        )
-        .await);
-    assert_eq!(role(&promoted, &bob), "owner");
+    let carols = member_uri(&team, &carol);
+    let developer = json!({ "role": "developer" });
+    let changed = ok(&env.call(Method::PATCH, &carols, &owner, Some(developer.clone())).await);
+    assert_eq!(role(&changed, &carol), "developer");
+    let old = Some("\"0123456789abcdef0123456789abcdef\"");
     let stale = env
-        .call_with(
-            Method::PATCH,
-            &member_uri(&team, &carol),
-            &owner,
-            Some(json!({ "role": "guest" })),
-            Some("\"0123456789abcdef0123456789abcdef\""),
-        )
+        .call_with(Method::PATCH, &carols, &owner, Some(developer), old)
         .await;
     refused(&stale, StatusCode::PRECONDITION_FAILED, "precondition_failed");
 
-    ok(&env.call(Method::DELETE, &member_uri(&team, &alice), &owner, None).await);
-    let left = env.stored("team").await.unwrap();
-    assert!(!left.members.contains_key(&alice.uid));
-    let bobs = env.manager(&bob).await;
-    refused(
-        &env.call(Method::DELETE, &member_uri(&team, &bob), &bobs, None).await,
-        StatusCode::CONFLICT,
-        "last_owner",
-    );
-    refused(
-        &env.call(
-            Method::PATCH,
-            &member_uri(&team, &bob),
-            &bobs,
-            Some(json!({ "role": "developer" })),
-        )
-        .await,
-        StatusCode::CONFLICT,
-        "last_owner",
-    );
-    assert_eq!(env.stored("team").await.unwrap().members[&bob.uid], Permission::Owner);
-    refused(
-        &env.call(Method::DELETE, &member_uri(&team, &alice), &bobs, None).await,
-        StatusCode::NOT_FOUND,
-        "not_found",
-    );
-
-    ok(&env
-        .call(
-            Method::DELETE,
-            &format!("{}?dry_run=true", member_uri(&team, &carol)),
-            &bobs,
-            None,
-        )
-        .await);
-    assert!(env.stored("team").await.unwrap().members.contains_key(&carol.uid));
-    ok(&env.call(Method::DELETE, &member_uri(&team, &carol), &bobs, None).await);
+    let dry = format!("{carols}?dry_run=true");
+    ok(&env.call(Method::DELETE, &dry, &owner, None).await);
+    let stored = env.stored("team").await.unwrap();
+    assert_eq!(stored.members[&carol.uid], Permission::Developer);
+    ok(&env.call(Method::DELETE, &carols, &owner, None).await);
     assert!(!env.stored("team").await.unwrap().members.contains_key(&carol.uid));
+    let again = env.call(Method::DELETE, &carols, &owner, None).await;
+    refused(&again, StatusCode::NOT_FOUND, "not_found");
 
     let trail = audit::list_recent(&env.ctx.backend(), &env.ctx.cipher).await.unwrap();
-    let actions: Vec<(&str, &str)> = trail
-        .iter()
-        .filter(|e| e.action.starts_with("group."))
-        .map(|e| (e.action.as_str(), e.actor.as_str()))
-        .collect();
-    for expected in [
-        ("group.set_member", "alice"),
-        ("group.remove_member", "alice"),
-        ("group.remove_member", "bob"),
+    for action in ["group.set_member", "group.remove_member"] {
+        let by_alice = |e: &audit::AuditEntry| e.action == action && e.actor == "alice";
+        assert!(trail.iter().any(by_alice), "{action}: {trail:?}");
+    }
+}
+
+/// Whoever got hold of the token would stay an owner once it is revoked
+/// (#1425, CWE-269).
+#[tokio::test]
+async fn a_token_neither_gives_nor_takes_a_role_above_developer() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path());
+    let alice = env.user("alice", false).await;
+    let bob = env.user("bob", false).await;
+    let mallory = env.user("mallory", false).await;
+    let maria = env.user("maria", false).await;
+    let olga = env.user("olga", false).await;
+    let team = env.group("team", &alice, None).await;
+    env.add(&team, &bob, "developer").await;
+    env.add(&team, &maria, "maintainer").await;
+    env.add(&team, &olga, "owner").await;
+    let secret = env.manager(&alice).await;
+    let before = env.stored("team").await;
+
+    let members = format!("{}/members", uri(&team));
+    let add = |user: &User, role: &str| {
+        let body = json!({ "user": user.uid.as_str(), "role": role });
+        (Method::POST, members.clone(), Some(body))
+    };
+    let change = |user: &User, role: &str| (Method::PATCH, member_uri(&team, user), Some(json!({ "role": role })));
+    let remove = |user: &User| (Method::DELETE, member_uri(&team, user), None);
+    for (method, uri, body) in [
+        add(&mallory, "maintainer"),
+        add(&mallory, "owner"),
+        add(&bob, "owner"),
+        change(&bob, "maintainer"),
+        change(&bob, "owner"),
+        add(&maria, "developer"),
+        change(&maria, "guest"),
+        change(&maria, "maintainer"),
+        remove(&maria),
+        change(&olga, "developer"),
+        remove(&olga),
+        change(&alice, "developer"),
+        remove(&alice),
     ] {
-        assert!(actions.contains(&expected), "{actions:?}");
+        for uri in [format!("{uri}?dry_run=true"), uri] {
+            let page = env.call(method.clone(), &uri, &secret, body.clone()).await;
+            refused(&page, StatusCode::FORBIDDEN, "forbidden");
+            assert!(page.body.contains("/_groups"), "{method} {uri}: {}", page.body);
+        }
+    }
+    assert_eq!(env.stored("team").await, before);
+}
+
+/// It would reach every repo of every group, which no admin's token does by
+/// itself (#1425, CWE-269).
+#[tokio::test]
+async fn admin_write_changes_no_groups_members() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path());
+    let alice = env.user("alice", false).await;
+    let bob = env.user("bob", false).await;
+    let root = env.user("root", true).await;
+    let team = env.group("team", &alice, None).await;
+    let own = env.group("own", &root, None).await;
+    let admin = env.token(&root, &[ApiScope::AdminWrite]).await;
+    let manager = env.manager(&root).await;
+    for group in [&team, &own] {
+        env.add(group, &bob, "reporter").await;
+        let before = env.stored(&group.name).await;
+        let add = json!({ "user": root.uid.as_str(), "role": "guest" });
+        for (method, uri, body) in [
+            (Method::POST, format!("{}/members", uri(group)), Some(add)),
+            (
+                Method::PATCH,
+                member_uri(group, &bob),
+                Some(json!({ "role": "developer" })),
+            ),
+            (Method::DELETE, member_uri(group, &bob), None),
+        ] {
+            let page = env.call(method, &uri, &admin, body).await;
+            refused(&page, StatusCode::FORBIDDEN, "forbidden");
+            assert!(page.body.contains("/_groups"), "{uri}: {}", page.body);
+        }
+        assert_eq!(env.stored(&group.name).await, before);
+    }
+    // An admin who owns the group runs it as any owner does.
+    ok(&env.call(Method::DELETE, &member_uri(&own, &bob), &manager, None).await);
+}
+
+/// The role in the group is all that holds them below their default one.
+#[tokio::test]
+async fn a_token_removes_nobody_whose_default_permission_is_above_developer() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path());
+    let alice = env.user("alice", false).await;
+    let team = env.group("team", &alice, None).await;
+    let secret = env.manager(&alice).await;
+    for (name, default, status) in [
+        ("held", Permission::Maintainer, StatusCode::FORBIDDEN),
+        ("plain", Permission::Developer, StatusCode::OK),
+    ] {
+        let user = env.user(name, false).await;
+        let _ = domain::user::set_repo_perm(&env.ctx, name, "*", Some(default), Locale::DEFAULT)
+            .await
+            .unwrap();
+        env.add(&team, &user, "guest").await;
+        for query in ["?dry_run=true", ""] {
+            let uri = format!("{}{query}", member_uri(&team, &user));
+            let page = env.call(Method::DELETE, &uri, &secret, None).await;
+            assert_eq!(page.status, status, "{name}: {}", page.body);
+        }
+        let kept = env.stored("team").await.unwrap().members.contains_key(&user.uid);
+        assert_eq!(kept, status == StatusCode::FORBIDDEN, "{name}");
     }
 }
 

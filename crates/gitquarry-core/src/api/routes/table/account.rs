@@ -44,7 +44,8 @@ pub(super) fn user_routes() -> Vec<Route> {
                         "Create a user",
                         "For an instance admin with `admin:write`, as `/_users` adds one. Nobody can \
                          sign in to the account until an admin gives it a password, a key or an email on \
-                         `/_users`: a token can't, and `email` or `pubkey` here is `forbidden`.",
+                         `/_users`, or makes it an instance admin there: a token can't, and `email`, \
+                         `pubkey` or `is_admin` here is `forbidden`.",
                     )
                     .needs(Scope(AdminWrite))
                     .body(Body::Json("UserCreate")),
@@ -64,9 +65,9 @@ pub(super) fn user_routes() -> Vec<Route> {
                 Op::patch("update_user", account::update_user, Answer::json("User").etag())
                     .doc(
                         "Edit a user",
-                        "The owner's own preferences with `account:write`; `is_admin` and \
-                         `storage_quota_bytes` for an instance admin with `admin:write`, who never revokes \
-                         their own `is_admin` here.",
+                        "The owner's own preferences with `account:write`; `storage_quota_bytes` for an \
+                         instance admin with `admin:write`. No token changes who is an instance admin: \
+                         `is_admin` is `forbidden`, and an admin changes it on `/_users`.",
                     )
                     .needs(Scope(AccountWrite))
                     .body(Body::Json("UserUpdate"))
@@ -136,8 +137,8 @@ pub(super) fn group_routes() -> Vec<Route> {
                 Op::patch("update_group", account::update_group, Answer::json("Group").etag())
                     .doc(
                         "Edit a group",
-                        "`description` for an `owner` of the group or an ancestor, with `groups:write`; \
-                         `storage_quota_bytes` only for an instance admin with `admin:write`.",
+                        "`description` for an `owner` of the group or an ancestor, with `groups:write`, \
+                         or an instance admin with `admin:write`; `storage_quota_bytes` only for an instance admin with `admin:write`.",
                     )
                     .needs(Held("groups:write"))
                     .body(Body::Json("GroupUpdate"))
@@ -159,8 +160,9 @@ pub(super) fn group_routes() -> Vec<Route> {
                 Op::post("add_group_member", account::add_member, Answer::json("Group"))
                     .doc(
                         "Add a member, or set a member's role",
-                        "For an `owner` of the group or an ancestor, with `groups:write`. Taking the last \
-                         `owner` to another role is `last_owner`.",
+                        "For an `owner` of the group or an ancestor, with `groups:write`; `admin:write` \
+                         doesn't do it. No token gives a role above `developer` or changes a member who has \
+                         one: that is `forbidden`, and an owner or an instance admin does it on `/_groups`.",
                     )
                     .needs(Held("groups:write"))
                     .body(Body::Json("GroupMemberAdd")),
@@ -181,7 +183,9 @@ pub(super) fn group_routes() -> Vec<Route> {
                 Op::delete("remove_group_member", account::remove_member, Answer::json("Group"))
                     .doc(
                         "Remove a member",
-                        "Also a member whose user is gone. Removing the last `owner` is `last_owner`.",
+                        "As changing one: a `maintainer` or an `owner` is `forbidden`, and so is a user whose \
+                         default permission would then give them more than `developer`. Also a member whose \
+                         user is gone.",
                     )
                     .needs(Held("groups:write"))
                     .if_match(),

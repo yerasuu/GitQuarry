@@ -359,18 +359,16 @@ async fn admin_fields_need_an_instance_admin_holding_admin_write() {
     }
     assert!(!env.stored("alice").await.unwrap().is_admin);
 
-    let promoted = ok(&env
+    let limited = ok(&env
         .call(
             Method::PATCH,
             &user_uri(&bob),
             &admin,
-            Some(json!({ "is_admin": true, "storage_quota_bytes": 1000 })),
+            Some(json!({ "storage_quota_bytes": 1000 })),
         )
         .await);
-    assert_eq!(promoted["account"]["is_admin"], true);
-    let stored = env.stored("bob").await.unwrap();
-    assert!(stored.is_admin);
-    assert_eq!(stored.storage_quota_bytes, Some(1000));
+    assert_eq!(limited["account"]["storage_quota_bytes"], 1000);
+    assert_eq!(env.stored("bob").await.unwrap().storage_quota_bytes, Some(1000));
     ok(&env
         .call(
             Method::PATCH,
@@ -381,38 +379,74 @@ async fn admin_fields_need_an_instance_admin_holding_admin_write() {
         .await);
     assert_eq!(env.stored("bob").await.unwrap().storage_quota_bytes, None);
 
-    refused(
-        &env.call(
-            Method::PATCH,
-            &user_uri(&root),
-            &admin,
-            Some(json!({ "is_admin": false })),
-        )
-        .await,
-        StatusCode::FORBIDDEN,
-        "forbidden",
-    );
-    assert!(env.stored("root").await.unwrap().is_admin);
-
     let stale = env
         .call_with(
             Method::PATCH,
             &user_uri(&bob),
             &admin,
-            Some(json!({ "is_admin": false })),
+            Some(json!({ "storage_quota_bytes": 5 })),
             Some("\"0123456789abcdef0123456789abcdef\""),
         )
         .await;
     refused(&stale, StatusCode::PRECONDITION_FAILED, "precondition_failed");
-    assert!(env.stored("bob").await.unwrap().is_admin);
+    assert_eq!(env.stored("bob").await.unwrap().storage_quota_bytes, None);
 
     let trail = audit::list_recent(&env.ctx.backend(), &env.ctx.cipher).await.unwrap();
     assert!(
         trail
             .iter()
-            .any(|e| e.action == "user.set_admin" && e.actor == "root" && e.target == "bob"),
+            .any(|e| e.action == "user.set_storage_quota" && e.actor == "root" && e.target == "bob"),
         "{trail:?}"
     );
+}
+
+/// The new admin would confirm on the web, as themselves, all that it asks to
+/// confirm (#1425, CWE-269).
+#[tokio::test]
+async fn no_token_changes_who_is_an_instance_admin() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path());
+    let root = env.user("root", true).await;
+    let other = env.user("other", true).await;
+    let bob = env.user("bob", false).await;
+    let scopes = [ApiScope::AdminWrite, ApiScope::AccountWrite];
+    let (admin, plain) = (env.token(&root, &scopes).await, env.token(&bob, &scopes).await);
+
+    let users = "/_api/v1/users".to_string();
+    for (method, uri, body) in [
+        (Method::PATCH, user_uri(&bob), json!({ "is_admin": true })),
+        (
+            Method::PATCH,
+            user_uri(&bob),
+            json!({ "is_admin": true, "storage_quota_bytes": 1 }),
+        ),
+        (Method::PATCH, user_uri(&bob), json!({ "is_admin": 1 })),
+        (Method::PATCH, user_uri(&other), json!({ "is_admin": false })),
+        (Method::PATCH, user_uri(&root), json!({ "is_admin": false })),
+        (
+            Method::POST,
+            users.clone(),
+            json!({ "username": "eve", "is_admin": true }),
+        ),
+        (Method::POST, users, json!({ "username": "eve", "is_admin": false })),
+    ] {
+        for uri in [format!("{uri}?dry_run=true"), uri] {
+            let page = env.call(method.clone(), &uri, &admin, Some(body.clone())).await;
+            refused(&page, StatusCode::FORBIDDEN, "forbidden");
+            let hint = json(&page)["hint"].to_string();
+            assert!(hint.contains("/_users"), "{method} {uri}: {}", page.body);
+        }
+    }
+    let own = json!({ "is_admin": true, "theme": "dark" });
+    let page = env.call(Method::PATCH, &user_uri(&bob), &plain, Some(own)).await;
+    refused(&page, StatusCode::FORBIDDEN, "forbidden");
+
+    for (name, is_admin) in [("root", true), ("other", true), ("bob", false)] {
+        let user = env.stored(name).await.unwrap();
+        assert_eq!((user.is_admin, user.storage_quota_bytes), (is_admin, None), "{name}");
+        assert_eq!(user.theme_default, "", "{name}");
+    }
+    assert!(env.stored("eve").await.is_none());
 }
 
 #[tokio::test]

@@ -3,7 +3,7 @@
 //! of its ancestors sees it (`groups:read`, which `account:*` includes), an
 //! `owner` anywhere in its chain runs it (`groups:write`, which no scope but
 //! itself does, `access::owns_group`), and an instance admin sees and runs
-//! every group (`admin:*`). A token held to some groups reaches those and the
+//! every group (`admin:*`) but for its members, see [`members`]. A token held to some groups reaches those and the
 //! ones inside them. Creating a top-level group,
 //! deleting one and setting a storage quota stay admin-only, as there; a
 //! subgroup only extends a path its parent already holds, so whoever runs
@@ -146,9 +146,12 @@ impl Found {
     /// Whether the request may run the group: an `owner` in its chain with
     /// `groups:write` over it, or an instance admin with `admin:write`.
     fn manageable(&self, principal: &ApiPrincipal) -> bool {
-        principal.may(Subject::AdminGroups, Level::Write)
-            || (principal.may_on_group(Level::Write, &self.chain)
-                && access::owns_group(&principal.user().uid, &self.chain))
+        principal.may(Subject::AdminGroups, Level::Write) || self.owned(principal)
+    }
+
+    /// The half of [`Self::manageable`] that holds without `admin:write`.
+    fn owned(&self, principal: &ApiPrincipal) -> bool {
+        principal.may_on_group(Level::Write, &self.chain) && access::owns_group(&principal.user().uid, &self.chain)
     }
 }
 

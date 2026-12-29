@@ -16,7 +16,9 @@
 //! its parent already owns, so anyone who may manage that parent may create
 //! one under it.
 //!
-//! Giving somebody a role is confirmed by whoever does it ([`super::reauth`]).
+//! Giving somebody a role is confirmed by whoever does it, and so is taking it
+//! away, which may leave them with a higher default permission
+//! ([`super::reauth`]).
 
 use super::{login, reauth};
 use crate::webui::PreEscaped;
@@ -146,8 +148,8 @@ pub(crate) struct GroupsForm {
     /// `set_storage_quota`. Empty clears the limit (unlimited).
     #[serde(default)]
     storage_quota: String,
-    /// What [`reauth::confirm_credential_change`] checks before `set_member`.
-    /// The role given outlives the session, whoever it is given to.
+    /// What [`reauth::confirm_credential_change`] checks before `set_member`
+    /// and `remove_member`. The change outlives the session.
     #[serde(default)]
     reauth: String,
 }
@@ -465,9 +467,12 @@ async fn apply_group_action(
                 .await
                 .map_err(|e| e.to_string())?;
         }
-        "remove_member" => domain::group::remove_member(ctx, group, &form.username)
-            .await
-            .map_err(|e| e.to_string())?,
+        "remove_member" => {
+            reauth::confirm_credential_change(ctx, headers, me, &form.reauth, locale).await?;
+            domain::group::remove_member(ctx, group, &form.username)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
         _ => unreachable!("caller already matched on these three actions"),
     }
     Ok(())
@@ -820,6 +825,7 @@ fn member_row(group_name: &str, username: &str, perm: Permission, can_manage: bo
                         input type="hidden" name="group_action" value="remove_member";
                         input type="hidden" name="name" value=(group_name);
                         input type="hidden" name="username" value=(username);
+                        (confirm.inline(locale))
                         button type="submit" { (gitquarry_i18n::web::auth::groups::groups_remove_button(locale)) }
                     }
                 }

@@ -29,23 +29,9 @@ async fn an_admin_creates_edits_and_deletes_a_user() {
     assert_eq!(names, ["alice", "carol"]);
 
     let edited = server
-        .gq_as(
-            &admin,
-            &[
-                "user",
-                "edit",
-                "carol",
-                "--admin",
-                "true",
-                "--storage-quota",
-                "1000",
-                "--json",
-            ],
-        )
+        .gq_as(&admin, &["user", "edit", "carol", "--storage-quota", "1000", "--json"])
         .await;
-    let account = &edited.ok().json()["account"];
-    assert_eq!(account["is_admin"], true);
-    assert_eq!(account["storage_quota_bytes"], 1000);
+    assert_eq!(edited.ok().json()["account"]["storage_quota_bytes"], 1000);
     let cleared = server
         .gq_as(&admin, &["user", "edit", "carol", "--storage-quota", "none", "--json"])
         .await;
@@ -54,10 +40,6 @@ async fn an_admin_creates_edits_and_deletes_a_user() {
         serde_json::Value::Null
     );
     server.gq_as(&admin, &["user", "edit", "carol"]).await.exits(2);
-    server
-        .gq_as(&admin, &["user", "edit", "--admin", "false"])
-        .await
-        .exits(3);
 
     let human = server.gq_as(&admin, &["user", "view", "carol"]).await;
     assert!(human.ok().stdout.contains(&uid), "{}", human.stdout);

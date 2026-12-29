@@ -1,7 +1,8 @@
 //! `/_api/v1/users…`: look a user up (any `account:read` token, which sees
 //! the username only, as `/_profile/<name>` shows it), read and edit one's
-//! own account (`account:*`), and administer every account as `/_users`
-//! does (`admin:*`, instance admins only).
+//! own account (`account:*`), and administer every account (`admin:*`,
+//! instance admins only) short of what `/_users` asks to confirm: no token
+//! gives an account a way in or touches who is an instance admin.
 
 use super::{PathUids, check_namespace, edit_conflict, forbidden, invalid, nullable, require_any};
 use crate::api::audit;
@@ -234,7 +235,8 @@ struct UpdateBody {
     density: Option<String>,
     locale: Option<String>,
     favorites_public: Option<bool>,
-    is_admin: Option<bool>,
+    /// Refused, whatever its value; see [`no_admin_flag`].
+    is_admin: Option<Value>,
     #[serde(default, deserialize_with = "nullable")]
     storage_quota_bytes: Option<Option<u64>>,
 }
@@ -256,14 +258,21 @@ impl UpdateBody {
     }
 }
 
+/// Whoever holds a leaked token could make an account of theirs an instance
+/// admin, sign in to it and confirm there whatever the web asks to confirm.
+fn no_admin_flag() -> ApiError {
+    forbidden(
+        "a token can't change who is an instance admin",
+        "leave `is_admin` out; an admin changes it on /_users, confirming who they are, or with `gitquarry user`",
+    )
+}
+
 /// `PATCH /_api/v1/users/{user_uid}`: the fields given, the rest left as
 /// they are. The preferences (`text_size`, `theme`, `density`, `locale`,
 /// `favorites_public`, as `/_account/appearance` and the favorites page set
-/// them) only on the owner's own account, with `account:write`; `is_admin`
-/// and `storage_quota_bytes` (`null` clears it) only for an instance admin
-/// with `admin:write`, as `/_users` sets them. An admin never revokes their
-/// own `is_admin` here, so the instance always keeps the admin making the
-/// change.
+/// them) only on the owner's own account, with `account:write`;
+/// `storage_quota_bytes` (`null` clears it) only for an instance admin with
+/// `admin:write`, as `/_users` sets it.
 pub(in crate::api) async fn update_user(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
@@ -286,22 +295,19 @@ pub(in crate::api) async fn update_user(
     let response = write
         .run(ctx, principal, |mode, body| async move {
             let body: UpdateBody = parse(&body)?;
+            if body.is_admin.is_some() {
+                return Err(no_admin_flag());
+            }
             if body.touches_preferences() && !own {
                 return Err(forbidden(
                     "preferences are changed only by the account's owner, with `account:write`",
                     "leave the preference fields out",
                 ));
             }
-            if (body.is_admin.is_some() || body.storage_quota_bytes.is_some()) && !admin {
+            if body.storage_quota_bytes.is_some() && !admin {
                 return Err(forbidden(
-                    "`is_admin` and `storage_quota_bytes` are for instance admins",
+                    "`storage_quota_bytes` is for instance admins",
                     "use an admin's token with `admin:write`",
-                ));
-            }
-            if body.is_admin == Some(false) && target.uid == principal.user().uid {
-                return Err(forbidden(
-                    "an admin can't revoke their own admin role through the API",
-                    "another admin does it, on /_users or with their own token",
                 ));
             }
             let (current, etag) = stored(ctx, &target.username).await?;
@@ -317,9 +323,6 @@ pub(in crate::api) async fn update_user(
             }
             if let Some(public) = body.favorites_public {
                 user.favorites_public = public;
-            }
-            if let Some(is_admin) = body.is_admin {
-                user.is_admin = is_admin;
             }
             if let Some(quota) = body.storage_quota_bytes {
                 user.storage_quota_bytes = quota;
@@ -349,10 +352,6 @@ async fn record_update(ctx: &AppContext, principal: &ApiPrincipal, body: &Update
     if body.touches_preferences() {
         audit::record_account(ctx, principal, "user.set_preferences", target, None).await;
     }
-    if let Some(is_admin) = body.is_admin {
-        let detail = Some(format!("is_admin={is_admin}"));
-        audit::record_account(ctx, principal, "user.set_admin", target, detail).await;
-    }
     if let Some(quota) = body.storage_quota_bytes {
         let detail = Some(quota.map_or_else(|| "unlimited".to_string(), |bytes| bytes.to_string()));
         audit::record_account(ctx, principal, "user.set_storage_quota", target, detail).await;
@@ -363,8 +362,8 @@ async fn record_update(ctx: &AppContext, principal: &ApiPrincipal, body: &Update
 #[serde(deny_unknown_fields)]
 struct CreateBody {
     username: String,
-    /// `false` when absent.
-    is_admin: Option<bool>,
+    /// Refused, whatever its value; see [`no_admin_flag`].
+    is_admin: Option<Value>,
     /// Refused, like `pubkey`: whoever controls either one signs in to the
     /// account, which outlives the token that made it. Named here so the
     /// refusal can say why.
@@ -382,7 +381,8 @@ fn taken() -> ApiError {
 
 /// `POST /_api/v1/users`: a new account, as `/_users` adds one, for an
 /// instance admin with `admin:write`. Nobody can sign in to it until an admin
-/// gives it a password, a key or an email outside the API.
+/// gives it a password, a key or an email outside the API, and it is never an
+/// instance admin.
 pub(in crate::api) async fn create_user(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
@@ -400,18 +400,19 @@ pub(in crate::api) async fn create_user(
         .run(ctx, principal, |mode, body| async move {
             let body: CreateBody = parse(&body)?;
             access::validate_username(&body.username).map_err(|e| invalid(format!("`username`: {e}")))?;
+            if body.is_admin.is_some() {
+                return Err(no_admin_flag());
+            }
             if body.email.is_some() || body.pubkey.is_some() {
                 return Err(forbidden(
                     "a token can't give an account an email or an ssh key",
                     "leave `email` and `pubkey` out; an admin adds them on /_users or with `gitquarry user`",
                 ));
             }
-            let is_admin = body.is_admin.unwrap_or(false);
             if mode == Mode::DryRun {
                 check_namespace(ctx, &body.username, taken()).await?;
                 let preview = User {
                     username: body.username.clone(),
-                    is_admin,
                     ..User::default()
                 };
                 return Ok(Json(user_resource(headers, principal, &preview, None)).into_response());
@@ -421,7 +422,7 @@ pub(in crate::api) async fn create_user(
                 email: None,
                 pubkey: None,
                 password_plain: None,
-                is_admin,
+                is_admin: false,
                 repos_field: "",
                 locale: Locale::DEFAULT,
             };
@@ -433,14 +434,7 @@ pub(in crate::api) async fn create_user(
                 return Err(taken());
             }
             let (user, _) = stored(ctx, &body.username).await?;
-            audit::record_account(
-                ctx,
-                principal,
-                "user.add_user",
-                &user.username,
-                Some(format!("is_admin={is_admin}")),
-            )
-            .await;
+            audit::record_account(ctx, principal, "user.add_user", &user.username, None).await;
             let answer = user_resource(headers, principal, &user, Some(&user.uid));
             Ok((
                 StatusCode::CREATED,

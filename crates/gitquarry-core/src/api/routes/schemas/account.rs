@@ -18,6 +18,11 @@ fn preference(values: &[&str]) -> Value {
     json!({ "type": "string", "enum": values })
 }
 
+/// The roles in a group a token gives.
+fn role() -> Value {
+    json!({ "type": "string", "enum": ["guest", "reporter", "developer"] })
+}
+
 pub(super) fn account() -> Vec<(&'static str, Value)> {
     vec![
         (
@@ -48,7 +53,6 @@ pub(super) fn account() -> Vec<(&'static str, Value)> {
                 &["username"],
                 json!({
                     "username": text(),
-                    "is_admin": { "type": "boolean", "default": false },
                 }),
             ),
         ),
@@ -62,7 +66,6 @@ pub(super) fn account() -> Vec<(&'static str, Value)> {
                     "density": preference(&["", "dense", "airy"]),
                     "locale": preference(&["", "es", "en"]),
                     "favorites_public": flag(),
-                    "is_admin": flag(),
                     "storage_quota_bytes": quota(),
                 }),
             ),
@@ -115,13 +118,10 @@ pub(super) fn account() -> Vec<(&'static str, Value)> {
             "GroupMemberAdd",
             input(
                 &["user", "role"],
-                json!({ "user": { "allOf": [uid()], "description": "The user's uid." }, "role": reference("Permission") }),
+                json!({ "user": { "allOf": [uid()], "description": "The user's uid." }, "role": role() }),
             ),
         ),
-        (
-            "GroupMemberUpdate",
-            input(&["role"], json!({ "role": reference("Permission") })),
-        ),
+        ("GroupMemberUpdate", input(&["role"], json!({ "role": role() }))),
         (
             "Token",
             enveloped(json!({

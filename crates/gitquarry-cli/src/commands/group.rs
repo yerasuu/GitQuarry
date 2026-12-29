@@ -13,8 +13,6 @@ pub enum Role {
     Guest,
     Reporter,
     Developer,
-    Maintainer,
-    Owner,
 }
 
 impl Role {
@@ -23,8 +21,6 @@ impl Role {
             Role::Guest => "guest",
             Role::Reporter => "reporter",
             Role::Developer => "developer",
-            Role::Maintainer => "maintainer",
-            Role::Owner => "owner",
         }
     }
 }
@@ -102,7 +98,7 @@ Examples:
         #[command(flatten)]
         write: WriteArgs,
     },
-    /// Add, change or remove a group's members (the group's owners, groups:write)
+    /// Add, change or remove a group's members, up to developer (the group's owners, groups:write)
     #[command(subcommand)]
     Member(MemberCommand),
 }
@@ -110,7 +106,12 @@ Examples:
 #[derive(Debug, Subcommand)]
 pub enum MemberCommand {
     /// Add a user at a role, or set the role of one already a member
-    #[command(after_help = "Examples:\n  gq group member add team bob --role developer")]
+    #[command(after_help = "\
+No token gives a role above developer: an owner of the group gives
+maintainer or owner on /_groups. admin:write doesn't change members.
+
+Examples:
+  gq group member add team bob --role developer")]
     Add {
         /// The group's path
         group: String,
@@ -122,11 +123,11 @@ pub enum MemberCommand {
     },
     /// Change a member's role
     #[command(after_help = "\
-A group always keeps one owner: taking the role from its last owner is
-refused (last_owner).
+No token gives a role above developer, nor changes a maintainer or an
+owner: an owner of the group does it on /_groups.
 
 Examples:
-  gq group member edit team bob --role owner")]
+  gq group member edit team bob --role reporter")]
     Edit {
         /// The group's path
         group: String,
@@ -138,7 +139,9 @@ Examples:
     },
     /// Remove a member (asks first; --yes to skip)
     #[command(after_help = "\
-Removing the group's last owner is refused (last_owner).
+No token removes a maintainer or an owner, nor a user whose default
+permission would then give them more than developer: an owner of the group
+does it on /_groups.
 
 Examples:
   gq group member remove team bob --yes")]

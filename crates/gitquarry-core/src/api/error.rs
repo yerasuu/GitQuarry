@@ -71,8 +71,6 @@ pub enum ErrorCode {
     /// Adding the repos would take the token past the most repos one token
     /// may name; nothing was added.
     TokenScopeFull,
-    /// The change would leave a group with no owner; nothing was written.
-    LastOwner,
     /// `/_packages/*` or `/_api/v1/packages` on an instance without
     /// `[artifacts]`.
     ArtifactsUnavailable,
@@ -88,7 +86,7 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// Every code, in the order the docs/api.md table lists them.
-    pub const ALL: [ErrorCode; 25] = [
+    pub const ALL: [ErrorCode; 24] = [
         ErrorCode::Unauthenticated,
         ErrorCode::InvalidToken,
         ErrorCode::Forbidden,
@@ -109,7 +107,6 @@ impl ErrorCode {
         ErrorCode::MergeBlocked,
         ErrorCode::MergeConflict,
         ErrorCode::TokenScopeFull,
-        ErrorCode::LastOwner,
         ErrorCode::ArtifactsUnavailable,
         ErrorCode::ArtifactsUnreachable,
         ErrorCode::TrackerUnavailable,
@@ -138,7 +135,6 @@ impl ErrorCode {
             ErrorCode::MergeBlocked => "merge_blocked",
             ErrorCode::MergeConflict => "merge_conflict",
             ErrorCode::TokenScopeFull => "token_scope_full",
-            ErrorCode::LastOwner => "last_owner",
             ErrorCode::ArtifactsUnavailable => "artifacts_unavailable",
             ErrorCode::ArtifactsUnreachable => "artifacts_unreachable",
             ErrorCode::TrackerUnavailable => "tracker_unavailable",
@@ -164,8 +160,7 @@ impl ErrorCode {
             | ErrorCode::StaleHead
             | ErrorCode::MergeBlocked
             | ErrorCode::MergeConflict
-            | ErrorCode::TokenScopeFull
-            | ErrorCode::LastOwner => StatusCode::CONFLICT,
+            | ErrorCode::TokenScopeFull => StatusCode::CONFLICT,
             ErrorCode::PreconditionFailed => StatusCode::PRECONDITION_FAILED,
             ErrorCode::RateLimited => StatusCode::TOO_MANY_REQUESTS,
             ErrorCode::ArtifactsUnavailable | ErrorCode::TrackerUnavailable => StatusCode::SERVICE_UNAVAILABLE,
@@ -205,7 +200,6 @@ impl ErrorCode {
             }
             ErrorCode::MergeConflict => "The merge would conflict; nothing was written.",
             ErrorCode::TokenScopeFull => "Adding the repos would pass the most repos one token may name.",
-            ErrorCode::LastOwner => "The change would leave a group without an owner; nothing was written.",
             ErrorCode::ArtifactsUnavailable => "A package request on an instance without `[artifacts]`.",
             ErrorCode::ArtifactsUnreachable => "The package registry didn't answer or stalled.",
             ErrorCode::TrackerUnavailable => "The issue tracker isn't configured, or didn't answer core.",
@@ -245,7 +239,6 @@ impl ErrorCode {
                 "merge the target branch into the source, resolve the conflicts, push and retry"
             }
             ErrorCode::TokenScopeFull => "use another token for the rest of the repos",
-            ErrorCode::LastOwner => "make another member an owner first, then retry",
             ErrorCode::ArtifactsUnavailable => "an operator enables it with an `[artifacts]` section in gitquarry.toml",
             ErrorCode::ArtifactsUnreachable => {
                 "retry later; if it persists, an operator should check gitquarry-artifacts"

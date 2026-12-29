@@ -166,7 +166,7 @@ async fn a_refused_account_form_keeps_what_was_typed_but_the_passwords() {
 
 /// Also for an owner who is no administrator.
 #[tokio::test]
-async fn a_group_role_is_given_only_once_confirmed() {
+async fn a_group_role_is_given_and_taken_only_once_confirmed() {
     let env = admins().await;
     let uid = env.user("pass").await.uid;
     let _ = domain::group::create(&env.ctx, "acme", None, uid, None, En)
@@ -206,6 +206,21 @@ async fn a_group_role_is_given_only_once_confirmed() {
     submit(&env, &session, "/_groups", &give("other"), PASSWORD).await;
     let other = env.user("other").await.uid;
     assert_eq!(roles().await.get(&other), Some(&Permission::Maintainer));
+
+    let before = roles().await;
+    let take = [
+        ("group_action", "remove_member"),
+        ("name", "acme"),
+        ("username", "other"),
+    ];
+    for name in ["pass", "code", "key", "oidc", "nothing"] {
+        let session = env.session(name, None).await;
+        let html = submit(&env, &session, "/_groups", &take, "").await;
+        assert!(html.contains("flash-err"), "{name}: {html}");
+        assert_eq!(roles().await, before, "{name}");
+    }
+    submit(&env, &session, "/_groups", &take, PASSWORD).await;
+    assert!(!roles().await.contains_key(&other));
 }
 
 #[tokio::test]

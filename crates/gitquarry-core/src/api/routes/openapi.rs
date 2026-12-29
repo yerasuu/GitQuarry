@@ -27,6 +27,10 @@ a group or its members takes `groups:write`, which `account:write` doesn't inclu
 `admin:write` reach every user, group and token, and only while the owner is an instance admin. A user, group or \
 token the token can't see answers `not_found`.
 
+No token gives power: not who is an instance admin, nor a role above `developer` in a group, nor members of a \
+group its owner doesn't own. Those are `forbidden`, with a hint naming the web page that does them once whoever \
+asks has confirmed who they are.
+
 A resource answer starts with `uid`, `url`, `created_at`, `updated_at`, `permission` and `can`, then \
 its own fields. `can` lists what this token may do on it right now (`read`, `write`, `admin`), from the \
 same tiers the endpoints check, so it never promises what an endpoint then refuses. A repo is addressed \
@@ -125,9 +129,7 @@ fn operation(route: &Route, op: &Op, schemas: &Map<String, Value>) -> Value {
              this on, `forbidden`."
         ),
         (Value::String(held), _) if matches!(op.access, Access::Held(_)) => {
-            format!(
-                "Needs the `{held}` permission, which no scope includes; an instance admin needs `admin:write` instead."
-            )
+            format!("Needs the `{held}` permission, which no scope includes.")
         }
         (Value::String(scope), _) => format!("Needs the `{scope}` scope."),
         _ => "Any API token, whatever its scopes.".to_string(),
