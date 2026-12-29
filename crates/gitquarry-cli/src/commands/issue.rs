@@ -51,9 +51,20 @@ Examples:
         #[arg(long)]
         timeline: bool,
     },
+    /// List the kinds the repo's issues may have, with their levels
+    #[command(after_help = "\
+An issue may only sit under one whose kind has a higher level (a lower number); levels may be
+skipped. A kind with no level, or an issue with no kind, nests anywhere.
+
+Example:
+  gq issue kinds -R team/api --json")]
+    Kinds {
+        #[command(flatten)]
+        repo: RepoArg,
+    },
     /// File an issue as the token's owner
     #[command(after_help = "\
-Labels, assignees and the milestone are set with `gq issue edit` afterwards.
+Labels, assignees, the milestone and the parent are set with `gq issue edit` afterwards.
 
 Examples:
   gq issue create -R team/api --title \"Login fails on Safari\" --body-file steps.md
@@ -74,16 +85,18 @@ Examples:
         #[command(flatten)]
         write: WriteArgs,
     },
-    /// Change title, body, labels, assignees, milestone, priority or kind
+    /// Change title, body, labels, assignees, milestone, priority, kind or parent
     #[command(after_help = "\
 --label and --assignee (comma-separated or repeated) replace the whole list; pass \"\" to clear it.
---milestone, --priority and --kind take `none` to clear. Without --if-match the edit holds to the
-version this command read; a change landing in between, or a stale --if-match, is exit 5 with code
+--milestone, --priority, --kind and --parent take `none` to clear. A parent's kind needs a higher
+level than the issue's (see `gq issue kinds`). Without --if-match the edit holds to the version
+this command read; a change landing in between, or a stale --if-match, is exit 5 with code
 edit_conflict, and nothing is written: view the issue again.
 
 Examples:
   gq issue edit -R team/api 12 --title \"Login fails on Safari 17\"
   gq issue edit -R team/api 12 --label bug,auth --assignee bob --milestone 3
+  gq issue edit -R team/api 12 --kind subtask --parent 7 --dry-run
   gq issue edit -R team/api 12 --body-file new.md --if-match MTc")]
     Edit {
         #[command(flatten)]
@@ -107,6 +120,9 @@ Examples:
         /// One of the repo's issue kinds, or none; its level must fit between the parent's and the children's
         #[arg(long)]
         kind: Option<String>,
+        /// The number of the issue to put it under, or none
+        #[arg(long, value_name = "NUMBER|none")]
+        parent: Option<String>,
         #[command(flatten)]
         if_match: IfMatchArgs,
         #[command(flatten)]
@@ -268,6 +284,19 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
             }
             ctx.out.show(&body, describe);
         }
+        Command::Kinds { repo } => {
+            let url = client.repo_resource(&repo.repo, &["issues", "kinds"]).await?;
+            let body = client.get(url).await?;
+            ctx.out.show(&body, |body| {
+                let rows: Vec<Vec<String>> = body["kinds"]
+                    .as_array()
+                    .map_or(&[][..], Vec::as_slice)
+                    .iter()
+                    .map(|kind| ["id", "name", "level"].map(|name| output::field(kind, name)).to_vec())
+                    .collect();
+                output::table(&["ID", "NAME", "LEVEL"], &rows)
+            });
+        }
         Command::Create {
             repo,
             title,
@@ -297,6 +326,7 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
             milestone,
             priority,
             kind,
+            parent,
             if_match,
             write,
         } => {
@@ -305,12 +335,13 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
             insert(&mut fields, "body", read_body(&body)?.map(Value::from));
             insert(&mut fields, "labels", names(label));
             insert(&mut fields, "assignees", names(assignee));
-            insert(&mut fields, "milestone", milestone_field(milestone)?);
+            insert(&mut fields, "milestone", number_field(milestone, "a milestone")?);
             insert(&mut fields, "priority", clearable(priority));
             insert(&mut fields, "kind", clearable(kind));
+            insert(&mut fields, "parent", number_field(parent, "an issue")?);
             if fields.is_empty() {
                 return Err(nothing_to_change(
-                    "--title, --body, --label, --assignee, --milestone, --priority or --kind",
+                    "--title, --body, --label, --assignee, --milestone, --priority, --kind or --parent",
                 ));
             }
             let answer = client
@@ -426,7 +457,8 @@ async fn change(ctx: &Ctx, client: &Client, op: &str, verbs: (&str, &str), args:
     Ok(())
 }
 
-fn milestone_field(raw: Option<String>) -> Result<Option<Value>> {
+/// A `NUMBER|none` flag as the field it sets; `what` the number is of.
+fn number_field(raw: Option<String>, what: &str) -> Result<Option<Value>> {
     let Some(raw) = raw else { return Ok(None) };
     if raw.eq_ignore_ascii_case("none") {
         return Ok(Some(Value::Null));
@@ -434,7 +466,7 @@ fn milestone_field(raw: Option<String>) -> Result<Option<Value>> {
     raw.trim()
         .parse::<u64>()
         .map(|number| Some(json!(number)))
-        .map_err(|_| Error::usage(format!("`{raw}` is not a milestone number")).with_hint("pass a number, or none"))
+        .map_err(|_| Error::usage(format!("`{raw}` is not {what} number")).with_hint("pass a number, or none"))
 }
 
 /// The operations in `text`: the `{"operations": [...]}` the API takes or
@@ -520,10 +552,11 @@ fn comment_text(comment: &Value) -> String {
 fn describe(issue: &Value) -> String {
     let mut out = vec![headline(issue)];
     out.push(format!(
-        "Labels: {}   Assignees: {}   Milestone: {}",
+        "Labels: {}   Assignees: {}   Milestone: {}   Parent: {}",
         output::list(issue, "labels"),
         output::list(issue, "assignees"),
-        output::field(issue, "milestone")
+        output::field(issue, "milestone"),
+        output::field(issue, "parent")
     ));
     out.push(format!(
         "Priority: {}   Kind: {}   State: {}   Version: {}",

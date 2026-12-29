@@ -269,3 +269,46 @@ async fn an_issue_says_when_the_server_left_a_damaged_comment_out() {
     let view = server.gq(&["issue", "view", "-R", REPO, "1", "--timeline"]).await;
     assert!(view.ok().stdout.contains("left out 1"), "{}", view.stdout);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_parent_is_set_and_cleared_and_the_kinds_are_listed() {
+    let server = Server::start_tracker().await;
+    let kinds = server.gq(&["issue", "kinds", "-R", REPO, "--json"]).await;
+    assert_eq!(kinds.ok().json()["kinds"][0]["level"], 1);
+    let table = server.gq(&["issue", "kinds", "-R", REPO]).await;
+    assert!(table.ok().stdout.contains("subtask"), "{}", table.stdout);
+
+    let mut numbers = Vec::new();
+    for kind in ["feature", "task"] {
+        let created = server
+            .gq(&["issue", "create", "-R", REPO, "--title", kind, "--kind", kind, "--json"])
+            .await;
+        numbers.push(number(&created.ok().json()));
+    }
+    let (feature, task) = (&numbers[0], &numbers[1]);
+    let set = server
+        .gq(&["issue", "edit", "-R", REPO, task, "--parent", feature, "--json"])
+        .await;
+    assert_eq!(
+        number(&serde_json::json!({ "number": set.ok().json()["parent"] })),
+        *feature
+    );
+    let view = server.gq(&["issue", "view", "-R", REPO, task]).await;
+    assert!(
+        view.ok().stdout.contains(&format!("Parent: {feature}")),
+        "{}",
+        view.stdout
+    );
+    let refused = server
+        .gq(&["issue", "edit", "-R", REPO, feature, "--parent", task, "--json"])
+        .await;
+    assert_eq!(refused.json()["error"]["code"], "invalid_parameter");
+    server
+        .gq(&["issue", "edit", "-R", REPO, task, "--parent", "top"])
+        .await
+        .exits(2);
+    let cleared = server
+        .gq(&["issue", "edit", "-R", REPO, task, "--parent", "none", "--json"])
+        .await;
+    assert!(cleared.ok().json()["parent"].is_null());
+}
