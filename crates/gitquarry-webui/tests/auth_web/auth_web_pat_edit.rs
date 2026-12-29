@@ -7,7 +7,7 @@ use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::pat::{self, Lifetime};
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, PersonalAccessToken};
 use gitquarry_core::storage::audit;
-use gitquarry_core::storage::entities::Visibility;
+use gitquarry_core::storage::entities::{OwnerRef, Visibility};
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_test_support::{PASSWORD, Session, ctx, user};
 use s3db::Entity;
@@ -27,13 +27,21 @@ struct Env {
 
 impl Env {
     /// alice with `alice/proj` and `alice/web`, and bob with `bob/secret`,
-    /// which alice can't see.
+    /// which alice can't see. Owned by them, since the form lists repositories
+    /// from their owner's index.
     async fn new(root: &Path) -> Env {
         let ctx = Arc::new(ctx(root));
         user(&ctx, "alice", false).await;
         user(&ctx, "bob", false).await;
-        let repo = async |name| {
-            gitquarry_core::domain::repo::create(&ctx, name, None, None, None, Visibility::Private)
+        let repo = async |name: &str| {
+            let namespace = name.split('/').next().unwrap();
+            let owner = access::get_user(ctx.backend().as_ref(), &ctx.cipher, namespace)
+                .await
+                .unwrap()
+                .0
+                .unwrap();
+            let owner = Some(OwnerRef::User(owner.uid));
+            gitquarry_core::domain::repo::create(&ctx, name, None, owner, None, Visibility::Private)
                 .await
                 .unwrap()
                 .unwrap()
