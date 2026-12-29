@@ -9,6 +9,7 @@ use axum::http::StatusCode;
 use gitquarry_core::auth::entities::Permission;
 use gitquarry_core::domain::webhook::{self, NewWebhook, SecretChoice};
 use gitquarry_core::events::{IssueAction, RefUpdate, RepoEvent};
+use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::audit::AuditEntry;
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::uid::Uid;
@@ -109,8 +110,7 @@ async fn setup(port: u16) -> Setup {
     let gq = Instance::with_webhooks(policy).await;
     let uid = gq.resolved().await.uid;
     let resolver = Arc::new(Switchable(RwLock::new("127.0.0.1".parse().unwrap())));
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64;
-    let clock = Arc::new(ManualClock(AtomicU64::new(now)));
+    let clock = Arc::new(ManualClock(AtomicU64::new(unix_ms())));
     let engine = Engine::new(Arc::clone(&gq.ctx), resolver.clone(), clock.clone());
     let url = format!("http://receiver.invalid:{port}/hook?token=query-marker-368");
     let hook = webhook::create(
@@ -175,6 +175,38 @@ impl Setup {
         format!("{}&deliveries={}", settings_url("settings_webhooks"), self.hook)
     }
 
+    /// Moves the webhook's last redelivery an hour ahead and returns the stamp
+    /// it had. The cooldown runs on the wall clock, not the engine's, and a
+    /// loaded machine can spend all of it between two requests.
+    async fn hold_cooldown(&self) -> u64 {
+        let webhooks = s3db::Collection::new_owned(format!(
+            "{}/{}/webhooks",
+            gitquarry_core::storage::REPOS_PREFIX,
+            self.uid
+        ))
+        .without_history();
+        let backend = self.gq.ctx.backend();
+        let (record, etag) = webhooks
+            .get::<serde_json::Value>(backend.as_ref(), &self.gq.ctx.cipher, self.hook.as_str())
+            .await
+            .unwrap();
+        let mut record = record.unwrap();
+        let stamp = record["redelivered_at_ms"].as_u64().unwrap();
+        record["redelivered_at_ms"] = (unix_ms() + 3_600_000).into();
+        let written = webhooks
+            .put(
+                backend.as_ref(),
+                &self.gq.ctx.cipher,
+                self.hook.as_str(),
+                &record,
+                etag.as_deref(),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(written, Cas::Ok));
+        stamp
+    }
+
     async fn redeliver(&self, session: &Session, delivery: &str) -> Page {
         self.gq
             .save(
@@ -220,6 +252,10 @@ fn rows(body: &str) -> Vec<&str> {
 }
 
 const REDELIVER_BUTTON: &str = r#"value="redeliver_webhook""#;
+
+fn unix_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64
+}
 
 fn in_spanish(session: &Session) -> String {
     format!("{}; locale=es", session.cookie)
@@ -389,7 +425,9 @@ async fn redeliver_requeues_audits_and_refuses_pending_and_too_soon() {
     let (newer, older) = (listed[0].id.to_string(), listed[1].id.to_string());
     let alice = s.gq.login("alice").await;
 
+    let before = unix_ms();
     let queued = s.redeliver(&alice, &older).await;
+    let after = unix_ms();
     assert_eq!(queued.status, StatusCode::OK, "{}", queued.body);
     assert!(queued.body.contains("delivery queued again."), "{}", queued.body);
     let shown = rows(&queued.body);
@@ -421,6 +459,8 @@ async fn redeliver_requeues_audits_and_refuses_pending_and_too_soon() {
         "{}",
         pending.body
     );
+    let stamp = s.hold_cooldown().await;
+    assert!((before..=after).contains(&stamp), "{before} {stamp} {after}");
     let too_soon = s.redeliver(&alice, &newer).await;
     assert!(too_soon.body.contains("try again in "), "{}", too_soon.body);
     let es = Session {

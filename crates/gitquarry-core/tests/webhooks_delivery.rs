@@ -11,7 +11,7 @@ use gitquarry_core::events::{self, IssueAction, MergeRequestAction, RefUpdate, R
 use gitquarry_core::storage::entities::{OwnerRef, Visibility};
 use gitquarry_core::storage::merge_requests::ReviewVerdict;
 use gitquarry_core::storage::uid::Uid;
-use gitquarry_core::storage::{audit, get_json, list_all_keys};
+use gitquarry_core::storage::{Cas, audit, get_json, list_all_keys};
 use gitquarry_core::webhooks::delivery::{
     self, Clock, DISABLED_REASON, DeliveryFailure, DeliveryId, DeliveryStatus, DeliverySummary, Engine, MAX_ATTEMPTS,
     MAX_PAYLOAD_BYTES, RedeliverError, retry_delay,
@@ -956,6 +956,28 @@ async fn a_redirect_is_not_followed() {
     assert_eq!(redirected.last_error, Some(DeliveryFailure::Redirect));
 }
 
+/// Stamps the webhook's last redelivery `ahead` of now. The cooldown runs on
+/// the wall clock, not the engine's, and a loaded machine can spend all of it
+/// between two calls.
+async fn hold_cooldown(ctx: &AppContext, uid: &Uid, id: &WebhookId, ahead: Duration) {
+    let webhooks = s3db::Collection::new_owned(format!("{}/{uid}/webhooks", gitquarry_core::storage::REPOS_PREFIX))
+        .without_history();
+    let backend = ctx.backend();
+    let (record, etag) = webhooks
+        .get::<serde_json::Value>(backend.as_ref(), &ctx.cipher, id.as_str())
+        .await
+        .unwrap();
+    let mut record = record.unwrap();
+    assert_ne!(record["redelivered_at_ms"], 0, "no redelivery was stamped");
+    let until = SystemTime::now().duration_since(UNIX_EPOCH).unwrap() + ahead;
+    record["redelivered_at_ms"] = (until.as_millis() as u64).into();
+    let written = webhooks
+        .put(backend.as_ref(), &ctx.cipher, id.as_str(), &record, etag.as_deref())
+        .await
+        .unwrap();
+    assert!(matches!(written, Cas::Ok));
+}
+
 #[tokio::test]
 async fn a_redelivery_keeps_its_id_and_body_and_signs_with_the_current_secret() {
     let s = setup().await;
@@ -995,8 +1017,16 @@ async fn a_redelivery_keeps_its_id_and_body_and_signs_with_the_current_secret() 
         Err(RedeliverError::Pending)
     ));
     assert_eq!(s.engine.poll().await.unwrap(), 1, "a redelivery is picked up at once");
+    let ahead = Duration::from_secs(3600);
+    hold_cooldown(&s.ctx, uid, &id, ahead).await;
     match delivery::redeliver(&s.ctx, uid, &id, &queued.id).await {
-        Err(RedeliverError::RateLimited { retry_after }) => assert!(retry_after <= Duration::from_secs(10)),
+        Err(RedeliverError::RateLimited { retry_after }) => {
+            let interval = delivery::REDELIVERY_INTERVAL;
+            assert!(
+                retry_after > interval && retry_after <= ahead + interval,
+                "{retry_after:?}"
+            );
+        }
         other => panic!("expected the rate limit, got {other:?}"),
     }
 
