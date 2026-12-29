@@ -312,3 +312,27 @@ async fn a_parent_is_set_and_cleared_and_the_kinds_are_listed() {
         .await;
     assert!(cleared.ok().json()["parent"].is_null());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn related_issues_through_the_cli() {
+    let server = Server::start_tracker().await;
+    for title in ["Login fails", "Audit keys"] {
+        server.gq(&["issue", "create", "-R", REPO, "--title", title]).await.ok();
+    }
+    let dry = server
+        .gq(&["issue", "related", "add", "-R", REPO, "1", "2", "--dry-run"])
+        .await;
+    assert!(dry.ok().stdout.contains("Would update"), "{}", dry.stdout);
+    let none = server
+        .gq(&["issue", "related", "list", "-R", REPO, "1", "--json"])
+        .await;
+    assert_eq!(none.ok().json()["items"], serde_json::json!([]));
+
+    server.gq(&["issue", "related", "add", "-R", REPO, "1", "2"]).await.ok();
+    let list = server.gq(&["issue", "related", "list", "-R", REPO, "2"]).await;
+    assert!(list.ok().stdout.contains("Login fails"), "{}", list.stdout);
+    let removed = server
+        .gq(&["issue", "related", "remove", "-R", REPO, "2", "1", "--json"])
+        .await;
+    assert_eq!(removed.ok().json()["items"], serde_json::json!([]));
+}

@@ -137,6 +137,9 @@ Examples:
     /// List, add, edit and delete comments
     #[command(subcommand)]
     Comment(CommentCommand),
+    /// List, add and remove the issues related to one
+    #[command(subcommand)]
+    Related(RelatedCommand),
     /// Run up to 100 creates, edits, closes, reopens and comments from a JSON file in one request
     #[command(after_help = "\
 The input is `{\"operations\": [...]}` or the bare array. Each operation has `op` (create, edit,
@@ -220,6 +223,33 @@ Example:
         #[command(flatten)]
         write: WriteArgs,
     },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum RelatedCommand {
+    /// List the issues related to one
+    #[command(after_help = "Example:\n  gq issue related list -R team/api 12 --json")]
+    List {
+        #[command(flatten)]
+        issue: Numbered,
+    },
+    /// Relate an issue to others of its repo; a link both issues show, with no other effect
+    #[command(after_help = "Example:\n  gq issue related add -R team/api 12 21 30")]
+    Add(RelatedArgs),
+    /// Take away the links between an issue and others
+    #[command(after_help = "Example:\n  gq issue related remove -R team/api 12 21")]
+    Remove(RelatedArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct RelatedArgs {
+    #[command(flatten)]
+    issue: Numbered,
+    /// The other issues' numbers
+    #[arg(required = true, value_name = "OTHER")]
+    others: Vec<u64>,
+    #[command(flatten)]
+    write: WriteArgs,
 }
 
 /// An action that takes nothing but the issue.
@@ -359,6 +389,7 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
         Command::Close(args) => change(ctx, &client, "close", ("Closed", "Would close"), args).await?,
         Command::Reopen(args) => change(ctx, &client, "reopen", ("Reopened", "Would reopen"), args).await?,
         Command::Comment(command) => comment(command, ctx, &client).await?,
+        Command::Related(command) => related(command, ctx, &client).await?,
         Command::Batch { repo, input, write } => {
             let operations = operations(&read_text(&input)?)?;
             let url = client.repo_resource(&repo.repo, &["issues", "batch"]).await?;
@@ -447,6 +478,47 @@ async fn comment(command: CommentCommand, ctx: &Ctx, client: &Client) -> Result<
         }
     }
     Ok(())
+}
+
+async fn related(command: RelatedCommand, ctx: &Ctx, client: &Client) -> Result<()> {
+    let (field, args) = match command {
+        RelatedCommand::List { issue } => {
+            let body = client.get(issue_url(client, &issue, &["related"]).await?).await?;
+            ctx.out.show(&body, related_table);
+            ctx.out.more(&body);
+            return Ok(());
+        }
+        RelatedCommand::Add(args) => ("add", args),
+        RelatedCommand::Remove(args) => ("remove", args),
+    };
+    let url = issue_url(client, &args.issue, &["related"]).await?;
+    let fields = json!({ field: args.others });
+    let answer = client.write(Method::POST, url, Some(&fields), &args.write).await?;
+    ctx.out.show(&answer, |body| {
+        let number = args.issue.number;
+        let head = outcome(
+            &args.write,
+            &format!("Updated what #{number} is related to"),
+            &format!("Would update what #{number} is related to"),
+        );
+        format!("{head}:\n{}", related_table(body))
+    });
+    Ok(())
+}
+
+fn related_table(body: &Value) -> String {
+    let rows: Vec<Vec<String>> = output::items(body)
+        .iter()
+        .map(|issue| {
+            vec![
+                format!("#{}", output::field(issue, "number")),
+                output::field(issue, "status"),
+                output::field(issue, "kind"),
+                output::field(issue, "title"),
+            ]
+        })
+        .collect();
+    output::table(&["NUMBER", "STATUS", "KIND", "TITLE"], &rows)
 }
 
 async fn change(ctx: &Ctx, client: &Client, op: &str, verbs: (&str, &str), args: StateArgs) -> Result<()> {

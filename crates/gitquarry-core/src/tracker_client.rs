@@ -323,6 +323,30 @@ pub async fn edit_issue_relations(
     .await
 }
 
+/// `None` if `number` doesn't exist.
+pub async fn related_issues(tracker: &TrackerLink, uid: &Uid, number: u64) -> Result<Option<RelatedIssuesDto>> {
+    get(
+        tracker,
+        endpoint(tracker, uid, &["issues", &number.to_string(), "related"])?,
+    )
+    .await
+}
+
+/// The issues related to `number` afterwards.
+pub async fn edit_related_issues(
+    tracker: &TrackerLink,
+    uid: &Uid,
+    number: u64,
+    edit: &EditRelatedIssuesRequest,
+) -> Result<RelatedIssuesDto> {
+    post(
+        tracker,
+        endpoint(tracker, uid, &["issues", &number.to_string(), "related"])?,
+        edit,
+    )
+    .await
+}
+
 pub async fn close_issue(tracker: &TrackerLink, uid: &Uid, number: u64, actor: &str) -> Result<bool> {
     post(
         tracker,

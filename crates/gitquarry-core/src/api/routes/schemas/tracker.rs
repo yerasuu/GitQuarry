@@ -185,6 +185,31 @@ pub(super) fn tracker() -> Vec<(&'static str, Value)> {
         ),
         ("IssueCommentCreate", comment.clone()),
         (
+            "RelatedIssues",
+            object(json!({
+                "items": {
+                    "type": "array",
+                    "items": object(json!({
+                        "number": { "type": "integer", "minimum": 1 },
+                        "title": text(),
+                        "status": { "type": "string", "enum": ["open", "closed"] },
+                        "kind": text_or_null(),
+                    })),
+                },
+                "unreadable": unreadable(),
+            })),
+        ),
+        (
+            "RelatedIssuesUpdate",
+            input(
+                &[],
+                json!({
+                    "add": { "type": "array", "maxItems": 50, "items": at["number"] },
+                    "remove": { "type": "array", "maxItems": 50, "items": at["number"] },
+                }),
+            ),
+        ),
+        (
             "IssueBatchRequest",
             input(
                 &["operations"],

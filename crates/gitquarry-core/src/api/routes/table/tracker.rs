@@ -197,6 +197,36 @@ pub(super) fn tracker_routes() -> Vec<Route> {
             ],
         ),
         Route::new(
+            "/repos/{uid}/issues/{number}/related",
+            "issue.related",
+            vec![
+                Op::get(
+                    "list_related_issues",
+                    tracker::list_related,
+                    Answer::json("RelatedIssues"),
+                )
+                .doc(
+                    "List the issues related to one",
+                    "Lowest number first, whole: an issue has at most 50. A related issue is only a link both \
+                     show; what blocks what is in the issue's own `blocks` and `blocked_by`.",
+                )
+                .needs(read),
+                Op::post(
+                    "edit_related_issues",
+                    tracker::edit_related,
+                    Answer::json("RelatedIssues"),
+                )
+                .doc(
+                    "Relate an issue to others",
+                    "Relates it to the issues in `add` and takes away the links to those in `remove`; the rest \
+                     stay, and one already so is left alone. Answers the issues related to it afterwards. The \
+                     issues are of the same repo, each named once.",
+                )
+                .needs(write)
+                .body(Body::Json("RelatedIssuesUpdate")),
+            ],
+        ),
+        Route::new(
             "/repos/{uid}/issues/{number}/comments/{comment_id}",
             "issue.comment",
             vec![

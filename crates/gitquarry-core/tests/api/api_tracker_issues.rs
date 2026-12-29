@@ -1011,3 +1011,50 @@ async fn locked_and_pinned_are_read_but_never_written_here() {
         .await;
     assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
 }
+
+fn related_numbers(page: &Page) -> Vec<u64> {
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let body = json(page);
+    let items = body["items"].as_array().unwrap();
+    items.iter().map(|issue| issue["number"].as_u64().unwrap()).collect()
+}
+
+#[tokio::test]
+async fn issues_are_related_and_unrelated_by_a_developer() {
+    let fx = fixture(true).await;
+    let alice = fx.token("alice", &[ApiScope::TrackerWrite]).await;
+    let bob = fx.token("bob", &[ApiScope::TrackerWrite]).await;
+    let one = fx.file(&alice, "one", "").await;
+    let two = fx.file(&alice, "two", "").await;
+    let path = format!("/issues/{one}/related");
+
+    let dry = fx
+        .post(&format!("{path}?dry_run=true"), &alice, json!({ "add": [two] }))
+        .await;
+    assert_eq!(related_numbers(&dry), [two]);
+    assert!(related_numbers(&fx.get(&path, &alice).await).is_empty());
+
+    let refused = fx.post(&path, &bob, json!({ "add": [two] })).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
+    for bad in [
+        json!({ "add": [one] }),
+        json!({ "add": [99] }),
+        json!({ "add": [two, two] }),
+        json!({ "blocks": [two] }),
+    ] {
+        let refused = fx.post(&path, &alice, bad.clone()).await;
+        assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{bad}: {}", refused.body);
+    }
+
+    let added = fx.post(&path, &alice, json!({ "add": [two] })).await;
+    assert_eq!(related_numbers(&added), [two]);
+    let other = fx.get(&format!("/issues/{two}/related"), &bob).await;
+    assert_eq!(related_numbers(&other), [one]);
+    assert_eq!(json(&other)["items"][0]["title"], "one");
+    assert_eq!(json(&other)["unreadable"], 0);
+
+    let removed = fx.post(&path, &alice, json!({ "remove": [two] })).await;
+    assert!(related_numbers(&removed).is_empty());
+    let missing = fx.get("/issues/99/related", &alice).await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND, "{}", missing.body);
+}
