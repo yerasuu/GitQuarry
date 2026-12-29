@@ -318,6 +318,30 @@ async fn no_kind_of_account_opens_a_repo_unconfirmed() {
     );
 }
 
+#[tokio::test]
+async fn no_kind_of_account_unarchives_a_repo_unconfirmed() {
+    let env = admins().await;
+    let _ = gitquarry_core::domain::repo::create(&env.ctx, "acme/site", None, None, None, Visibility::Public)
+        .await
+        .unwrap()
+        .unwrap();
+    let repo = env.ctx.resolve_repo("acme/site").await.unwrap().unwrap();
+    gitquarry_test_support::set_archived(&env.ctx, &repo, true).await;
+    let archived = async || repo.remote.get_repo_config().await.unwrap().0.archived;
+    let unarchive = [("visibility", "public")];
+    for name in ["pass", "code", "key", "oidc", "nothing"] {
+        let session = env.session(name, None).await;
+        let html = submit(&env, &session, "/acme/site", &unarchive, "").await;
+        assert!(html.contains("flash-err"), "{name}: {html}");
+        assert!(archived().await, "{name}");
+    }
+
+    let recent = json!({ "how": "oidc", "at": unix_secs() });
+    let oidc = env.session("oidc", Some(recent)).await;
+    submit(&env, &oidc, "/acme/site", &unarchive, "").await;
+    assert!(!archived().await);
+}
+
 /// Whoever picks the provider picks who it says is signing in.
 #[tokio::test]
 async fn the_provider_changes_only_once_confirmed() {

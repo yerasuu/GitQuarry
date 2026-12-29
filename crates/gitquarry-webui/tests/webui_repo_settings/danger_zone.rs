@@ -1,5 +1,6 @@
 use crate::support::*;
 use axum::http::StatusCode;
+use gitquarry_test_support::PASSWORD;
 
 #[tokio::test]
 async fn delete_repo_form_placeholders_the_full_name() {
@@ -46,8 +47,8 @@ async fn a_deleted_repo_shows_restore_and_purge_instead() {
 async fn an_archived_repo_can_be_unarchived_and_deleted() {
     let gq = Instance::new().await;
     let alice = gq.login("alice").await;
-    for archived in ["1", "", "1"] {
-        let saved = gq.save(&alice, &[("archived", archived)]).await;
+    for (archived, reauth) in [("1", ""), ("", PASSWORD), ("1", "")] {
+        let saved = gq.save(&alice, &[("archived", archived), ("reauth", reauth)]).await;
         assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
         assert_eq!(gq.config().await.archived, archived == "1");
     }

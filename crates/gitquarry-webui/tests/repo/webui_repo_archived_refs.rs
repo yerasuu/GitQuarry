@@ -8,7 +8,7 @@ use gitquarry_core::auth::entities::Permission;
 use gitquarry_core::domain::repo;
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_i18n::Locale;
-use gitquarry_test_support::{Page, Session, Work, ctx, git};
+use gitquarry_test_support::{PASSWORD, Page, Session, Work, ctx, git};
 use std::sync::Arc;
 
 const REFUSAL: &str = "the repo is archived and read-only: unarchive it first";
@@ -144,7 +144,8 @@ async fn an_unarchived_repo_takes_changes_to_its_refs_again() {
     let r = repo().await;
     let alice = r.member("alice", Permission::Owner).await;
     gitquarry_test_support::set_archived(&r.ctx, &r.resolved, true).await;
-    let saved = alice.post(&r.app, "/team/proj", &[("visibility", "public")]).await;
+    let unarchive = [("visibility", "public"), ("reauth", PASSWORD)];
+    let saved = alice.post(&r.app, "/team/proj", &unarchive).await;
     assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
     assert!(!r.resolved.remote.get_repo_config().await.unwrap().0.archived);
 

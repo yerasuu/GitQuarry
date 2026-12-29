@@ -27,8 +27,8 @@ async fn state(gq: &Instance) -> String {
         .filter(|e| e.target == REPO)
         .count();
     format!(
-        "{hooks:?} {mirrors:?} {publish:?} {} {} {:?} {audited}",
-        config.full_name, config.visibility, config.description
+        "{hooks:?} {mirrors:?} {publish:?} {} {} {} {:?} {audited}",
+        config.full_name, config.visibility, config.archived, config.description
     )
 }
 
@@ -213,6 +213,42 @@ async fn the_visibility_changes_only_once_confirmed_and_the_rest_without() {
     let page = gq.save(&alice, &fields).await;
     assert!(page.body.contains("flash-ok"), "{}", page.body);
     assert_eq!(gq.config().await.description.as_deref(), Some("only described"));
+}
+
+/// Unarchiving resumes the mirrors already set up. Archiving stops them, so it
+/// asks nothing, nor does what else is saved while the repo stays archived.
+#[tokio::test]
+async fn a_repo_is_unarchived_only_once_confirmed_and_archived_without() {
+    let gq = Instance::new().await;
+    let alice = gq.login("alice").await;
+    for description in ["archived", "still archived"] {
+        let page = gq
+            .save(&alice, &[("archived", "1"), ("description", description)])
+            .await;
+        assert!(page.body.contains("flash-ok"), "{}", page.body);
+        let config = gq.config().await;
+        assert!(config.archived);
+        assert_eq!(config.description.as_deref(), Some(description));
+    }
+
+    let unticked = r#"name="archived" value="1">"#;
+    let typed = r#"value="typed on the way""#;
+    let fields = [("description", "typed on the way")];
+    only_once_confirmed(&gq, &alice, &fields, &[unticked, typed]).await;
+    assert!(!gq.config().await.archived);
+}
+
+/// The save asked nothing because the repo it read wasn't archived.
+#[tokio::test]
+async fn a_repo_archived_during_an_unconfirmed_save_stays_archived() {
+    let mut gq = Instance::new().await;
+    let alice = gq.login("alice").await;
+    let archiving = gq.archived_before_the_next_save().await;
+    gq.save(&alice, &[("description", "typed before")]).await;
+    assert!(archiving.happened().await);
+    let config = gq.config().await;
+    assert!(config.archived);
+    assert_eq!(config.description, None);
 }
 
 #[tokio::test]

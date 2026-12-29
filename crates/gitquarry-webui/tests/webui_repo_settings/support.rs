@@ -5,9 +5,11 @@ use axum::body::Body;
 use axum::http::{Request, header};
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::entities::Permission;
+use gitquarry_core::storage::Backend;
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::webhooks::DestinationPolicy;
 use gitquarry_i18n::Locale;
+use gitquarry_test_support::interrupted::{Before, Interrupted};
 use gitquarry_test_support::undeletable::{Undeletable, refusing_deletes};
 pub use gitquarry_test_support::{Page, Session};
 use std::sync::Arc;
@@ -85,6 +87,25 @@ impl Instance {
         self.ctx = Arc::new(same_bucket(Arc::new(cached), "server"));
         self.app = gitquarry_webui::webui::router(Arc::clone(&self.ctx));
         elsewhere
+    }
+
+    /// Another process archives the repo right before the next write of its config.
+    pub async fn archived_before_the_next_save(&mut self) -> Arc<Interrupted> {
+        let same_bucket = |backend, dir: &str| AppContext {
+            backend,
+            cipher: Arc::clone(&self.ctx.cipher),
+            ..gitquarry_test_support::ctx(&self._dir.path().join(dir))
+        };
+        let bucket = Arc::clone(&self.ctx.backend);
+        let elsewhere = same_bucket(Arc::clone(&bucket), "elsewhere");
+        let repo = elsewhere.resolve_repo(REPO).await.unwrap().unwrap();
+        let config = format!("repos/{}/.conf/config.json", repo.uid);
+        let archiving = Arc::new(Interrupted::new(bucket, Before::Put, config, async move {
+            gitquarry_test_support::set_archived(&elsewhere, &repo, true).await;
+        }));
+        self.ctx = Arc::new(same_bucket(Arc::clone(&archiving) as Arc<dyn Backend>, "server"));
+        self.app = gitquarry_webui::webui::router(Arc::clone(&self.ctx));
+        archiving
     }
 
     pub async fn user(&self, username: &str, is_admin: bool) {

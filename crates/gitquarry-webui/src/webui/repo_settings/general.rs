@@ -27,7 +27,8 @@ use maud::{Html, html};
 /// namespace in lockstep. Recomputing it here on every save also self-heals
 /// any repo a stale build of this form already mismatched.
 ///
-/// Changing the visibility takes confirming who does it; the rest doesn't.
+/// Changing the visibility takes confirming who does it, and so does
+/// unarchiving, which resumes the mirrors already set up; the rest doesn't.
 pub(super) async fn save_conf(
     ctx: &gitquarry_core::app::AppContext,
     headers: &HeaderMap,
@@ -50,10 +51,11 @@ pub(super) async fn save_conf(
         Ok(description) => description,
         Err(e) => return Ok(FlashOutcome::Invalid(e.to_string())),
     };
-    // Written over this same read, so a visibility changed since isn't put back
-    // unconfirmed.
+    // Written over this same read, so a visibility changed or a repo archived
+    // since isn't put back unconfirmed.
     let (current, etag) = resolved.remote.get_repo_config().await?;
-    if visibility != current.visibility
+    let unarchives = current.archived && !archived;
+    if (visibility != current.visibility || unarchives)
         && let Err(message) = reauth::confirm_access_change(ctx, headers, &form.reauth, locale).await
     {
         return Ok(FlashOutcome::Invalid(message));
@@ -143,7 +145,7 @@ pub(super) fn render_repo_conf_form(
                 }
             }
             (confirm.field("repo-reauth", locale))
-            p class="hint" { (t::visibility_confirm_hint(locale)) }
+            p class="hint" { (t::general_confirm_hint(locale)) }
             p { button type="submit" { (t::save_button(locale)) } }
         }
         }

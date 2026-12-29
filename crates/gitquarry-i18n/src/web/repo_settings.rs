@@ -199,9 +199,9 @@ msg!(visibility_unlisted_hint() {
     Locale::Es => "Oculto no es secreto: el nombre de un repo se puede adivinar, y quien lo conozca puede leerlo y clonarlo sin iniciar sesión. Solo evita que aparezca en el índice, la búsqueda, los perfiles y la federación. Para restringir la lectura, elige privado.",
     Locale::En => "Unlisted is not secret: a repo's name can be guessed, and anyone who knows it can read and clone the repo without signing in. It only keeps the repo off the index, search, profiles and federation. To restrict reading, choose private.",
 });
-msg!(visibility_confirm_hint() {
-    Locale::Es => "Solo hace falta para cambiar la visibilidad.",
-    Locale::En => "Only needed to change the visibility.",
+msg!(general_confirm_hint() {
+    Locale::Es => "Solo hace falta para cambiar la visibilidad o desarchivar el repo, que reanuda sus mirrors.",
+    Locale::En => "Only needed to change the visibility or to unarchive the repo, which resumes its mirrors.",
 });
 msg!(archived_checkbox_hint() {
     Locale::Es => "rechaza pushes y cambios en ramas, etiquetas, releases y merge requests, se mantiene visible/clonable",
