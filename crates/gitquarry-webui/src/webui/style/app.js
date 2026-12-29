@@ -180,6 +180,13 @@ document.addEventListener("submit", (event) => {
     event.preventDefault();
     return;
   }
+  // The unsent texts `composer.js` keeps must not stay behind on a shared
+  // browser.
+  if (form.getAttribute("action") === "/_logout") {
+    Object.keys(localStorage)
+      .filter((key) => key.startsWith("gq-draft:"))
+      .forEach((key) => localStorage.removeItem(key));
+  }
   if (form.hasAttribute("data-live-search")) {
     event.preventDefault();
     clearTimeout(liveSearchTimer);

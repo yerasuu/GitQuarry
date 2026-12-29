@@ -208,6 +208,30 @@ msg!(composer_sample_column() { Locale::Es => "columna", Locale::En => "column" 
 msg!(composer_sample_summary() { Locale::Es => "resumen", Locale::En => "summary" });
 msg!(composer_sample_details() { Locale::Es => "contenido", Locale::En => "content" });
 msg!(composer_heading(level: u8) { Locale::Es => "título de nivel {level}", Locale::En => "heading level {level}" });
+msg!(composer_draft_saved() {
+    Locale::Es => "borrador guardado solo en este navegador: el texto de este cuadro, 7 días o hasta enviarlo o cerrar sesión",
+    Locale::En => "draft saved in this browser only: the text of this box, for 7 days or until you send it or sign out",
+});
+msg!(composer_draft_restored() {
+    Locale::Es => "borrador recuperado de este navegador",
+    Locale::En => "draft restored from this browser",
+});
+msg!(composer_draft_older() {
+    Locale::Es => "hay un borrador de una versión anterior de este texto",
+    Locale::En => "there is a draft of an earlier version of this text",
+});
+msg!(composer_draft_failed() {
+    Locale::Es => "este navegador no permite guardar el borrador",
+    Locale::En => "this browser does not allow saving the draft",
+});
+msg!(composer_draft_restore() {
+    Locale::Es => "recuperar borrador",
+    Locale::En => "restore draft",
+});
+msg!(composer_draft_discard() {
+    Locale::Es => "descartar borrador",
+    Locale::En => "discard draft",
+});
 msg!(composer_suggest_too_long(max: usize) {
     Locale::Es => "la consulta supera los {max} caracteres",
     Locale::En => "the query is over {max} characters",

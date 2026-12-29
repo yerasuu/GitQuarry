@@ -1,6 +1,8 @@
 // Write/Preview tabs, side-by-side and full-screen views, a markdown toolbar, keyboard shortcuts and list
 // continuation over a textarea, progressive enhancement only: without this
-// file the textarea is a plain field that submits as before.
+// file the textarea is a plain field that submits as before. Unsent text is
+// kept as a draft in `localStorage`; `app.js` drops the drafts on sign out,
+// so the `gq-draft:` prefix is shared with it.
 //
 // Reads what `repo::issues::composer` renders: `textarea[data-composer]`
 // carrying `data-preview-url`, `data-repo` and the localized labels as
@@ -208,6 +210,9 @@
 
   // Long enough that typing does not send a request per word.
   const LIVE_PREVIEW_DELAY_MS = 700;
+  const DRAFT_PREFIX = "gq-draft:";
+  const DRAFT_DELAY_MS = 500;
+  const DRAFT_LIFE_MS = 7 * 24 * 60 * 60 * 1000;
   const SUGGEST_DELAY_MS = 150;
   // A trigger counts only at the start of a word, so `a@b.c` and `x#1` in the
   // middle of a token are left alone.
@@ -393,6 +398,135 @@
     };
   }
 
+  // `null` for anything that is not a draft this script wrote and still honours.
+  function readDraft(key) {
+    try {
+      const draft = JSON.parse(localStorage.getItem(key));
+      return draft && typeof draft.text === "string" && Date.now() - draft.at < DRAFT_LIFE_MS ? draft : null;
+    } catch (error) {
+      // Storage turned off, or a value something else left there.
+      console.warn("composer: draft not read", error);
+      return null;
+    }
+  }
+
+  // `null` removes it. `false` if the browser refused.
+  function writeDraft(key, draft) {
+    try {
+      if (draft) localStorage.setItem(key, JSON.stringify(draft));
+      else localStorage.removeItem(key);
+      return true;
+    } catch (error) {
+      console.warn("composer: draft not written", error);
+      return false;
+    }
+  }
+
+  function pruneDrafts() {
+    try {
+      Object.keys(localStorage).forEach(function (key) {
+        if (key.startsWith(DRAFT_PREFIX) && !readDraft(key)) localStorage.removeItem(key);
+      });
+    } catch (error) {
+      console.warn("composer: drafts not pruned", error);
+    }
+  }
+
+  // One per account, page and box, so that nobody is offered another's text.
+  function draftKey(area) {
+    const profile = document.querySelector('#topbar a[href^="/_profile/"]');
+    const query = new URLSearchParams(location.search);
+    return DRAFT_PREFIX + [profile ? profile.getAttribute("href") : "", area.dataset.repo, location.pathname,
+      query.get("view"), query.get("number"), area.id].join("|");
+  }
+
+  // Saves the text while it differs from what the server sent, puts it back on
+  // the next visit and forgets it once the form is sent.
+  function drafts(area, form, root, label) {
+    const key = draftKey(area);
+    const status = el("span", { role: "status" });
+    const restore = el("button", { type: "button", class: "composer-view" }, label("draft-restore"));
+    const discard = el("button", { type: "button", class: "composer-view" }, label("draft-discard"));
+    const line = el("div", { class: "composer-draft muted" });
+    line.append(status, restore, discard);
+    root.append(line);
+
+    let timer = null;
+    let offered = null;
+    let sent = false;
+
+    function say(name) {
+      const text = name ? label(name) : "";
+      // Rewriting the same text would have it read out again.
+      if (status.textContent !== text) status.textContent = text;
+      restore.hidden = name !== "draft-older";
+      discard.hidden = !name || name === "draft-failed";
+      line.hidden = !name;
+    }
+
+    function save() {
+      clearTimeout(timer);
+      // An older draft stays until it is restored or discarded.
+      if (offered || sent) return;
+      const changed = area.value !== area.defaultValue;
+      const kept = writeDraft(key, changed ? { text: area.value, base: area.defaultValue, at: Date.now() } : null);
+      say(changed ? (kept ? "draft-saved" : "draft-failed") : "");
+    }
+
+    function put(text) {
+      area.value = text;
+      area.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+
+    say("");
+    const draft = readDraft(key);
+    if (draft && draft.text !== area.value) {
+      // Put back by itself only over the text it was written on, so an edit
+      // made by someone else meanwhile is not silently undone.
+      if (draft.base === area.defaultValue && area.value === area.defaultValue) {
+        area.value = draft.text;
+        say("draft-restored");
+      } else {
+        offered = draft;
+        say("draft-older");
+      }
+    }
+
+    area.addEventListener("input", function () {
+      sent = false;
+      clearTimeout(timer);
+      timer = setTimeout(save, DRAFT_DELAY_MS);
+    });
+    window.addEventListener("pagehide", function () {
+      if (timer) save();
+    });
+    // On `window`, after every listener that may still cancel the submit.
+    window.addEventListener("submit", function (event) {
+      if (event.target !== form || event.defaultPrevented) return;
+      clearTimeout(timer);
+      sent = true;
+      writeDraft(key, null);
+    });
+    restore.addEventListener("click", function () {
+      const text = offered.text;
+      offered = null;
+      put(text);
+      area.focus();
+    });
+    discard.addEventListener("click", function () {
+      clearTimeout(timer);
+      // Discarding an offered draft leaves what is in the box alone.
+      if (!offered) {
+        put(area.defaultValue);
+        clearTimeout(timer);
+      }
+      offered = null;
+      writeDraft(key, null);
+      say("");
+      area.focus();
+    });
+  }
+
   function enhance(area) {
     const id = area.id;
     const form = area.form;
@@ -443,6 +577,7 @@
     root.append(bar, toolbar, panes);
     const render = previewer(area, pane, csrf, label);
     suggestions(area, id, label);
+    drafts(area, form, root, label);
     // After `suggestions`, whose list takes Enter first while it is open.
     area.addEventListener("keydown", function (event) {
       if (event.defaultPrevented || event.isComposing) return;
@@ -522,5 +657,6 @@
     });
   }
 
+  pruneDrafts();
   document.querySelectorAll("textarea[data-composer]").forEach(enhance);
 })();
