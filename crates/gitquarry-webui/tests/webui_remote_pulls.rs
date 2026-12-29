@@ -573,7 +573,7 @@ async fn a_list_the_peer_left_everything_out_of_does_not_look_empty() {
     .await;
 
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
-    assert!(page.body.contains("1 pull requests"), "{}", page.body);
+    assert!(page.body.contains("1 pull request is left out"), "{}", page.body);
     assert!(!page.body.contains("(no pull requests"), "{}", page.body);
 }
 

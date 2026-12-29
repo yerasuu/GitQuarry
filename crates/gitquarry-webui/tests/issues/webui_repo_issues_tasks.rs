@@ -155,7 +155,7 @@ async fn markers_in_code_are_neither_counted_nor_toggled() {
     let created = issue::create(&f.tracker, &f.target, "Plan", body, "bob").await.unwrap();
     let (app, alice, _) = sessions(&f).await;
     let html = issue_page(&app, &alice, created.number).await;
-    assert!(html.contains("0/1 tasks"), "{html}");
+    assert!(html.contains(">0/1 task<"), "{html}");
     let version = version_of(&html);
 
     let page = toggle(&app, &alice, created.number, 1, &version).await;
