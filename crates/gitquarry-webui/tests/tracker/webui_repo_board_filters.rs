@@ -45,6 +45,7 @@ async fn mixed_board(f: &TrackerFixture) -> (axum::Router, Session) {
 
 /// Which of the three cards the page shows.
 fn shown(html: &str) -> Vec<&'static str> {
+    assert!(html.contains("#content:has(.board-columns) { max-width: none; }"));
     let (_, board) = html.split_once(r#"<div class="board-columns""#).unwrap();
     ["Fix Crash", "Write docs", "buy milk"]
         .into_iter()
