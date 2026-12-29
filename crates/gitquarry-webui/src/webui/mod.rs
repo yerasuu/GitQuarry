@@ -145,6 +145,7 @@ mod page_chrome;
 pub(crate) mod raw;
 mod raw_link;
 mod repo_link;
+mod request_log;
 mod robots;
 mod text_size;
 mod theme_pref;
@@ -778,6 +779,7 @@ pub fn router(ctx: Arc<AppContext>) -> Router {
         // -- picks whichever of br/gzip/zstd the client's `Accept-Encoding`
         // offers.
         .layer(tower_http::compression::CompressionLayer::new())
+        .layer(axum::middleware::from_fn(request_log::middleware))
         .with_state(Arc::clone(&ctx))
 }
 

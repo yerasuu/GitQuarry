@@ -30,7 +30,7 @@ pub use fake_proxy::FakeProxy;
 pub use git::{Work, git};
 pub use git_flood::{FLOOD_ERROR, Flood, ManyRefs, flooding_remote, many_refs_remote, work_remote};
 pub use gpg::GpgHome;
-pub use logs::{warnings, warnings_and_errors};
+pub use logs::{debug_lines, warnings, warnings_and_errors};
 pub use ssh_server::ssh_server;
 pub use tracker::{
     CoreApiPort, TrackerFixture, blank_board, serve_core_tracker_api, spawn_counted_tracker, spawn_tracker,

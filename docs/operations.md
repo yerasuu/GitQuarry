@@ -79,6 +79,22 @@ signal exits at once with status 1. Core's own loopback APIs for the modules
 are not drained and stay up until core exits, so stop the modules after the
 core, or give them the same stop timeout.
 
+### Request log
+
+The server logs one line per HTTP request, git and the APIs included, at
+`debug`, so none by default. `RUST_LOG=info,webui::request=debug` turns them on:
+
+```
+DEBUG webui::request: request method=GET path="/alice/site/info/refs" status=200 elapsed_ms=12
+```
+
+`elapsed_ms` runs until the response starts, not until a long download ends. A
+line without `status` is a client that left before the answer. The query, the
+headers and the client's address are never in it, and a long run of letters
+and digits in the path, which could be a token, shows as `[redacted]` (commit
+hashes too). The calls between the server and its modules, and the setup
+wizard, aren't logged.
+
 ### Health endpoints
 
 Both are unauthenticated `GET`s with a plain-text body and no version in it.

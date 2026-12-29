@@ -37,6 +37,7 @@ mod webui_merge_abandoned;
 mod webui_merge_reads;
 mod webui_page_chrome;
 mod webui_private_source_name;
+mod webui_request_log;
 mod webui_routes;
 mod webui_saved_notices;
 mod webui_text_size;
