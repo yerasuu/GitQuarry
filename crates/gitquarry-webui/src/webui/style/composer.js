@@ -1,4 +1,4 @@
-// Write/Preview tabs, a markdown toolbar, keyboard shortcuts and list
+// Write/Preview tabs, side-by-side and full-screen views, a markdown toolbar, keyboard shortcuts and list
 // continuation over a textarea, progressive enhancement only: without this
 // file the textarea is a plain field that submits as before.
 //
@@ -206,6 +206,8 @@
     });
   }
 
+  // Long enough that typing does not send a request per word.
+  const LIVE_PREVIEW_DELAY_MS = 700;
   const SUGGEST_DELAY_MS = 150;
   // A trigger counts only at the start of a word, so `a@b.c` and `x#1` in the
   // middle of a token are left alone.
@@ -336,6 +338,61 @@
     area.addEventListener("blur", close);
   }
 
+  // The server's rendering of the textarea into `pane`. A text already shown is
+  // not asked for again.
+  function previewer(area, pane, csrf, label) {
+    let pending = null;
+    let shown = null;
+    return function () {
+      const text = area.value;
+      if (text === shown) return;
+      if (pending) pending.abort();
+      shown = text;
+      if (text.trim() === "") {
+        pane.textContent = label("empty");
+        return;
+      }
+      // A refresh of the side-by-side view keeps the old rendering meanwhile.
+      if (!pane.firstElementChild) pane.textContent = label("loading");
+      pending = new AbortController();
+      const body = new URLSearchParams({ repo: area.dataset.repo || "", body: text, csrf: csrf.value });
+      fetch(area.dataset.previewUrl, {
+        method: "POST",
+        body: body,
+        credentials: "same-origin",
+        signal: pending.signal,
+      })
+        .then(function (response) {
+          if (!response.ok) throw new Error(String(response.status));
+          return response.text();
+        })
+        .then(function (html) {
+          pane.innerHTML = html;
+        })
+        .catch(function (error) {
+          if (error.name === "AbortError") return;
+          shown = null;
+          pane.textContent = label("failed");
+        });
+    };
+  }
+
+  // Makes everything outside `root` unreachable by Tab, pointer and screen
+  // reader, and returns what undoes it.
+  function isolate(root) {
+    const hidden = [];
+    for (let node = root; node !== document.body; node = node.parentElement) {
+      Array.from(node.parentElement.children).forEach(function (sibling) {
+        if (sibling === node || sibling.inert) return;
+        sibling.inert = true;
+        hidden.push(sibling);
+      });
+    }
+    return function () {
+      hidden.forEach(function (node) { node.inert = false; });
+    };
+  }
+
   function enhance(area) {
     const id = area.id;
     const form = area.form;
@@ -371,11 +428,20 @@
     roving(toolbar);
 
     const pane = el("div", { class: "composer-preview readme", id: id + "-preview", role: "tabpanel",
-      "aria-labelledby": id + "-tab-preview", "aria-live": "polite" });
+      "aria-labelledby": id + "-tab-preview" });
     pane.hidden = true;
 
+    const split = el("button", { type: "button", class: "composer-view", "aria-pressed": "false" }, label("split"));
+    const full = el("button", { type: "button", class: "composer-view", "aria-pressed": "false",
+      title: label("fullscreen") + " (Esc)" }, label("fullscreen"));
+    const bar = el("div", { class: "composer-bar" });
+    bar.append(tabs, split, full);
+    const panes = el("div", { class: "composer-panes" });
+
     area.parentNode.insertBefore(root, area);
-    root.append(tabs, toolbar, area, pane);
+    panes.append(area, pane);
+    root.append(bar, toolbar, panes);
+    const render = previewer(area, pane, csrf, label);
     suggestions(area, id, label);
     // After `suggestions`, whose list takes Enter first while it is open.
     area.addEventListener("keydown", function (event) {
@@ -392,48 +458,67 @@
       }
     });
 
-    let pending = null;
+    let previewing = false;
+    let sideBySide = false;
+    let timer = null;
+    let restore = null;
 
-    function show(previewing) {
-      area.hidden = previewing;
-      toolbar.hidden = previewing;
-      pane.hidden = !previewing;
+    function update() {
+      const tabbed = previewing && !sideBySide;
+      area.hidden = tabbed;
+      toolbar.hidden = tabbed;
+      pane.hidden = !previewing && !sideBySide;
+      tabs.hidden = sideBySide;
+      root.classList.toggle("composer-split", sideBySide);
+      // Beside the textarea the preview is not a tab's panel.
+      pane.setAttribute("role", sideBySide ? "region" : "tabpanel");
+      split.setAttribute("aria-pressed", String(sideBySide));
       write.setAttribute("aria-selected", String(!previewing));
       preview.setAttribute("aria-selected", String(previewing));
+      if (!pane.hidden) render();
     }
 
     write.addEventListener("click", function () {
-      if (pending) pending.abort();
-      show(false);
+      previewing = false;
+      update();
       area.focus();
     });
-
     preview.addEventListener("click", function () {
-      show(true);
-      if (area.value.trim() === "") {
-        pane.textContent = label("empty");
-        return;
+      previewing = true;
+      update();
+    });
+    split.addEventListener("click", function () {
+      sideBySide = !sideBySide;
+      previewing = false;
+      update();
+    });
+    area.addEventListener("input", function () {
+      clearTimeout(timer);
+      if (sideBySide) timer = setTimeout(render, LIVE_PREVIEW_DELAY_MS);
+    });
+
+    function fullScreen(on) {
+      if (on === Boolean(restore)) return;
+      root.classList.toggle("composer-full", on);
+      full.setAttribute("aria-pressed", String(on));
+      if (on) {
+        restore = isolate(root);
+      } else {
+        restore();
+        restore = null;
       }
-      pane.textContent = label("loading");
-      if (pending) pending.abort();
-      pending = new AbortController();
-      const body = new URLSearchParams({ repo: area.dataset.repo || "", body: area.value, csrf: csrf.value });
-      fetch(area.dataset.previewUrl, {
-        method: "POST",
-        body: body,
-        credentials: "same-origin",
-        signal: pending.signal,
-      })
-        .then(function (response) {
-          if (!response.ok) throw new Error(String(response.status));
-          return response.text();
-        })
-        .then(function (html) {
-          pane.innerHTML = html;
-        })
-        .catch(function (error) {
-          if (error.name !== "AbortError") pane.textContent = label("failed");
-        });
+    }
+
+    full.addEventListener("click", function () {
+      fullScreen(!restore);
+      if (!area.hidden) area.focus();
+    });
+    root.addEventListener("keydown", function (event) {
+      // The suggestion list closes on the first Escape and prevents this one.
+      if (event.key !== "Escape" || event.defaultPrevented || !restore) return;
+      event.preventDefault();
+      fullScreen(false);
+      full.focus();
     });
   }
 

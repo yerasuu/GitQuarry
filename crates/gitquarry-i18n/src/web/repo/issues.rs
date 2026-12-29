@@ -180,6 +180,8 @@ msg!(no_closed_issues_hint() { Locale::Es => "(sin tareas cerradas)", Locale::En
 
 msg!(composer_write() { Locale::Es => "escribir", Locale::En => "write" });
 msg!(composer_preview() { Locale::Es => "vista previa", Locale::En => "preview" });
+msg!(composer_split() { Locale::Es => "lado a lado", Locale::En => "side by side" });
+msg!(composer_fullscreen() { Locale::Es => "pantalla completa", Locale::En => "full screen" });
 msg!(composer_bold() { Locale::Es => "negrita", Locale::En => "bold" });
 msg!(composer_italic() { Locale::Es => "cursiva", Locale::En => "italic" });
 msg!(composer_code() { Locale::Es => "código", Locale::En => "code" });

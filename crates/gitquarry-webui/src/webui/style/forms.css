@@ -45,7 +45,13 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
    file's own doc comment for why. */
 
 /* The Write/Preview wrapper `composer.js` puts around a textarea. */
-.composer-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin-bottom: 4px; }
+.composer-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; border-bottom: 1px solid var(--border);
+                margin-bottom: 4px; }
+.composer-tabs { display: flex; gap: 4px; margin-right: auto; }
+.composer-tabs[hidden] { display: none; }
+.composer-view { cursor: pointer; }
+.composer-view[aria-pressed="true"] { background: var(--surface-3); }
+.composer-split .composer-view:first-of-type { margin-left: auto; }
 .composer-tab { background: none; border: 1px solid transparent; border-bottom: none; color: var(--muted); cursor: pointer; }
 .composer-tab[aria-selected="true"] { color: var(--fg); border-color: var(--border); background: var(--surface); }
 .composer-toolbar { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 4px; }
@@ -62,6 +68,21 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 .composer-suggest-key { font-weight: 600; }
 .composer-suggest-hint { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .composer-preview { min-height: 6em; padding: 4px 8px; border: 1px solid var(--border); background: var(--surface); }
+.composer-preview[hidden] { display: none; }
+.composer-split .composer-panes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.composer-split .composer-preview { max-height: 30em; overflow: auto; }
+.composer-full { position: fixed; inset: 0; z-index: 40; display: flex; flex-direction: column; padding: 8px;
+                 background: var(--bg); }
+.composer-full .composer-panes { flex: 1; min-height: 0; grid-template-rows: minmax(0, 1fr); }
+.composer-full:not(.composer-split) .composer-panes { display: flex; flex-direction: column; }
+.composer-full textarea, .composer-full:not(.composer-split) .composer-preview { flex: 1; min-height: 0; }
+.composer-full textarea { height: 100%; resize: none; }
+.composer-full .composer-preview { max-height: none; overflow: auto; }
+#content form .composer-split textarea, #content form .composer-full textarea { width: 100%; max-width: none; }
+@media (max-width: 640px) {
+  .composer-split .composer-panes { grid-template-columns: minmax(0, 1fr); }
+  .composer-full.composer-split .composer-panes { grid-template-rows: repeat(2, minmax(0, 1fr)); }
+}
 #issue-shortcuts { position: fixed; top: 20%; left: 50%; transform: translateX(-50%); z-index: 30; min-width: 18em;
                    padding: 8px 16px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
                    background: var(--surface); }

@@ -28,6 +28,8 @@ fn labels(locale: Locale) -> String {
     serde_json::json!({
         "write": t::composer_write(locale),
         "preview": t::composer_preview(locale),
+        "split": t::composer_split(locale),
+        "fullscreen": t::composer_fullscreen(locale),
         "empty": t::composer_preview_empty(locale),
         "loading": t::composer_preview_loading(locale),
         "failed": t::composer_preview_failed(locale),
