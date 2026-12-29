@@ -285,3 +285,30 @@ async fn list_groups_for_user_reads_the_index_and_drops_stale_pointers() {
             .is_empty()
     );
 }
+
+/// A subgroup under `acme.json` would be written below the key of that group's
+/// own record, which MinIO never lists.
+#[tokio::test]
+async fn a_group_named_like_a_json_file_takes_no_subgroups() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+    let locale = gitquarry_i18n::Locale::En;
+    let parent = Group {
+        uid: Uid::new(),
+        name: "acme.json".to_string(),
+        ..Default::default()
+    };
+    let _ = create(&ctx, "acme.json", None, Uid::new(), None, locale)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let refused = create(&ctx, "sub", None, Uid::new(), Some(&parent), locale)
+        .await
+        .unwrap_err();
+    assert!(
+        refused.to_string().contains("'acme.json' can't have subgroups"),
+        "{refused:#}"
+    );
+    assert_eq!(full_name("sub.json", None, locale).unwrap(), "sub.json");
+}

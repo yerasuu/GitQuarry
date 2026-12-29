@@ -150,13 +150,22 @@ async fn hold_parent(ctx: &AppContext, parent: Option<&Group>) -> Result<bool> {
 ///
 /// # Errors
 ///
-/// `segment` breaks the username rules, or the path would nest deeper than
-/// `access::MAX_GROUP_DEPTH`.
+/// `segment` breaks the username rules, a part of `parent`'s path ends in
+/// `.json`, or the path would nest deeper than `access::MAX_GROUP_DEPTH`.
 pub fn full_name(segment: &str, parent: Option<&Group>, locale: gitquarry_i18n::Locale) -> Result<String> {
     access::validate_username(segment)?; // same charset rules as a username
     let Some(parent) = parent else {
         return Ok(segment.to_string());
     };
+    // The subgroup's records would sit below the key of another group's, which
+    // MinIO leaves out of listings and `s3db` therefore refuses to write. It is
+    // refused on every store so a bucket can still be copied to one like that.
+    if parent.name.split('/').any(|part| part.ends_with(".json")) {
+        bail!(
+            "{}",
+            gitquarry_i18n::shared::auth::no_subgroups_under_json_name(locale, &parent.name)
+        );
+    }
     // `+ 1` for the segment about to be appended: the cap is on the resulting
     // path, and past it `ancestor_group_names` would stop short of the new
     // group, silently dropping its own members from every permission check

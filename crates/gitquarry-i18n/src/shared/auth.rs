@@ -411,6 +411,15 @@ msg!(
 );
 
 msg!(
+    /// A subgroup of a group whose path has a part ending in `.json` —
+    /// `auth::domain::group::full_name`.
+    no_subgroups_under_json_name(parent: &str) {
+        Locale::Es => "'{parent}' no puede tener subgrupos: una parte de su nombre acaba en '.json'",
+        Locale::En => "'{parent}' can't have subgroups: a part of its name ends in '.json'",
+    }
+);
+
+msg!(
     /// Deleting a group that still has subgroups — single call site
     /// (`auth::domain::group::delete`); their names are paths under this
     /// one, so freeing the namespace would let someone else claim it and
