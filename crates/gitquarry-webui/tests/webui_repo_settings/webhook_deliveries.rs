@@ -243,7 +243,7 @@ async fn the_log_shows_newest_first_what_each_delivery_did_and_never_its_body_or
     assert_eq!(rows.len(), 2, "{}", page.body);
 
     let pending = rows[0];
-    assert!(pending.contains("issues"), "{pending}");
+    assert!(pending.contains("tasks"), "{pending}");
     assert!(pending.contains(">pending<"), "{pending}");
     assert!(pending.contains("<td>1</td>"), "attempts: {pending}");
     assert!(pending.contains("<td>500</td>"), "{pending}");
