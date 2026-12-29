@@ -57,7 +57,7 @@ impl Head<'_> {
                     } @else {
                         h2 class="tracker-title" {
                             @if let Some(kind) = &issue.kind { (self.choices.badge(IssueField::Kind, kind, locale)) " " }
-                            "#" (issue.number) " " (issue.title)
+                            span class="muted" { "#" (issue.number) } " " (issue.title)
                             @if issue.locked { " " span class="badge warn" id="issue-locked-badge" { (t::locked_badge(locale)) } }
                             @if issue.pinned { " " span class="badge accent" id="issue-pinned-badge" { (t::pinned_badge(locale)) } }
                         }

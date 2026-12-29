@@ -8,6 +8,9 @@
 .issue-sidebar { grid-area: side; min-width: 0; }
 .issue-title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; }
 .issue-title-row .tracker-title { flex: 1 1 16rem; min-width: 0; }
+/* `#content` to outrank `readme.css`, which sizes `.tracker-title` like body text. */
+#content .issue-title-row h2.tracker-title { font-size: 1.45rem; font-weight: bold; line-height: 1.3; color: var(--fg);
+                                             margin: 0.4rem 0 0.1rem; }
 #content .issue-title-input { flex: 1 1 100%; min-width: 0; box-sizing: border-box; margin-top: 1rem; font-size: 1.2em; }
 .issue-head-actions { display: flex; align-items: center; gap: 0.4rem; }
 .issue-more { position: relative; }
