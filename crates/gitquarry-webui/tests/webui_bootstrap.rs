@@ -151,6 +151,18 @@ async fn the_startup_token_buys_a_grant_that_opens_the_admin_pages() {
     assert_eq!(users_page_status(&ctx, Some(&cookie)).await, StatusCode::OK);
 }
 
+/// A grant opens pages that can carry secrets, such as a webhook's URL, with no
+/// session cookie to mark them.
+#[tokio::test]
+async fn a_page_opened_with_a_grant_is_not_cached() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
+    let cookie = exchange_token(&ctx).await;
+    let page = get(&ctx, "/_users", Some(&cookie)).await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert_eq!(page.headers[header::CACHE_CONTROL], "private, no-store");
+}
+
 #[tokio::test]
 async fn a_wrong_token_buys_nothing() {
     let dir = tempfile::tempdir().unwrap();

@@ -1004,14 +1004,16 @@ const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self'; \
 
 async fn security_headers(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
     // Checked before the request is consumed. A response rendered for a
-    // logged-in session can carry things no shared cache should keep — a
-    // private repo's tree, `/_users`, `/_settings` — and this app sets no
-    // cache headers at all otherwise, which leaves browsers and any
-    // intermediary free to heuristically cache them. Keyed on "is there a
-    // session cookie" rather than on the route, so a page that becomes
+    // logged-in session, or for a first-boot grant, can carry things no
+    // shared cache should keep (a private repo's tree, `/_users`, a webhook's
+    // URL), and this app sets no cache headers at all otherwise, which leaves
+    // browsers and any intermediary free to heuristically cache them. Keyed on
+    // "is there such a cookie" rather than on the route, so a page that becomes
     // sensitive later can't be forgotten here; anonymous responses (the
     // public browse surface this project is largely about) stay cacheable.
-    let authenticated = cookies::get_cookie(req.headers(), crate::auth::web::login::SESSION_COOKIE).is_some();
+    let authenticated = [crate::auth::web::login::SESSION_COOKIE, bootstrap::BOOTSTRAP_COOKIE]
+        .iter()
+        .any(|name| cookies::get_cookie(req.headers(), name).is_some());
     let mut resp = next.run(req).await;
     let headers = resp.headers_mut();
     if authenticated {
