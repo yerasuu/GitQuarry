@@ -37,7 +37,8 @@ pub enum IssueStatus {
 pub enum CloseReason {
     /// A user closed it: the close action, a transition or a board move.
     Manual,
-    /// Merging merge request `number`, whose text said `closes #N`.
+    /// Merging merge request `number`, linked to close it or whose text said
+    /// `closes #N`.
     MergeRequest { number: u64 },
     #[serde(other)]
     Unknown,

@@ -1,7 +1,7 @@
 //! Issue handlers: list/get/create/edit/change/relations/close/reopen and
 //! state/field id lookups.
 
-use super::dto::{issue_ref_dto, issue_refs_dto, issue_summary};
+use super::dto::{issue_ref_dto, issue_refs_dto, issue_summary, merge_request_issues_dto};
 use super::listing::IssueListings;
 use super::*;
 use crate::storage::issues::IssueMeta;
@@ -290,6 +290,64 @@ pub(super) async fn handler_merge_request_mentions(
             unreadable: mentions.unreadable,
         })
         .into_response(),
+        Err(e) => error_response(e),
+    }
+}
+
+pub(super) async fn handler_merge_request_issues(
+    State(state): State<Arc<TrackerState>>,
+    Path(number): Path<u64>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let target = match target_from(&params) {
+        Ok(t) => t,
+        Err(resp) => return *resp,
+    };
+    match issue::merge_request_issues(&state, &target, number).await {
+        Ok(Some(linked)) => Json(merge_request_issues_dto(linked)).into_response(),
+        Ok(None) => json_error(StatusCode::NOT_FOUND, "no such merge request"),
+        Err(e) => error_response(e),
+    }
+}
+
+pub(super) async fn handler_merge_request_edit_issues(
+    State(state): State<Arc<TrackerState>>,
+    Path(number): Path<u64>,
+    Query(params): Query<HashMap<String, String>>,
+    Json(req): Json<EditMergeRequestIssuesRequest>,
+) -> Response {
+    let target = match target_from(&params) {
+        Ok(t) => t,
+        Err(resp) => return *resp,
+    };
+    let actor = match actor_from(&req.actor) {
+        Ok(actor) => actor,
+        Err(resp) => return *resp,
+    };
+    let edit = issue::MergeLinksEdit {
+        actor,
+        add: &req.add,
+        remove: &req.remove,
+        dry_run: req.dry_run,
+    };
+    match issue::edit_merge_request_issues(&state, &target, number, edit, API_LOCALE).await {
+        Ok(linked) => Json(merge_request_issues_dto(linked)).into_response(),
+        Err(e) => error_response(e),
+    }
+}
+
+pub(super) async fn handler_issue_merge_requests(
+    State(state): State<Arc<TrackerState>>,
+    Path(number): Path<u64>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let target = match target_from(&params) {
+        Ok(t) => t,
+        Err(resp) => return *resp,
+    };
+    match issue::linked_merge_requests(&state, &target, number).await {
+        Ok(Some(linked)) => Json(linked).into_response(),
+        Ok(None) => json_error(StatusCode::NOT_FOUND, "no such issue"),
         Err(e) => error_response(e),
     }
 }

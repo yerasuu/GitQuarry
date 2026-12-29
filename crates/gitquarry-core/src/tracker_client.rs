@@ -286,6 +286,49 @@ pub async fn merge_request_mentions(tracker: &TrackerLink, uid: &Uid, number: u6
     .await
 }
 
+/// The issues linked to merge request `number` and those its text closes;
+/// `None` if the repo has no such merge request.
+pub async fn merge_request_issues(
+    tracker: &TrackerLink,
+    uid: &Uid,
+    number: u64,
+) -> Result<Option<MergeRequestIssuesDto>> {
+    get(
+        tracker,
+        endpoint(tracker, uid, &["merge-requests", &number.to_string(), "issues"])?,
+    )
+    .await
+}
+
+/// The issues of merge request `number` afterwards. Tracker checks neither who
+/// `edit.actor` is nor whether the merge request may still change.
+pub async fn edit_merge_request_issues(
+    tracker: &TrackerLink,
+    uid: &Uid,
+    number: u64,
+    edit: &EditMergeRequestIssuesRequest,
+) -> Result<MergeRequestIssuesDto> {
+    post(
+        tracker,
+        endpoint(tracker, uid, &["merge-requests", &number.to_string(), "issues"])?,
+        edit,
+    )
+    .await
+}
+
+/// The merge requests linked to issue `number`; `None` if it doesn't exist.
+pub async fn linked_merge_requests(
+    tracker: &TrackerLink,
+    uid: &Uid,
+    number: u64,
+) -> Result<Option<Vec<IssueMergeRequestDto>>> {
+    get(
+        tracker,
+        endpoint(tracker, uid, &["issues", &number.to_string(), "merge-requests"])?,
+    )
+    .await
+}
+
 pub async fn create_issue(tracker: &TrackerLink, uid: &Uid, req: &CreateIssueRequest) -> Result<IssueSummary> {
     post(tracker, endpoint(tracker, uid, &["issues"])?, req).await
 }

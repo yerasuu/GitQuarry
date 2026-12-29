@@ -113,6 +113,15 @@ pub enum IssueEventKindDto {
     RelatedRemoved {
         issue: u64,
     },
+    /// Linked to merge request `number`, or whether merging it closes the
+    /// issue was chosen again.
+    MergeRequestLinked {
+        number: u64,
+        closes: bool,
+    },
+    MergeRequestUnlinked {
+        number: u64,
+    },
     Locked,
     Unlocked,
     Pinned,

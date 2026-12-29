@@ -218,7 +218,7 @@ async fn reconcile(state: &TrackerState, uid: &Uid, number: u64) -> Result<bool>
 /// abandoned by a write that died). Otherwise the damaged issues it says
 /// nothing about, usually none; an answer that leaves them out must say so. A
 /// read error counts as untrusted: the index never fails a view on its own.
-async fn trusted(state: &TrackerState, target: &TrackerTarget) -> Option<BTreeSet<u64>> {
+pub(super) async fn trusted(state: &TrackerState, target: &TrackerTarget) -> Option<BTreeSet<u64>> {
     let index_state = match index::read_state(state.backend.as_ref(), &target.uid).await {
         Ok(index_state) => index_state,
         Err(e) => {

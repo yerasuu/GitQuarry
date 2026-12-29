@@ -123,6 +123,10 @@ pub fn router(state: Arc<TrackerState>) -> Router {
             "/_internal/issues/{number}/related",
             get(issues::handler_issue_related).post(issues::handler_issue_edit_related),
         )
+        .route(
+            "/_internal/issues/{number}/merge-requests",
+            get(issues::handler_issue_merge_requests),
+        )
         .route("/_internal/issues/{number}/close", post(issues::handler_issue_close))
         .route("/_internal/issues/{number}/reopen", post(issues::handler_issue_reopen))
         .route(
@@ -146,6 +150,10 @@ pub fn router(state: Arc<TrackerState>) -> Router {
         .route(
             "/_internal/merge-requests/{number}/mentions",
             get(issues::handler_merge_request_mentions),
+        )
+        .route(
+            "/_internal/merge-requests/{number}/issues",
+            get(issues::handler_merge_request_issues).post(issues::handler_merge_request_edit_issues),
         )
         .route("/_internal/board", get(board::handler_board_get))
         .route("/_internal/board/columns", post(board::handler_board_add_column))

@@ -30,7 +30,8 @@ pub struct IssueRef {
     pub title: String,
     pub status: IssueStatus,
     pub kind: Option<String>,
-    /// Only in [`IssueRelations::children`].
+    /// Only in [`IssueRelations::children`] and on the issues of a merge
+    /// request.
     pub child: Option<ChildDetail>,
 }
 
@@ -149,6 +150,66 @@ fn child_refs(
             ..issue_ref(child, states)
         })
         .collect()
+}
+
+/// `shown`, in its order, each with what is around it: from the index when it
+/// can answer for them, else from a scan of every issue of the repo. An issue
+/// that an entry behind the index names wrongly is not counted.
+pub(in crate::domain::issue) async fn with_around(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    shown: &[IssueMeta],
+    states: &[WorkflowState],
+) -> Result<Vec<IssueRef>> {
+    if shown.is_empty() {
+        return Ok(Vec::new());
+    }
+    let shown: Vec<&IssueMeta> = shown.iter().collect();
+    let entries = match index::trusted(state, target).await {
+        Some(_unread) => index::entries(state, target, &shown).await,
+        None => None,
+    };
+    let Some(entries) = entries else {
+        let all = issues::list_readable_issues(&state.backend, &state.cipher, &target.uid)
+            .await?
+            .items;
+        let nested = nested_by_scan(&shown, &all);
+        let (fit, _named) = within_limit(&nested);
+        let status: HashMap<u64, IssueStatus> = all.iter().map(|issue| (issue.number, issue.status(states))).collect();
+        return Ok(child_refs(&shown, &nested, fit, states, |other| {
+            status.get(&other).copied()
+        }));
+    };
+    let mut nested: Vec<Nested> = shown
+        .iter()
+        .zip(entries)
+        .map(|(issue, links)| Nested {
+            blockers: links
+                .listed_in_blocks
+                .iter()
+                .chain(&issue.blocked_by)
+                .copied()
+                .collect(),
+            children: links.children,
+        })
+        .collect();
+    let (fit, named) = within_limit(&nested);
+    let named: Vec<u64> = named.into_iter().collect();
+    let found = issues::get_readable_issues(state.backend.as_ref(), &state.cipher, &target.uid, &named).await?;
+    let by_number: HashMap<u64, &IssueMeta> = found.issues.iter().map(|issue| (issue.number, issue)).collect();
+    for (issue, nested) in shown.iter().zip(&mut nested) {
+        let says =
+            |other: &u64, claim: &dyn Fn(&IssueMeta) -> bool| by_number.get(other).is_some_and(|other| claim(other));
+        nested
+            .children
+            .retain(|child| says(child, &|child| child.parent == Some(issue.number)));
+        nested.blockers.retain(|blocker| {
+            issue.blocked_by.contains(blocker) || says(blocker, &|blocker| blocker.blocks.contains(&issue.number))
+        });
+    }
+    Ok(child_refs(&shown, &nested, fit, states, |other| {
+        by_number.get(&other).map(|other| other.status(states))
+    }))
 }
 
 /// `None` if `number` doesn't exist. With the index trusted this reads the

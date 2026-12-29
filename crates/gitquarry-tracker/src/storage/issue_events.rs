@@ -57,7 +57,7 @@ pub enum IssueEventKind {
         state: String,
     },
     /// Moved into a terminal state because merge request `number` was
-    /// merged with `closes #N` in its text.
+    /// merged, linked to close it or with `closes #N` in its text.
     ClosedByMergeRequest {
         number: u64,
     },
@@ -100,6 +100,15 @@ pub enum IssueEventKind {
     },
     RelatedRemoved {
         issue: u64,
+    },
+    /// Linked to merge request `number`, or whether merging it closes this
+    /// issue was chosen again.
+    MergeRequestLinked {
+        number: u64,
+        closes: bool,
+    },
+    MergeRequestUnlinked {
+        number: u64,
     },
     Locked,
     Unlocked,

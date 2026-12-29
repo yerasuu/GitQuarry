@@ -23,6 +23,7 @@ pub mod events;
 mod index;
 mod levels;
 mod mentions;
+mod merge_links;
 mod moderation;
 mod relations;
 mod workflow;
@@ -33,6 +34,10 @@ pub use comments::{
     list_readable_comments,
 };
 pub use mentions::{MergeRequestMentions, merge_request_mentions};
+pub use merge_links::{
+    MergeLinksEdit, MergeRequestIssue, MergeRequestIssues, edit_merge_request_issues, linked_merge_requests,
+    merge_request_issues,
+};
 pub use moderation::{FlagChange, IssueFlag, MAX_PINNED, set_flag};
 pub use relations::{
     ChildAround, ChildDetail, IssueRef, IssueRefs, IssueRelations, RelatedEdit, RelatedIssues, RelationsEdit,

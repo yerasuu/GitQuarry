@@ -75,6 +75,21 @@ pub fn kind_nests_under(kinds: &[IssueChoice], child: Option<&str>, parent: Opti
     }
 }
 
+/// The deepest level whose kinds group work rather than being it: epics and
+/// features by default.
+const GROUPING_LEVEL: u8 = 2;
+
+/// Whether linking an issue of `kind` to a merge request closes it on merge
+/// when nobody says: yes, except for the kinds that group work, which one
+/// merge request seldom finishes.
+pub fn kind_closes_on_merge(kinds: &[IssueChoice], kind: Option<&str>) -> bool {
+    kinds
+        .iter()
+        .find(|choice| Some(choice.id.as_str()) == kind)
+        .and_then(|choice| choice.level)
+        .is_none_or(|level| level > GROUPING_LEVEL)
+}
+
 /// What a repo that never edited its priorities offers.
 pub fn default_issue_priorities() -> Vec<IssueChoice> {
     choices(&[

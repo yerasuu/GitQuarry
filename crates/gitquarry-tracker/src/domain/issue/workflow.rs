@@ -2,6 +2,7 @@
 //! workflow states, with `close`/`reopen` as the shorthand pairs, and the
 //! auto-close a merged merge request triggers.
 
+use super::merge_links::closed_by_merging;
 use super::{first_state, workflow_states};
 use crate::domain::DomainError;
 use crate::i18n;
@@ -23,7 +24,7 @@ const CLOSING_KEYWORDS: &[&str] = &[
 
 /// Only `#N` follows a keyword here: `closes !N` names a merge request, which
 /// a merge never closes, so it is ignored rather than read as issue N.
-fn closing_issue_numbers(text: &str) -> Vec<u64> {
+pub(super) fn closing_issue_numbers(text: &str) -> Vec<u64> {
     let lower = text.to_ascii_lowercase();
     let bytes = lower.as_bytes();
     let mut numbers = Vec::new();
@@ -269,12 +270,18 @@ const CLOSE_MAX_RETRIES: u32 = 4;
 /// what used to be a `RepoEvent::MergeRequest{action: Merged}` in-process bus
 /// consumer before the binary split, now a pushed notification instead
 /// (core's push already carries `title`/`description`, no round trip back
-/// needed to fetch them). Best-effort per number, same tolerance the
+/// needed to fetch them). It closes the issues of
+/// [`closed_by_merging`]: the text's keywords and the merge request's links.
+/// Best-effort per number, same tolerance the
 /// in-process version already had: a nonexistent or already-closed issue
 /// number is silently skipped, since the merge that triggered this already
 /// succeeded. What closed the issue is recorded as a
 /// [`IssueEventKind::ClosedByMergeRequest`] event and the close reason, not
 /// as a comment; `actor`, who merged it, is the event's actor.
+///
+/// # Errors
+///
+/// The links can't be read, and nothing is closed.
 pub async fn close_referenced_by_merge_request(
     state: &TrackerState,
     target: &TrackerTarget,
@@ -287,7 +294,7 @@ pub async fn close_referenced_by_merge_request(
     // The merged MR already happened; losing the auto-close to a racing
     // editor is worth one bounded CAS retry, and a warning when even
     // that fails so the issue doesn't sit open unnoticed.
-    for issue_number in closing_issue_numbers(&format!("{title} {description}")) {
+    for issue_number in closed_by_merging(state, target, mr_number, title, description).await? {
         for attempt in 1..=CLOSE_MAX_RETRIES {
             match close_as(state, target, issue_number, actor, Some(mr_number), locale).await {
                 Ok(Cas::Ok) => break,

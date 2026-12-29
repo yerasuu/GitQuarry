@@ -694,6 +694,8 @@ async fn the_openapi_document_names_every_kind_of_event() {
         BlockedByRemoved { issue: 1 }
         RelatedAdded { issue: 1 }
         RelatedRemoved { issue: 1 }
+        MergeRequestLinked { number: 1, closes: true }
+        MergeRequestUnlinked { number: 1 }
         Locked {}
         Unlocked {}
         Pinned {}

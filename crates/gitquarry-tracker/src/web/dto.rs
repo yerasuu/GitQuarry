@@ -72,6 +72,23 @@ pub(super) fn issue_refs_dto(refs: issue::IssueRefs) -> IssueRefsDto {
     }
 }
 
+pub(super) fn merge_request_issues_dto(linked: issue::MergeRequestIssues) -> MergeRequestIssuesDto {
+    MergeRequestIssuesDto {
+        issues: linked
+            .issues
+            .into_iter()
+            .map(|linked| MergeRequestIssueDto {
+                issue: issue_ref_dto(linked.issue),
+                linked: linked.linked,
+                by_keyword: linked.by_keyword,
+                closes: linked.closes,
+            })
+            .collect(),
+        partial: linked.partial,
+        unreadable: linked.unreadable,
+    }
+}
+
 pub(super) fn comment_dto(id: String, comment: IssueComment, version: Option<String>) -> IssueCommentDto {
     IssueCommentDto {
         id,
@@ -105,6 +122,10 @@ pub(super) fn issue_event_dto(id: String, event: IssueEvent) -> IssueEventDto {
         IssueEventKind::BlockedByRemoved { issue } => IssueEventKindDto::BlockedByRemoved { issue },
         IssueEventKind::RelatedAdded { issue } => IssueEventKindDto::RelatedAdded { issue },
         IssueEventKind::RelatedRemoved { issue } => IssueEventKindDto::RelatedRemoved { issue },
+        IssueEventKind::MergeRequestLinked { number, closes } => {
+            IssueEventKindDto::MergeRequestLinked { number, closes }
+        }
+        IssueEventKind::MergeRequestUnlinked { number } => IssueEventKindDto::MergeRequestUnlinked { number },
         IssueEventKind::Locked => IssueEventKindDto::Locked,
         IssueEventKind::Unlocked => IssueEventKindDto::Unlocked,
         IssueEventKind::Pinned => IssueEventKindDto::Pinned,

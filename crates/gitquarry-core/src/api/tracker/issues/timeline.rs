@@ -55,7 +55,9 @@ impl EventKind {
     /// says nothing else.
     fn without_merge_request(kind: IssueEventKindDto) -> Option<Self> {
         match kind {
-            IssueEventKindDto::ReferencedByMergeRequest { .. } => None,
+            IssueEventKindDto::ReferencedByMergeRequest { .. }
+            | IssueEventKindDto::MergeRequestLinked { .. }
+            | IssueEventKindDto::MergeRequestUnlinked { .. } => None,
             IssueEventKindDto::ClosedByMergeRequest { .. } => {
                 Some(EventKind::Numberless(NumberlessKind::ClosedByMergeRequest))
             }
@@ -130,8 +132,8 @@ fn merge(comments: Vec<IssueCommentDto>, events: Vec<IssueEventDto>, reads_merge
 
 /// `GET /_api/v1/repos/{uid}/issues/{number}/timeline`: one page of the
 /// issue's comments and events, oldest first. A mention from a merge request
-/// is left out for a token that can't read the repo's merge requests, and a
-/// close by one comes without its number.
+/// or a link to one is left out for a token that can't read the repo's merge
+/// requests, and a close by one comes without its number.
 pub(in crate::api) async fn timeline(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,

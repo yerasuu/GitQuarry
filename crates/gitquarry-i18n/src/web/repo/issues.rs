@@ -376,6 +376,12 @@ msg!(event_related_removed() {
     Locale::Es => "quitó la relación con",
     Locale::En => "removed the relation to",
 });
+msg!(event_merge_request_linked() { Locale::Es => "la enlazó con", Locale::En => "linked it to" });
+msg!(event_merge_request_linked_closing() {
+    Locale::Es => "(se cierra al fusionar)",
+    Locale::En => "(closes on merge)",
+});
+msg!(event_merge_request_unlinked() { Locale::Es => "quitó el enlace con", Locale::En => "unlinked it from" });
 msg!(event_locked() { Locale::Es => "bloqueo la conversacion", Locale::En => "locked the conversation" });
 msg!(event_unlocked() { Locale::Es => "desbloqueo la conversacion", Locale::En => "unlocked the conversation" });
 msg!(event_pinned() { Locale::Es => "fijo el issue", Locale::En => "pinned the issue" });
@@ -442,3 +448,13 @@ msg!(
         Locale::En => "some comments or changes of this issue are missing: {count} can't be read because the stored record is damaged; the server log says which",
     }
 );
+
+msg!(linked_merges_heading() { Locale::Es => "merge requests", Locale::En => "merge requests" });
+msg!(linked_merge_will_close(closes: &str) {
+    Locale::Es => "la cerrará: {closes}",
+    Locale::En => "will close it: {closes}",
+});
+msg!(linked_merge_closed(closes: &str) {
+    Locale::Es => "cerró esta tarea: {closes}",
+    Locale::En => "closed this task: {closes}",
+});

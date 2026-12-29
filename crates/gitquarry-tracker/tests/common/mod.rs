@@ -17,6 +17,8 @@ pub struct FakeCore {
     pub labels: Arc<Mutex<HashSet<String>>>,
     pub users: Arc<Mutex<HashSet<String>>>,
     pub merge_requests: Arc<Mutex<HashSet<u64>>>,
+    /// The description of each of `merge_requests` that has one.
+    pub merge_request_texts: Arc<Mutex<HashMap<u64, String>>>,
     /// Empty answers the default pair, same as core for a repo that never
     /// edited its workflow.
     pub workflow_states: Arc<Mutex<Vec<gitquarry_wire::tracker::WorkflowState>>>,
@@ -70,6 +72,13 @@ async fn handler_merge_request(
     if fake.merge_requests.lock().unwrap().contains(&number) {
         axum::Json(gitquarry_wire::MergeRequestMeta {
             number,
+            description: fake
+                .merge_request_texts
+                .lock()
+                .unwrap()
+                .get(&number)
+                .cloned()
+                .unwrap_or_default(),
             ..Default::default()
         })
         .into_response()

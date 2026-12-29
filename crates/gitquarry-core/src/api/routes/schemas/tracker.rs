@@ -175,10 +175,11 @@ pub(super) fn tracker() -> Vec<(&'static str, Value)> {
                             "priority_changed", "kind_changed", "estimate_changed", "closed",
                             "closed_by_merge_request", "referenced_by_merge_request", "reopened", "state_changed",
                             "parent_changed", "blocks_added", "blocks_removed", "blocked_by_added",
-                            "blocked_by_removed", "related_added", "related_removed", "locked", "unlocked",
+                            "blocked_by_removed", "related_added", "related_removed", "merge_request_linked",
+                            "merge_request_unlinked", "locked", "unlocked",
                             "pinned", "unpinned", "unknown"
                         ],
-                        "description": "Of an `event`; `unknown` is one a newer tracker records, and `referenced_by_merge_request` is left out for a token that can't read the repo's merge requests, which gets `closed_by_merge_request` without its `number`. The fields of the type follow: `from`/`to`, `label`, `user`, `state`, `number`, `issue`.",
+                        "description": "Of an `event`; `unknown` is one a newer tracker records, and `referenced_by_merge_request`, `merge_request_linked` and `merge_request_unlinked` are left out for a token that can't read the repo's merge requests, which gets `closed_by_merge_request` without its `number`. The fields of the type follow: `from`/`to`, `label`, `user`, `state`, `number`, `closes`, `issue`.",
                     },
                 },
                 "additionalProperties": true,
@@ -204,6 +205,21 @@ pub(super) fn tracker() -> Vec<(&'static str, Value)> {
                         "title": text(),
                         "status": { "type": "string", "enum": ["open", "closed"] },
                         "kind": text_or_null(),
+                    })),
+                },
+                "unreadable": unreadable(),
+            })),
+        ),
+        (
+            "IssueMergeRequests",
+            object(json!({
+                "items": {
+                    "type": "array",
+                    "items": object(json!({
+                        "number": { "type": "integer", "minimum": 1 },
+                        "title": text(),
+                        "status": { "type": "string", "enum": ["open", "closed", "merged"] },
+                        "closes": { "type": "boolean", "description": "Merging it into a branch that closes issues closes this one." },
                     })),
                 },
                 "unreadable": unreadable(),

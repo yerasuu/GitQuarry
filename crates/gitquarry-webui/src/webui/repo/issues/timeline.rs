@@ -118,6 +118,13 @@ fn describe(kind: &IssueEventKindDto, repo_name: &str, locale: Locale) -> Html {
             }
             K::RelatedAdded { issue } => { (t::event_related_added(locale)) " " (issue_link(repo_name, *issue)) }
             K::RelatedRemoved { issue } => { (t::event_related_removed(locale)) " " (issue_link(repo_name, *issue)) }
+            K::MergeRequestLinked { number, closes } => {
+                (t::event_merge_request_linked(locale)) " " (merge_request_link(repo_name, *number))
+                @if *closes { " " (t::event_merge_request_linked_closing(locale)) }
+            }
+            K::MergeRequestUnlinked { number } => {
+                (t::event_merge_request_unlinked(locale)) " " (merge_request_link(repo_name, *number))
+            }
             K::Locked => { (t::event_locked(locale)) }
             K::Unlocked => { (t::event_unlocked(locale)) }
             K::Pinned => { (t::event_pinned(locale)) }

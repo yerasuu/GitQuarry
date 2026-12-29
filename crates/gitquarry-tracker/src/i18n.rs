@@ -204,6 +204,34 @@ gitquarry_i18n::msg!(
 );
 
 gitquarry_i18n::msg!(
+    merge_request_not_found(number: u64) {
+        Locale::Es => "no existe el merge request !{number}",
+        Locale::En => "no merge request !{number} exists",
+    }
+);
+
+gitquarry_i18n::msg!(
+    linked_named_twice(number: u64) {
+        Locale::Es => "#{number} aparece dos veces entre las tareas del merge request",
+        Locale::En => "#{number} is named twice among the merge request's issues",
+    }
+);
+
+gitquarry_i18n::msg!(
+    merge_request_too_many_issues(number: u64, max: usize) {
+        Locale::Es => "!{number} pasaría del máximo de {max} tareas enlazadas",
+        Locale::En => "!{number} would go over the maximum of {max} linked issues",
+    }
+);
+
+gitquarry_i18n::msg!(
+    issue_too_many_merge_requests(number: u64, max: usize) {
+        Locale::Es => "#{number} pasaría del máximo de {max} merge requests enlazados",
+        Locale::En => "#{number} would go over the maximum of {max} linked merge requests",
+    }
+);
+
+gitquarry_i18n::msg!(
     parent_cycle(number: u64) {
         Locale::Es => "#{number} ya cuelga de este issue; hacerlo su padre crearia un ciclo",
         Locale::En => "#{number} already sits under this issue; making it the parent would form a loop",

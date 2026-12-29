@@ -19,8 +19,8 @@ mod related;
 mod view;
 
 pub use related::{RelatedEdit, RelatedIssues, edit_related, related};
-pub(super) use view::issue_ref;
 pub use view::{ChildAround, ChildDetail, IssueRef, IssueRefs, IssueRelations, relations};
+pub(super) use view::{issue_ref, with_around};
 
 /// Per list. Every entry is a link on two issue pages and a mirror write
 /// when saved, so the cap bounds both.

@@ -453,6 +453,65 @@ pub struct RelatedIssuesDto {
     pub unreadable: usize,
 }
 
+/// An issue that merging a merge request bears on.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MergeRequestIssueDto {
+    /// With its [`IssueRefDto::child`], which tells what is around it.
+    pub issue: IssueRefDto,
+    /// Linked by hand, whatever the merge request's text says.
+    pub linked: bool,
+    /// The merge request's text says `closes #N`.
+    pub by_keyword: bool,
+    /// Whether a merge into a branch that closes issues closes it: what the
+    /// link says or, without one, the text.
+    pub closes: bool,
+}
+
+/// The issues linked to a merge request and those its text closes, lowest
+/// number first.
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct MergeRequestIssuesDto {
+    #[serde(default)]
+    pub issues: Vec<MergeRequestIssueDto>,
+    /// The text closes more issues than are listed here.
+    #[serde(default)]
+    pub partial: bool,
+    /// Issues missing from `issues` because they can't be parsed.
+    #[serde(default)]
+    pub unreadable: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkIssueDto {
+    pub number: u64,
+    /// `None` keeps what the link says; on a new one, closes an issue that the
+    /// text closes already or whose kind [`super::kind_closes_on_merge`].
+    #[serde(default)]
+    pub closes: Option<bool>,
+}
+
+/// Links issues to a merge request and takes such links away; the ones it
+/// names in neither list stay. The caller has checked that `actor` may edit
+/// the merge request and that it isn't merged.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EditMergeRequestIssuesRequest {
+    pub actor: String,
+    #[serde(default)]
+    pub add: Vec<LinkIssueDto>,
+    #[serde(default)]
+    pub remove: Vec<u64>,
+    /// Checks and answers as the edit would, and writes nothing.
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+/// A merge request linked to an issue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssueMergeRequestDto {
+    pub number: u64,
+    pub closes: bool,
+}
+
 /// Who moved the issue is recorded as who closed it when `state` is
 /// terminal.
 #[derive(Debug, Clone, Serialize, Deserialize)]
