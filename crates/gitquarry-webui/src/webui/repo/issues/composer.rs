@@ -19,15 +19,45 @@ pub(crate) fn composer_textarea(id: &str, repo_name: &str, content: &str, locale
     html! {
         textarea name="body" id=(id) rows="4" cols="60" data-composer="" data-repo=(repo_name)
             data-preview-url="/_markdown/preview" data-issues-suggest-url="/_issues/suggest"
-            data-users-suggest-url="/_users/suggest" data-label-suggestions=(t::composer_suggestions(locale))
-            data-label-write=(t::composer_write(locale)) data-label-preview=(t::composer_preview(locale))
-            data-label-bold=(t::composer_bold(locale)) data-label-italic=(t::composer_italic(locale))
-            data-label-code=(t::composer_code(locale)) data-label-link=(t::composer_link(locale))
-            data-label-list=(t::composer_list(locale)) data-label-quote=(t::composer_quote(locale))
-            data-label-empty=(t::composer_preview_empty(locale))
-            data-label-loading=(t::composer_preview_loading(locale))
-            data-label-failed=(t::composer_preview_failed(locale)) { "\n" (content) }
+            data-users-suggest-url="/_users/suggest" data-labels=(labels(locale)) { "\n" (content) }
     }
+}
+
+/// What `composer.js` calls its controls, as the JSON it reads.
+fn labels(locale: Locale) -> String {
+    serde_json::json!({
+        "write": t::composer_write(locale),
+        "preview": t::composer_preview(locale),
+        "empty": t::composer_preview_empty(locale),
+        "loading": t::composer_preview_loading(locale),
+        "failed": t::composer_preview_failed(locale),
+        "suggestions": t::composer_suggestions(locale),
+        "toolbar": t::composer_toolbar(locale),
+        "h1": t::composer_heading(locale, 1),
+        "h2": t::composer_heading(locale, 2),
+        "h3": t::composer_heading(locale, 3),
+        "bold": t::composer_bold(locale),
+        "italic": t::composer_italic(locale),
+        "strike": t::composer_strike(locale),
+        "code": t::composer_code(locale),
+        "link": t::composer_link(locale),
+        "image": t::composer_image(locale),
+        "list": t::composer_list(locale),
+        "numbered": t::composer_numbered(locale),
+        "task": t::composer_task(locale),
+        "quote": t::composer_quote(locale),
+        "codeblock": t::composer_codeblock(locale),
+        "language": t::composer_language(locale),
+        "no-language": t::composer_no_language(locale),
+        "table": t::composer_table(locale),
+        "details": t::composer_details(locale),
+        "sample-text": t::composer_sample_text(locale),
+        "sample-code": t::composer_sample_code(locale),
+        "sample-column": t::composer_sample_column(locale),
+        "sample-summary": t::composer_sample_summary(locale),
+        "sample-details": t::composer_sample_details(locale),
+    })
+    .to_string()
 }
 
 /// The `<script>` for [`composer_textarea`]s; once per page, after the last.

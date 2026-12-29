@@ -182,7 +182,7 @@ msg!(composer_write() { Locale::Es => "escribir", Locale::En => "write" });
 msg!(composer_preview() { Locale::Es => "vista previa", Locale::En => "preview" });
 msg!(composer_bold() { Locale::Es => "negrita", Locale::En => "bold" });
 msg!(composer_italic() { Locale::Es => "cursiva", Locale::En => "italic" });
-msg!(composer_code() { Locale::Es => "codigo", Locale::En => "code" });
+msg!(composer_code() { Locale::Es => "código", Locale::En => "code" });
 msg!(composer_link() { Locale::Es => "enlace", Locale::En => "link" });
 msg!(composer_list() { Locale::Es => "lista", Locale::En => "list" });
 msg!(composer_quote() { Locale::Es => "cita", Locale::En => "quote" });
@@ -190,6 +190,22 @@ msg!(composer_preview_empty() { Locale::Es => "nada que previsualizar", Locale::
 msg!(composer_preview_loading() { Locale::Es => "cargando...", Locale::En => "loading..." });
 msg!(composer_preview_failed() { Locale::Es => "no se pudo generar la vista previa", Locale::En => "the preview could not be rendered" });
 msg!(composer_suggestions() { Locale::Es => "sugerencias", Locale::En => "suggestions" });
+msg!(composer_toolbar() { Locale::Es => "formato", Locale::En => "formatting" });
+msg!(composer_strike() { Locale::Es => "tachado", Locale::En => "strikethrough" });
+msg!(composer_image() { Locale::Es => "imagen por dirección", Locale::En => "image by address" });
+msg!(composer_numbered() { Locale::Es => "lista numerada", Locale::En => "numbered list" });
+msg!(composer_task() { Locale::Es => "lista de casillas", Locale::En => "task list" });
+msg!(composer_codeblock() { Locale::Es => "bloque de código", Locale::En => "code block" });
+msg!(composer_language() { Locale::Es => "lenguaje del bloque de código", Locale::En => "code block language" });
+msg!(composer_no_language() { Locale::Es => "sin lenguaje", Locale::En => "no language" });
+msg!(composer_table() { Locale::Es => "tabla", Locale::En => "table" });
+msg!(composer_details() { Locale::Es => "bloque plegable", Locale::En => "collapsible block" });
+msg!(composer_sample_text() { Locale::Es => "texto", Locale::En => "text" });
+msg!(composer_sample_code() { Locale::Es => "código", Locale::En => "code" });
+msg!(composer_sample_column() { Locale::Es => "columna", Locale::En => "column" });
+msg!(composer_sample_summary() { Locale::Es => "resumen", Locale::En => "summary" });
+msg!(composer_sample_details() { Locale::Es => "contenido", Locale::En => "content" });
+msg!(composer_heading(level: u8) { Locale::Es => "título de nivel {level}", Locale::En => "heading level {level}" });
 msg!(composer_suggest_too_long(max: usize) {
     Locale::Es => "la consulta supera los {max} caracteres",
     Locale::En => "the query is over {max} characters",

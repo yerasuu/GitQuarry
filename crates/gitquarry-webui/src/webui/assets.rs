@@ -180,7 +180,7 @@ pub(crate) fn board_js_url() -> &'static str {
     &URL
 }
 
-/// `GET /_assets/composer.js` — Write/Preview tabs and toolbar over the
+/// `GET /_assets/composer.js` — the Markdown editor over the
 /// issue forms' textareas (see that file's own comment); only those pages
 /// load it.
 async fn handler_composer_js(headers: axum::http::HeaderMap) -> Response {

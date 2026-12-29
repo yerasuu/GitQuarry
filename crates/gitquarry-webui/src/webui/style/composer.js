@@ -1,10 +1,10 @@
-// Write/Preview tabs and a small markdown toolbar over a textarea, progressive
-// enhancement only: without this file the textarea is a plain field that
-// submits as before.
+// Write/Preview tabs, a markdown toolbar, keyboard shortcuts and list
+// continuation over a textarea, progressive enhancement only: without this
+// file the textarea is a plain field that submits as before.
 //
 // Reads what `repo::issues::composer` renders: `textarea[data-composer]`
 // carrying `data-preview-url`, `data-repo` and the localized labels as
-// `data-label-*`; the CSRF token is the one the surrounding form already has.
+// `data-labels` as JSON; the CSRF token is the one the surrounding form already has.
 // The preview is the server's own sanitized rendering (`POST
 // /_markdown/preview`), so it is inserted as HTML; nothing is rendered here.
 // `#` and `@` completion reads `data-issues-suggest-url` and
@@ -12,14 +12,32 @@
 (function () {
   "use strict";
 
+  const mac = /Mac|iP(ad|hone|od)/.test(navigator.platform);
+
+  // `key` is a `KeyboardEvent.code`, so a shortcut stays on the same physical
+  // key whatever the layout prints there; `hint` is what the tooltip shows.
   const TOOLS = [
-    { id: "bold", before: "**", after: "**", sample: "bold", glyph: "B" },
-    { id: "italic", before: "_", after: "_", sample: "italic", glyph: "I" },
-    { id: "code", before: "`", after: "`", sample: "code", glyph: "<>" },
-    { id: "link", before: "[", after: "](https://)", sample: "text", glyph: "\u{1F517}" },
-    { id: "list", prefix: "- ", glyph: "\u2022" },
-    { id: "quote", prefix: "> ", glyph: "\u201C" },
+    { id: "h1", heading: 1, glyph: "H1" },
+    { id: "h2", heading: 2, glyph: "H2" },
+    { id: "h3", heading: 3, glyph: "H3" },
+    { id: "bold", before: "**", after: "**", glyph: "B", key: "KeyB", hint: "B" },
+    { id: "italic", before: "_", after: "_", glyph: "I", key: "KeyI", hint: "I" },
+    { id: "strike", before: "~~", after: "~~", glyph: "S" },
+    { id: "code", before: "`", after: "`", glyph: "<>", key: "KeyE", hint: "E" },
+    { id: "link", before: "[", after: "](https://)", glyph: "\u{1F517}", key: "KeyK", hint: "K" },
+    { id: "image", before: "![", after: "](https://)", glyph: "\u{1F5BC}" },
+    { id: "list", prefix: "- ", glyph: "\u2022", key: "Digit8", shift: true, hint: "8" },
+    { id: "numbered", numbered: true, glyph: "1.", key: "Digit7", shift: true, hint: "7" },
+    { id: "task", prefix: "- [ ] ", glyph: "\u2611" },
+    { id: "quote", prefix: "> ", glyph: "\u201C", key: "Digit9", shift: true, hint: "9" },
+    { id: "codeblock", fence: true, glyph: "{ }" },
+    { id: "table", table: true, glyph: "\u25A6" },
+    { id: "details", details: true, glyph: "\u25B8" },
   ];
+
+  // What highlight.js calls them; the first is a block with no language.
+  const LANGUAGES = ["", "bash", "c", "cpp", "css", "diff", "go", "html", "java", "javascript", "json",
+    "python", "rust", "sql", "toml", "typescript", "yaml"];
 
   function el(tag, attrs, text) {
     const node = document.createElement(tag);
@@ -30,27 +48,162 @@
     return node;
   }
 
-  function wrapSelection(area, tool) {
+  // Through `execCommand` because it is the only way to change a textarea that
+  // leaves the browser's undo stack working; `setRangeText` empties it.
+  function replace(area, from, to, text) {
+    area.focus();
+    area.setSelectionRange(from, to);
+    if (from === to && text === "") return;
+    if (!document.execCommand(text === "" ? "delete" : "insertText", false, text)) {
+      area.setRangeText(text, from, to, "end");
+      area.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+  }
+
+  // Extends the selection to whole lines, so a list or quote over several of
+  // them stays one block.
+  function lineRange(area) {
+    const value = area.value;
+    const start = area.selectionStart;
+    let last = area.selectionEnd;
+    // A selection ending right after a newline does not take in the next line.
+    if (last > start && value[last - 1] === "\n") last -= 1;
+    const from = start === 0 ? 0 : value.lastIndexOf("\n", start - 1) + 1;
+    const found = value.indexOf("\n", last);
+    const to = found === -1 ? value.length : found;
+    return { from: from, to: to, lines: value.slice(from, to).split("\n") };
+  }
+
+  function prefixLines(area, change) {
+    const range = lineRange(area);
+    const text = range.lines.map(change).join("\n");
+    replace(area, range.from, range.to, text);
+    if (range.lines.length > 1) area.setSelectionRange(range.from, range.from + text.length);
+  }
+
+  // Puts `text` on lines of its own, with the blank lines Markdown needs around
+  // a block, and selects `length` characters from `at` within it.
+  function insertBlock(area, text, at, length) {
     const start = area.selectionStart;
     const end = area.selectionEnd;
-    const value = area.value;
-    let replacement;
-    let selStart;
-    let selEnd;
-    if (tool.prefix) {
-      // Whole lines, so a list or quote over several lines stays one block.
-      const from = value.lastIndexOf("\n", start - 1) + 1;
-      const lines = value.slice(from, end).split("\n");
-      replacement = lines.map(function (line) { return tool.prefix + line; }).join("\n");
-      area.setRangeText(replacement, from, end, "select");
-      return;
+    const before = area.value.slice(0, start);
+    const after = area.value.slice(end);
+    const lead = before === "" || before.endsWith("\n\n") ? "" : before.endsWith("\n") ? "\n" : "\n\n";
+    const tail = after.startsWith("\n\n") ? "" : after.startsWith("\n") ? "\n" : "\n\n";
+    replace(area, start, end, lead + text + tail);
+    const from = start + lead.length + at;
+    area.setSelectionRange(from, from + length);
+  }
+
+  function applyTool(area, tool, label, language) {
+    const chosen = area.value.slice(area.selectionStart, area.selectionEnd);
+    if (tool.heading) {
+      const mark = "#".repeat(tool.heading) + " ";
+      // The same level again takes the heading off.
+      prefixLines(area, function (line) {
+        const bare = line.replace(/^#{1,6}\s+/, "");
+        return line.startsWith(mark) ? bare : mark + bare;
+      });
+    } else if (tool.prefix) {
+      prefixLines(area, function (line) { return tool.prefix + line; });
+    } else if (tool.numbered) {
+      prefixLines(area, function (line, i) { return i + 1 + ". " + line; });
+    } else if (tool.fence) {
+      const body = chosen || label("sample-code");
+      // A fence inside the selection would close the block early.
+      const fence = chosen.includes("```") ? "~~~~" : "```";
+      const open = fence + language + "\n";
+      insertBlock(area, open + body + "\n" + fence, open.length, body.length);
+    } else if (tool.table) {
+      const head = label("sample-column");
+      const text = "| " + head + " 1 | " + head + " 2 |\n| --- | --- |\n|  |  |";
+      insertBlock(area, text, 2, head.length + 2);
+    } else if (tool.details) {
+      const summary = label("sample-summary");
+      const open = "<details>\n<summary>";
+      // The blank lines make the inside Markdown again rather than raw HTML.
+      const text = open + summary + "</summary>\n\n" + (chosen || label("sample-details")) + "\n\n</details>";
+      insertBlock(area, text, open.length, summary.length);
+    } else {
+      const start = area.selectionStart;
+      const inner = chosen || label("sample-text");
+      replace(area, start, area.selectionEnd, tool.before + inner + tool.after);
+      area.setSelectionRange(start + tool.before.length, start + tool.before.length + inner.length);
     }
-    const chosen = value.slice(start, end) || tool.sample;
-    replacement = tool.before + chosen + tool.after;
-    selStart = start + tool.before.length;
-    selEnd = selStart + chosen.length;
-    area.setRangeText(replacement, start, end, "preserve");
-    area.setSelectionRange(selStart, selEnd);
+  }
+
+  // Quote markers, then a bullet or number with its optional task box.
+  const LIST_ITEM = /^(\s*(?:>[ \t]?)*)(?:([-*+]|\d{1,9}[.)])([ \t]+)(\[[ xX]\][ \t]+)?)?/;
+
+  function insideFence(text) {
+    let fence = null;
+    text.split("\n").forEach(function (line) {
+      const match = /^[ \t>]*(`{3,}|~{3,})/.exec(line);
+      if (!match) return;
+      if (fence === null) fence = match[1];
+      else if (match[1].startsWith(fence)) fence = null;
+    });
+    return fence !== null;
+  }
+
+  // Enter inside a list or quote starts the next item; on an empty item it
+  // removes the marker, which ends the list.
+  function continueList(area) {
+    const caret = area.selectionStart;
+    if (caret === 0 || caret !== area.selectionEnd) return false;
+    const value = area.value;
+    const from = value.lastIndexOf("\n", caret - 1) + 1;
+    const match = LIST_ITEM.exec(value.slice(from, caret));
+    if ((!match[2] && !match[1].includes(">")) || insideFence(value.slice(0, from))) return false;
+    const found = value.indexOf("\n", caret);
+    const rest = value.slice(caret, found === -1 ? value.length : found);
+    if (caret - from === match[0].length && rest.trim() === "") {
+      replace(area, from, caret, "");
+      return true;
+    }
+    let next = match[1];
+    if (match[2]) {
+      const number = parseInt(match[2], 10);
+      next += (Number.isNaN(number) ? match[2] : number + 1 + match[2].slice(-1)) + match[3];
+      if (match[4]) next += "[ ] ";
+    }
+    replace(area, caret, caret, "\n" + next);
+    return true;
+  }
+
+  function shortcut(event) {
+    const primary = mac ? event.metaKey : event.ctrlKey;
+    // AltGr arrives as Ctrl+Alt and types characters on many layouts.
+    if (!primary || event.altKey) return undefined;
+    return TOOLS.find(function (tool) {
+      return tool.key === event.code && Boolean(tool.shift) === event.shiftKey;
+    });
+  }
+
+  function hint(tool) {
+    if (!tool.hint) return "";
+    const keys = [mac ? "\u2318" : "Ctrl"];
+    if (tool.shift) keys.push("Shift");
+    keys.push(tool.hint);
+    return " (" + keys.join("+") + ")";
+  }
+
+  // One Tab stop for the whole toolbar, arrows inside it, as the ARIA toolbar
+  // pattern expects.
+  function roving(toolbar) {
+    const items = Array.from(toolbar.children);
+    items.forEach(function (item, i) { item.tabIndex = i === 0 ? 0 : -1; });
+    toolbar.addEventListener("keydown", function (event) {
+      const at = items.indexOf(event.target);
+      // Up and Down stay with the language list.
+      const steps = { ArrowRight: at + 1, ArrowLeft: at - 1, Home: 0, End: items.length - 1 };
+      if (at < 0 || !(event.key in steps)) return;
+      event.preventDefault();
+      const next = items[(steps[event.key] + items.length) % items.length];
+      items[at].tabIndex = -1;
+      next.tabIndex = 0;
+      next.focus();
+    });
   }
 
   const SUGGEST_DELAY_MS = 150;
@@ -98,9 +251,9 @@
       const item = items[index];
       if (!item || !trigger) return;
       const insert = trigger.mark + item.value + " ";
-      area.setRangeText(insert, trigger.start, area.selectionStart, "end");
+      replace(area, trigger.start, area.selectionStart, insert);
+      // After the insertion, whose input event would offer the same item again.
       close();
-      area.focus();
     }
 
     function render(found) {
@@ -188,7 +341,8 @@
     const form = area.form;
     const csrf = form && form.querySelector('input[name="csrf"]');
     if (!id || !csrf || !area.dataset.previewUrl) return;
-    const label = function (name) { return area.getAttribute("data-label-" + name) || name; };
+    const labels = JSON.parse(area.dataset.labels || "{}");
+    const label = function (name) { return labels[name] || name; };
 
     const root = el("div", { class: "composer", id: id + "-composer" });
     const tabs = el("div", { class: "composer-tabs", role: "tablist" });
@@ -198,16 +352,23 @@
       "aria-controls": id + "-preview", "aria-selected": "false" }, label("preview"));
     tabs.append(write, preview);
 
-    const toolbar = el("div", { class: "composer-toolbar", role: "toolbar", id: id + "-toolbar" });
+    const toolbar = el("div", { class: "composer-toolbar", role: "toolbar", id: id + "-toolbar",
+      "aria-label": label("toolbar"), "aria-controls": id });
+    const language = el("select", { class: "composer-language", id: id + "-language",
+      "aria-label": label("language"), title: label("language") });
+    LANGUAGES.forEach(function (name) {
+      language.append(el("option", { value: name }, name || label("no-language")));
+    });
     TOOLS.forEach(function (tool) {
       const button = el("button", { type: "button", class: "composer-tool", id: id + "-tool-" + tool.id,
-        title: label(tool.id), "aria-label": label(tool.id) }, tool.glyph);
+        title: label(tool.id) + hint(tool), "aria-label": label(tool.id) }, tool.glyph);
       button.addEventListener("click", function () {
-        wrapSelection(area, tool);
-        area.focus();
+        applyTool(area, tool, label, language.value);
       });
       toolbar.append(button);
+      if (tool.fence) toolbar.append(language);
     });
+    roving(toolbar);
 
     const pane = el("div", { class: "composer-preview readme", id: id + "-preview", role: "tabpanel",
       "aria-labelledby": id + "-tab-preview", "aria-live": "polite" });
@@ -216,6 +377,20 @@
     area.parentNode.insertBefore(root, area);
     root.append(tabs, toolbar, area, pane);
     suggestions(area, id, label);
+    // After `suggestions`, whose list takes Enter first while it is open.
+    area.addEventListener("keydown", function (event) {
+      if (event.defaultPrevented || event.isComposing) return;
+      const tool = shortcut(event);
+      if (tool) {
+        event.preventDefault();
+        applyTool(area, tool, label, language.value);
+      } else if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+        event.preventDefault();
+        form.requestSubmit();
+      } else if (event.key === "Enter" && !event.shiftKey && !event.altKey) {
+        if (continueList(area)) event.preventDefault();
+      }
+    });
 
     let pending = null;
 

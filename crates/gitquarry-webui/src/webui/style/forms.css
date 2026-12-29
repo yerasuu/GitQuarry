@@ -48,9 +48,11 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 .composer-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin-bottom: 4px; }
 .composer-tab { background: none; border: 1px solid transparent; border-bottom: none; color: var(--muted); cursor: pointer; }
 .composer-tab[aria-selected="true"] { color: var(--fg); border-color: var(--border); background: var(--surface); }
-.composer-toolbar { display: flex; gap: 4px; margin-bottom: 4px; }
+.composer-toolbar { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 4px; }
+.composer-toolbar[hidden] { display: none; }
 .composer-tool { min-width: 2em; cursor: pointer; }
 .composer { position: relative; }
+.field .composer textarea { width: 100%; }
 .composer-suggest { position: absolute; left: 0; z-index: 20; min-width: 16em; max-width: 100%; max-height: 14em; overflow-y: auto;
                     margin: 0; padding: 2px 0; list-style: none; border: 1px solid var(--border-strong);
                     border-radius: var(--radius-sm); background: var(--surface); }
