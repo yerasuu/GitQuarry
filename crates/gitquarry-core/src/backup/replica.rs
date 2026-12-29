@@ -64,6 +64,7 @@
 //! from a name that something else has taken at the source, which would come
 //! back once the name is free ([`super::replica_remains`]).
 
+use crate::auth::access;
 use crate::backup::authenticate;
 use crate::backup::deletion;
 use crate::backup::heads::{self, Broken, Copied, Destination};
@@ -380,12 +381,11 @@ async fn copy_object(
             return Ok(Copied::Written(work.size));
         }
         if at_source.min_reader > ceiling {
-            bail!(
-                "withheld, the live bucket's reader floor rose to {} during the run and the replica keeps its own; the \
-                 next run says what to do",
-                at_source.min_reader
-            );
+            return Err(floor_rose(at_source.min_reader));
         }
+    }
+    if access::is_token_key(&work.key) {
+        return copy_token(src, cipher, dest, work, ceiling).await;
     }
     // The small path reads the destination's copy too, which stays big when the
     // source's is a pack that got truncated.
@@ -393,6 +393,37 @@ async fn copy_object(
         return copy_small(src, cipher, dest, work).await;
     }
     copy_streaming(src, cipher, dest, work).await
+}
+
+fn floor_rose(floor: u32) -> anyhow::Error {
+    anyhow!(
+        "withheld, the live bucket's reader floor rose to {floor} during the run and the replica keeps its own; the \
+         next run says what to do"
+    )
+}
+
+/// An access token, whatever its size: the first one made or edited in the form
+/// that raises the source's floor may be stored after the run copied that floor.
+async fn copy_token(
+    src: &dyn Backend,
+    cipher: &Cipher,
+    dest: &dyn Backend,
+    work: &Work,
+    ceiling: u32,
+) -> Result<Copied> {
+    let (bytes, etag) = src.get(&work.key).await.context("reading the source object")?;
+    if etag.is_none() {
+        return Ok(Copied::Vanished);
+    }
+    if access::is_sealed_in_new_form(cipher, &work.key, &bytes)? {
+        if migrations::TOKEN_READER_FLOOR > ceiling {
+            return Err(floor_rose(migrations::TOKEN_READER_FLOOR));
+        }
+        migrations::raise_reader_floor(dest, cipher, migrations::TOKEN_READER_FLOOR)
+            .await
+            .context("raising the replica's reader floor")?;
+    }
+    put_small(dest, cipher, &work.key, bytes, work.dest_size.is_some()).await
 }
 
 /// Whether `key` has to open before it is stored; see the module doc. An

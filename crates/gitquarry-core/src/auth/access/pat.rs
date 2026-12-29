@@ -13,7 +13,7 @@ use crate::migrations;
 use crate::storage::INDEX_PREFIX;
 use crate::storage::audit::format_unix_secs;
 use crate::storage::uid::Uid;
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use gitquarry_wire::hex;
 use gitquarry_wire::time::unix_secs;
 use s3db::{Backend, Cipher, Collection, Entity};
@@ -235,6 +235,27 @@ pub(crate) async fn admit_form(backend: &dyn Backend, cipher: &Cipher, token: &P
         migrations::raise_reader_floor(backend, cipher, migrations::TOKEN_READER_FLOOR).await?;
     }
     Ok(())
+}
+
+/// Whether `key` is where a token is stored, and not what s3db keeps beside
+/// them of deleted ones.
+pub(crate) fn is_token_key(key: &str) -> bool {
+    key.strip_prefix(PersonalAccessToken::COLLECTION.prefix.as_ref())
+        .and_then(|rest| rest.strip_prefix('/'))
+        .and_then(|name| name.strip_suffix(".json"))
+        .is_some_and(|name| !name.contains('/'))
+}
+
+/// [`PersonalAccessToken::is_new_form`] of the token still `sealed` at `key`, for
+/// whoever copies it without writing it. One that this release can't decode
+/// opens nothing, whoever reads it.
+///
+/// # Errors
+///
+/// It doesn't open under `key`.
+pub(crate) fn is_sealed_in_new_form(cipher: &Cipher, key: &str, sealed: &[u8]) -> Result<bool> {
+    let plain = cipher.open(key, sealed).context("decrypting the access token")?;
+    Ok(rmp_serde::from_slice::<PersonalAccessToken>(&plain).is_ok_and(|token| token.is_new_form()))
 }
 
 /// Best-effort refresh of `token.last_used_at` — called on every successful
