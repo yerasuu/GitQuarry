@@ -800,7 +800,7 @@ pub(super) async fn render_merge_detail(
                     html! {
                         div class="field" {
                             label { (t::milestone_label(locale)) }
-                            (super::milestones::render_milestone_select(&selectable, unreadable, mr.milestone, locale))
+                            (super::milestones::render_milestone_select(None, &selectable, unreadable, mr.milestone, locale))
                             (super::components::unreadable_notice(
                                 unreadable,
                                 gitquarry_i18n::web::repo::milestones::unreadable_milestones_warning,

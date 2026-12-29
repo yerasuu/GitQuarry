@@ -196,6 +196,7 @@ impl Sidebar<'_> {
             self.form(
                 "milestone",
                 crate::webui::repo::milestones::render_milestone_select(
+                    None,
                     self.milestones,
                     self.unreadable_milestones,
                     self.issue.milestone,

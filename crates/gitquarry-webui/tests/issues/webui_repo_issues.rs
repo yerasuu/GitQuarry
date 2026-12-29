@@ -640,3 +640,32 @@ async fn the_edit_form_keeps_a_leading_newline_of_the_body() {
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     assert!(page.body.contains(">\n\nfirst</textarea>"), "{}", page.body);
 }
+
+#[tokio::test]
+async fn issue_markdown_sits_in_a_block_container_and_the_milestone_label_names_its_select() {
+    let f = tracker_fixture(&[]).await;
+    gitquarry_test_support::user(&f.ctx, "alice", false).await;
+    let body = "## Steps\n\n- one\n";
+    let issue = gitquarry_tracker::domain::issue::create(&f.tracker, &f.target, "Bug", body, "alice")
+        .await
+        .unwrap();
+    gitquarry_tracker::domain::issue::add_comment(&f.tracker, &f.target, issue.number, "alice", body, Locale::En)
+        .await
+        .unwrap();
+    let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
+    let alice = Session::login(&app, "alice").await;
+
+    let page = alice
+        .get(&app, &format!("/team/proj?view=issue&number={}", issue.number))
+        .await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let html = page.body;
+    let blocks = html.matches("<div class=\"readme plain\"><h2>Steps</h2>").count();
+    assert_eq!(blocks, 2, "{html}");
+    assert!(!html.contains("<p><h2>"), "{html}");
+    assert!(html.contains(r#"<label for="issue-edit-milestone">"#), "{html}");
+    assert!(
+        html.contains(r#"<select id="issue-edit-milestone" name="milestone">"#),
+        "{html}"
+    );
+}

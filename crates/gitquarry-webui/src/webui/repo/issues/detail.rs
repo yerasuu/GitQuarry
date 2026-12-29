@@ -410,7 +410,7 @@ pub async fn render_issue_detail(
             }
         }
         @if !issue.body.is_empty() {
-            p { (PreEscaped(&body_html)) }
+            div class="readme plain" { (PreEscaped(&body_html)) }
         }
         @if tasks_total > 0 {
             p class="muted" id="issue-task-progress" { (t::task_progress(locale, tasks_done, tasks_total)) }
@@ -457,8 +457,8 @@ pub async fn render_issue_detail(
                     input id="issue-edit-assignees" name="assignees" size="40" value=(issue.assignees.join(", ")) placeholder=(t::assignees_placeholder(locale));
                 }
                 div class="field" {
-                    label { (t::milestone_label(locale)) }
-                    (super::super::milestones::render_milestone_select(&selectable_milestones, unreadable_milestones, issue.milestone, locale))
+                    label for="issue-edit-milestone" { (t::milestone_label(locale)) }
+                    (super::super::milestones::render_milestone_select(Some("issue-edit-milestone"), &selectable_milestones, unreadable_milestones, issue.milestone, locale))
                     (unreadable_notice(
                         unreadable_milestones,
                         gitquarry_i18n::web::repo::milestones::unreadable_milestones_warning,
@@ -494,7 +494,7 @@ pub async fn render_issue_detail(
             timeline::Entry::Comment(i, comment) => {
             div class="commit-meta" {
                 p class="muted" { strong { (comment.author) } " — " (comment.created_at) }
-                p { (PreEscaped(&comment_htmls[i])) }
+                div class="readme plain" { (PreEscaped(&comment_htmls[i])) }
                 @let is_comment_author = viewer.as_deref() == Some(comment.author.as_str());
                 @if is_comment_author && can_comment {
                     details {

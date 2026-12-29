@@ -245,7 +245,11 @@ pub async fn render_milestones_list(
 /// the one already held would clear it on save. With `unreadable` milestones missing from the
 /// listing, a `selected` one that isn't in it stays as an option by number:
 /// otherwise saving the form would clear it.
+///
+/// `id` is for a caller with its own `<label for>`; without one the select
+/// names itself, since an `aria-label` would override that label.
 pub fn render_milestone_select(
+    id: Option<&str>,
     milestones: &[MilestoneSummaryDto],
     unreadable: usize,
     selected: Option<u64>,
@@ -253,7 +257,7 @@ pub fn render_milestone_select(
 ) -> Html {
     let unlisted = selected.filter(|number| unreadable > 0 && !milestones.iter().any(|m| m.number == *number));
     html! {
-        select name="milestone" aria-label=(t::milestone_select_label(locale)) {
+        select id=[id] name="milestone" aria-label=[id.is_none().then(|| t::milestone_select_label(locale))] {
             option value="" selected[selected.is_none()] { (t::no_milestone_option(locale)) }
             @for milestone in milestones {
                 option value=(milestone.number) selected[selected == Some(milestone.number)] {
