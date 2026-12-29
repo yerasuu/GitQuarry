@@ -140,7 +140,6 @@ async fn open_remote_mirror_fetches_a_real_peers_repo_over_git_smart_http() {
     use gitquarry_core::storage::entities::{RepoConfig, Visibility};
     use gitquarry_core::storage::settings;
     use std::sync::Arc;
-    use std::time::Duration;
 
     let dir_b = tempfile::tempdir().unwrap();
     let ctx_b = Arc::new(gitquarry_test_support::ctx(dir_b.path()));
@@ -169,7 +168,8 @@ async fn open_remote_mirror_fetches_a_real_peers_repo_over_git_smart_http() {
     let sha = work.commit(&[("README.md", "hello from B\n")], "init").await;
     work.push(&resolved, "refs/heads/main").await;
 
-    let bind_addr = "127.0.0.1:18454";
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
         // `.fallback()` before `.layer()`: a layer only wraps whatever
         // the router already has at the point it's added, so the
@@ -180,7 +180,6 @@ async fn open_remote_mirror_fetches_a_real_peers_repo_over_git_smart_http() {
                 ctx_b,
                 gitquarry_core::git::http::middleware,
             ));
-        let listener = tokio::net::TcpListener::bind(bind_addr).await.unwrap();
         axum::serve(
             listener,
             app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
@@ -188,24 +187,12 @@ async fn open_remote_mirror_fetches_a_real_peers_repo_over_git_smart_http() {
         .await
         .unwrap();
     });
-    let probe = reqwest::Client::new();
-    for _ in 0..100 {
-        if probe
-            .get(format!("http://{bind_addr}/_api/instance"))
-            .send()
-            .await
-            .is_ok()
-        {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
 
     let dir_a = tempfile::tempdir().unwrap();
     let ctx_a = gitquarry_test_support::lab_peers(dir_a.path());
 
     let mirror = ctx_a
-        .open_remote_mirror_at("instance-b", &format!("http://{bind_addr}"), "acme/demo")
+        .open_remote_mirror_at("instance-b", &format!("http://{addr}"), "acme/demo")
         .await
         .unwrap();
     let head = gitquarry_core::git::browse::resolve_head(&mirror.path)

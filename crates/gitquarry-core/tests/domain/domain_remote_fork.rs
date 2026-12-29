@@ -37,7 +37,8 @@ async fn seed_from_remote_copies_a_real_repo_from_a_real_remote() {
     let sha = work.commit(&[("README.md", "hello from B\n")], "init").await;
     work.push(&source, "refs/heads/main").await;
 
-    let bind_addr = "127.0.0.1:18458";
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
         // `.fallback()` before `.layer()`: a layer only wraps whatever
         // the router already has at the point it's added, so the
@@ -48,7 +49,6 @@ async fn seed_from_remote_copies_a_real_repo_from_a_real_remote() {
                 ctx_b,
                 gitquarry_core::git::http::middleware,
             ));
-        let listener = tokio::net::TcpListener::bind(bind_addr).await.unwrap();
         axum::serve(
             listener,
             app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
@@ -56,18 +56,6 @@ async fn seed_from_remote_copies_a_real_repo_from_a_real_remote() {
         .await
         .unwrap();
     });
-    let probe = reqwest::Client::new();
-    for _ in 0..100 {
-        if probe
-            .get(format!("http://{bind_addr}/_api/instance"))
-            .send()
-            .await
-            .is_ok()
-        {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
 
     let dir_a = tempfile::tempdir().unwrap();
     let ctx_a = gitquarry_test_support::lab_peers(dir_a.path());
@@ -76,7 +64,7 @@ async fn seed_from_remote_copies_a_real_repo_from_a_real_remote() {
     let dest = seed_from_remote(
         &ctx_a,
         SeedFromRemote {
-            source_git_base_url: &format!("http://{bind_addr}"),
+            source_git_base_url: &format!("http://{addr}"),
             source_repo_name: "acme/demo",
             dest_full_name: "alice/demo",
             dest_owner,
