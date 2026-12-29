@@ -92,6 +92,37 @@ async fn no_account_is_created_while_federation_is_unreachable() {
     let error = create_alice(&ctx, &mut Vec::new()).await.unwrap_err();
 
     assert!(error.to_string().starts_with("user not created"), "{error:#}");
+    assert!(format!("{error:#}").contains("federation is unreachable"), "{error:#}");
+    assert_no_alice(&ctx).await;
+}
+
+/// Federation revokes to the end what core stopped waiting for, so whoever reads
+/// the error must not take the tokens for untouched (#1240).
+#[tokio::test]
+async fn a_federation_that_got_the_request_and_never_answers_is_not_called_unreachable() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let app = axum::Router::new().fallback(std::future::pending::<()>);
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let calm = gitquarry_test_support::ctx(dir.path());
+    gitquarry_test_support::account(&calm, "bob", None).await;
+    let mut ctx = with_federation_at(calm, base_url);
+    let link = ctx.federation.as_mut().unwrap();
+    link.http = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_millis(500))
+        .build()
+        .unwrap();
+
+    let not_created = create_alice(&ctx, &mut Vec::new()).await.unwrap_err();
+    let not_deleted = user::delete(&ctx, "bob").await.unwrap_err();
+
+    for error in [not_created, not_deleted] {
+        let told = format!("{error:#}");
+        assert!(!told.contains("unreachable"), "{told}");
+        assert!(told.contains("may be revoked already"), "{told}");
+    }
     assert_no_alice(&ctx).await;
 }
 

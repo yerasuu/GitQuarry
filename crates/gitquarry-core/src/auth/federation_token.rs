@@ -102,7 +102,9 @@ pub enum ArchivedCopies {
 /// # Errors
 ///
 /// Federation unreachable or answering anything but 200: some of `owner`'s
-/// tokens may still be live. A 200 that can't be read is an error too.
+/// tokens may still be live. A 200 that can't be read is an error too. If
+/// federation may have got the request and no answer came, the error says so:
+/// it goes on revoking without core, and only its log names those tokens.
 pub async fn revoke_tokens_of(
     federation: &FederationLink,
     owner: &str,
@@ -119,7 +121,15 @@ pub async fn revoke_tokens_of(
         .json(&RevokeOwnerRequest { owner })
         .send()
         .await
-        .context("federation is unreachable")?;
+        .map_err(|e| {
+            // Without a connection federation never got the request.
+            let outcome = if e.is_connect() {
+                "federation is unreachable"
+            } else {
+                "federation didn't confirm it: some of the tokens may be revoked already, its log says which"
+            };
+            anyhow::Error::new(e).context(outcome)
+        })?;
     let status = resp.status();
     let answer = resp.json::<RevokeOwnerAnswer>().await;
     if !status.is_success() {
