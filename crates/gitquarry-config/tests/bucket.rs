@@ -94,3 +94,23 @@ async fn a_long_download_that_keeps_moving_is_not_cut() {
     outlast(&mut asks, backend.get_stream("k", &file)).await.unwrap();
     assert_eq!(std::fs::metadata(&file).unwrap().len(), (CHUNK * CHUNKS) as u64);
 }
+
+/// Half an object, and then the connection is gone.
+async fn cut(mut stream: TcpStream) {
+    let head = format!("HTTP/1.1 200 OK\r\nETag: \"e\"\r\nContent-Length: {CHUNK}\r\n\r\n");
+    stream.write_all(head.as_bytes()).await.unwrap();
+    stream.write_all(&[b'x'; CHUNK / 2]).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_download_that_fails_leaves_the_file_as_it_was_and_nothing_else() {
+    let dir = tempfile::tempdir().unwrap();
+    let (backend, _asks) = bucket(cut).await;
+    let file = dir.path().join("file");
+    std::fs::write(&file, "what a retry got").unwrap();
+
+    assert!(backend.get_stream("k", &file).await.is_err());
+
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "what a retry got");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}

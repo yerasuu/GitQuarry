@@ -14,13 +14,13 @@ gitquarry-wire = { workspace = true }
 s3db = { workspace = true, features = ["streaming"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
+tempfile = { workspace = true }
 tokio = { workspace = true, features = ["fs", "macros", "time"] }
 toml = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
 gitquarry-test-support = { workspace = true }
-tempfile = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "test-util"] }
 tracing-subscriber = { workspace = true, features = ["fmt"] }
 

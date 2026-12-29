@@ -10,9 +10,15 @@
 use crate::driver::build_driver;
 use anyhow::{Context, Result, bail};
 use s3db::{AtomicBackend, Backend, BackendConfig, Cas, DeleteOutcome, ListPage, RangeBackend};
+use std::io;
 use std::path::Path;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::task::{Context as TaskContext, Poll};
 use std::time::Duration;
+use tokio::fs::File;
+use tokio::io::AsyncWrite;
 
 /// One request over one object held in memory, or one page of a listing.
 const CALL_LIMIT: Duration = Duration::from_secs(120);
@@ -22,7 +28,7 @@ const BULK_LIMIT: Duration = Duration::from_secs(30 * 60);
 /// The slowest upload given time to finish, in bytes per second; the same
 /// rate a release asset sent to a forge is held to.
 const MIN_UPLOAD_RATE: u64 = 256 * 1024;
-/// How long a download may go without its file growing.
+/// How long a download may go without a byte arriving.
 const DOWNLOAD_STALL: Duration = Duration::from_secs(120);
 
 /// Fails a call to `inner` that outlives its bound with an ordinary,
@@ -61,17 +67,40 @@ async fn within<T>(limit: Duration, what: &str, key: &str, call: impl Future<Out
         .with_context(|| format!("{what} {key}: the bucket didn't answer within {} s", limit.as_secs()))?
 }
 
-/// Resolves once `dest` hasn't grown for [`DOWNLOAD_STALL`]. A missing file
-/// counts as empty: the driver creates it only when the answer starts.
-async fn stalled(dest: &Path) {
+/// Resolves once `arrived` hasn't grown for [`DOWNLOAD_STALL`].
+async fn stalled(arrived: &AtomicU64) {
     let mut seen = 0;
     loop {
         tokio::time::sleep(DOWNLOAD_STALL).await;
-        let len = tokio::fs::metadata(dest).await.map_or(0, |meta| meta.len());
-        if len == seen {
+        let bytes = arrived.load(Ordering::Relaxed);
+        if bytes == seen {
             return;
         }
-        seen = len;
+        seen = bytes;
+    }
+}
+
+/// A file that tells how much of a download is in it.
+struct Counted<'a> {
+    file: File,
+    arrived: &'a AtomicU64,
+}
+
+impl AsyncWrite for Counted<'_> {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+        let written = Pin::new(&mut self.file).poll_write(cx, buf);
+        if let Poll::Ready(Ok(bytes)) = &written {
+            self.arrived.fetch_add(*bytes as u64, Ordering::Relaxed);
+        }
+        written
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.file).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.file).poll_shutdown(cx)
     }
 }
 
@@ -154,10 +183,28 @@ impl Backend for DeadlineBackend {
         within(limit, "uploading", key, self.inner.put_stream(key, source)).await
     }
 
+    /// Not the driver's own `get_stream`: it writes to a file whose name it doesn't
+    /// tell, so nothing would show that the download moves. As there, `dest` is only
+    /// replaced by a whole object, and a call that is dropped can't write to it later.
+    /// The new file is open to its owner only.
     async fn get_stream(&self, key: &str, dest: &Path) -> Result<()> {
+        let dir = dest.parent().filter(|dir| !dir.as_os_str().is_empty());
+        let (file, partial) = tempfile::Builder::new()
+            .prefix(".gitquarry-download-")
+            .tempfile_in(dir.unwrap_or(Path::new(".")))
+            .with_context(|| format!("creating a file to download {key} to"))?
+            .into_parts();
+        let arrived = AtomicU64::new(0);
+        let mut file = Counted {
+            file: File::from_std(file),
+            arrived: &arrived,
+        };
         tokio::select! {
-            downloaded = self.inner.get_stream(key, dest) => downloaded,
-            () = stalled(dest) => bail!("downloading {key}: nothing arrived for {} s", DOWNLOAD_STALL.as_secs()),
+            downloaded = self.inner.get_stream_to(key, &mut file) => downloaded?,
+            () = stalled(&arrived) => bail!("downloading {key}: nothing arrived for {} s", DOWNLOAD_STALL.as_secs()),
         }
+        partial
+            .persist(dest)
+            .with_context(|| format!("writing {}", dest.display()))
     }
 }
