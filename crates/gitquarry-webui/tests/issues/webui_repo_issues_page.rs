@@ -210,3 +210,20 @@ async fn only_who_can_edit_sees_that_a_side_field_is_editable() {
     assert!(!html.contains("picker-pencil"), "{html}");
     assert!(!html.contains(r#"title="change priority""#), "{html}");
 }
+
+#[tokio::test]
+async fn the_comment_actions_are_icons_that_keep_their_names() {
+    let f = tracker_fixture(&[]).await;
+    let number = new_issue(&f).await;
+    issue::add_comment(&f.tracker, &f.target, number, "alice", "a remark", Locale::En)
+        .await
+        .unwrap();
+    let (app, alice) = login(&f, "alice", None).await;
+
+    let html = page(&app, &alice, number, "").await;
+    for name in ["edit", "delete"] {
+        let control = &html[at(&html, &format!(r#"title="{name}"><svg"#))..];
+        let label = format!(r#"<span class="sr-only">{name}</span>"#);
+        assert!(at(control, &label) < at(control, "</svg>") + "</svg>".len() + label.len(), "{html}");
+    }
+}

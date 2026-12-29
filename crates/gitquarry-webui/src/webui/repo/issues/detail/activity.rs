@@ -4,7 +4,7 @@ use super::super::{timeline, when};
 use crate::webui::PreEscaped;
 use crate::webui::repo::components::unreadable_notice;
 use crate::webui::repo::composer;
-use crate::webui::repo_link;
+use crate::webui::{icons, repo_link};
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::issues as t;
 use gitquarry_wire::tracker::{IssueCommentDto, IssueEventDto, IssueSummary};
@@ -97,7 +97,10 @@ impl Activity<'_> {
                 p class="comment-meta" { strong { (comment.author) } " " (when::time(&comment.created_at, locale)) }
                 @if is_author && self.can_comment {
                     details class="comment-edit" {
-                        summary { (t::edit_comment_button(locale)) }
+                        summary class="comment-action" title=(t::edit_comment_button(locale)) {
+                            (icons::pencil())
+                            span class="sr-only" { (t::edit_comment_button(locale)) }
+                        }
                         form method="post" action="/_issues/comment/edit" {
                             (PreEscaped(self.csrf_html))
                             input type="hidden" name="repo" value=(self.repo_name);
@@ -118,7 +121,10 @@ impl Activity<'_> {
                         input type="hidden" name="repo" value=(self.repo_name);
                         input type="hidden" name="number" value=(self.issue.number);
                         input type="hidden" name="comment_id" value=(comment.id);
-                        button type="submit" class="secondary" { (t::delete_comment_button(locale)) }
+                        button type="submit" class="secondary comment-action" title=(t::delete_comment_button(locale)) {
+                            (icons::trash())
+                            span class="sr-only" { (t::delete_comment_button(locale)) }
+                        }
                     }
                 }
                 div class="comment-body" { div class="readme plain" { (PreEscaped(&self.comment_htmls[i])) } }

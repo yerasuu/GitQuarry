@@ -57,6 +57,10 @@ details.dropdown.issue-more summary::after { content: none; }
 .comment-meta { grid-row: 1; grid-column: 1; margin: 0.4rem 0; color: var(--muted); }
 .comment-meta strong { color: var(--fg); }
 .comment-edit { grid-column: 2; grid-row: 1; }
+.comment-action { display: inline-flex; align-items: center; justify-content: center; min-width: 32px; min-height: 32px; }
+.comment-edit > summary { list-style: none; border-radius: var(--radius-sm); color: var(--fg2); }
+.comment-edit > summary::-webkit-details-marker { display: none; }
+.comment-edit > summary:hover, .comment-edit[open] > summary { background: var(--surface-3); color: var(--accent); }
 .comment-edit[open] { grid-column: 1 / -1; grid-row: 2; }
 .comment-delete { grid-column: 3; grid-row: 1; margin: 0; }
 .comment-body { grid-column: 1 / -1; min-width: 0; border-top: 1px solid var(--border); }
