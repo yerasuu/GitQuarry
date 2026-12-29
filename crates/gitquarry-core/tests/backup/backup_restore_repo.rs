@@ -19,6 +19,7 @@ use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{self, Backend, Cas, get_json, list_all_keys, put_json};
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::{Work, account, backend, git, no_kept_objects};
+use gitquarry_tracker::storage::issue_links::{self, IssueLink};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 use std::sync::Arc;
@@ -55,6 +56,12 @@ async fn a_purged_repo_comes_back_from_the_replica_and_a_snapshot() {
     work.push(&resolved, "refs/heads/main").await;
     let uid = resolved.uid.clone();
     let prefix = format!("repos/{uid}/");
+    let link = IssueLink::default();
+    assert!(
+        issue_links::add_related(live.as_ref(), &ctx.cipher, &uid, 2, 1, &link)
+            .await
+            .unwrap()
+    );
 
     // Soft-deleted before the backup, as a repo is during its grace window,
     // so the backed-up config carries `deleted_at`.
@@ -116,6 +123,13 @@ async fn a_purged_repo_comes_back_from_the_replica_and_a_snapshot() {
     assert!(etag.is_some());
     assert_eq!(config.full_name, "team/proj");
     assert!(config.deleted_at.is_none(), "a restored repo must serve again");
+    assert_eq!(issue_links::list_related(live.as_ref(), &uid).await.unwrap(), [(1, 2)]);
+    // Removing it opens it first.
+    assert!(
+        issue_links::remove_related(live.as_ref(), &ctx.cipher, &uid, 1, 2)
+            .await
+            .unwrap()
+    );
 
     let restored = ResolvedRepo {
         remote: ctx.remote_for_uid(&uid),

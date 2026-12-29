@@ -45,7 +45,7 @@ pub(crate) async fn hold_copy_room<'a>(
 ///   forge credential, a signing key). A copy would let its owner push to the
 ///   source owner's forge, or repoint `remote_url` at a host of their own and
 ///   be sent the credential, since a blank token field keeps the stored one.
-/// - `issues/`, `issue-index/`, `board/`, `milestones/` (the tracker's) and
+/// - `issues/`, `issue-index/`, `issue-links/`, `board/`, `milestones/` (the tracker's) and
 ///   `merges/` are the source's conversations. s3db also keeps an archived
 ///   copy of every deleted comment under them, which the source's own pages no
 ///   longer show.

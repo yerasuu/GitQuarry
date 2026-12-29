@@ -17,7 +17,7 @@ use gitquarry_tracker::storage::board::CardRef;
 use gitquarry_tracker::storage::issue_index;
 use std::collections::BTreeSet;
 
-const TRACKER_DIRS: [&str; 4] = ["board", "issue-index", "issues", "milestones"];
+const TRACKER_DIRS: [&str; 5] = ["board", "issue-index", "issue-links", "issues", "milestones"];
 
 async fn fixture_with_tracker_data() -> TrackerFixture {
     let f = tracker_fixture(&[("README.md", "hi\n")]).await;
@@ -56,6 +56,19 @@ async fn fixture_with_tracker_data() -> TrackerFixture {
     )
     .await
     .unwrap();
+    let other = issue::create(&f.tracker, &f.target, "Audit keys", "", "alice")
+        .await
+        .unwrap();
+    let relate = issue::RelatedEdit {
+        actor: "alice",
+        is_moderator: true,
+        add: &[other.number],
+        remove: &[],
+        dry_run: false,
+    };
+    let _ = issue::edit_related(&f.tracker, &f.target, filed.number, relate, Locale::En)
+        .await
+        .unwrap();
     // The issue's own links may leave nothing in the index; this marker is there
     // once a view has rebuilt it.
     issue_index::set_built(f.tracker.backend.as_ref(), &f.tracker.cipher, &f.target.uid, true)
@@ -119,7 +132,7 @@ async fn a_fork_starts_with_an_empty_tracker() {
         .unwrap()
         .unwrap();
     assert_empty_tracker(&f, &fork).await;
-    assert_eq!(issue::list(&f.tracker, &f.target, None).await.unwrap().len(), 1);
+    assert_eq!(issue::list(&f.tracker, &f.target, None).await.unwrap().len(), 2);
 }
 
 #[tokio::test]
@@ -152,5 +165,5 @@ async fn a_move_to_another_owner_keeps_the_tracker_data() {
     let resolved = f.ctx.resolve_repo("bob/proj").await.unwrap().unwrap();
     assert_eq!(resolved.uid, f.repo.uid);
     assert_eq!(keys().await, before);
-    assert_eq!(issue::list(&f.tracker, &f.target, None).await.unwrap().len(), 1);
+    assert_eq!(issue::list(&f.tracker, &f.target, None).await.unwrap().len(), 2);
 }

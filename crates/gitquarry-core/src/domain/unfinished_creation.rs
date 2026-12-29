@@ -41,7 +41,14 @@ const RELEASES: &str = "releases/";
 /// their source, so a fork killed back then left some; but a repo that lost
 /// both its `refs.json` and its config looks the same, and there they are
 /// people's work.
-const PEOPLES_DATA: [&str; 5] = ["release-trash/", "issues/", "issue-index/", "board/", "milestones/"];
+const PEOPLES_DATA: [&str; 6] = [
+    "release-trash/",
+    "issues/",
+    "issue-index/",
+    "issue-links/",
+    "board/",
+    "milestones/",
+];
 
 /// What a prefix held when a sweep noted it, and since when.
 #[derive(Debug, Default, Serialize, Deserialize, Entity)]

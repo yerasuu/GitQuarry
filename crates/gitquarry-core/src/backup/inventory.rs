@@ -226,6 +226,7 @@ fn classify_repo(rest: &str) -> Class {
         || tail.starts_with("milestones/")
         || tail == "issues"
         || tail.starts_with("issues/")
+        || tail.starts_with("issue-links/")
     {
         return Class::Entities;
     }

@@ -72,6 +72,7 @@ fn per_repo_entities_classify_as_entities() {
     assert_eq!(classify("repos/abc123/.conf/config.json"), Class::Entities);
     assert_eq!(classify("repos/abc123/merges/1/comments/x.json"), Class::Entities);
     assert_eq!(classify("repos/abc123/mirrors/m1/mr-links/x.json"), Class::Entities);
+    assert_eq!(classify("repos/abc123/issue-links/related/1-2.json"), Class::Entities);
     assert_eq!(
         classify("repos/abc123/mirrors/m1/pending-deletions/local-726566.json"),
         Class::Entities

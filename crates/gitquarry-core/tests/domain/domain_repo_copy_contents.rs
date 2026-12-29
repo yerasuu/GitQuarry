@@ -85,6 +85,7 @@ async fn a_copy_takes_only_what_is_listed_as_inherited() {
         "issues/1/events/e1",
         "issues/1/comments/.history/c2/1",
         "issue-index/issues/1",
+        "issue-links/related/1-2",
         "board/board",
         "milestones/1",
         "merges/1",
