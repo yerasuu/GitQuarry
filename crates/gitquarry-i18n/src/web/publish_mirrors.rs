@@ -86,6 +86,18 @@ msg!(epoch_bumped(epoch: u32) {
     Locale::Es => "espejo de publicación guardado en el epoch {epoch}: la próxima publicación es un force push.",
     Locale::En => "publish mirror saved at epoch {epoch}: the next publish is a force push.",
 });
+msg!(preview_no_token() {
+    Locale::Es => "el espejo no tiene token de push: la publicación fallará.",
+    Locale::En => "the mirror has no push token: a publish will fail.",
+});
+msg!(preview_unreachable(error: &str) {
+    Locale::Es => "no se pudo consultar el remoto público, así que no se sabe si otro movió sus ramas: {error}",
+    Locale::En => "the public remote couldn't be asked, so whether somebody else moved its branches is unknown: {error}",
+});
+msg!(preview_foreign(sha: &str) {
+    Locale::Es => "el remoto público está en {sha}, que este espejo no publicó (lo movió otro): la publicación se negará.",
+    Locale::En => "the public remote is at {sha}, which this mirror didn't publish (somebody else moved it): a publish will refuse.",
+});
 msg!(preview_epoch(epoch: u32) { Locale::Es => "epoch {epoch}", Locale::En => "epoch {epoch}" });
 msg!(preview_force_push() {
     Locale::Es => "publicar ahora haría FORCE PUSH sobre lo publicado en el epoch anterior: todo el que haya clonado o hecho fork del repo público tiene una historia que ya no coincide.",

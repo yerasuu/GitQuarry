@@ -1,9 +1,10 @@
 //! The dry run of `docs/publish-mirror-concept.md` §6: for the head of every
 //! publishable ref, what would be published and what every gate says about
 //! it. A snapshot mirror's gates are the run's own
-//! ([`super::snapshot::snapshot_gates`]), over the same inputs. Reads the repo's local mirror and nothing else; computes the public
+//! ([`super::snapshot::snapshot_gates`]), over the same inputs. Reads the repo's local mirror and computes the public
 //! ids in memory (see [`super::rewrite`]), so there is no scratch repository
-//! to clean up and nothing that a crash halfway could leave behind.
+//! to clean up and nothing that a crash halfway could leave behind. Of the
+//! public remote it only lists the refs, to say what a run would refuse.
 
 use super::audit::{self, GateReport, PublishedSet};
 use super::filter::{Decision, ExcludedBy, Filter, REPO_FILTER_PATH, RepoFilterFile};
@@ -14,6 +15,7 @@ use super::objects::{
 use super::rewrite::{EMPTY_TREE, Rewriter, entry_kind, join};
 use super::snapshot::{Snapshot, add_blob_set_gate, add_excluded, plan_snapshot, snapshot_gates};
 use super::{NEVER_PUBLISHED_REF_PREFIXES, PublishMirror, PublishMode};
+use crate::git_remote;
 use anyhow::{Context, Result};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::git::codeowners::segments_match;
@@ -44,19 +46,39 @@ pub struct Preview {
     /// History mode: the filter changed since this epoch was published, so
     /// a publish would refuse until an epoch bump is confirmed.
     pub epoch_bump_needed: bool,
+    pub public_side: PublicSide,
+}
+
+/// What the preview learnt of the public remote, without which a run doesn't
+/// push.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PublicSide {
+    /// The host gate refused the URL, so nothing was sent to it.
+    NotAsked,
+    /// The mirror has no push token.
+    NoToken,
+    /// The remote didn't list its refs; the reason carries none of the
+    /// mirror's tokens.
+    Unreachable(String),
+    /// Listed: see [`RefPreview::foreign_head`].
+    Listed,
 }
 
 impl Preview {
     /// Whether a publish run would be allowed to go ahead: every gate of
-    /// every ref clean, and at least one ref a run publishes.
+    /// every ref clean, at least one ref a run publishes, a token to push
+    /// with and no public ref moved by somebody else.
     pub fn passed(&self) -> bool {
         self.host.passed()
             && !self.epoch_bump_needed
+            && self.public_side == PublicSide::Listed
             && self.refs.iter().any(|r| !r.skipped)
-            && self
-                .refs
-                .iter()
-                .all(|r| r.error.is_none() && !r.history_truncated && r.gates.iter().all(GateReport::passed))
+            && self.refs.iter().all(|r| {
+                r.error.is_none()
+                    && r.foreign_head.is_none()
+                    && !r.history_truncated
+                    && r.gates.iter().all(GateReport::passed)
+            })
     }
 }
 
@@ -103,6 +125,9 @@ pub struct RefPreview {
     pub gates: Vec<GateReport>,
     /// Why this ref couldn't be previewed at all.
     pub error: Option<String>,
+    /// The commit the public ref is at when this mirror didn't publish it:
+    /// a run refuses to build on it or force over it.
+    pub foreign_head: Option<String>,
 }
 
 /// Runs every gate in dry-run against the repo's current refs.
@@ -120,31 +145,76 @@ pub async fn preview(ctx: &AppContext, resolved: &ResolvedRepo, mirror: &Publish
     } else {
         log::get(ctx, &resolved.uid, &mirror.id).await?
     };
-    if mirror.mode == PublishMode::History {
-        let history = super::history::preview::preview(ctx, resolved, mirror, &log).await?;
-        return Ok(Preview {
-            host,
-            refs: history.refs,
-            epoch: mirror.filter_epoch,
-            force_push: history.force_push,
-            epoch_bump_needed: history.epoch_bump_needed,
-        });
-    }
-    let local = ctx.open_mirror_read(resolved).await?;
     let epoch = mirror.filter_epoch;
-    let mirror = mirror.clone();
-    // Thousands of synchronous pipe round trips, so off the async workers;
-    // `local` moves in with it so the repo lock is held until it's done.
-    let refs = tokio::task::spawn_blocking(move || preview_refs(&local.path, &mirror, &log))
+    let (mut refs, force_push, epoch_bump_needed) = if mirror.mode == PublishMode::History {
+        let history = super::history::preview::preview(ctx, resolved, mirror, &log).await?;
+        (history.refs, history.force_push, history.epoch_bump_needed)
+    } else {
+        let local = ctx.open_mirror_read(resolved).await?;
+        let (mirror, log) = (mirror.clone(), log.clone());
+        // Thousands of synchronous pipe round trips, so off the async workers;
+        // `local` moves in whole so the repo lock is held until it's done, and
+        // released before the remote is asked.
+        let refs = tokio::task::spawn_blocking(move || {
+            let refs = preview_refs(&local.path, &mirror, &log);
+            drop(local);
+            refs
+        })
         .await
         .context("the preview task panicked")??;
+        (refs, false, false)
+    };
+    let public_side = check_public_side(mirror, &host, &mut refs, &log).await;
     Ok(Preview {
         host,
         refs,
         epoch,
-        force_push: false,
-        epoch_bump_needed: false,
+        force_push,
+        epoch_bump_needed,
+        public_side,
     })
+}
+
+/// Lists the public remote's refs and marks those a run would find foreign.
+/// A remote that can't be asked is part of the answer, not a failed preview.
+async fn check_public_side(
+    mirror: &PublishMirror,
+    host: &GateReport,
+    refs: &mut [RefPreview],
+    log: &PublishLog,
+) -> PublicSide {
+    if !host.passed() {
+        return PublicSide::NotAsked;
+    }
+    if mirror.token.is_empty() {
+        return PublicSide::NoToken;
+    }
+    let remote = match git_remote::ls_remote_refs(&mirror.remote_url, mirror.token.expose()).await {
+        Ok(remote) => remote,
+        Err(e) => {
+            let secrets = [mirror.token.expose(), mirror.inbound_token.expose()];
+            let message = git_remote::redact_secrets(&without_contents(&e), &secrets);
+            return PublicSide::Unreachable(log::stored_error(&message));
+        }
+    };
+    for r in refs.iter_mut().filter(|r| !r.skipped) {
+        let Some(head) = remote.get(&r.ref_name) else {
+            continue;
+        };
+        // A history run also accepts a ref already at the value it would
+        // push, whoever put it there; a snapshot run only what the log names.
+        let ours = log
+            .heads
+            .get(&r.ref_name)
+            .into_iter()
+            .chain(log.pending.get(&r.ref_name))
+            .any(|known| known.commit == *head)
+            || (mirror.mode == PublishMode::History && r.public_head.as_ref() == Some(head));
+        if !ours {
+            r.foreign_head = Some(head.clone());
+        }
+    }
+    PublicSide::Listed
 }
 
 /// The refs a mirror publishes: branches and tags matching its declared
@@ -243,8 +313,8 @@ fn preview_ref(
     }
     let full_head = rewriter.mapped(&head).flatten();
     let head_tree = full_head.and_then(|c| rewriter.public_tree_of(&c));
-    // Gated even when unchanged, which a run is not: the preview doesn't ask
-    // the remote, and a run that finds the branch gone publishes it anew.
+    // Gated even when unchanged, which a run is not: a run that finds the
+    // branch gone from the remote publishes it anew.
     let (public_head, unchanged, set, gates) = match mirror.mode {
         PublishMode::Snapshot => {
             add_excluded(all_excluded, &rewriter);
@@ -312,7 +382,7 @@ fn preview_ref(
 
 /// The commit a snapshot publish would leave on the branch and whether it is
 /// already there, from the same [`plan_snapshot`] the run uses. The base is
-/// the last snapshot the log recorded: the preview doesn't ask the remote.
+/// the last snapshot the log recorded, the only one a run would build on.
 fn snapshot_head(
     mirror: &PublishMirror,
     log: &PublishLog,

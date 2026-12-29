@@ -5,7 +5,7 @@ use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::publish_mirrors as t;
 use gitquarry_mirror_external::publish::audit::GateReport;
 use gitquarry_mirror_external::publish::log::{GateRecord, PublishRun, RunOutcome};
-use gitquarry_mirror_external::publish::preview::{Preview, RefPreview};
+use gitquarry_mirror_external::publish::preview::{Preview, PublicSide, RefPreview};
 use gitquarry_mirror_external::publish::report::{finding_text, gate_label, rule_label};
 use gitquarry_mirror_external::publish::{self, PublishMode};
 use maud::{Html, html};
@@ -38,6 +38,9 @@ fn render_ref(r: &RefPreview, history: bool, locale: Locale) -> Html {
         } @else if r.skipped {
             p class="muted" { em { (t::ref_skipped(locale)) } }
         } @else {
+            @if let Some(sha) = &r.foreign_head {
+                p class="flash flash-err" { (t::preview_foreign(locale, sha)) }
+            }
             @if r.history_truncated {
                 p class="flash flash-err" { (t::history_truncated(locale, publish::preview::MAX_PREVIEW_COMMITS)) }
             }
@@ -94,12 +97,13 @@ fn render_ref(r: &RefPreview, history: bool, locale: Locale) -> Html {
 fn only_truncated(preview: &Preview) -> bool {
     preview.host.passed()
         && !preview.epoch_bump_needed
+        && preview.public_side == PublicSide::Listed
         && !preview.refs.is_empty()
         && preview.refs.iter().any(|r| r.history_truncated)
         && preview
             .refs
             .iter()
-            .all(|r| r.error.is_none() && r.gates.iter().all(GateReport::passed))
+            .all(|r| r.error.is_none() && r.foreign_head.is_none() && r.gates.iter().all(GateReport::passed))
 }
 
 /// `history` is whether the mirror publishes its history, the only mode
@@ -123,6 +127,11 @@ pub(super) fn render_preview(label: &str, preview: &Preview, history: bool, loca
                 p class="flash flash-err" { (t::preview_verdict_truncated(locale)) }
             } @else {
                 p class="flash flash-err" { (t::preview_verdict_blocked(locale)) }
+            }
+            @match &preview.public_side {
+                PublicSide::NoToken => p class="flash flash-err" { (t::preview_no_token(locale)) },
+                PublicSide::Unreachable(error) => p class="flash flash-err" { (t::preview_unreachable(locale, error)) },
+                PublicSide::NotAsked | PublicSide::Listed => {}
             }
             div class="scroll-x" {
                 table class="list" { (render_gate(&preview.host, locale)) }

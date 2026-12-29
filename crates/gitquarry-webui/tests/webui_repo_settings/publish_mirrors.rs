@@ -133,6 +133,7 @@ async fn preview_renders_paths_gates_and_the_public_head_escaped() {
     assert!(html.contains("nothing was pushed"), "{html}");
     assert!(html.contains(&head), "private head shown: {html}");
     assert!(html.contains("blocked: a publish run would refuse to start"), "{html}");
+    assert!(html.contains("the mirror has no push token"), "{html}");
     assert!(html.contains("blob-set audit"), "{html}");
     assert!(html.contains("deploy/prod.env"), "{html}");
     assert!(html.contains("config: deploy/**: 1"), "{html}");
@@ -383,6 +384,7 @@ async fn a_truncated_preview_says_so_and_is_not_a_pass() {
         &gq.resolved().await.uid,
         PublishMirror {
             remote_url: "https://github.com/acme/public.git".to_string(),
+            token: MirrorToken::new(TOKEN.to_string()),
             publish_branches: ["main".to_string()].into(),
             unmapped: publish::UnmappedPolicy::Passthrough,
             publisher: Some(Publisher {
@@ -425,6 +427,36 @@ async fn a_truncated_preview_says_so_and_is_not_a_pass() {
     import.stdin.take().unwrap().write_all(stream.as_bytes()).unwrap();
     assert!(import.wait().unwrap().success());
     work.push(&gq.resolved().await, "refs/heads/main").await;
+
+    // Truncation is the only fault once the preview can list the remote, so
+    // the stored record is pointed at an empty local repo, which the form
+    // doesn't take.
+    let public = tempfile::tempdir().unwrap();
+    git(public.path(), &["init", "--quiet", "--bare"]).await;
+    let collection = s3db::Collection::new_owned(format!(
+        "{}/{}/publish-mirrors",
+        gitquarry_core::storage::REPOS_PREFIX,
+        gq.resolved().await.uid
+    ))
+    .without_history();
+    let (_, etag) = collection
+        .get::<PublishMirror>(gq.ctx.backend().as_ref(), &gq.ctx.cipher, &mirror.id)
+        .await
+        .unwrap();
+    let local = PublishMirror {
+        remote_url: public.path().to_string_lossy().to_string(),
+        ..mirror.clone()
+    };
+    let _ = collection
+        .put(
+            gq.ctx.backend().as_ref(),
+            &gq.ctx.cipher,
+            &local.id,
+            &local,
+            etag.as_deref(),
+        )
+        .await
+        .unwrap();
 
     let root = gq.login("root").await;
     let page = gq

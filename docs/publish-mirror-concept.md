@@ -221,8 +221,10 @@ and not at the history that led to them; only the blob-set audit reads
 history, to learn what was ever excluded. Where the preview is stricter than
 the run: it gates a branch whose snapshot it believes unchanged (the run
 skips it, but only after asking the remote), and it never passes a history
-longer than `MAX_PREVIEW_COMMITS`. What it can't see is the public side: a
-branch moved there by somebody else stops only the run.
+longer than `MAX_PREVIEW_COMMITS`. Of the public side it lists the refs
+(`ls-remote`, behind the host gate) and nothing more: a ref somebody else
+moved there, a missing push token or a remote that doesn't answer keep it
+from passing.
 
 The blob-set audit is the one that is easy to skip and expensive to miss.
 Path filtering assumes the secret only ever lived at the excluded path. If

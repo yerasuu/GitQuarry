@@ -11,9 +11,10 @@ use gitquarry_core::validate;
 use gitquarry_domain::commands::args::{Args, Shape, shown_on_off};
 use gitquarry_domain::commands::{operator, secret_input};
 use gitquarry_i18n::Locale;
+use gitquarry_i18n::web::publish_mirrors as t;
 use gitquarry_mirror_external::publish::audit::GateReport;
 use gitquarry_mirror_external::publish::log::{PublishLog, RunOutcome};
-use gitquarry_mirror_external::publish::preview::{Preview, preview};
+use gitquarry_mirror_external::publish::preview::{Preview, PublicSide, preview};
 use gitquarry_mirror_external::publish::report::{finding_text, gate_label, rule_label};
 use gitquarry_mirror_external::publish::run::publish_mirror_now;
 use gitquarry_mirror_external::publish::{
@@ -411,6 +412,13 @@ fn previewed(preview: &Preview) -> Result<String> {
     if preview.force_push {
         writeln!(out, "would replace the public history with a force push")?;
     }
+    match &preview.public_side {
+        PublicSide::NoToken => writeln!(out, "{}", t::preview_no_token(Locale::En))?,
+        PublicSide::Unreachable(error) => {
+            writeln!(out, "{}", one_line(Some(&t::preview_unreachable(Locale::En, error))))?;
+        }
+        PublicSide::NotAsked | PublicSide::Listed => {}
+    }
     gate(&mut out, &preview.host)?;
     if preview.refs.is_empty() {
         writeln!(out, "no branch or tag matches")?;
@@ -424,6 +432,9 @@ fn previewed(preview: &Preview) -> Result<String> {
         if r.skipped {
             writeln!(out, "  not published: a snapshot publishes no tags")?;
             continue;
+        }
+        if let Some(sha) = &r.foreign_head {
+            writeln!(out, "  {}", t::preview_foreign(Locale::En, sha))?;
         }
         let public = r.public_head.as_deref().unwrap_or("nothing");
         let unchanged = if r.unchanged { " (already there)" } else { "" };

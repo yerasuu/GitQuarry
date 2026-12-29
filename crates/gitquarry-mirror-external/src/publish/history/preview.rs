@@ -2,8 +2,8 @@
 //! the same plan and in-memory rewrite a run makes, seeded from the same
 //! mapping, so the public heads shown are the ones a publish would push,
 //! with every gate run over the commits a publish would rewrite. Writes no
-//! object, stores nothing and asks nothing of the public remote, so whether
-//! the public side has moved is only known from the log.
+//! object, stores nothing and asks nothing of the public remote:
+//! [`crate::publish::preview::preview`] does that over these refs.
 //!
 //! The gates differ from a run's in what they can't know without the
 //! publish repo: the secret scan reads every blob of the new commits rather

@@ -7,7 +7,7 @@ use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_mirror_external::access::RefSyncStatus;
 use gitquarry_mirror_external::publish::filter::{FilterConfig, FilterMode};
 use gitquarry_mirror_external::publish::log::{self, RunOutcome};
-use gitquarry_mirror_external::publish::preview::{RefPreview, preview};
+use gitquarry_mirror_external::publish::preview::{PublicSide, RefPreview, preview};
 use gitquarry_mirror_external::publish::run::{publish_mirror_now, publish_repo_mirrors};
 use gitquarry_mirror_external::publish::{self, MirrorToken, PublishMirror, Publisher, UnmappedPolicy};
 use gitquarry_test_support::{Work, ctx, git};
@@ -430,13 +430,7 @@ async fn the_preview_shows_the_sha_the_next_publish_pushes() {
 /// The verdict of a dry run, and whether the run that follows it publishes.
 async fn preview_and_run(fx: &Fixture) -> (bool, anyhow::Result<log::PublishRun>) {
     fx.work.push(&fx.repo, "refs/heads/main").await;
-    // The fixture's mirror points at a local bare repo, which only the host
-    // gate would refuse.
-    let mirror = PublishMirror {
-        remote_url: "https://example.invalid/acme/public.git".to_string(),
-        ..fx.mirror.clone()
-    };
-    let passed = preview(&fx.ctx, &fx.repo, &mirror).await.unwrap().passed();
+    let passed = preview(&fx.ctx, &fx.repo, &fx.mirror).await.unwrap().passed();
     (passed, publish_mirror_now(&fx.ctx, &fx.repo, &fx.mirror).await)
 }
 
@@ -584,4 +578,46 @@ async fn a_mirror_or_repo_another_process_has_just_turned_off_is_not_published()
 
         assert!(fx.log().await.runs.is_empty(), "delete_repo: {delete_repo}");
     }
+}
+
+#[tokio::test]
+async fn the_preview_says_somebody_else_moved_the_public_branch() {
+    let fx = Fixture::new().await;
+    fx.work.commit(&[("LICENSE", MIT)], "start\n").await;
+    fx.publish().await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    git(dir.path(), &["clone", "-q", &fx.public.to_string_lossy(), "theirs"]).await;
+    let theirs = dir.path().join("theirs");
+    git(&theirs, &["commit", "-q", "--allow-empty", "-m", "edited on the forge"]).await;
+    git(&theirs, &["push", "-q", "origin", "HEAD:refs/heads/main"]).await;
+    let moved = fx.public_head().await.unwrap();
+
+    let dry = preview(&fx.ctx, &fx.repo, &fx.mirror).await.unwrap();
+
+    assert_eq!(dry.public_side, PublicSide::Listed);
+    assert_eq!(dry.refs[0].foreign_head.as_deref(), Some(moved.as_str()));
+    assert!(!dry.passed(), "{dry:?}");
+    assert!(fx.publish().await.is_err());
+}
+
+#[tokio::test]
+async fn the_preview_does_not_pass_without_a_token_or_a_remote_that_answers() {
+    let mut fx = Fixture::new().await;
+    fx.work.commit(&[("LICENSE", MIT)], "start\n").await;
+    fx.work.push(&fx.repo, "refs/heads/main").await;
+    assert!(preview(&fx.ctx, &fx.repo, &fx.mirror).await.unwrap().passed());
+
+    fx.mirror.token = MirrorToken::new(String::new());
+    let dry = preview(&fx.ctx, &fx.repo, &fx.mirror).await.unwrap();
+    assert_eq!(dry.public_side, PublicSide::NoToken);
+    assert!(!dry.passed());
+
+    fx.mirror.token = MirrorToken::new(TOKEN.to_string());
+    fx.mirror.remote_url = fx.public.with_file_name("nowhere.git").to_string_lossy().to_string();
+    let dry = preview(&fx.ctx, &fx.repo, &fx.mirror).await.unwrap();
+    let PublicSide::Unreachable(error) = &dry.public_side else {
+        panic!("{:?}", dry.public_side);
+    };
+    assert!(!error.contains(TOKEN), "{error}");
+    assert!(!dry.passed());
 }
