@@ -1,4 +1,4 @@
-use super::preview::{check_choices, check_edit};
+use super::preview::{check_create, check_edit};
 use super::{IssueNumber, NoFields, Previewed, Writer, answer, edit_conflict, expected_version, invalid, present};
 use crate::api::auth::ApiPrincipal;
 use crate::api::error::{ApiError, ErrorCode};
@@ -46,6 +46,18 @@ fn choice(field: &str, value: Option<String>) -> Result<Option<String>, ApiError
     }
 }
 
+/// A parent's number, `None` for no parent.
+fn parent(value: Option<u64>) -> Result<Option<u64>, ApiError> {
+    if value == Some(0) {
+        return Err(ApiError::new(
+            ErrorCode::InvalidParameter,
+            "`parent` must be an issue's number, from 1",
+        )
+        .with_hint("`null` clears it"));
+    }
+    Ok(value)
+}
+
 /// `names` as the comma-separated field [`EditIssueRequest`] takes, each
 /// checked to be one name; `current` when not given.
 fn csv(field: &str, names: Option<Vec<String>>, current: &[String]) -> Result<String, ApiError> {
@@ -71,6 +83,7 @@ pub(super) struct CreateInput {
     body: String,
     priority: Option<String>,
     kind: Option<String>,
+    parent: Option<u64>,
 }
 
 /// `POST /_api/v1/repos/{uid}/issues`: files an issue as the token's owner.
@@ -91,13 +104,20 @@ pub(in crate::api) async fn create(
     };
     let response = write
         .run(w.ctx, w.principal, |mode, body| async move {
-            create_issue(w, mode, parse(&body)?).await
+            create_issue(w, mode, parse(&body)?, &mut Previewed::default()).await
         })
         .await;
     Ok(response)
 }
 
-pub(super) async fn create_issue(w: Writer<'_>, mode: Mode, input: CreateInput) -> Result<Response, ApiError> {
+/// Files the issue of `input` in one write. A dry run checks its parent as
+/// `earlier` has it, and leaves there the issue it would file.
+pub(super) async fn create_issue(
+    w: Writer<'_>,
+    mode: Mode,
+    input: CreateInput,
+    earlier: &mut Previewed,
+) -> Result<Response, ApiError> {
     let Writer {
         ctx,
         principal,
@@ -112,7 +132,7 @@ pub(super) async fn create_issue(w: Writer<'_>, mode: Mode, input: CreateInput) 
         actor: gate.actor(principal).to_string(),
         priority: choice("priority", input.priority)?,
         kind: choice("kind", input.kind)?,
-        parent: None,
+        parent: parent(input.parent)?,
     };
     if mode == Mode::DryRun {
         let preview = IssueSummary {
@@ -121,9 +141,11 @@ pub(super) async fn create_issue(w: Writer<'_>, mode: Mode, input: CreateInput) 
             author: req.actor,
             priority: req.priority,
             kind: req.kind,
+            parent: req.parent,
             ..IssueSummary::default()
         };
-        check_choices(gate, &preview, &IssueSummary::default()).await?;
+        check_create(gate, &preview, earlier).await?;
+        earlier.filed.push(preview.clone());
         return Ok(Json(gate.issue(headers, preview)).into_response());
     }
     let repo_uid = &gate.target.resolved.uid;
@@ -131,7 +153,8 @@ pub(super) async fn create_issue(w: Writer<'_>, mode: Mode, input: CreateInput) 
         .await
         .map_err(|e| tracker_error(&e))?;
     let number = issue.number;
-    gate.record(ctx, principal, "issue.create", &format!("#{number}"), None)
+    let detail = req.parent.map(|parent| format!("parent #{parent}"));
+    gate.record(ctx, principal, "issue.create", &format!("#{number}"), detail)
         .await;
     let location = format!("{}/repos/{repo_uid}/issues/{number}", crate::api::PREFIX);
     Ok((
@@ -239,15 +262,8 @@ pub(super) async fn edit_issue(
     if let Some(kind) = input.kind {
         issue.kind = choice("kind", kind)?;
     }
-    if let Some(parent) = input.parent {
-        if parent == Some(0) {
-            return Err(ApiError::new(
-                ErrorCode::InvalidParameter,
-                "`parent` must be an issue's number, from 1",
-            )
-            .with_hint("`null` clears it"));
-        }
-        issue.parent = parent;
+    if let Some(number) = input.parent {
+        issue.parent = parent(number)?;
     }
     if mode == Mode::DryRun {
         issue.labels = split(&labels_csv);

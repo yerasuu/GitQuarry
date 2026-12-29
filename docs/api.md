@@ -266,7 +266,7 @@ request field can name another one.
 | Request | What it does |
 | --- | --- |
 | `GET /_api/v1/repos/{uid}/tracker` | Whether the tracker answers, and the token's `permission` and `can` (`read`, `write`) there (`tracker:read`) |
-| `GET`, `POST /_api/v1/repos/{uid}/issues` | List issues (`?q=`, `?status=`), file one `{title, body, priority, kind}` |
+| `GET`, `POST /_api/v1/repos/{uid}/issues` | List issues (`?q=`, `?status=`), file one `{title, body, priority, kind, parent}` (below) |
 | `GET`, `PATCH /_api/v1/repos/{uid}/issues/{number}` | One issue; edit its title, body, labels, assignees, milestone, priority, kind and parent (below) |
 | `GET /_api/v1/repos/{uid}/issues/kinds` | The repo's issue kinds, `{"kinds": [{id, name, level}]}` (`tracker:read`) |
 | `POST /_api/v1/repos/{uid}/issues/{number}/{close,reopen}` | Close or reopen it |
@@ -343,14 +343,16 @@ curl -fsS -X PATCH -H "Authorization: Bearer $GQ_TOKEN" -H "If-Match: $etag" \
   https://git.example.com/_api/v1/repos/$UID/issues/12
 ```
 
-`parent` in the `PATCH` is the number of another issue of the repo, or `null`
-to take the issue out from under the one it has. The levels of
+`parent` is the number of another issue of the repo: in the `POST` the one to
+file the new issue under, in the `PATCH` the one to move it to, or `null` to
+take it out from under the one it has. The levels of
 `GET .../issues/kinds` decide which fit, as in the web UI: a child's kind needs
 a deeper level (a higher number) than its parent's, and levels may be skipped; a
 kind whose `level` is `null`, or no kind, nests anywhere. A `parent` or a `kind`
 that breaks this with the issue's parent or children is `invalid_parameter`, as
 are a parent that doesn't exist and one that already sits under the issue. Both
-fields can change in one request, and are checked together.
+fields can be set in one request, and are checked together; a `POST` refused for
+either files nothing.
 
 A body field the endpoint doesn't document, `author` or `actor` among them,
 is `invalid_parameter`: the tracker records the token's owner as who filed,
@@ -393,7 +395,7 @@ operation counts once more against the token's rate, as a read in
 ```sh
 curl -fsS -H "Authorization: Bearer $GQ_TOKEN" -H 'Content-Type: application/json' \
   -H "Idempotency-Key: $(uuidgen)" -d '{"operations": [
-    {"op": "create", "title": "Docs: describe the batch"},
+    {"op": "create", "title": "Docs: describe the batch", "kind": "subtask", "parent": 7},
     {"op": "edit", "number": 12, "if_match": "\"MTc\"", "labels": ["bug"]},
     {"op": "comment", "number": 12, "body": "Fixed in !40"},
     {"op": "close", "number": 12}

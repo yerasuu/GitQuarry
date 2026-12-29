@@ -505,3 +505,35 @@ async fn a_dry_run_follows_the_parents_and_kinds_its_earlier_operations_set() {
         }
     }
 }
+
+/// An issue the batch files counts among its parent's children for the
+/// operations after it, though a dry run has no number for it.
+#[tokio::test]
+async fn a_batch_files_issues_under_parents_as_its_dry_run_says() {
+    let fx = fixture(true).await;
+    let alice = fx.token("alice", &[ApiScope::TrackerWrite]).await;
+    let one = fx.file(&alice, "one").await;
+    let ops = json!({ "operations": [
+        { "op": "create", "title": "early", "kind": "epic", "parent": one },
+        { "op": "edit", "number": one, "kind": "feature" },
+        { "op": "edit", "number": one, "kind": "bug" },
+        { "op": "create", "title": "same level", "kind": "feature", "parent": one },
+        { "op": "create", "title": "nowhere", "kind": "task", "parent": 99 },
+        { "op": "create", "title": "zero", "parent": 0 },
+        { "op": "create", "title": "plain", "parent": one },
+    ] });
+    let run = async |path| outcomes(&fx.call(Method::POST, path, Some(&alice), Some(ops.clone()), None).await);
+
+    let preview = run("/issues/batch?dry_run=true").await;
+    let list = json(&fx.get("/issues?status=all", &alice).await);
+    assert_eq!(list["items"].as_array().unwrap().len(), 1, "{list}");
+    let written = run("/issues/batch").await;
+    // The first child is an epic, which no kind given to its parent fits over.
+    assert_eq!(statuses(&written), [201, 400, 400, 201, 400, 400, 201]);
+    assert_eq!(statuses(&preview), [200, 400, 400, 200, 400, 400, 200]);
+    for (preview, written) in preview.iter().zip(&written) {
+        for field in ["code", "kind", "parent"] {
+            assert_eq!(preview["body"][field], written["body"][field], "{field}: {preview}");
+        }
+    }
+}

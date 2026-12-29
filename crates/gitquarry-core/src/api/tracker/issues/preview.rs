@@ -38,11 +38,7 @@ pub(super) async fn config(gate: &Gate<'_>) -> Result<RepoConfig, ApiError> {
 /// # Errors
 ///
 /// `invalid_parameter` for such an id; a failed read of the repo's config.
-pub(super) async fn check_choices(
-    gate: &Gate<'_>,
-    issue: &IssueSummary,
-    current: &IssueSummary,
-) -> Result<(), ApiError> {
+async fn check_choices(gate: &Gate<'_>, issue: &IssueSummary, current: &IssueSummary) -> Result<(), ApiError> {
     let priority = issue.priority.as_ref().filter(|_| issue.priority != current.priority);
     let kind = issue.kind.as_ref().filter(|_| issue.kind != current.kind);
     if priority.is_none() && kind.is_none() {
@@ -137,14 +133,14 @@ async fn check_levels(
     };
     let placed = |other: &IssueRefDto| {
         let kind = earlier
-            .0
+            .by_number
             .get(&other.number)
             .map_or(&other.kind, |previewed| &previewed.kind);
         (other.number, kind.clone())
     };
     let parent = match issue.parent {
         // The stored relations don't tell of a parent that isn't stored.
-        Some(number) if new_parent || earlier.0.contains_key(&issue.number) => {
+        Some(number) if new_parent || earlier.by_number.contains_key(&issue.number) => {
             match earlier.issue(gate, number, None).await {
                 Ok(parent) => Some((number, parent.kind)),
                 // An issue may keep a parent that is gone, as in the tracker.
@@ -162,7 +158,7 @@ async fn check_levels(
     let mut children = BTreeMap::new();
     if new_kind {
         children.extend(relations.children.issues.iter().map(placed));
-        for (number, previewed) in &earlier.0 {
+        for (number, previewed) in &earlier.by_number {
             if previewed.parent == Some(issue.number) {
                 children.insert(*number, previewed.kind.clone());
             } else {
@@ -188,7 +184,57 @@ async fn check_levels(
             )));
         }
     }
+    if new_kind
+        && let Some(filed) = earlier.filed.iter().find(|filed| {
+            filed.parent == Some(issue.number)
+                && !kind_nests_under(&kinds, filed.kind.as_deref(), issue.kind.as_deref())
+        })
+    {
+        return Err(unnumbered_level_refused(
+            filed,
+            issue.number,
+            issue.kind.as_deref().unwrap_or_default(),
+        ));
+    }
     Ok(())
+}
+
+/// The refusal of `child`, not filed yet, under `parent`.
+fn unnumbered_level_refused(child: &IssueSummary, parent: u64, parent_kind: &str) -> ApiError {
+    refused(shared::tracker::new_kind_level_refused(
+        Locale::En,
+        child.kind.as_deref().unwrap_or_default(),
+        parent,
+        parent_kind,
+    ))
+}
+
+/// Refuses what the tracker would of filing `issue`: a priority or kind the
+/// repo doesn't have, or a parent that it can't have or whose kind's level
+/// isn't above its own, once the operations in `earlier` are done.
+///
+/// # Errors
+///
+/// `invalid_parameter` for the first one found; a failed read of the repo's
+/// config or of an issue above.
+pub(super) async fn check_create(gate: &Gate<'_>, issue: &IssueSummary, earlier: &Previewed) -> Result<(), ApiError> {
+    let nothing = IssueSummary::default();
+    check_choices(gate, issue, &nothing).await?;
+    check_parent(gate, issue, &nothing, earlier).await?;
+    let (Some(kind), Some(number)) = (&issue.kind, issue.parent) else {
+        return Ok(());
+    };
+    let parent = earlier.issue(gate, number, None).await?;
+    let config = config(gate).await?;
+    let kinds = config.effective_issue_kinds();
+    if kind_nests_under(&kinds, Some(kind), parent.kind.as_deref()) {
+        return Ok(());
+    }
+    Err(unnumbered_level_refused(
+        issue,
+        number,
+        parent.kind.as_deref().unwrap_or_default(),
+    ))
 }
 
 /// Refuses what the tracker would of an edit that takes `current` to

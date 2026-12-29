@@ -152,7 +152,7 @@ async fn operation(w: Writer<'_>, mode: Mode, item: Value, earlier: &mut Preview
         return Err(invalid_operation("each operation names its `op`"));
     };
     match op.as_str() {
-        "create" => create_issue(w, mode, input::<CreateInput>(fields)?).await,
+        "create" => create_issue(w, mode, input::<CreateInput>(fields)?, earlier).await,
         "edit" => {
             let number = number(&mut fields)?;
             let if_match = match fields.remove("if_match") {

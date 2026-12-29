@@ -81,6 +81,14 @@ msg!(
 );
 
 msg!(
+    /// [`kind_level_refused`] for an issue that has no number yet.
+    new_kind_level_refused(child_kind: &str, parent: u64, parent_kind: &str) {
+        Locale::Es => "una tarea de tipo \"{child_kind}\" no puede colgar de #{parent} (tipo \"{parent_kind}\"): el tipo de una tarea hija debe tener un nivel mas profundo que el de su padre",
+        Locale::En => "an issue of kind \"{child_kind}\" can't sit under #{parent} (kind \"{parent_kind}\"): a child's kind needs a deeper level than its parent's",
+    }
+);
+
+msg!(
     /// As [`kind_level_refused`], and so are the three after it.
     relation_to_itself() {
         Locale::Es => "un issue no puede ser su propio padre ni depender de si mismo",

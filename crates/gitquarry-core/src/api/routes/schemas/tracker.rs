@@ -53,7 +53,17 @@ pub(super) fn tracker() -> Vec<(&'static str, Value)> {
             "title": { "type": "string", "minLength": 1, "maxLength": 256 },
             "body": { "type": "string", "maxLength": 65536 },
             "priority": choice("priority"),
-            "kind": choice("kind"),
+            "kind": {
+                "type": ["string", "null"],
+                "minLength": 1,
+                "maxLength": 64,
+                "description": "One of the repo's kind ids; `null` for none. One whose level isn't deeper than the parent's is refused.",
+            },
+            "parent": {
+                "type": ["integer", "null"],
+                "minimum": 1,
+                "description": "The issue of this repo to file it under; `null` for none. One that doesn't exist, or whose kind's level isn't above the new issue's, is refused and nothing is filed.",
+            },
         }),
     );
     let update = input(

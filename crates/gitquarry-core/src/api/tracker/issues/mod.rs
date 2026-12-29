@@ -202,7 +202,12 @@ struct Writer<'a> {
 /// them, for the operations of a batch that come after. Empty for a real write,
 /// which finds them stored.
 #[derive(Default)]
-struct Previewed(BTreeMap<u64, IssueSummary>);
+struct Previewed {
+    by_number: BTreeMap<u64, IssueSummary>,
+    /// Those a `create` would file, in order. No operation can name one, as it
+    /// has no number yet, but it counts among its parent's children.
+    filed: Vec<IssueSummary>,
+}
 
 impl Previewed {
     /// Issue `number` as the operations before this one leave it, held to
@@ -213,7 +218,7 @@ impl Previewed {
     /// `edit_conflict` if `sent` isn't its version, which no version sent is
     /// once an operation before has written it, and as [`Gate::existing`].
     async fn issue(&self, gate: &Gate<'_>, number: u64, sent: Option<&str>) -> Result<IssueSummary, ApiError> {
-        if let Some(issue) = self.0.get(&number) {
+        if let Some(issue) = self.by_number.get(&number) {
             return match sent {
                 Some(_) => Err(edit_conflict()),
                 None => Ok(issue.clone()),
@@ -227,7 +232,7 @@ impl Previewed {
     }
 
     fn keep(&mut self, issue: &IssueSummary) {
-        self.0.insert(issue.number, issue.clone());
+        self.by_number.insert(issue.number, issue.clone());
     }
 }
 

@@ -601,6 +601,98 @@ async fn a_parent_is_set_moved_and_cleared_as_its_dry_run_says() {
 }
 
 #[tokio::test]
+async fn an_issue_is_filed_under_a_parent_as_its_dry_run_says() {
+    let fx = fixture(true).await;
+    let alice = fx.token("alice", &[ApiScope::TrackerWrite]).await;
+    let numbers = of_kinds(&fx, &alice, &[Some("epic"), Some("task"), None]).await;
+    let [epic, task, plain] = numbers[..] else {
+        panic!("{numbers:?}")
+    };
+
+    let (ok, bad) = (StatusCode::CREATED, StatusCode::BAD_REQUEST);
+    let mut filed = numbers.len();
+    for (input, status) in [
+        (json!({ "title": "x", "kind": "feature", "parent": epic }), ok),
+        (json!({ "title": "x", "parent": task }), ok),
+        (json!({ "title": "x", "kind": "epic", "parent": plain }), ok),
+        (json!({ "title": "x", "kind": "task", "parent": null }), ok),
+        (json!({ "title": "x", "kind": "task", "parent": task }), bad),
+        (json!({ "title": "x", "kind": "epic", "parent": task }), bad),
+        (json!({ "title": "x", "kind": "nope", "parent": 99 }), bad),
+        (json!({ "title": "x", "parent": 99 }), bad),
+        (json!({ "title": "x", "parent": 0 }), bad),
+        (json!({ "title": "x", "parent": "1" }), bad),
+    ] {
+        let dry = fx.post("/issues?dry_run=true", &alice, input.clone()).await;
+        let written = fx.post("/issues", &alice, input.clone()).await;
+        assert_eq!(written.status, status, "{input}: {}", written.body);
+        assert_eq!(dry.status.is_success(), status == ok, "{input}: {}", dry.body);
+        let (dry, written) = (json(&dry), json(&written));
+        for field in ["code", "message", "parent", "kind"] {
+            assert_eq!(dry[field], written[field], "{input}: {field}");
+        }
+        if status == ok {
+            filed += 1;
+            let stored = json(&fx.get(&format!("/issues/{}", written["number"]), &alice).await);
+            assert_eq!(stored["parent"], input["parent"], "{input}");
+            assert_eq!(stored["kind"], input["kind"], "{input}");
+        }
+        let listed = numbers_of_all(&fx, &alice).await;
+        assert_eq!(listed.len(), filed, "{input}");
+    }
+}
+
+async fn numbers_of_all(fx: &Fixture, bearer: &str) -> Vec<u64> {
+    numbers(&fx.get("/issues?status=all&limit=100", bearer).await)
+}
+
+#[tokio::test]
+async fn an_issue_is_not_filed_below_the_deepest_parent_allowed() {
+    let fx = fixture(true).await;
+    let alice = fx.token("alice", &[ApiScope::TrackerWrite]).await;
+    let mut parent = fx.file(&alice, "top", "").await;
+    for _ in 0..gitquarry_wire::tracker::MAX_ISSUE_PARENT_DEPTH {
+        let page = fx
+            .post("/issues", &alice, json!({ "title": "below", "parent": parent }))
+            .await;
+        assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+        parent = json(&page)["number"].as_u64().unwrap();
+    }
+    let input = json!({ "title": "too deep", "parent": parent });
+    let dry = fx.post("/issues?dry_run=true", &alice, input.clone()).await;
+    let refused = fx.post("/issues", &alice, input).await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
+    assert_eq!(dry.status, refused.status, "{}", dry.body);
+    assert_eq!(json(&dry)["message"], json(&refused)["message"]);
+}
+
+#[tokio::test]
+async fn filing_under_a_parent_needs_write() {
+    let fx = fixture(true).await;
+    let alice = fx.token("alice", &[ApiScope::TrackerWrite]).await;
+    let parent = fx.file(&alice, "top", "").await;
+    let input = json!({ "title": "below", "parent": parent });
+
+    let reader = fx.token("alice", &[ApiScope::TrackerRead]).await;
+    let reporter = fx.token("bob", &[ApiScope::TrackerWrite]).await;
+    for bearer in [&reader, &reporter] {
+        for path in ["/issues", "/issues?dry_run=true"] {
+            let page = fx.post(path, bearer, input.clone()).await;
+            assert_eq!(page.status, StatusCode::FORBIDDEN, "{path}: {}", page.body);
+        }
+    }
+    let stranger = fx.token("eve", &[ApiScope::TrackerWrite]).await;
+    let page = fx.post("/issues", &stranger, input.clone()).await;
+    assert_eq!(page.status, StatusCode::NOT_FOUND, "{}", page.body);
+    assert_eq!(numbers_of_all(&fx, &alice).await, [parent]);
+
+    let developer = fx.token("dave", &[ApiScope::TrackerWrite]).await;
+    let page = fx.post("/issues", &developer, input).await;
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+    assert_eq!(json(&page)["parent"], parent);
+}
+
+#[tokio::test]
 async fn setting_a_parent_needs_write_and_holds_to_the_version_named() {
     let fx = fixture(true).await;
     let alice = fx.token("alice", &[ApiScope::TrackerWrite]).await;
