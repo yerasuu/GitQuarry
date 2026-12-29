@@ -209,8 +209,8 @@ msg!(composer_sample_summary() { Locale::Es => "resumen", Locale::En => "summary
 msg!(composer_sample_details() { Locale::Es => "contenido", Locale::En => "content" });
 msg!(composer_heading(level: u8) { Locale::Es => "título de nivel {level}", Locale::En => "heading level {level}" });
 msg!(composer_draft_saved() {
-    Locale::Es => "borrador guardado solo en este navegador: el texto de este cuadro, 7 días o hasta enviarlo o cerrar sesión",
-    Locale::En => "draft saved in this browser only: the text of this box, for 7 days or until you send it or sign out",
+    Locale::Es => "borrador guardado sin cifrar y solo en este navegador: el texto de este cuadro, 7 días o hasta enviarlo o cerrar sesión",
+    Locale::En => "draft saved unencrypted, in this browser only: the text of this box, for 7 days or until you send it or sign out",
 });
 msg!(composer_draft_restored() {
     Locale::Es => "borrador recuperado de este navegador",

@@ -405,7 +405,7 @@
   function readDraft(key) {
     try {
       const draft = JSON.parse(localStorage.getItem(key));
-      return draft && typeof draft.text === "string" && Date.now() - draft.at < DRAFT_LIFE_MS ? draft : null;
+      return draft && typeof draft.text === "string" && typeof draft.baseHash === "string" && Date.now() - draft.at < DRAFT_LIFE_MS ? draft : null;
     } catch (error) {
       // Storage turned off, or a value something else left there.
       console.warn("composer: draft not read", error);
@@ -435,6 +435,14 @@
     }
   }
 
+  // Tells whether the server's text is still the one a draft was written on,
+  // without leaving a copy of that text in the browser. FNV-1a, plus the length.
+  function hashText(text) {
+    let hash = 0x811c9dc5;
+    for (let i = 0; i < text.length; i += 1) hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193);
+    return text.length + "-" + (hash >>> 0).toString(16);
+  }
+
   // One per account, page and box, so that nobody is offered another's text.
   function draftKey(area) {
     const profile = document.querySelector('#topbar a[href^="/_profile/"]');
@@ -453,6 +461,7 @@
   // the next visit and forgets it once the form is sent.
   function drafts(area, form, root, label) {
     const key = draftKey(area);
+    const baseHash = hashText(area.defaultValue);
     const status = el("span", { role: "status" });
     const restore = el("button", { type: "button", class: "composer-view" }, label("draft-restore"));
     const discard = el("button", { type: "button", class: "composer-view" }, label("draft-discard"));
@@ -478,7 +487,7 @@
       // An older draft stays until it is restored or discarded.
       if (offered || sent) return;
       const changed = area.value !== area.defaultValue;
-      const kept = writeDraft(key, changed ? { text: area.value, base: area.defaultValue, at: Date.now() } : null);
+      const kept = writeDraft(key, changed ? { text: area.value, baseHash: baseHash, at: Date.now() } : null);
       say(changed ? (kept ? "draft-saved" : "draft-failed") : "");
     }
 
@@ -492,7 +501,7 @@
     if (draft && draft.text !== area.value) {
       // Put back by itself only over the text it was written on, so an edit
       // made by someone else meanwhile is not silently undone.
-      if (draft.base === area.defaultValue && area.value === area.defaultValue) {
+      if (draft.baseHash === baseHash && area.value === area.defaultValue) {
         area.value = draft.text;
         say("draft-restored");
       } else {
