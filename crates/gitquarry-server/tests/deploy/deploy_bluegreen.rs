@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 
 const PASSPHRASE: &str = "hunter2";
 const WRONG_PASSPHRASE: &str = "wrong-passphrase-6d1f";
+const TRACKER_TOKEN: &str = "0123456789abcdef0123456789abcdef";
 const REPO: &str = "alice/canary";
 const SCRIPTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/deploy");
 const BASE_IMAGE: &str = "rust@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -534,13 +535,18 @@ impl Fixture {
         finish(self.deploy_command(args).output().unwrap())
     }
 
-    fn deploy_broken(&self) -> Run {
+    fn edit_config(&self, from: &str, to: &str) {
         let conf = self.root().join("deploy.conf");
-        let text = read(&conf).replace(
+        let text = read(&conf);
+        assert!(text.contains(from), "no {from:?} in deploy.conf");
+        std::fs::write(&conf, text.replace(from, to)).unwrap();
+    }
+
+    fn deploy_broken(&self) -> Run {
+        self.edit_config(
             &format!("READY_TIMEOUT={READY_TIMEOUT_SECS}\n"),
             &format!("READY_TIMEOUT={BROKEN_READY_TIMEOUT_SECS}\n"),
         );
-        std::fs::write(&conf, text).unwrap();
         self.deploy(&["--tag", BROKEN])
     }
 
@@ -653,7 +659,7 @@ async fn seed(root: &Path, key_pub: &str, instance: Instance) {
         bucket.to_string_lossy()
     );
     let tracker = format!(
-        "\n[tracker]\ninternal_bind = \"127.0.0.1:{}\"\ninternal_token = \"0123456789abcdef0123456789abcdef\"\ntracker_url = \"http://127.0.0.1:{}\"\n",
+        "\n[tracker]\ninternal_bind = \"127.0.0.1:{}\"\ninternal_token = {TRACKER_TOKEN:?}\ntracker_url = \"http://127.0.0.1:{}\"\n",
         free_port(),
         free_port()
     );
@@ -847,10 +853,19 @@ async fn a_release_that_never_gets_ready_is_stopped_before_the_flip() {
     }
     let f = Fixture::new(Instance::Plain).await;
     f.bootstrap();
+    // With the key there and empty, the config check would already refuse the
+    // broken release's `[tracker]`.
+    f.edit_config("RUNTIME_MODULES=\n", "");
 
     let run = f.deploy_broken();
 
     assert_eq!(run.code, Some(1), "{}", run.text);
+    assert!(
+        run.text
+            .contains("warning: gitquarry.toml enables tracker and deploy.conf has no RUNTIME_MODULES"),
+        "{}",
+        run.text
+    );
     assert!(run.text.contains("green never became ready"), "{}", run.text);
     assert!(run.text.contains("503 not ready: module:tracker"), "{}", run.text);
     assert!(run.text.contains("green stopped, blue kept serving"), "{}", run.text);
@@ -906,6 +921,38 @@ async fn a_config_that_fails_the_check_stops_the_deploy_before_any_start() {
         !calls.contains("start") && !calls.contains("stop") && !calls.contains(" migrate"),
         "{calls}"
     );
+    assert_eq!(f.state("active"), "blue");
+    assert!(f.wait_ready(f.ports.blue_web), "blue stopped serving");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_enabled_module_missing_from_runtime_modules_stops_the_deploy_before_any_start() {
+    if !tools_available() {
+        return;
+    }
+    let f = Fixture::new(Instance::Tracker).await;
+    f.bootstrap();
+    f.edit_config("RUNTIME_MODULES=tracker\n", "RUNTIME_MODULES=artifacts\n");
+
+    let run = f.deploy(&["--tag", "v1.1.0"]);
+
+    assert_eq!(run.code, Some(1), "{}", run.text);
+    assert!(
+        run.text
+            .contains("RUNTIME_MODULES in deploy.conf leaves out: tracker; blue untouched"),
+        "{}",
+        run.text
+    );
+    assert!(
+        run.text
+            .contains("lists modules gitquarry.toml does not enable: artifacts"),
+        "{}",
+        run.text
+    );
+    assert!(!run.text.contains(TRACKER_TOKEN), "the token leaked:\n{}", run.text);
+    f.assert_no_secret(&run);
+    let calls = f.calls();
+    assert!(!calls.contains("start") && !calls.contains("stop"), "{calls}");
     assert_eq!(f.state("active"), "blue");
     assert!(f.wait_ready(f.ports.blue_web), "blue stopped serving");
 }
@@ -1169,10 +1216,17 @@ async fn with_modules_the_old_modules_stop_before_the_new_colour_starts() {
     let f = Fixture::new(Instance::Tracker).await;
     f.bootstrap();
     assert!(f.module_pid("blue").is_some(), "blue's tracker did not start");
+    f.edit_config("RUNTIME_MODULES=tracker\n", "RUNTIME_MODULES=tracker,artifacts\n");
 
     let run = f.deploy(&["--tag", "v1.1.0", "--watch-minutes", "0"]);
 
     assert_eq!(run.code, Some(0), "{}", run.text);
+    assert!(
+        run.text
+            .contains("lists modules gitquarry.toml does not enable: artifacts"),
+        "{}",
+        run.text
+    );
     assert!(
         run.text.contains("result=ok exit=0 tag=v1.1.0 active=green"),
         "{}",

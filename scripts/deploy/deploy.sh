@@ -337,7 +337,7 @@ deploy: plan for $TAG ($mode), now serving $OLD on $OLD_TAG
   1. fetch $TAG into a fresh temp dir and verify it with verify-release.sh against $SIGNERS
   2. install it through the runtime adapter, keeping every earlier release
   3. read compat from tag-changelog/$TAG.md at the verified commit; refuse stop-the-world without --stop-the-world
-  4. check the configuration with the new binary (gitquarry config check)
+  4. check the configuration with the new binary (gitquarry config check), and RUNTIME_MODULES against it
   5. read the data revision and reader floor with the new binary (gitquarry migrate, dry run)
 PLAN
     if [ "$STW" = 1 ]; then
@@ -531,6 +531,41 @@ wait_ready() {
     done
 }
 
+# Holds RUNTIME_MODULES to the module sections `config check` just reported in
+# $WORK/rt.out. A module left out of it is never started, which otherwise only
+# shows once the new colour's /_readyz times out, with the old modules already
+# stopped. One listed without its section is only a warning: core never calls it.
+check_modules() {
+    cm_missing=
+    cm_unused=
+    for cm_module in tracker artifacts federation; do
+        cm_listed=0
+        case ",${RUNTIME_MODULES:-}," in
+        *",$cm_module,"*) cm_listed=1 ;;
+        esac
+        if grep -Fqx "ok $cm_module: [$cm_module] valid" "$WORK/rt.out"; then
+            [ "$cm_listed" = 1 ] || cm_missing="$cm_missing $cm_module"
+        elif grep -Fqx "ok $cm_module: [$cm_module] absent" "$WORK/rt.out"; then
+            [ "$cm_listed" = 0 ] || cm_unused="$cm_unused $cm_module"
+        fi
+    done
+    [ -z "$cm_unused" ] ||
+        say "warning: RUNTIME_MODULES in deploy.conf lists modules gitquarry.toml does not enable:$cm_unused"
+    [ -n "$cm_missing" ] || return 0
+    # Another adapter may start its modules without this key, so leaving it
+    # out means "none" only to runtime-compose.sh.
+    if [ -z "${RUNTIME_MODULES+set}" ]; then
+        case "$RUNTIME" in
+        */runtime-compose.sh) ;;
+        *)
+            say "warning: gitquarry.toml enables$cm_missing and deploy.conf has no RUNTIME_MODULES to check it against"
+            return 0
+            ;;
+        esac
+    fi
+    finish 1 "gate failed: gitquarry.toml enables modules that RUNTIME_MODULES in deploy.conf leaves out:$cm_missing; $OLD untouched"
+}
+
 # Runs `gitquarry migrate` (a dry run: reads, never writes) with release $2
 # through colour $1's runtime. Sets DV_REVISION (that binary's data
 # revision) and DV_FLOOR (the bucket's min_reader).
@@ -708,6 +743,7 @@ if [ "$cc_rc" != 0 ]; then
     [ -s "$WORK/check.out" ] || show "$WORK/rt.out"
     finish 1 "gate failed: gitquarry config check of $TAG failed; $OLD untouched"
 fi
+check_modules
 say "config check passed"
 
 # 4. Data revisions: the new one, and the old one for the rollback rule.

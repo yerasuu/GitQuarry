@@ -90,6 +90,10 @@ Rolling (the default):
    `not initialised` and passes. Any `fail` line (exit 1) refuses the
    release; its `warn` and `fail` lines are shown, never a secret value.
    A release older than the command fails this gate too.
+   A module `gitquarry.toml` enables and `RUNTIME_MODULES` leaves out also
+   refuses the release; one listed there and not enabled is a warning. With an
+   adapter other than `runtime-compose.sh` and no `RUNTIME_MODULES` in
+   `deploy.conf`, the first is a warning too.
 5. **Data revisions.** `gitquarry migrate` (dry run) with the new binary:
    its data revision and the bucket's reader floor; a binary that can't read
    the bucket fails here. The previous release's revision comes from
@@ -394,6 +398,8 @@ reads the target port per connection stands in for the proxy:
 - a config the new release's `gitquarry config check` rejects (a passphrase
   that doesn't open the bucket) stops the deploy before `migrate` or any
   start, naming neither passphrase;
+- an enabled module that `RUNTIME_MODULES` leaves out stops it at the same
+  point, and a listed one that isn't enabled only warns;
 - a release whose `/_readyz` answers 503 (a configured tracker that is down)
   is stopped before the flip, the old colour kept serving;
 - a crash in the watch window rolls back to the old colour;
