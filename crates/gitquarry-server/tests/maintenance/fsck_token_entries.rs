@@ -5,13 +5,13 @@
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::pat::{self, Lifetime};
-use gitquarry_core::auth::entities::Permission;
+use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission};
 use gitquarry_core::backup::replica_mark;
 use gitquarry_core::crypto::bootstrap::get_or_create_cipher;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{Backend, list_all_keys, put_json};
-use gitquarry_test_support::files_backend;
 use gitquarry_test_support::interrupted::{Before, Interrupted};
+use gitquarry_test_support::{files_backend, stored_by_names};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -138,6 +138,38 @@ async fn entries_without_a_token_are_deleted_only_when_applied() {
     let (code, text) = fsck(&config, &["--apply"]);
     assert_eq!(code, Some(0), "{text}");
     assert!(text.contains("nothing --apply can fix"), "{text}");
+}
+
+/// An API token is stored by permissions, or by scope names as 0.8.0 did.
+#[tokio::test]
+async fn the_entry_of_an_api_token_is_kept_whichever_form_it_is_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = lab(dir.path()).await;
+    let backend = ctx.backend();
+    let mut secrets = Vec::new();
+    for _ in 0..2 {
+        let scopes = BTreeMap::from([(Uid::new(), Permission::Developer)]);
+        let grant = ApiGrant {
+            scopes: BTreeSet::from([ApiScope::RepoWrite]),
+            ..ApiGrant::default()
+        };
+        let made = pat::create_api(&ctx, &Uid::new(), "t", scopes, grant, Lifetime::Default).await;
+        secrets.push(made.unwrap().unwrap());
+    }
+    let older = &secrets[1].0.uid;
+    stored_by_names(backend.as_ref(), &ctx.cipher, older, &[ApiScope::RepoWrite]).await;
+    let kept = entries(backend.as_ref()).await;
+    plant_orphan(&ctx, ".conf/pat", "pat-gone").await;
+
+    let (code, text) = fsck(&config(dir.path()), &["--apply"]);
+
+    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(entries(backend.as_ref()).await, kept, "{text}");
+    for (token, secret) in &secrets {
+        let found = access::resolve_by_secret(backend.as_ref(), &ctx.cipher, secret).await;
+        let grant = found.unwrap().unwrap().api.unwrap();
+        assert_eq!(grant.is_older_form(), token.uid == *older);
+    }
 }
 
 /// Without native transactions the entry is stored before its token, and so
