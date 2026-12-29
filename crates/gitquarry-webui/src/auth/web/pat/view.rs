@@ -93,7 +93,7 @@ fn lifetime_field(form: &PatForm, max: Option<u32>, unset: &str, hint: &str, loc
                 option value="custom" selected[form.lifetime == "custom"] { (t::lifetime_custom(locale)) }
             }
             " "
-            input name="expires_days" type="number" min="1" max=(max.unwrap_or(MAX_LIFETIME_DAYS)) size="6" value=[shown(&form.expires_days)] placeholder=(t::expires_days_placeholder(locale));
+            input name="expires_days" type="number" min="1" max=(max.unwrap_or(MAX_LIFETIME_DAYS)) size="6" value=[shown(&form.expires_days)] placeholder=(t::expires_days_placeholder(locale)) aria-label=(t::expires_days_label(locale));
         }))
     }
 }

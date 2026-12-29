@@ -1255,3 +1255,15 @@ async fn the_token_table_stacks_on_a_narrow_screen() {
     assert!(html.contains(r#"<td data-label="label">ci</td>"#), "{html}");
     assert!(css.contains("table.pat-tokens td[data-label]::before"));
 }
+
+#[tokio::test]
+async fn the_custom_number_of_days_has_an_accessible_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, session) = app_with_alice(dir.path()).await;
+
+    let html = pat_page(&app, &session).await;
+
+    let (_, input) = html.split_once(r#"name="expires_days""#).unwrap();
+    let input = input.split('>').next().unwrap();
+    assert!(input.contains(r#"aria-label="custom lifetime in days""#), "{input}");
+}

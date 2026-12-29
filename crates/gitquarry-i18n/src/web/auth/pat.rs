@@ -156,6 +156,7 @@ msg!(repos_hint() {
     Locale::En => "Format: owner/repo:permission, separated by commas. The permission is guest, reporter, developer, maintainer or owner, and is the most the token may do there. For a repo also set in the list, what is written here counts.",
 });
 msg!(expires_days_placeholder() { Locale::Es => "días (a medida)", Locale::En => "days (custom)" });
+msg!(expires_days_label() { Locale::Es => "duración a medida, en días", Locale::En => "custom lifetime in days" });
 msg!(lifetime_label() { Locale::Es => "duración", Locale::En => "lifetime" });
 pub fn lifetime_default(locale: Locale, days: u32) -> String {
     let days = day_count(locale, days);
