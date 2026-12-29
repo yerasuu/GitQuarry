@@ -92,17 +92,18 @@ Examples:
         #[command(flatten)]
         page: PageArgs,
     },
-    /// Change a token of yours, giving it no more than this one has; its secret stays (account:write)
+    /// Change a token of yours that has no more than this one, keeping its secret (account:write)
     #[command(after_help = "\
 Changes what is given and leaves the rest. Any --repo, or any --scope, takes
 the place of all the token has; --path takes the place of one repo's paths.
-A new scope or repo, a higher tier, another path or a later expiry is refused
-unless this token has all that the other ends up with and expires no sooner.
-No token gives itself more, though it takes from itself with no scope. For the
-rest open /_account/pat, which asks who you are. A git token has no scopes or
-paths, and an expired token can't be edited. `gq token view UID` shows what it
-has. An instance admin with admin:write takes access or time from anyone's
-token, and leaves its label.
+This token must have every scope, repo, tier and path the other has, even to
+take from it or rename it, so it never edits a git token. A new scope or repo,
+a higher tier, another path or a later expiry is refused unless this token
+also has all that the other ends up with and expires no sooner. No token gives
+itself more, though it takes from itself with no scope. For the rest open
+/_account/pat, or revoke the other. An expired token can't be edited.
+`gq token view UID` shows what one has. An instance admin with admin:write
+takes access or time from anyone's token this one covers, and leaves its label.
 
 Examples:
   gq token edit <uid> --label ci

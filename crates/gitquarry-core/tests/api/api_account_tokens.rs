@@ -581,17 +581,14 @@ async fn an_edit_narrows_each_field_at_once_and_is_audited() {
     let alice = env.user("alice", false).await;
     let one = env.repo("alice/one").await;
     let two = env.repo("alice/two").await;
-    let writer = env.token(&alice.uid, WRITE).await;
+    let both = BTreeMap::from([
+        (one.clone(), Permission::Developer),
+        (two.clone(), Permission::Developer),
+    ]);
+    let holds = [ApiScope::AccountWrite, ApiScope::RepoWrite];
+    let writer = env.api_token(&alice.uid, &holds, both.clone(), BTreeMap::new()).await;
     let agent = env
-        .api_token(
-            &alice.uid,
-            &[ApiScope::RepoWrite],
-            BTreeMap::from([
-                (one.clone(), Permission::Developer),
-                (two.clone(), Permission::Developer),
-            ]),
-            BTreeMap::new(),
-        )
+        .api_token(&alice.uid, &[ApiScope::RepoWrite], both, BTreeMap::new())
         .await;
     let uri = format!("/_api/v1/tokens/{}", agent.uid);
     let view = async |repo: &Uid| {

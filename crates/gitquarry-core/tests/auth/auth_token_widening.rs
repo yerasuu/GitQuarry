@@ -1,5 +1,5 @@
-//! What one token may give another through `domain::pat::edit`: each condition
-//! once met and once not.
+//! What one token may give another or take from it through `domain::pat::edit`:
+//! each condition once met and once not.
 
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
@@ -197,8 +197,10 @@ async fn a_token_gives_more_only_where_it_covers_all_the_other_is_left_with() {
 
     let both = to_repos(&[(one, Reporter), (two, Reporter)]);
     assert_eq!(env.denied(&giver, &target, &both).await, TokenRefusal::Reach);
+    // Nor is covering what is left, where the edit takes what it doesn't have.
     let instead = to_repos(&[(two, Reporter)]);
-    env.given(env.edit(&giver, &target, &instead).await);
+    assert_eq!(env.denied(&giver, &target, &instead).await, TokenRefusal::Uncovered);
+    let target = env.token(&[ApiScope::RepoRead], &[(two, Reporter)], as_is).await;
 
     let higher = to_repos(&[(two, Permission::Maintainer)]);
     assert_eq!(env.denied(&giver, &target, &higher).await, TokenRefusal::Reach);
@@ -521,7 +523,7 @@ async fn no_token_gives_more_to_one_of_the_other_kind_or_brings_one_back() {
     let (git, _) = git.unwrap().unwrap();
 
     let raise = to_repos(&[(one, Developer)]);
-    assert_eq!(env.denied(&giver, &git, &raise).await, TokenRefusal::Reach);
+    assert_eq!(env.denied(&giver, &git, &raise).await, TokenRefusal::GitToken);
     let outcome = env.edit(&giver, &git, &to_scopes(&[ApiScope::RepoRead])).await;
     assert!(
         matches!(outcome, EditOutcome::Refused(EditError::GitToken)),
@@ -574,20 +576,87 @@ async fn a_token_never_gives_itself_more() {
     );
 }
 
-/// Taking from a token says nothing of what the one that asks holds.
+/// Taking from a token and renaming it need the permission and covering all it
+/// has, but no expiry as late as its own.
 #[tokio::test]
-async fn an_edit_that_only_takes_is_not_held_to_the_conditions() {
+async fn a_token_takes_only_from_one_it_covers() {
+    use Permission::{Developer, Owner, Reporter};
     let dir = tempfile::tempdir().unwrap();
     let env = Env::new(dir.path()).await;
-    let editor = env.token(&[ApiScope::AccountWrite], &[], as_is).await;
+    let (one, two) = (&env.one, &env.two);
     let target = env
-        .token(&[ApiScope::RepoWrite], &[(&env.one, Permission::Owner)], as_is)
+        .token(&[ApiScope::RepoWrite], &[(one, Developer), (two, Reporter)], |token| {
+            token.expires_at = Some("2999-01-01T00:00:00Z".to_string());
+        })
         .await;
+    let rename = Edit {
+        label: Some("mine".to_string()),
+        ..Edit::default()
+    };
+    let less = [
+        rename,
+        for_days(3),
+        to_repos(&[(one, Developer)]),
+        to_scopes(&[ApiScope::RepoRead]),
+    ];
 
-    let outcome = env.edit(&editor, &target, &to_scopes(&[ApiScope::RepoRead])).await;
+    let reads = &[ApiScope::AccountWrite, ApiScope::RepoRead][..];
+    let whole = &[(one, Developer), (two, Reporter)][..];
+    for (scopes, repos) in [
+        (&[ApiScope::AccountWrite][..], &[][..]),
+        (GIVER, &[(one, Owner)]),
+        (GIVER, &[(one, Reporter), (two, Reporter)]),
+        (reads, whole),
+    ] {
+        let editor = env.token(scopes, repos, as_is).await;
+        for change in &less {
+            assert_eq!(
+                env.denied(&editor, &target, change).await,
+                TokenRefusal::Uncovered,
+                "{scopes:?} {repos:?} {change:?}"
+            );
+        }
+    }
+    let no_permission = env.token(&[ApiScope::RepoWrite], whole, as_is).await;
+    for change in &less {
+        let refusal = env.denied(&no_permission, &target, change).await;
+        assert_eq!(refusal, TokenRefusal::NoPermission, "{change:?}");
+    }
 
-    assert!(
-        matches!(&outcome, EditOutcome::Edited(edited) if edited.is_change()),
-        "{outcome:?}"
-    );
+    let editor = env.token(GIVER, whole, as_is).await;
+    for change in &less {
+        let outcome = env.edit(&editor, &target, change).await;
+        assert!(
+            matches!(&outcome, EditOutcome::Edited(edited) if edited.is_change() && !edited.widens()),
+            "{change:?}: {outcome:?}"
+        );
+    }
+}
+
+/// A group covers the ones inside it to take from them as well.
+#[tokio::test]
+async fn a_token_takes_from_one_over_a_group_its_own_contains() {
+    use Permission::{Developer, Reporter};
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path()).await;
+    let team = env.group("team", None).await;
+    let web = env.group("web", Some(&team)).await;
+    // Both name a repo as well: `check_grant` wants one for a repo scope.
+    let over = async |scopes: &[ApiScope], group: &Uid, ceiling| {
+        let namespaces = BTreeMap::from([(group.clone(), ceiling)]);
+        env.token(scopes, &[(&env.one, Developer)], |token| token.namespaces = namespaces)
+            .await
+    };
+    let less = to_scopes(&[ApiScope::RepoRead]);
+    let target = over(&[ApiScope::RepoWrite], &web.uid, Developer).await;
+
+    let lower = over(GIVER, &team.uid, Reporter).await;
+    assert_eq!(env.denied(&lower, &target, &less).await, TokenRefusal::Uncovered);
+    let editor = over(GIVER, &team.uid, Developer).await;
+    let outcome = env.edit(&editor, &target, &less).await;
+    assert!(matches!(outcome, EditOutcome::Edited(_)), "{outcome:?}");
+
+    let above = over(&[ApiScope::RepoWrite], &team.uid, Developer).await;
+    let inside = over(GIVER, &web.uid, Developer).await;
+    assert_eq!(env.denied(&inside, &above, &less).await, TokenRefusal::Uncovered);
 }

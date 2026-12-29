@@ -241,8 +241,10 @@ const CASES: &[Case] = &[
     case("get_token", "/tokens/{bobs_token}", NONE).or_admin(ADMIN_READ),
     // What a token takes from itself, it needs nothing for.
     case("update_token", "/tokens/{self}", EVERY),
-    case("update_token", "/tokens/{my_token}", ACCOUNT_WRITE).or_admin(ADMIN_WRITE),
-    case("update_token", "/tokens/{bobs_token}", NONE).or_admin(ADMIN_WRITE),
+    // Another's, it changes only if it covers it, and no scope covers a git token.
+    case("update_token", "/tokens/{my_token}", NONE),
+    case("update_token", "/tokens/{bobs_token}", NONE),
+    case("update_token", "/tokens/{my_reader}", ACCOUNT_WRITE),
     case("revoke_token_by_uid", "/tokens/{my_token}", ACCOUNT_WRITE).or_admin(ADMIN_WRITE),
     case("revoke_token_by_uid", "/tokens/{bobs_token}", NONE).or_admin(ADMIN_WRITE),
     case("renew_token_by_uid", "/tokens/{self}/renew", ACCOUNT_WRITE),
@@ -287,6 +289,20 @@ async fn git_token(ctx: &AppContext, owner: &Uid, repo: &Uid) -> Uid {
         .uid
 }
 
+/// An API token `account:write` covers and `admin:write` doesn't.
+async fn account_reader(ctx: &AppContext, owner: &Uid) -> Uid {
+    let grant = ApiGrant {
+        scopes: BTreeSet::from([AccountRead]),
+        ..ApiGrant::default()
+    };
+    domain::pat::create_api(ctx, owner, "reader", BTreeMap::new(), grant, Lifetime::Default)
+        .await
+        .unwrap()
+        .unwrap()
+        .0
+        .uid
+}
+
 async fn fixture(dir: &Path, owner_is_admin: bool, form: Form) -> Fixture {
     let section = ApiSection {
         requests_per_minute: 1200,
@@ -322,6 +338,7 @@ async fn fixture(dir: &Path, owner_is_admin: bool, form: Form) -> Fixture {
         ("{me}", "alice".to_string()),
         ("{my_uid}", alice.to_string()),
         ("{my_token}", git_token(&ctx, &alice, &repo).await.to_string()),
+        ("{my_reader}", account_reader(&ctx, &alice).await.to_string()),
         ("{bob}", bob.to_string()),
         ("{bobs_token}", git_token(&ctx, &bob, &bobs_repo).await.to_string()),
         ("{group}", group.to_string()),

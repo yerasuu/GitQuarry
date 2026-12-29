@@ -93,7 +93,7 @@ through the API too:
 | --- | --- |
 | `GET /_api/v1/tokens` | The owner's tokens, git and API, this one marked `current` (`account:read`) |
 | `GET /_api/v1/users/{user_uid}/tokens` | One user's tokens: your own with `account:read`, anyone's for an admin with `admin:read` |
-| `PATCH /_api/v1/tokens/{token_uid}` `{"label", "scopes", "repos", "expires_days"}` | Change one of your own tokens (`account:write`), giving it no more than the calling token has; an admin with `admin:write` gives anyone's less access or time (see [Editing a token](#editing-a-token)) |
+| `PATCH /_api/v1/tokens/{token_uid}` `{"label", "scopes", "repos", "expires_days"}` | Change one of your own tokens (`account:write`) that has no more than the calling token, and give it no more than that; an admin with `admin:write` gives less access or time to anyone's that the calling token covers (see [Editing a token](#editing-a-token)) |
 | `GET`, `DELETE /_api/v1/tokens/{token_uid}` | One token; revoke it (your own with `account:write`, anyone's for an admin with `admin:write`) |
 | `POST /_api/v1/tokens/{token_uid}/renew` `{"days": N}` | Renew another token of yours (`account:write`), only one that reaches no further than the calling token: no scope that its own don't include (`repo:write` includes `repo:read`), and no repo, higher ceiling or path outside its own. An expired token is never renewed |
 
@@ -129,21 +129,29 @@ the secret too. If it may have leaked, revoke it instead.
 | --- | --- |
 | `/_account/pat` | Everything, on your own tokens. Giving more, like creating a token there, asks you to confirm who you are: with your password or a 2FA code, or, for an account with neither, with a passkey or by signing in through OIDC again if that was more than 5 minutes ago |
 | `gitquarry token edit` on the server | Everything, on any account's. Giving more needs `--yes` |
-| `PATCH /_api/v1/tokens/{token_uid}`, `gq token edit` | Everything, on the owner's own. Taking from a token needs `account:write`, or nothing if it is the calling token. Giving more only goes as far as the calling token does (see below) |
+| `PATCH /_api/v1/tokens/{token_uid}`, `gq token edit` | Everything, on the owner's own API tokens that have no more than the calling token, with `account:write`. The calling token takes from itself with no scope. Giving more only goes as far as the calling token does (see below) |
 
-A bearer token doesn't prove who sends it, so through the API one token gives
-another more only when all of this holds, and is `forbidden` otherwise:
+A bearer token doesn't prove who sends it, so through the API a token edits
+another, even to take from it or only to rename it, when it has every scope,
+repo, ceiling and path the other has, and is `forbidden` otherwise. An API token
+never covers a git token, so neither the API nor `gq` narrows, shortens or
+renames one: do it on `/_account/pat` or with `gitquarry token edit`. Revoking
+doesn't take covering: `account:write` revokes any token of yours, and
+`admin:write` anyone's.
+
+To give the other more, all of this must hold too:
 
 - It has `account:write`, and both tokens are the same user's.
 - It has every scope, repo, ceiling and path the other ends up with, not just
-  the ones added. A git token is never given more this way.
+  the ones added.
 - The other ends up expiring no later than it does. A token given more access
   can't be renewed past that date either.
 - The other isn't taken past a date an earlier edit set as its latest.
 - It isn't the same token: none gives itself more.
 
 An instance admin gives another user's token less access or less time through
-the API with `admin:write`, never more, nor another label. In a
+the API with `admin:write`, never more, nor another label, and only if the
+calling token covers it as above; one it doesn't, it can revoke. In a
 `PATCH`, `scopes` and `repos` each replace the whole list. A repo there is
 `{"repo_uid", "ceiling", "paths"}`: without `paths` it keeps the list it has,
 and `null` is the whole repo. `scopes` is refused for a git token. It answers

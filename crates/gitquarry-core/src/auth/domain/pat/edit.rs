@@ -3,7 +3,8 @@
 //! A secret may already be copied somewhere its owner doesn't know of, so an
 //! edit that gives it more than it has is told apart from one that doesn't:
 //! [`edit`] writes the first only for a caller that has confirmed who asks, or
-//! for another token of the same owner that could do all of it itself.
+//! for another token of the same owner that could do all of it itself. A token
+//! takes from another, or renames it, only if it could do all the other can.
 
 use super::{
     GrantError, Lifetime, LifetimeError, RenewalError, ceiling, check_grant, expiry_after, extended_expires_at,
@@ -430,28 +431,36 @@ fn new_expiry(ctx: &AppContext, edited: &Edited, asked: Option<Lifetime>) -> Res
     Ok(expiry)
 }
 
-/// Whether [`edit`] may give the token more than it has.
+/// Who [`edit`] is for, and so whether it may give the token more than it has.
 #[derive(Debug, Clone, Copy)]
 pub enum Widening<'a> {
     Refused,
     /// The caller has confirmed that whoever asks is the token's owner, or
     /// the operator.
     Confirmed,
-    /// This token asks, which says nothing of who sends it: it gives no more
-    /// than it could do itself, nor for longer ([`TokenRefusal`]). As it is
-    /// stored now, not as some earlier request read it.
+    /// This token asks, which says nothing of who sends it: it changes only
+    /// itself and what it could do all of itself, and gives no more than that,
+    /// nor for longer ([`TokenRefusal`]). As it is stored now, not as some
+    /// earlier request read it. Whoever passes it has checked that its owner is
+    /// still an instance admin if the edited token is somebody else's.
     ByToken(&'a PersonalAccessToken),
 }
 
-/// Why a token may not give another what an [`Edit`] would.
+/// Why a token may not make an [`Edit`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TokenRefusal {
     /// It is the very token that asks.
     Itself,
-    /// Somebody else's token.
+    /// It would give more to somebody else's token.
     OtherOwner,
-    /// The one that asks doesn't hold `tokens:write`.
+    /// The one that asks holds neither `tokens:write` nor, to take from
+    /// anyone's, `admin_tokens:write`.
     NoPermission,
+    /// The edited token is a git one, which an API token never covers.
+    GitToken,
+    /// The edited token already reaches something the one that asks doesn't,
+    /// whatever the edit does to it.
+    Uncovered,
     /// The edited token would reach something the one that asks doesn't,
     /// whether or not it already did.
     Reach,
@@ -467,6 +476,11 @@ impl fmt::Display for TokenRefusal {
             TokenRefusal::Itself => write!(f, "a token can't give itself more than it has"),
             TokenRefusal::OtherOwner => write!(f, "a token can't give more to another user's"),
             TokenRefusal::NoPermission => write!(f, "this token may not edit the owner's tokens"),
+            TokenRefusal::GitToken => write!(f, "an API token can't edit a git token"),
+            TokenRefusal::Uncovered => write!(
+                f,
+                "a token can't edit another that reaches anything it doesn't reach itself, not even to take from it"
+            ),
             TokenRefusal::Reach => write!(
                 f,
                 "a token can't leave another reaching anything it doesn't reach itself"
@@ -485,27 +499,44 @@ impl fmt::Display for TokenRefusal {
 
 impl std::error::Error for TokenRefusal {}
 
-/// Whether `caller` may give another token what `edited` does.
+/// Why `caller` may not do to the token what `edited` does, if it may not.
 async fn token_refusal(
     ctx: &AppContext,
     caller: &PersonalAccessToken,
     edited: &Edited,
 ) -> Result<Option<TokenRefusal>> {
     let Edited { before, after } = edited;
+    let widens = edited.widens();
     // Not left to `covers`: `caller` was read before the token was, which may
     // have been narrowed in between.
     if caller.uid == after.uid {
-        return Ok(Some(TokenRefusal::Itself));
+        return Ok(widens.then_some(TokenRefusal::Itself));
     }
-    if caller.owner_uid != after.owner_uid {
+    let own = caller.owner_uid == after.owner_uid;
+    if widens && !own {
         return Ok(Some(TokenRefusal::OtherOwner));
     }
-    let edits_tokens = |grant: &ApiGrant| Reach::from(grant).holds(Subject::Tokens, Level::Write);
+    let edits_tokens = |grant: &ApiGrant| {
+        let reach = Reach::from(grant);
+        (own && reach.holds(Subject::Tokens, Level::Write))
+            || (!widens && reach.holds(Subject::AdminTokens, Level::Write))
+    };
     if !caller.api.as_ref().is_some_and(edits_tokens) {
         return Ok(Some(TokenRefusal::NoPermission));
     }
-    if !covers_with_groups(ctx, caller, after).await? {
+    if after.api.is_none() {
+        return Ok(Some(TokenRefusal::GitToken));
+    }
+    if widens && !covers_with_groups(ctx, caller, after).await? {
         return Ok(Some(TokenRefusal::Reach));
+    }
+    // One edit may take one thing and give another, so covering what is left
+    // says nothing of what was there.
+    if !covers_with_groups(ctx, caller, before).await? {
+        return Ok(Some(TokenRefusal::Uncovered));
+    }
+    if !widens {
+        return Ok(None);
     }
     let past = |limit: &Option<String>| {
         let past = lasts_longer(after.expires_at.as_deref(), limit.as_deref());
@@ -523,7 +554,7 @@ pub enum EditOutcome {
     Edited(Box<Edited>),
     /// It would give the token more, with [`Widening::Refused`].
     Widens(Box<Edited>),
-    /// It would give the token more, and the one asking may not.
+    /// The token asking may not make this edit.
     Denied(TokenRefusal),
     Refused(EditError),
     /// `owner_uid` has no such token.
@@ -552,12 +583,9 @@ pub async fn preview_edit(
         Ok(edited) => Box::new(edited),
         Err(refused) => return Ok(EditOutcome::Refused(refused)),
     };
-    if !edited.widens() {
-        return Ok(EditOutcome::Edited(edited));
-    }
     match widening {
-        Widening::Refused => return Ok(EditOutcome::Widens(edited)),
-        Widening::Confirmed => {}
+        Widening::Refused if edited.widens() => return Ok(EditOutcome::Widens(edited)),
+        Widening::Refused | Widening::Confirmed => {}
         Widening::ByToken(caller) => {
             if let Some(refused) = token_refusal(ctx, caller, &edited).await? {
                 return Ok(EditOutcome::Denied(refused));

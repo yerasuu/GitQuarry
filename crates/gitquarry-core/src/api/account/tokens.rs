@@ -403,12 +403,20 @@ impl EditBody {
     }
 }
 
-/// A bearer token says nothing about who sends it, so what it can't give by
-/// itself takes its owner, confirming who they are.
+/// A bearer token says nothing about who sends it, so what it can't do by
+/// itself takes the token's owner, who confirms who they are to give more.
 fn denied(refused: &TokenRefusal) -> ApiError {
     let hint = match refused {
         TokenRefusal::Itself => {
             "another of your tokens that reaches that far can give it, or you on /_account/pat, confirming who you are"
+        }
+        TokenRefusal::GitToken => {
+            "its owner edits it on /_account/pat, or the operator with `gitquarry token edit`; this token may still \
+             revoke it"
+        }
+        TokenRefusal::Uncovered => {
+            "use a token that has every scope, repo, ceiling and path the other has, or its owner edits it on \
+             /_account/pat; this token may still revoke it"
         }
         TokenRefusal::OtherOwner => "an instance admin only gives it less access or less time; its owner gives it more",
         TokenRefusal::NoPermission => "use a token with `account:write`, or /_account/pat, confirming who you are",
@@ -483,11 +491,12 @@ async fn editable_token(
 }
 
 /// `PATCH /_api/v1/tokens/{token_uid}`: changes one of the owner's own tokens
-/// with `account:write`, keeping its secret; answers it as it is then. It gets
-/// more only from another token that reaches all it is left with and lasts as
-/// long ([`TokenRefusal`]). The calling token takes from itself with no
-/// particular scope, as it may revoke itself. An instance admin takes reach and
-/// time from anyone's with `admin:write`, and leaves its label to its owner.
+/// with `account:write`, keeping its secret; answers it as it is then. The
+/// calling token has to reach all that the other does, even to take from it or
+/// rename it, and to give it more, all it is left with, and last as long
+/// ([`TokenRefusal`]). It takes from itself with no particular scope, as it may
+/// revoke itself. An instance admin takes reach and time with `admin:write` from
+/// anyone's that the calling token covers, and leaves its label to its owner.
 pub(in crate::api) async fn edit_token(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,

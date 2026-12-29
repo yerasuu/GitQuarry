@@ -218,11 +218,13 @@ pub(super) fn token_uid_routes() -> Vec<Route> {
                 Op::patch("update_token", account::edit_token, Answer::json("Token").etag())
                     .doc(
                         "Edit a token, keeping its secret",
-                        "One of the owner's own, with `account:write`. It gets more scopes, repos, paths, time or a \
-                         higher ceiling only if this token has all that it ends up with and expires no sooner; \
-                         no token gives itself more, and this one takes from itself with no scope. An instance \
-                         admin with `admin:write` takes access or time from anyone's. Anything else is \
-                         `forbidden`, as is an expired token: the owner widens one on `/_account/pat`.",
+                        "One of the owner's own, with `account:write`, and only if this token has every scope, repo, \
+                         ceiling and path the other has, so never a git token. It gets more scopes, repos, paths, \
+                         time or a higher ceiling only if this token also has all that it ends up with and expires \
+                         no sooner; no token gives itself more, and this one takes from itself with no scope. An \
+                         instance admin with `admin:write` takes access or time from anyone's that this token \
+                         covers. Anything else is `forbidden`, as is an expired token: the owner edits the rest on \
+                         `/_account/pat`.",
                     )
                     .needs(Scope(AccountWrite))
                     .body(Body::Json("TokenUpdate"))

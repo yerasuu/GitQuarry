@@ -255,11 +255,19 @@ async fn list_view_and_revoke_tokens_by_uid() {
 async fn edit_narrows_a_token_and_never_widens_it() {
     use gitquarry_core::auth::entities::ApiScope;
     let server = Server::start().await;
-    let writer = server.account_token("alice", &[ApiScope::AccountWrite]).await;
+    let holds = [ApiScope::AccountWrite, ApiScope::RepoAdmin];
+    let writer = server.token_with(&[REPO], &holds, &[]).await;
     let listed = server.gq_as(&writer, &["token", "list", "--json"]).await;
     let items = listed.ok().json()["items"].as_array().unwrap().clone();
     let other = items.iter().find(|t| t["current"] == false).unwrap();
     let uid = other["uid"].as_str().unwrap();
+    let manager = server.account_token("alice", &[ApiScope::AccountWrite]).await;
+    let uncovered = server
+        .gq_as(&manager, &["token", "edit", uid, "--expires-days", "3", "--json"])
+        .await;
+    uncovered.exits(3);
+    let error = uncovered.json()["error"].to_string();
+    assert!(error.contains("not even to take from it"), "{error}");
     let repo = other["repos"][0]["repo_uid"].as_str().unwrap();
     let edit = async |rest: &[&str]| {
         let mut args = vec!["token", "edit", uid, "--json"];
@@ -282,7 +290,7 @@ async fn edit_narrows_a_token_and_never_widens_it() {
     let edited = edit(&["--repo", &tier]).await;
     assert_eq!(edited.ok().json()["repos"][0]["paths"], serde_json::json!(["docs"]));
 
-    let wider = edit(&["--scope", "repo:write"]).await;
+    let wider = edit(&["--scope", "packages:read"]).await;
     wider.exits(3);
     let hint = wider.json()["error"]["hint"].as_str().unwrap().to_string();
     assert!(hint.contains("/_account/pat"), "{hint}");

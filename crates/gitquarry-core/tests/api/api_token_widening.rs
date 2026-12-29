@@ -1,6 +1,6 @@
-//! `PATCH /_api/v1/tokens/{token_uid}` giving a token more, as a client sees it
-//! through `api::router`: only by another of the owner's that could do all of
-//! it, and never by the token itself.
+//! `PATCH /_api/v1/tokens/{token_uid}` by another token, as a client sees it
+//! through `api::router`: only by one that could do all the edited one does, and
+//! giving more only by one of the owner's, never by the token itself.
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
@@ -115,7 +115,8 @@ async fn repo(ctx: &AppContext, name: &str) -> Uid {
         .uid
 }
 
-const REACH: &str = "anything it doesn't reach itself";
+const REACH: &str = "leave another reaching anything it doesn't reach itself";
+const UNCOVERED: &str = "edit another that reaches anything it doesn't reach itself";
 const GIVER: &[ApiScope] = &[ApiScope::AccountWrite, ApiScope::RepoWrite];
 
 /// The other works with the new terms from its next request, by the same
@@ -291,6 +292,79 @@ async fn an_admin_gives_another_users_token_no_more() {
         env.assert_denied(&all, &agent, &body, "another user's").await;
     }
     let page = env.patch(&all, &agent, &json!({ "expires_days": 3 })).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+
+    // Nor takes from one its own token doesn't cover, short of revoking it.
+    let elsewhere = env
+        .token(
+            &env.alice,
+            &[ApiScope::RepoRead],
+            &[(&env.two, Permission::Reporter)],
+            30,
+        )
+        .await;
+    env.assert_denied(&all, &elsewhere, &json!({ "expires_days": 3 }), UNCOVERED)
+        .await;
+    let page = env.call(Method::DELETE, &elsewhere.uri(), &all, "").await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+}
+
+/// Whoever got hold of a token that manages tokens can't break one that does
+/// more than it: every kind of edit is refused, one that changes nothing too.
+#[tokio::test]
+async fn a_token_takes_nothing_from_one_it_does_not_cover_but_may_revoke_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path()).await;
+    let (one, two) = (&env.one, &env.two);
+    let write = Permission::Developer;
+    let manager = env.token(&env.alice, &[ApiScope::AccountWrite], &[], 40).await;
+    let partial = env.token(&env.alice, GIVER, &[(one, write)], 40).await;
+    let agent = env
+        .token(&env.alice, &[ApiScope::RepoWrite], &[(one, write), (two, write)], 30)
+        .await;
+    let only_one = json!([{ "repo_uid": one, "ceiling": "developer" }]);
+
+    for by in [&manager, &partial] {
+        for body in [
+            json!({ "label": "x" }),
+            json!({ "scopes": ["repo:read"] }),
+            json!({ "repos": only_one }),
+            json!({ "expires_days": 3 }),
+            json!({}),
+        ] {
+            env.assert_denied(by, &agent, &body, UNCOVERED).await;
+        }
+    }
+    assert!(env.edits().await.is_empty());
+
+    let page = env.call(Method::DELETE, &agent.uri(), &manager, "").await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+}
+
+#[tokio::test]
+async fn an_api_token_edits_no_git_token_and_is_told_where_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path()).await;
+    let owner = Permission::Owner;
+    let all = [ApiScope::AccountWrite, ApiScope::RepoAdmin];
+    let all = env.token(&env.alice, &all, &[(&env.one, owner)], 40).await;
+    let repos = BTreeMap::from([(env.one.clone(), owner)]);
+    let made = domain::pat::create(&env.ctx, &env.alice, "laptop", repos, Lifetime::Days(30)).await;
+    let (git, secret) = made.unwrap().unwrap();
+    let git = Token { uid: git.uid, secret };
+
+    for body in [
+        json!({ "label": "x" }),
+        json!({ "repos": [{ "repo_uid": env.one, "ceiling": "reporter" }] }),
+        json!({ "expires_days": 3 }),
+    ] {
+        env.assert_denied(&all, &git, &body, "can't edit a git token").await;
+    }
+    let page = env.patch(&all, &git, &json!({ "expires_days": 3 })).await;
+    for way in ["/_account/pat", "gitquarry token edit", "revoke"] {
+        assert!(page.body.contains(way), "no {way:?} in {}", page.body);
+    }
+    let page = env.call(Method::DELETE, &git.uri(), &all, "").await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
 }
 

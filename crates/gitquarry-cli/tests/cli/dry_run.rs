@@ -84,7 +84,9 @@ async fn user_and_group_writes_say_what_they_would_do() {
         .await;
 
     let listed = server.gq_as(&admin, &["token", "list", "--json"]).await;
-    let uid = listed.ok().json()["items"][0]["uid"].as_str().unwrap().to_string();
+    let items = listed.ok().json()["items"].as_array().unwrap().clone();
+    let itself = items.iter().find(|token| token["current"] == true).unwrap();
+    let uid = itself["uid"].as_str().unwrap().to_string();
     says(
         &server,
         &admin,
