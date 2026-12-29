@@ -9,7 +9,9 @@ use gitquarry_core::backup::report::{self, BackupRun, Trigger};
 use gitquarry_core::storage::entities::ServerSettings;
 use gitquarry_core::storage::settings::{get_settings, put_settings};
 use gitquarry_core::storage::{Backend, Cas};
+use gitquarry_test_support::PASSWORD;
 use gitquarry_test_support::interrupted::{Before, Interrupted};
+use gitquarry_test_support::private_file::write_private;
 use std::sync::Arc;
 
 async fn backup_page(settings: &ServerSettings, runs: &[BackupRun]) -> String {
@@ -382,4 +384,62 @@ async fn a_replica_says_that_its_schedule_does_not_run() {
         .unwrap();
     let html = shown().await;
     assert!(html.contains(NOTICE), "{html}");
+}
+
+/// The whole bucket goes there, the password hashes included. The rest of the
+/// form is saved without asking.
+#[tokio::test]
+async fn the_destination_changes_only_once_confirmed() {
+    let gq = Instance::new().await;
+    write_private(
+        &gq.ctx.config_path,
+        "[buckets.live]\ndriver = \"local\"\nbucket = \"/tmp/live\"\npassphrase = \"pw\"\n\
+         [buckets.offsite]\ndriver = \"local\"\nbucket = \"/tmp/offsite\"\npassphrase = \"pw\"\n",
+    )
+    .unwrap();
+    let root = gq.login("root").await;
+    let stored = async || {
+        let (settings, _etag) = get_settings(gq.ctx.backend().as_ref(), &gq.ctx.cipher).await.unwrap();
+        (settings.backup_dest, settings.backup_keep)
+    };
+
+    for (dest, keep) in [("bucket:offsite", 5), ("self", 6), ("", 7)] {
+        let before = stored().await;
+        let typed = keep.to_string();
+        let fields = [("backup_dest", dest), ("keep", typed.as_str())];
+        for attempt in ["", "not the password"] {
+            let page = gq
+                .post(
+                    "/_settings/backup",
+                    &root,
+                    &[&fields[..], &[("reauth", attempt)]].concat(),
+                )
+                .await;
+            for kept in [
+                "flash-err",
+                &format!(r#"name="backup_dest" value="{dest}""#),
+                &format!(r#"name="keep" value="{keep}""#),
+                r#"name="reauth""#,
+            ] {
+                assert!(page.body.contains(kept), "{kept}: {}", page.body);
+            }
+            assert!(!page.body.contains("not the password"), "{}", page.body);
+            assert_eq!(stored().await, before, "{dest}");
+        }
+        let page = gq
+            .post(
+                "/_settings/backup",
+                &root,
+                &[&fields[..], &[("reauth", PASSWORD)]].concat(),
+            )
+            .await;
+        assert!(page.body.contains("flash-ok"), "{}", page.body);
+        let dest = Some(dest.to_string()).filter(|dest| !dest.is_empty());
+        assert_eq!(stored().await, (dest.clone(), Some(keep)));
+
+        let same = [("backup_dest", dest.as_deref().unwrap_or("")), ("keep", "9")];
+        let page = gq.post("/_settings/backup", &root, &same).await;
+        assert!(page.body.contains("flash-ok"), "{}", page.body);
+        assert_eq!(stored().await, (dest, Some(9)));
+    }
 }

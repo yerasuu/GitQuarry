@@ -1,6 +1,10 @@
 //! `/_settings/backup`: the schedule and destination form, the run reports and the button that starts one.
+//!
+//! A backup takes the whole bucket to its destination, so whoever changes that
+//! confirms who they are; the rest of the form asks nothing.
 
 use super::{Applies, field, is_async, render_page, require_admin, save, saved_in_bucket_prose};
+use crate::auth::web::reauth;
 use crate::webui::PreEscaped;
 use crate::webui::repo::relative_time_ago;
 use crate::webui::{
@@ -21,6 +25,8 @@ use gitquarry_wire::time::unix_secs;
 use maud::{Html, html};
 use std::sync::Arc;
 use tracing::warn;
+
+const BACKUP_URL: &str = "/_settings/backup";
 
 /// The fields as typed, which is also what the form is drawn from: a refused
 /// submit shows them again instead of what is stored.
@@ -62,6 +68,9 @@ pub(crate) struct BackupForm {
     concurrency: String,
     #[serde(default)]
     csrf: String,
+    /// What [`reauth::confirm_access_change`] checks. Never drawn back.
+    #[serde(default)]
+    reauth: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -92,6 +101,7 @@ impl BackupForm {
             delete_grace_days: num_field(settings.backup_delete_grace_days),
             concurrency: num_field(settings.backup_concurrency),
             csrf: String::new(),
+            reauth: String::new(),
         }
     }
 }
@@ -162,6 +172,7 @@ fn render_backup_page(
     runs: &[BackupRun],
     on_replica: bool,
     csrf: &str,
+    confirm: &reauth::Control,
     message: Option<Flash>,
     locale: gitquarry_i18n::Locale,
 ) -> Html {
@@ -183,6 +194,8 @@ fn render_backup_page(
                             placeholder=(t::settings_backup_dest_placeholder(locale)) id="settings-backup-dest";
                         p class="muted" { (t::settings_backup_dest_hint(locale)) }
                     }
+                    (confirm.field("settings-backup-reauth", locale))
+                    p class="hint" { (t::settings_backup_confirm_hint(locale)) }
                     div class="field" {
                         label {
                             input type="checkbox" name="enabled" value="1" checked[checked(&form.enabled)];
@@ -345,7 +358,7 @@ fn render_backup_page(
 }
 
 pub(crate) async fn handler_settings_backup_get(State(ctx): State_, headers: HeaderMap) -> Result<Response, AppError> {
-    if let Some(resp) = require_admin(&ctx, &headers, "/_settings/backup").await {
+    if let Some(resp) = require_admin(&ctx, &headers, BACKUP_URL).await {
         return Ok(resp);
     }
     let (settings, _etag) = storage::settings::get_settings(ctx.backend().as_ref(), &ctx.cipher).await?;
@@ -357,6 +370,7 @@ pub(crate) async fn handler_settings_backup_get(State(ctx): State_, headers: Hea
         &runs,
         on_replica,
         &csrf_field(&headers),
+        &reauth::Control::for_access_change(&ctx, &headers, BACKUP_URL).await,
         None,
         locale,
     );
@@ -368,7 +382,7 @@ pub(crate) async fn handler_settings_backup_post(
     headers: HeaderMap,
     Form(form): Form<BackupForm>,
 ) -> Result<Response, AppError> {
-    if let Some(resp) = require_admin(&ctx, &headers, "/_settings/backup").await {
+    if let Some(resp) = require_admin(&ctx, &headers, BACKUP_URL).await {
         return Ok(resp);
     }
     require_csrf(&headers, &form.csrf)?;
@@ -376,42 +390,47 @@ pub(crate) async fn handler_settings_backup_post(
     let (current, etag) = storage::settings::get_settings(ctx.backend().as_ref(), &ctx.cipher).await?;
     let on_replica = replica_mark::is_replica_cached(ctx.backend().as_ref()).await?;
 
-    let settings = match build_backup_settings(&ctx, form.clone(), current.clone(), locale) {
-        Ok(settings) => settings,
-        Err(message) => {
-            let runs = report::list_recent(ctx.backend().as_ref(), &ctx.cipher, report::LIST_LIMIT).await?;
-            let content = render_backup_page(
-                &form,
-                &runs,
-                on_replica,
-                &csrf_field(&headers),
-                Some(Flash::Err(&message)),
+    let mut changed = build_backup_settings(&ctx, form.clone(), current.clone(), locale);
+    // Saved over this same read, so a destination that changes after it isn't
+    // put back unasked.
+    if changed
+        .as_ref()
+        .is_ok_and(|changed| changed.backup_dest != current.backup_dest)
+        && let Err(message) = reauth::confirm_access_change(&ctx, &headers, &form.reauth, locale).await
+    {
+        changed = Err(message);
+    }
+    let (settings, saved) = match changed {
+        Ok(settings) => {
+            save(
+                &ctx,
+                &headers,
+                "backup",
+                &current,
+                Ok(settings),
+                etag.as_deref(),
                 locale,
-            );
-            if is_async(&headers) {
-                return Ok(axum::response::Html(content.into_string()).into_response());
-            }
-            return Ok(render_page(&ctx, &headers, "backup", content, locale).await);
+            )
+            .await?
         }
+        Err(refused) => (current, Err(refused)),
     };
-
-    let (settings, saved) = save(
-        &ctx,
-        &headers,
-        "backup",
-        &current,
-        Ok(settings),
-        etag.as_deref(),
-        locale,
-    )
-    .await?;
+    let confirm = reauth::Control::for_access_change(&ctx, &headers, BACKUP_URL).await;
     let notice = gitquarry_i18n::shared::saved_to_bucket(locale);
     let runs = report::list_recent(ctx.backend().as_ref(), &ctx.cipher, report::LIST_LIMIT).await?;
     let (shown, flash) = match &saved {
         Ok(()) => (BackupForm::stored(&settings), Flash::Ok(&notice)),
         Err(refused) => (form, Flash::Err(refused)),
     };
-    let content = render_backup_page(&shown, &runs, on_replica, &csrf_field(&headers), Some(flash), locale);
+    let content = render_backup_page(
+        &shown,
+        &runs,
+        on_replica,
+        &csrf_field(&headers),
+        &confirm,
+        Some(flash),
+        locale,
+    );
     if is_async(&headers) {
         return Ok(axum::response::Html(content.into_string()).into_response());
     }
@@ -463,7 +482,7 @@ pub(crate) async fn handler_settings_backup_run_post(
     headers: HeaderMap,
     Form(form): Form<BackupRunForm>,
 ) -> Result<Response, AppError> {
-    if let Some(resp) = require_admin(&ctx, &headers, "/_settings/backup").await {
+    if let Some(resp) = require_admin(&ctx, &headers, BACKUP_URL).await {
         return Ok(resp);
     }
     require_csrf(&headers, &form.csrf)?;
@@ -489,6 +508,7 @@ pub(crate) async fn handler_settings_backup_run_post(
         &runs,
         on_replica,
         &csrf_field(&headers),
+        &reauth::Control::for_access_change(&ctx, &headers, BACKUP_URL).await,
         Some(Flash::Ok(&started)),
         locale,
     );

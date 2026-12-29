@@ -7,7 +7,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use gitquarry_core::auth::entities::Permission;
 use gitquarry_core::auth::{access, domain};
-use gitquarry_core::storage::entities::Visibility;
+use gitquarry_core::storage::entities::{ServerSettings, Visibility};
 use gitquarry_core::storage::settings;
 use gitquarry_i18n::Locale::En;
 use gitquarry_test_support::authenticator::live_code;
@@ -632,4 +632,44 @@ async fn the_provider_changes_only_once_confirmed() {
 
     submit(&env, &session, "/_settings/oidc", &fields, PASSWORD).await;
     assert_eq!(issuer().await.as_deref(), Some("https://idp.evil.example"));
+}
+
+#[tokio::test]
+async fn no_kind_of_admin_moves_the_backups_unconfirmed() {
+    let env = admins().await;
+    let backend = env.ctx.backend();
+    let offsite = ServerSettings {
+        backup_dest: Some("bucket:offsite".to_string()),
+        ..settings::get_settings(backend.as_ref(), &env.ctx.cipher)
+            .await
+            .unwrap()
+            .0
+    };
+    let (_, etag) = settings::get_settings(backend.as_ref(), &env.ctx.cipher).await.unwrap();
+    let _ = settings::put_settings(backend.as_ref(), &offsite, etag.as_deref(), &env.ctx.cipher)
+        .await
+        .unwrap();
+    let dest = async || {
+        settings::get_settings(env.ctx.backend().as_ref(), &env.ctx.cipher)
+            .await
+            .unwrap()
+            .0
+            .backup_dest
+    };
+    let nowhere = [("backup_dest", "")];
+    for name in ["pass", "code", "key", "oidc", "nothing"] {
+        let session = env.session(name, None).await;
+        let html = submit(&env, &session, "/_settings/backup", &nowhere, "").await;
+        assert!(html.contains("flash-err"), "{name}: {html}");
+        assert_eq!(dest().await.as_deref(), Some("bucket:offsite"), "{name}");
+    }
+
+    let oidc = env.session("oidc", None).await;
+    let start = sign_in_link(&oidc.get(&env.app, "/_settings/backup").await.body);
+    let back = env.round_trip(Some(&oidc), &start, &email("oidc"), None).await;
+    assert_eq!(back.location(), "/_settings/backup");
+    let recent = json!({ "how": "oidc", "at": unix_secs() });
+    let oidc = env.session("oidc", Some(recent)).await;
+    submit(&env, &oidc, "/_settings/backup", &nowhere, "").await;
+    assert_eq!(dest().await, None);
 }
