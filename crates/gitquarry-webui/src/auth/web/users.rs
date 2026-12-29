@@ -43,6 +43,9 @@ struct Forms<'a> {
     confirm: &'a reauth::Control,
     /// The form just refused, to be shown as it was filled in.
     typed: Option<&'a UsersForm>,
+    /// Whose card offers no deletion. `None` is the operator before any login
+    /// exists, who has no account here.
+    viewer: Option<&'a Uid>,
     locale: gitquarry_i18n::Locale,
 }
 
@@ -70,10 +73,12 @@ pub(crate) async fn handler_users_get(
     let repo_names = repo_uid_to_name_map(&ctx, &users).await;
     let topnav = login::topnav(&ctx, &headers).await;
     let locale = effective_locale(&ctx, &headers).await;
+    let me = login::current_user(&ctx, &headers).await;
     let forms = Forms {
         csrf: &csrf_field(&headers),
         confirm: &reauth::Control::for_access_change(&ctx, &headers, USERS_URL).await,
         typed: None,
+        viewer: me.as_ref().map(|u| &u.uid),
         locale,
     };
     let body = html! {
@@ -211,6 +216,17 @@ fn needs_confirmation(action: &str) -> bool {
     )
 }
 
+/// Whether `username` names the account of `me`, also when the bucket finds it
+/// under a name spelled otherwise.
+async fn is_account_of(ctx: &gitquarry_core::app::AppContext, me: Option<&User>, username: &str) -> bool {
+    let Some(me) = me else { return false };
+    if me.username == username {
+        return true;
+    }
+    let named = access::get_user(ctx.backend().as_ref(), &ctx.cipher, username).await;
+    matches!(named, Ok((Some(named), _etag)) if named.uid == me.uid)
+}
+
 /// What to tell of a delete that left something behind in the bucket, `None` if
 /// the user wasn't deleted.
 fn kept_after_delete(e: &AppError, form: &UsersForm, locale: gitquarry_i18n::Locale) -> Option<String> {
@@ -233,10 +249,8 @@ pub(crate) async fn handler_users_post(
         return Ok(resp);
     }
     require_csrf(&headers, &form.csrf)?;
-    let actor = login::current_user(&ctx, &headers)
-        .await
-        .map(|u| u.username)
-        .unwrap_or_default();
+    let me = login::current_user(&ctx, &headers).await;
+    let actor = me.as_ref().map(|u| u.username.clone()).unwrap_or_default();
     let locale = effective_locale(&ctx, &headers).await;
     let audit_detail = match form.action.as_str() {
         "add_repo_perm" | "remove_repo_perm" => Some(form.repo.clone()),
@@ -247,14 +261,16 @@ pub(crate) async fn handler_users_post(
     };
 
     let mut revocations = Vec::new();
-    let unconfirmed = if needs_confirmation(&form.action) {
+    let refused = if form.action == "delete_user" && is_account_of(&ctx, me.as_ref(), &form.username).await {
+        Some(gitquarry_i18n::web::auth::users::cannot_delete_own_account(locale))
+    } else if needs_confirmation(&form.action) {
         reauth::confirm_access_change(&ctx, &headers, &form.reauth, locale)
             .await
             .err()
     } else {
         None
     };
-    let applied = match unconfirmed {
+    let applied = match refused {
         Some(message) => Ok(Err(message)),
         None => apply_users_action(&ctx, &form, locale, &mut revocations).await,
     };
@@ -336,6 +352,7 @@ pub(crate) async fn handler_users_post(
         csrf: &csrf,
         confirm: &confirm,
         typed: (!matches!(action_result, Ok(Cas::Ok))).then_some(&form),
+        viewer: me.as_ref().map(|u| &u.uid),
         locale,
     };
     // `action_result` is `Ok` on the async path past this point (both error
@@ -582,6 +599,7 @@ fn render_users_page(
         confirm,
         typed,
         locale,
+        ..
     } = forms;
     let new = typed.filter(|form| form.action == "add_user");
     html! {
@@ -711,12 +729,14 @@ fn render_user(user: &User, repo_names: &HashMap<Uid, (String, String)>, forms: 
                             button type="submit" { (t::disable_totp_button(locale)) }
                         }
                     }
-                    form method="post" action="/_users" class="inline-form" data-async data-async-target="#users-list" data-confirm=(t::delete_user_confirm(locale, &user.username)) {
-                        (PreEscaped(csrf))
-                        input type="hidden" name="user_action" value="delete_user";
-                        input type="hidden" name="username" value=(user.username);
-                        (confirm.inline(locale))
-                        button type="submit" { (t::delete_user_button(locale)) }
+                    @if forms.viewer != Some(&user.uid) {
+                        form method="post" action="/_users" class="inline-form" data-async data-async-target="#users-list" data-confirm=(t::delete_user_confirm(locale, &user.username)) {
+                            (PreEscaped(csrf))
+                            input type="hidden" name="user_action" value="delete_user";
+                            input type="hidden" name="username" value=(user.username);
+                            (confirm.inline(locale))
+                            button type="submit" { (t::delete_user_button(locale)) }
+                        }
                     }
                 }
             }

@@ -57,6 +57,10 @@ msg!(key_in_use() {
     Locale::Es => "esa clave no se puede añadir: ya está en uso",
     Locale::En => "that key can't be added: it is already in use",
 });
+msg!(cannot_delete_own_account() {
+    Locale::Es => "no puedes eliminar tu propia cuenta: tiene que hacerlo otro administrador",
+    Locale::En => "you can't delete your own account: another administrator has to do it",
+});
 msg!(add_user_heading() { Locale::Es => "agregar usuario", Locale::En => "add user" });
 
 msg!(username_label() { Locale::Es => "usuario", Locale::En => "username" });

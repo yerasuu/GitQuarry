@@ -178,6 +178,35 @@ async fn a_user_and_a_group_are_deleted_once_confirmed() {
     assert!(left.iter().all(|user| user["username"] != "other"), "{left:?}");
 }
 
+/// Not even confirmed, which it doesn't ask for: the code is still good after.
+#[tokio::test]
+async fn an_admin_does_not_delete_their_own_account() {
+    let env = admins().await;
+    let code = live_code(&env.set_totp("code", true).await);
+    let before = accounts(&env).await;
+    for (name, reauth) in [("pass", PASSWORD), ("code", code.as_str())] {
+        let session = env.session(name, None).await;
+        let html = session.get(&env.app, USERS).await.body;
+        assert!(!card(&html, name).contains(r#"value="delete_user""#), "{html}");
+        assert!(card(&html, "other").contains(r#"value="delete_user""#), "{html}");
+
+        let own = [("user_action", "delete_user"), ("username", name)];
+        let html = submit(&env, &session, USERS, &own, reauth).await;
+        assert!(html.contains("flash-err"), "{name}: {html}");
+        assert_eq!(accounts(&env).await, before, "{name}");
+    }
+    let audited = gitquarry_core::storage::audit::list_recent(&env.ctx.backend(), &env.ctx.cipher)
+        .await
+        .unwrap();
+    assert!(audited.iter().all(|e| e.action != "user.delete_user"), "{audited:?}");
+
+    let session = env.session("code", None).await;
+    let other = [("user_action", "delete_user"), ("username", "other")];
+    submit(&env, &session, USERS, &other, &code).await;
+    let left = accounts(&env).await;
+    assert!(left.iter().all(|user| user["username"] != "other"), "{left:?}");
+}
+
 /// The card of `username`, which is the last one or is followed by another.
 fn card<'a>(html: &'a str, username: &str) -> &'a str {
     let (_, rest) = html
