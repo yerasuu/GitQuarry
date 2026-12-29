@@ -129,7 +129,8 @@ fn failed(error: &anyhow::Error, locale: Locale) -> String {
 
 /// The uid of the repo the form calls `name`. One this session can't open
 /// gets the very answer of one that doesn't exist: the form would otherwise
-/// tell any account which private repos there are.
+/// tell any account which private repos there are. `not_found` words that
+/// answer, so that it names the field `name` was typed in.
 ///
 /// # Errors
 ///
@@ -139,6 +140,7 @@ async fn resolve_repo(
     ctx: &gitquarry_core::app::AppContext,
     headers: &HeaderMap,
     name: &str,
+    not_found: fn(Locale, &str) -> String,
     locale: Locale,
 ) -> Result<Uid, String> {
     let backend = ctx.backend();
@@ -156,7 +158,7 @@ async fn resolve_repo(
             return Ok(uid);
         }
     }
-    Err(gitquarry_i18n::shared::repo::repo_not_found(locale, name))
+    Err(not_found(locale, name))
 }
 
 async fn resolve_scopes(
@@ -168,7 +170,10 @@ async fn resolve_scopes(
     let entries = parse_scopes_field(entry_list, locale)?;
     let mut scopes = BTreeMap::new();
     for (repo, perm) in entries {
-        scopes.insert(resolve_repo(ctx, headers, &repo, locale).await?, perm);
+        scopes.insert(
+            resolve_repo(ctx, headers, &repo, t::repo_not_found, locale).await?,
+            perm,
+        );
     }
     Ok(scopes)
 }
@@ -191,7 +196,7 @@ async fn resolve_paths(
             .ok_or_else(|| t::invalid_path_entry(locale, line))?;
         let path = path.trim();
         validate_tree_path(path).map_err(|_| t::invalid_path(locale, path))?;
-        let uid = resolve_repo(ctx, headers, repo.trim(), locale).await?;
+        let uid = resolve_repo(ctx, headers, repo.trim(), t::path_repo_not_found, locale).await?;
         paths.entry(uid).or_default().insert(path.to_string());
     }
     Ok(paths)

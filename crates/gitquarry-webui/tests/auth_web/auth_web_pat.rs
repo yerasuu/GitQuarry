@@ -162,6 +162,83 @@ async fn each_field_is_named_after_what_it_takes_and_shows_its_format() {
     }
 }
 
+/// The first case is a repo typed under `paths`, as somebody did: its answer
+/// has to lead to the field meant for it.
+#[tokio::test]
+async fn a_refusal_names_the_field_and_its_format() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, session, _ctx) = app_with_bobs_repos(dir.path()).await;
+
+    let cases: [(&str, &str, &[&str]); 10] = [
+        (
+            "paths",
+            "alice/proj",
+            &[
+                "paths: invalid entry: alice/proj.",
+                "owner/repo:directory",
+                "name it in the repositories field",
+            ],
+        ),
+        (
+            "paths",
+            "alice/proj:/abs",
+            &["paths: invalid path: /abs.", "no leading /"],
+        ),
+        ("paths", "alice/none:src", &["paths: repo", "owner/repo:directory"]),
+        (
+            "paths",
+            "bob/open:src",
+            &["paths: a line names a repo", "repositories field"],
+        ),
+        (
+            "scopes",
+            "alice/proj",
+            &["repositories: invalid entry: alice/proj.", "owner/repo:permission"],
+        ),
+        (
+            "scopes",
+            "alice/proj:boss",
+            &["repositories: invalid permission: boss.", "guest, reporter, developer"],
+        ),
+        (
+            "scopes",
+            "alice/none:owner",
+            &["repositories: repo", "owner/repo:permission"],
+        ),
+        (
+            "scopes",
+            "",
+            &["repositories: a token with repo", "owner/repo:permission"],
+        ),
+        (
+            "expires_days",
+            "soon",
+            &["lifetime: invalid number of days: soon.", "whole number"],
+        ),
+        ("expires_days", "9999", &["lifetime: a token lives at most 365 days"]),
+    ];
+    for (name, value, answers) in cases {
+        let mut fields = vec![
+            ("pat_action", "create"),
+            ("label", "agent"),
+            ("kind", "api"),
+            ("scopes", "alice/proj:developer"),
+            ("repo:read", "1"),
+        ];
+        fields.retain(|(field, _)| *field != name);
+        fields.push((name, value));
+        let html = session.post(&app, "/_account/pat", &fields).await.body;
+        let start = html
+            .find("flash-err")
+            .unwrap_or_else(|| panic!("{name}={value}: {html}"));
+        // Only the flash: the form's own hints hold the formats too.
+        let flash = &html[start..start + html[start..].find("</p>").unwrap()];
+        for answer in answers {
+            assert!(flash.contains(answer), "{name}={value}: no {answer:?} in {flash}");
+        }
+    }
+}
+
 /// A PAT can never scope to "every repo" — `*` is refused outright, not
 /// looked up as a repo name.
 #[tokio::test]
