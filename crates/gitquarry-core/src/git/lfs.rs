@@ -236,6 +236,13 @@ fn unauthorized(message: &str) -> Response {
     resp
 }
 
+/// Whether `oid` names the object of no bytes. It takes no room, so an owner over
+/// their quota may still store it, and only the oid tells before the body is in:
+/// an upload may come without a `Content-Length`.
+pub(super) fn is_empty_object(oid: &str) -> bool {
+    oid == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+}
+
 /// `"upload"` needs [`crate::auth::entities::Permission::Developer`],
 /// `"download"` (or anything else the client sends — the spec only defines
 /// these two) needs `Reporter`. Parsed once, before any object is touched,
@@ -305,7 +312,11 @@ pub(super) async fn batch_response(
             repo.remote.lfs_object_exists(&obj.oid).await?
         };
         let over = match &mut usage {
-            Some(usage) if is_upload && !exists && !limits.is_storing(&repo.uid, &obj.oid) => usage.add(obj.size).err(),
+            Some(usage)
+                if is_upload && !exists && !is_empty_object(&obj.oid) && !limits.is_storing(&repo.uid, &obj.oid) =>
+            {
+                usage.add(obj.size).err()
+            }
             _ => None,
         };
         let actions = if over.is_some() {

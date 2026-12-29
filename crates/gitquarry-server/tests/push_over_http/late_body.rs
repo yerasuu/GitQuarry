@@ -396,6 +396,31 @@ async fn an_owner_over_the_quota_can_send_again_an_lfs_object_the_repo_has() {
 }
 
 #[tokio::test]
+async fn an_owner_over_the_quota_can_still_send_an_empty_lfs_object() {
+    for declared in [Some(0), None] {
+        let w = world().await;
+        assert_eq!(w.upload("hello").await.status, StatusCode::OK);
+        let _ = accounts::set_storage_quota(&w.elsewhere, "alice", Some(1), Locale::En)
+            .await
+            .unwrap();
+
+        let batch = w.ask_uploads(&[("", 0), ("world", 5)]).await;
+        let mut upload = Request::put(format!("/alice/proj/info/lfs/objects/{}", oid("")))
+            .header(header::AUTHORIZATION, w.authorization(Loss::Nothing).await);
+        if let Some(declared) = declared {
+            upload = upload.header(header::CONTENT_LENGTH, declared);
+        }
+        let page = w.send_past_caches(upload.body(late("", async {})).unwrap()).await;
+
+        assert!(batch["objects"][0]["error"].is_null(), "{batch}");
+        assert!(batch["objects"][0]["actions"]["upload"].is_object(), "{batch}");
+        assert_eq!(batch["objects"][1]["error"]["code"], 507);
+        assert_eq!(page.status, StatusCode::OK, "{declared:?}: {}", page.body);
+        assert!(w.holds("").await, "{declared:?}");
+    }
+}
+
+#[tokio::test]
 async fn lfs_objects_sent_at_once_do_not_share_the_same_room() {
     let w = world().await;
     leave_room(&w.elsewhere, 12).await;
@@ -435,6 +460,25 @@ impl World {
         REQUEST_BACKEND
             .scope(self.server.latest_backend(), send(&app, request))
             .await
+    }
+
+    /// The answer to bob's batch request to upload `asked`, each a content and
+    /// the size he says it has.
+    async fn ask_uploads(&self, asked: &[(&str, u64)]) -> serde_json::Value {
+        let objects: Vec<_> = asked
+            .iter()
+            .map(|(content, size)| serde_json::json!({"oid": oid(content), "size": size}))
+            .collect();
+        let request = Request::post("/alice/proj/info/lfs/objects/batch")
+            .header(header::HOST, "gitquarry.example")
+            .header(header::AUTHORIZATION, self.authorization(Loss::Nothing).await)
+            .body(Body::from(
+                serde_json::json!({"operation": "upload", "objects": objects}).to_string(),
+            ))
+            .unwrap();
+        let page = self.send_past_caches(request).await;
+        assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+        serde_json::from_str(&page.body).unwrap()
     }
 
     /// bob's upload of `content`, whose headers say it is `declared` bytes
@@ -584,20 +628,11 @@ async fn an_lfs_batch_offers_no_upload_for_what_does_not_fit() {
     let w = world().await;
     assert_eq!(w.upload("hello").await.status, StatusCode::OK);
     leave_room(&w.elsewhere, 12).await;
-    let asked = [("hello", 5), ("one..", 5), ("large", 8), ("two..", 5), ("three", 5)];
-    let objects = asked.map(|(content, size)| serde_json::json!({"oid": oid(content), "size": size}));
-    let request = Request::post("/alice/proj/info/lfs/objects/batch")
-        .header(header::HOST, "gitquarry.example")
-        .header(header::AUTHORIZATION, w.authorization(Loss::Nothing).await)
-        .body(Body::from(
-            serde_json::json!({"operation": "upload", "objects": objects}).to_string(),
-        ))
-        .unwrap();
 
-    let page = w.send_past_caches(request).await;
+    let answer = w
+        .ask_uploads(&[("hello", 5), ("one..", 5), ("large", 8), ("two..", 5), ("three", 5)])
+        .await;
 
-    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
-    let answer: serde_json::Value = serde_json::from_str(&page.body).unwrap();
     let offered = |i: usize| answer["objects"][i]["actions"]["upload"].is_object();
     assert_eq!([0, 1, 2, 3, 4].map(offered), [false, true, false, true, false]);
     assert!(answer["objects"][0]["error"].is_null(), "stored already");

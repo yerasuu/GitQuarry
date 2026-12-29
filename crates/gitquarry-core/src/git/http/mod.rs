@@ -376,7 +376,8 @@ async fn handle(
                 // receiving what can't fit: what does arrive is weighed
                 // further down. It holds no room, or whoever claims a large
                 // size and sends nothing would keep others out.
-                if let Some(owner) = &config.owner
+                if !crate::git::lfs::is_empty_object(oid)
+                    && let Some(owner) = &config.owner
                     && let Some(mut usage) = usage(ctx, owner).await?
                 {
                     let incoming = match crate::git::lfs::declared_len(req.headers()) {
@@ -411,8 +412,7 @@ async fn handle(
                 };
                 // Until its bytes are counted below.
                 let _room = match config.owner {
-                    None => None,
-                    Some(owner) => {
+                    Some(owner) if incoming > 0 => {
                         let incoming = std::future::ready(Ok(incoming));
                         let held = REQUEST_BACKEND
                             .scope(ctx.latest_backend(), hold_room(ctx, &owner, incoming))
@@ -424,6 +424,7 @@ async fn handle(
                             }
                         }
                     }
+                    Some(_) | None => None,
                 };
                 let stored = crate::git::lfs::store_object(&guarded(ctx, &resolved, caller), oid, &object).await;
                 if let Some(lost) = stored.as_ref().err().and_then(AccessLost::of) {
