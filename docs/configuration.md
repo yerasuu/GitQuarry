@@ -532,8 +532,10 @@ and an `https://` endpoint ignores it.
   under `.conf/s3-delete-probe/`, in a backup destination too. They hold no data, no
   backup copies them and they can be deleted at any time.
 - A server over a bucket or replica that is only to be read needs read and list
-  access alone. It warns at startup that a test write failed, as does any other
-  server whose bucket takes no writes.
+  access alone, once a server of the same version has started on the bucket with
+  write access: that one stores the ssh host keys and brings the data up to date. It
+  warns at startup that a test write failed, as does any other server whose bucket
+  takes no writes.
 
 A large object is downloaded to the temporary directory (`TMPDIR`) under a name
 like `.gitquarry-download-*` or `.s3db-download-*`. A process that is killed can
