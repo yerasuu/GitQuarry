@@ -183,7 +183,8 @@ pub async fn resolve_by_secret(
     Ok((!has_expired(&token)).then_some(token))
 }
 
-fn has_expired(token: &PersonalAccessToken) -> bool {
+/// Whether `token` opens nothing any more; nothing brings such a token back.
+pub fn has_expired(token: &PersonalAccessToken) -> bool {
     token
         .expires_at
         .as_ref()

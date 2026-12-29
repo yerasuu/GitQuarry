@@ -90,7 +90,7 @@ through the API too:
 | `GET /_api/v1/tokens` | The owner's tokens, git and API, this one marked `current` (`account:read`) |
 | `GET /_api/v1/users/{user_uid}/tokens` | One user's tokens: your own with `account:read`, anyone's for an admin with `admin:read` |
 | `GET`, `DELETE /_api/v1/tokens/{token_uid}` | One token; revoke it (your own with `account:write`, anyone's for an admin with `admin:write`) |
-| `POST /_api/v1/tokens/{token_uid}/renew` `{"days": N}` | Renew another token of yours (`account:write`), only one that reaches no further than the calling token: no scope, repo, higher ceiling or path outside its own |
+| `POST /_api/v1/tokens/{token_uid}/renew` `{"days": N}` | Renew another token of yours (`account:write`), only one that reaches no further than the calling token: no scope, repo, higher ceiling or path outside its own. An expired token is never renewed |
 
 A token answer has `owner_uid`, `label`, `kind` (`git` or `api`), `scopes`,
 `repos` (`[{repo_uid, ceiling, paths}]`), `expires_at`, `last_used_at` and

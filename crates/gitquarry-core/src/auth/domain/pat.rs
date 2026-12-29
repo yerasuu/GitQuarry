@@ -423,6 +423,8 @@ pub enum RenewalError {
     /// Under an operator maximum, a token with no readable `created_at`
     /// has no cap to measure from, so it is never renewed.
     NoCreationTime,
+    /// It no longer opens anything, and a renewal would bring it back.
+    Expired,
 }
 
 impl fmt::Display for RenewalError {
@@ -434,6 +436,7 @@ impl fmt::Display for RenewalError {
                 "this token can't be renewed past {cap}, {max} days after it was created"
             ),
             RenewalError::NoCreationTime => write!(f, "this token has no creation time to renew it from"),
+            RenewalError::Expired => write!(f, "this token has expired, and an expired token is never renewed"),
         }
     }
 }
@@ -445,7 +448,8 @@ impl std::error::Error for RenewalError {}
 /// maximum, never later than `token.created_at` plus that maximum, so a
 /// leaked token can't keep itself alive by renewing: an explicit `days`
 /// past that cap is refused, the default is cut to it, and once it is
-/// reached nothing renews. Without a maximum there is no such cap.
+/// reached nothing renews. Without a maximum there is no such cap. An expired
+/// token is refused either way.
 ///
 /// # Errors
 ///
@@ -455,6 +459,9 @@ pub fn renewal_expires_at(
     token: &PersonalAccessToken,
     days: Option<u32>,
 ) -> Result<String, RenewalError> {
+    if access::has_expired(token) {
+        return Err(RenewalError::Expired);
+    }
     let max = ctx.api_limits.max_token_lifetime_days();
     let now = unix_secs();
     let wanted = now + u64::from(bounded_days(days, max).map_err(RenewalError::Lifetime)?) * 86400;

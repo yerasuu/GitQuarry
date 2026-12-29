@@ -10,13 +10,14 @@ use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain;
 use gitquarry_core::auth::domain::pat::Lifetime;
-use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, User};
+use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, PersonalAccessToken, User};
 use gitquarry_core::storage::audit;
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_test_support::fake_s3::FakeS3;
 use gitquarry_test_support::undeletable::refusing_deletes;
 use gitquarry_test_support::{Page, account, send};
+use s3db::Entity;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -96,6 +97,27 @@ impl Env {
             .header(header::AUTHORIZATION, format!("Bearer {}", token.secret));
         let body = body.map_or_else(Body::empty, |b| Body::from(b.to_string()));
         send(&app, request.body(body).unwrap()).await
+    }
+
+    async fn stored(&self, token: &Token) -> PersonalAccessToken {
+        access::get_pat(self.ctx.backend().as_ref(), &self.ctx.cipher, token.uid.as_str())
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    /// Takes the token's expiry into the past.
+    async fn expire(&self, token: &Token) {
+        let backend = self.ctx.backend();
+        let (stored, etag) = PersonalAccessToken::get(backend.as_ref(), &self.ctx.cipher, token.uid.as_str())
+            .await
+            .unwrap();
+        let mut stored = stored.unwrap();
+        stored.expires_at = Some("2020-01-01T00:00:00Z".to_string());
+        let _ = stored
+            .put(backend.as_ref(), &self.ctx.cipher, etag.as_deref())
+            .await
+            .unwrap();
     }
 
     async fn exists(&self, token: &Token) -> bool {
@@ -487,6 +509,28 @@ async fn a_token_renews_only_a_token_it_covers() {
     );
     let itself = env.call(Method::POST, &renew(&renewer), &renewer, None).await;
     assert_eq!(itself.status, StatusCode::OK, "{}", itself.body);
+}
+
+#[tokio::test]
+async fn an_expired_token_is_not_brought_back_by_another_token_renewing_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path());
+    let alice = env.user("alice", false).await;
+    let writer = env.token(&alice.uid, WRITE).await;
+    let expired = env.token(&alice.uid, WRITE).await;
+    env.expire(&expired).await;
+    let uri = format!("/_api/v1/tokens/{}/renew", expired.uid);
+
+    for uri in [format!("{uri}?dry_run=true"), uri] {
+        let page = env.call(Method::POST, &uri, &writer, Some(r#"{"days":10}"#)).await;
+        refused(&page, StatusCode::FORBIDDEN, "forbidden");
+        assert!(page.body.contains("expired"), "{}", page.body);
+    }
+
+    let stored = env.stored(&expired).await;
+    assert_eq!(stored.expires_at.as_deref(), Some("2020-01-01T00:00:00Z"));
+    let page = env.call(Method::GET, "/_api/v1/whoami", &expired, None).await;
+    refused(&page, StatusCode::UNAUTHORIZED, "invalid_token");
 }
 
 /// The token opens nothing any more, whatever stays of it in the bucket, and
