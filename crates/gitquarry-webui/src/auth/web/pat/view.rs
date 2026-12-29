@@ -3,7 +3,8 @@
 //! is marked with `data-pat-*`.
 
 use super::Shown;
-use super::form::{Access, FILE, PATH, PATH_KIND, PATH_REPO, PatForm, PathRow, Preset, REPO_ACCESS};
+use super::editing::Editing;
+use super::form::{Access, FILE, OFFERED_SCOPES, PATH, PATH_KIND, PATH_REPO, PatForm, PathRow, Preset, REPO_ACCESS};
 use super::repos::{RepoChoice, RepoChoices};
 use crate::webui::{PreEscaped, copy_button, field, render_flash, settings_section};
 use gitquarry_core::auth::access;
@@ -11,7 +12,7 @@ use gitquarry_core::auth::domain::pat::{ADMIN_DEFAULT_LIFETIME_DAYS, DEFAULT_LIF
 use gitquarry_core::auth::entities::{ApiScope, PersonalAccessToken};
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_i18n::Locale;
-use gitquarry_i18n::web::auth::pat as t;
+use gitquarry_i18n::web::auth::{pat as t, security as reauth};
 use maud::{Html, html};
 use std::collections::HashMap;
 
@@ -24,7 +25,10 @@ const PATH_ROWS: usize = 2;
 pub(super) struct Page<'a> {
     pub(super) tokens: &'a [PersonalAccessToken],
     pub(super) repo_names: &'a HashMap<Uid, String>,
+    pub(super) form: &'a PatForm,
     pub(super) choices: &'a RepoChoices,
+    /// Whether the viewer has a password or a second factor to confirm with.
+    pub(super) asks_identity: bool,
     pub(super) csrf: &'a str,
     pub(super) max_lifetime_days: Option<u32>,
     pub(super) shown: Shown<'a>,
@@ -62,28 +66,16 @@ fn shown(value: &str) -> Option<&str> {
     (!value.is_empty()).then_some(value)
 }
 
-/// The create form's lifetime choice: 30 and 90 days where the maximum
-/// allows them, then the maximum itself or, with none, no expiry, then a
-/// custom number of days. The preselected default is an option of its own, sent
-/// empty: which default applies depends on the scopes ticked, and an explicit
-/// number of days always wins over it. `form`'s own choice is selected again.
-fn lifetime_field(form: &PatForm, max: Option<u32>, locale: Locale) -> Html {
-    let capped = |days: u32| max.map_or(days, |max| max.min(days));
-    let (default, admin) = (capped(DEFAULT_LIFETIME_DAYS), capped(ADMIN_DEFAULT_LIFETIME_DAYS));
-    let default_label = if admin < default {
-        t::lifetime_default_admin(locale, default, admin)
-    } else {
-        t::lifetime_default(locale, default)
-    };
+/// The form's lifetime choice: `unset` first, which is sent empty, then 30 and
+/// 90 days where the maximum allows them, then the maximum itself or, with
+/// none, no expiry, then a custom number of days, which always wins over the
+/// choice. `form`'s own choice is selected again.
+fn lifetime_field(form: &PatForm, max: Option<u32>, unset: &str, hint: &str, locale: Locale) -> Html {
     let presets = [30, DEFAULT_LIFETIME_DAYS];
-    let hint = match max {
-        Some(max) => t::lifetime_hint_max(locale, max),
-        None => t::lifetime_hint_open(locale),
-    };
     html! {
-        (field(&t::lifetime_label(locale), Some(&hint), html! {
+        (field(&t::lifetime_label(locale), Some(hint), html! {
             select name="lifetime" {
-                option value="" selected[form.lifetime.is_empty()] { (default_label) }
+                option value="" selected[form.lifetime.is_empty()] { (unset) }
                 @for days in presets {
                     @if max.is_none_or(|max| days <= max) {
                         option value=(days) selected[form.lifetime == days.to_string()] { (t::lifetime_days(locale, days)) }
@@ -104,8 +96,20 @@ fn lifetime_field(form: &PatForm, max: Option<u32>, locale: Locale) -> Html {
     }
 }
 
+/// What leaving the lifetime of a new token alone gives it. Which default
+/// applies depends on the scopes ticked.
+fn default_lifetime(max: Option<u32>, locale: Locale) -> String {
+    let capped = |days: u32| max.map_or(days, |max| max.min(days));
+    let (default, admin) = (capped(DEFAULT_LIFETIME_DAYS), capped(ADMIN_DEFAULT_LIFETIME_DAYS));
+    if admin < default {
+        t::lifetime_default_admin(locale, default, admin)
+    } else {
+        t::lifetime_default(locale, default)
+    }
+}
+
 impl Page<'_> {
-    /// Both forms below (revoke, create) target this one `#pat-body` wrapper:
+    /// The forms below (revoke, create, edit) target this one `#pat-body` wrapper:
     /// revoking changes the table, creating adds a row *and* shows the
     /// one-time secret banner above it — either way the whole thing has to
     /// refresh, not just the form that submitted, same reasoning
@@ -132,7 +136,10 @@ impl Page<'_> {
                 }
 
                 (self.token_table())
-                (settings_section(&t::create_heading(locale), None, self.create_form()))
+                @match self.shown.editing {
+                    Some(editing) => (settings_section(&t::edit_heading(locale, &editing.token.label), Some(&t::edit_intro(locale)), self.edit_form(editing))),
+                    None => (settings_section(&t::create_heading(locale), None, self.create_form())),
+                }
             }
         }
     }
@@ -182,6 +189,10 @@ impl Page<'_> {
                             td { (token.expires_at.as_deref().unwrap_or("—")) }
                             td { (token.last_used_at.as_deref().unwrap_or("—")) }
                             td {
+                                @if !access::has_expired(token) {
+                                    a class="btn secondary" href={ (URL) "?edit=" (token.uid.as_str()) "#edit-token" } { (t::edit_button(locale)) }
+                                    " "
+                                }
                                 form method="post" action=(URL) class="inline-form" data-async data-async-target="#pat-body" data-confirm=(t::revoke_confirm(locale, &token.label)) {
                                     (PreEscaped(self.csrf))
                                     input type="hidden" name="pat_action" value="revoke";
@@ -197,28 +208,98 @@ impl Page<'_> {
     }
 
     fn create_form(&self) -> Html {
-        let (locale, form) = (self.locale, self.shown.form);
+        let (locale, max) = (self.locale, self.max_lifetime_days);
+        let hint = match max {
+            Some(max) => t::lifetime_hint_max(locale, max),
+            None => t::lifetime_hint_open(locale),
+        };
         html! {
             (self.presets())
             form id="create-token" method="post" action=(URL) class="form-grid pat-form" data-async data-async-target="#pat-body" {
                 (PreEscaped(self.csrf))
                 input type="hidden" name="pat_action" value="create";
-                (field(&t::label_column_header(locale), Some(&t::label_hint(locale, access::MAX_PAT_LABEL_LEN)), html! {
-                    input name="label" size="30" value=[shown(&form.label)] placeholder=(t::label_placeholder(locale));
-                }))
-                (lifetime_field(form, self.max_lifetime_days, locale))
+                (self.label())
+                (lifetime_field(self.form, max, &default_lifetime(max, locale), &hint, locale))
                 (self.kinds())
                 (self.scopes())
                 (self.repos())
                 (self.paths())
-                p class="alert alert-warn wide admin-scopes-warning api-only" { (t::admin_scopes_warning(locale)) }
+                (self.admin_warning())
                 (self.shown.summary.render(locale))
                 div class="wide pat-actions" {
                     // First, because it is the button Enter presses.
                     button type="submit" { (t::create_button(locale)) }
-                    button type="submit" name="preview" value="page" class="secondary" data-pat-preview { (t::preview_button(locale)) }
+                    (self.preview_button())
                 }
             }
+        }
+    }
+
+    /// The create form without the choice of a kind, which a token never
+    /// changes; a git token has no scopes or paths to show either.
+    fn edit_form(&self, editing: &Editing) -> Html {
+        let (locale, max) = (self.locale, self.max_lifetime_days);
+        let kept = match &editing.token.expires_at {
+            Some(at) => t::lifetime_kept(locale, at),
+            None => t::lifetime_kept_never(locale),
+        };
+        let hint = match max {
+            Some(max) => t::edit_lifetime_hint_max(locale, max),
+            None => t::edit_lifetime_hint_open(locale),
+        };
+        let unseen = editing.unseen().count();
+        html! {
+            form id="edit-token" method="post" action=(URL) class="form-grid pat-form" data-async data-async-target="#pat-body" {
+                (PreEscaped(self.csrf))
+                input type="hidden" name="pat_action" value="edit";
+                input type="hidden" name="uid" value=(editing.token.uid.as_str());
+                (self.label())
+                (lifetime_field(self.form, max, &kept, &hint, locale))
+                @if editing.is_api() { (self.scopes()) }
+                (self.repos())
+                @if unseen > 0 {
+                    label class="wide" {
+                        input type="checkbox" name="drop_unseen" value="1" checked[self.form.drops_unseen()];
+                        " " (t::edit_drop_unseen(locale, unseen))
+                    }
+                }
+                @if editing.is_api() {
+                    (self.paths())
+                    (self.admin_warning())
+                }
+                (self.shown.summary.render(locale))
+                @if self.asks_identity {
+                    (field(&reauth::reauth_label(locale), Some(&t::edit_identity_hint(locale)), html! {
+                        input type="password" name="reauth" size="30" autocomplete="current-password";
+                    }))
+                }
+                div class="wide pat-actions" {
+                    button type="submit" { (t::edit_save_button(locale)) }
+                    (self.preview_button())
+                    a class="btn secondary" href=(URL) { (t::edit_cancel(locale)) }
+                }
+            }
+        }
+    }
+
+    fn label(&self) -> Html {
+        let locale = self.locale;
+        field(
+            &t::label_column_header(locale),
+            Some(&t::label_hint(locale, access::MAX_PAT_LABEL_LEN)),
+            html! {
+                input name="label" size="30" value=[shown(&self.form.label)] placeholder=(t::label_placeholder(locale));
+            },
+        )
+    }
+
+    fn admin_warning(&self) -> Html {
+        html! { p class="alert alert-warn wide admin-scopes-warning api-only" { (t::admin_scopes_warning(self.locale)) } }
+    }
+
+    fn preview_button(&self) -> Html {
+        html! {
+            button type="submit" name="preview" value="page" class="secondary" data-pat-preview { (t::preview_button(self.locale)) }
         }
     }
 
@@ -238,7 +319,7 @@ impl Page<'_> {
 
     fn kinds(&self) -> Html {
         let locale = self.locale;
-        let api = self.shown.form.is_api();
+        let api = self.form.is_api();
         html! {
             fieldset class="wide pat-choices" {
                 legend { (t::kind_column_header(locale)) }
@@ -260,9 +341,9 @@ impl Page<'_> {
             fieldset class="wide pat-choices api-only" {
                 legend { (t::api_scopes_label(locale)) }
                 span class="hint" { (t::api_scopes_hint(locale)) }
-                @for scope in ApiScope::ALL {
+                @for &scope in OFFERED_SCOPES {
                     label {
-                        input type="checkbox" name=(scope.as_str()) value="1" checked[self.shown.form.has_scope(scope)];
+                        input type="checkbox" name=(scope.as_str()) value="1" checked[self.form.has_scope(scope)];
                         span { code { (scope.as_str()) } " " span class="hint" { (scope_sentence(scope, locale)) } }
                     }
                 }
@@ -271,7 +352,7 @@ impl Page<'_> {
     }
 
     fn repos(&self) -> Html {
-        let (locale, form) = (self.locale, self.shown.form);
+        let (locale, form) = (self.locale, self.form);
         let mut by_hand = self.choices.unlisted_picks(form);
         by_hand.extend(shown(&form.scopes).map(str::to_string));
         let by_hand = by_hand.join(", ");
@@ -310,11 +391,11 @@ impl Page<'_> {
     }
 
     fn paths(&self) -> Html {
-        let (locale, form) = (self.locale, self.shown.form);
+        let (locale, form) = (self.locale, self.form);
         let mut rows: Vec<PathRow<'_>> = form.path_rows().collect();
         rows.resize(PATH_ROWS.max(rows.len() + 1), PathRow::default());
         // Paths left on a git token are refused, so they have to be in sight.
-        let api_only = form.is_api() || !form.names_paths();
+        let api_only = self.shown.editing.is_some() || form.is_api() || !form.names_paths();
         html! {
             fieldset class={ "wide" @if api_only { " api-only" } } {
                 legend { (t::path_picker_label(locale)) }

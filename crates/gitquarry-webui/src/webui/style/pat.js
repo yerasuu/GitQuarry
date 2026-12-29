@@ -1,4 +1,4 @@
-// The token form (`/_account/pat`, `auth/web/pat/view.rs`) works as plain
+// The token forms (`/_account/pat`, `auth/web/pat/view.rs`) work as plain
 // HTML: repos, paths and scopes are ordinary controls, and "see what it will
 // do" is a submit button the server answers with the summary. This adds what
 // a page alone can't: a filter over the repo list, more path rows, and the
@@ -49,6 +49,8 @@
   function refreshSummary(form) {
     const body = new URLSearchParams(new FormData(form));
     body.set("preview", "summary");
+    // The summary needs no password, half typed or whole.
+    body.delete("reauth");
     const asked = ++sequence;
     fetch(form.action, { method: "POST", body, headers: { "X-GQ-Async": "1" } })
       .then((resp) => (resp.ok ? resp.text() : Promise.reject(new Error(`summary failed: ${resp.status}`))))

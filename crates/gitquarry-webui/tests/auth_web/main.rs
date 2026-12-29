@@ -9,6 +9,7 @@ mod auth_web_keys;
 mod auth_web_login;
 mod auth_web_passkey;
 mod auth_web_pat;
+mod auth_web_pat_edit;
 mod auth_web_profile;
 mod auth_web_profile_cost;
 mod auth_web_security;

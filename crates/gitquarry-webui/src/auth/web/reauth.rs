@@ -51,6 +51,11 @@ pub(super) async fn require_reauth_throttled(
     Ok(())
 }
 
+/// Whether `me` has anything to prove who they are with here.
+pub(super) fn can_reauth(me: &User) -> bool {
+    me.password_hash.is_some() || me.totp_secret.is_some()
+}
+
 /// Same gate as [`require_reauth_throttled`], in front of the two actions that
 /// establish a credential outliving the session that created it: a new
 /// password (which then logs in on its own) and a new SSH key (which then
@@ -63,13 +68,16 @@ pub(super) async fn require_reauth_throttled(
 /// with neither a password nor a TOTP secret (an OIDC-only user setting a
 /// first password, or adding a first key) has no second factor to ask for,
 /// and demanding one would lock them out of ever acquiring one.
+///
+/// Also in front of an edit that gives an access token more than it has: its
+/// secret may already be in other hands, which would get it too.
 pub(super) async fn require_reauth_for_credential_change(
     ctx: &gitquarry_core::app::AppContext,
     me: &User,
     attempt: &str,
     locale: gitquarry_i18n::Locale,
 ) -> Result<(), String> {
-    if me.password_hash.is_none() && me.totp_secret.is_none() {
+    if !can_reauth(me) {
         return Ok(());
     }
     require_reauth_throttled(ctx, me, attempt, locale).await

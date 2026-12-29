@@ -20,6 +20,62 @@ msg!(revoke_confirm(label: &str) {
     Locale::En => "revoke token '{label}'? anything using it stops working immediately.",
 });
 
+msg!(edit_button() { Locale::Es => "editar", Locale::En => "edit" });
+msg!(edit_heading(label: &str) { Locale::Es => "editar el token '{label}'", Locale::En => "edit token '{label}'" });
+msg!(edit_intro() {
+    Locale::Es => "El secreto no cambia, así que lo que ya usa el token sigue funcionando, con lo que guardes aquí. Quitar permisos es inmediato; darle más, o más tiempo, pide confirmar quién eres, porque también lo recibe quien haya copiado el secreto. Si puede haberse filtrado, revócalo.",
+    Locale::En => "The secret doesn't change, so whatever uses the token keeps working, with what you save here. Taking permissions away is immediate; giving it more, or more time, asks you to confirm who you are, because anyone who copied the secret gets that too. If it may have leaked, revoke it.",
+});
+msg!(edit_save_button() { Locale::Es => "guardar cambios", Locale::En => "save changes" });
+msg!(edit_cancel() { Locale::Es => "cancelar", Locale::En => "cancel" });
+msg!(edit_drop_unseen(count: usize) {
+    Locale::Es => "quitar también los repositorios de este token que ya no puedes ver ({count}). Si no marcas esto, se quedan como están.",
+    Locale::En => "also take off this token's repos that you can no longer see ({count}). Left unticked, they stay as they are.",
+});
+msg!(edit_identity_hint() {
+    Locale::Es => "Solo hace falta para dar más permisos o más tiempo: tu contraseña actual, o un código 2FA si lo tienes activo.",
+    Locale::En => "Only needed to give more permissions or more time: your current password, or a 2FA code if you have it enabled.",
+});
+msg!(edit_asks_identity() {
+    Locale::Es => "estos cambios dan al token más permisos o más tiempo. Escribe tu contraseña o un código 2FA en «confirma tu identidad» y guarda otra vez.",
+    Locale::En => "these changes give the token more permissions or more time. Type your password or a 2FA code under \"confirm it is you\" and save again.",
+});
+msg!(edit_gone() {
+    Locale::Es => "ese token no existe, o no es tuyo.",
+    Locale::En => "that token doesn't exist, or isn't yours.",
+});
+msg!(edit_expired() {
+    Locale::Es => "ese token ha caducado y ya no se puede editar. Crea uno nuevo.",
+    Locale::En => "that token has expired and can't be edited any more. Create a new one.",
+});
+msg!(edit_past_cap(cap: &str, max: u32) {
+    Locale::Es => "duración: este token no puede pasar del {cap}, {max} días después de crearlo. Elige menos días o crea otro.",
+    Locale::En => "lifetime: this token can't last past {cap}, {max} days after it was created. Choose fewer days or create another.",
+});
+msg!(edit_admin_lifetime(max: u32) {
+    Locale::Es => "duración: al editarlo, un token que administra la instancia dura como mucho {max} días desde hoy.",
+    Locale::En => "lifetime: an edited token that administers the instance lasts at most {max} days from today.",
+});
+msg!(edit_no_creation_time() {
+    Locale::Es => "duración: no consta cuándo se creó este token, así que no se puede alargar. Crea otro.",
+    Locale::En => "lifetime: there is no record of when this token was created, so it can't be extended. Create another.",
+});
+msg!(lifetime_kept(at: &str) { Locale::Es => "no cambiarla (hasta {at})", Locale::En => "leave it (until {at})" });
+msg!(lifetime_kept_never() { Locale::Es => "no cambiarla (sin caducidad)", Locale::En => "leave it (no expiry)" });
+msg!(edit_lifetime_hint_max(max: u32) {
+    Locale::Es => "Los días cuentan desde ahora. Ningún token pasa de {max} días desde que se creó. Si le das admin:read o admin:write y no eliges duración, le quedan 30 días como mucho.",
+    Locale::En => "Days count from now. No token lasts past {max} days from its creation. If you give it admin:read or admin:write and choose no lifetime, it keeps 30 days at most.",
+});
+msg!(edit_lifetime_hint_open() {
+    Locale::Es => "Los días cuentan desde ahora. Si le das admin:read o admin:write y no eliges duración, le quedan 30 días como mucho.",
+    Locale::En => "Days count from now. If you give it admin:read or admin:write and choose no lifetime, it keeps 30 days at most.",
+});
+msg!(summary_asks_identity() {
+    Locale::Es => "Esto le da más de lo que tiene ahora: para guardarlo tendrás que confirmar tu identidad.",
+    Locale::En => "This gives it more than it has now: saving it will ask you to confirm it is you.",
+});
+msg!(token_edited() { Locale::Es => "token guardado; su secreto es el mismo.", Locale::En => "token saved; its secret is the same." });
+
 msg!(create_heading() { Locale::Es => "crear token", Locale::En => "create token" });
 msg!(label_placeholder() { Locale::Es => "etiqueta (p. ej. \"laptop de trabajo\")", Locale::En => "label (e.g. \"work laptop\")" });
 msg!(label_hint(max: usize) {
@@ -101,8 +157,8 @@ msg!(scope_account_read() {
     Locale::En => "Reads your profile, the list of your tokens (never a secret) and your groups. Needs no repo.",
 });
 msg!(scope_account_write() {
-    Locale::Es => "Lo anterior, y además cambia tus preferencias, renueva y revoca tus tokens y gestiona los grupos que diriges. No necesita repositorio.",
-    Locale::En => "All of that, and also changes your preferences, renews and revokes your tokens and manages the groups you run. Needs no repo.",
+    Locale::Es => "Lo anterior, y además cambia tus preferencias, recorta, renueva y revoca tus tokens y gestiona los grupos que diriges. No necesita repositorio.",
+    Locale::En => "All of that, and also changes your preferences, narrows, renews and revokes your tokens and manages the groups you run. Needs no repo.",
 });
 msg!(scope_admin_read() {
     Locale::Es => "Lee todos los usuarios, grupos y tokens de la instancia. Solo mientras eres administrador. No necesita repositorio.",
@@ -216,8 +272,8 @@ msg!(path_is_directory(path: &str) {
 msg!(preview_button() { Locale::Es => "ver qué podrá hacer", Locale::En => "see what it will do" });
 msg!(summary_heading() { Locale::Es => "lo que podrá hacer este token", Locale::En => "what this token will be able to do" });
 msg!(summary_empty() {
-    Locale::Es => "Aquí se explica antes de crearlo, según lo que elijas.",
-    Locale::En => "It is spelled out here before you create it, from what you choose.",
+    Locale::Es => "Aquí se explica antes de guardarlo, según lo que elijas.",
+    Locale::En => "It is spelled out here before you save it, from what you choose.",
 });
 msg!(summary_incomplete(reason: &str) {
     Locale::Es => "Falta algo o no es válido. {reason}",

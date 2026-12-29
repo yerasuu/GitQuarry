@@ -1,4 +1,5 @@
-//! `/_account/pat`: self-service local personal access tokens, either for
+//! `/_account/pat`: self-service local personal access tokens, made, edited
+//! and revoked, either for
 //! git-smart-HTTP clone/push or for `/_api/v1` — separate from [`crate::auth::web::security`] (SSH keys/
 //! password/2FA) and from federation's own fine-grained tokens at
 //! `/_account/tokens` (proxied, needs `[federation]` configured). This page
@@ -9,13 +10,14 @@
 //! resolved server-side, same as every other `/_account/*` section — see
 //! `crate::webui::account_settings_page`'s own doc comment.
 
+mod editing;
 mod form;
 mod plan;
 mod repos;
 mod summary;
 mod view;
 
-use super::login;
+use super::{login, reauth};
 use crate::webui::repo::can_list_repo;
 use crate::webui::{
     AppError, Flash, State_, account_settings_page, csrf_field, effective_locale, federation_ui_active,
@@ -24,18 +26,20 @@ use crate::webui::{
 use axum::extract::{Form, Query, State};
 use axum::http::HeaderMap;
 use axum::response::{Html, IntoResponse, Response};
+use editing::{Editing, edit_refusal};
 use form::{PatForm, Preset, Preview};
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain;
-use gitquarry_core::auth::entities::{PersonalAccessToken, User};
+use gitquarry_core::auth::domain::pat::{EditOutcome, Widening};
+use gitquarry_core::auth::entities::{ApiGrant, PersonalAccessToken, User};
 use gitquarry_core::storage::settings;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::auth::pat as t;
 use gitquarry_wire::without_contents;
 use maud::html;
-use plan::{plan, refusal};
+use plan::{Plan, plan, refusal};
 use std::collections::{BTreeSet, HashMap};
 use summary::Summary;
 use view::Page;
@@ -46,6 +50,9 @@ pub(crate) struct PatQuery {
     /// ignored.
     #[serde(default, rename = "use")]
     preset: String,
+    /// The uid of the token to open in the edit form.
+    #[serde(default)]
+    edit: String,
 }
 
 pub(crate) async fn handler_pat_get(
@@ -59,10 +66,19 @@ pub(crate) async fn handler_pat_get(
     };
     let locale = effective_locale(&ctx, &headers).await;
     let preset = Preset::find(&query.preset);
+    let (editing, refused) = match query.edit.as_str() {
+        "" => (None, None),
+        uid => match Editing::open(&ctx, &headers, &user, uid, locale).await {
+            Ok(editing) => (Some(editing), None),
+            Err(message) => (None, Some(message)),
+        },
+    };
+    let form = preset.map(Preset::form);
     let shown = Shown {
-        form: &preset.map(Preset::form).unwrap_or_default(),
-        preset,
-        message: None,
+        form: form.as_ref().filter(|_| editing.is_none()),
+        editing: editing.as_ref(),
+        preset: preset.filter(|_| editing.is_none()),
+        message: refused.as_deref().map(Flash::Err),
         created: None,
         summary: &Summary::Empty,
     };
@@ -72,7 +88,10 @@ pub(crate) async fn handler_pat_get(
 
 /// What one answer of the page shows besides what is stored.
 struct Shown<'a> {
-    form: &'a PatForm,
+    /// `None` for a form nobody has typed in: blank, or as `editing` is.
+    form: Option<&'a PatForm>,
+    /// The token whose edit form takes the place of the create one.
+    editing: Option<&'a Editing>,
     preset: Option<Preset>,
     message: Option<Flash<'a>>,
     created: Option<&'a NewToken>,
@@ -87,10 +106,14 @@ async fn page(
     locale: Locale,
 ) -> Result<maud::Html, AppError> {
     let tokens = access::list_tokens_for_owner(ctx.backend().as_ref(), &ctx.cipher, &me.uid).await?;
+    let choices = repos::choices(ctx, me).await;
+    let untouched = shown.editing.map(|editing| editing.form(&choices)).unwrap_or_default();
     let page = Page {
         repo_names: &repo_uid_to_name_map(ctx, headers, &tokens).await,
         tokens: &tokens,
-        choices: &repos::choices(ctx, me).await,
+        form: shown.form.unwrap_or(&untouched),
+        choices: &choices,
+        asks_identity: reauth::can_reauth(me),
         csrf: &csrf_field(headers),
         max_lifetime_days: ctx.api_limits.max_token_lifetime_days(),
         shown,
@@ -165,13 +188,23 @@ pub(crate) async fn handler_pat_post(
     require_csrf(&headers, &form.csrf)?;
     let locale = effective_locale(&ctx, &headers).await;
 
+    let editing = match form.action.as_str() {
+        "edit" => Some(Editing::open(&ctx, &headers, &me, &form.uid, locale).await),
+        _ => None,
+    };
+
     if let Some(preview) = form.preview() {
-        let summary = Summary::of(&ctx, &headers, &me, &form, locale).await;
+        let summary = match &editing {
+            None => Summary::of(&ctx, &headers, &me, &form, locale).await,
+            Some(Ok(editing)) => Summary::of_edit(&ctx, &headers, &me, &form, editing, locale).await,
+            Some(Err(message)) => Summary::Refused(message.clone()),
+        };
         if preview == Preview::Summary {
             return Ok(Html(summary.render(locale).into_string()).into_response());
         }
         let shown = Shown {
-            form: &form,
+            form: Some(&form),
+            editing: open_in(&editing),
             preset: None,
             message: summary.refusal().map(Flash::Err),
             created: None,
@@ -183,6 +216,11 @@ pub(crate) async fn handler_pat_post(
 
     let mut created = None;
     let outcome = match form.action.as_str() {
+        "edit" => match &editing {
+            Some(Ok(editing)) => edit_token(&ctx, &headers, &me, &form, editing, locale).await,
+            Some(Err(message)) => Err(message.clone()),
+            None => Err(t::edit_gone(locale)),
+        },
         "create" => create_token(&ctx, &headers, &me, &form, locale).await.map(|new| {
             created = Some(new);
             t::token_created(locale)
@@ -191,10 +229,12 @@ pub(crate) async fn handler_pat_post(
         other => Err(gitquarry_i18n::shared::unknown_action(locale, other)),
     };
 
-    let blank = PatForm::default();
+    let editing = open_in(&editing).filter(|_| outcome.is_err());
     let shown = Shown {
-        // What was typed stays for as long as it made no token.
-        form: if outcome.is_ok() { &blank } else { &form },
+        // What was typed stays for as long as it changed nothing. An edit of a
+        // token that can't be edited has no form to stay in.
+        form: Some(&form).filter(|form| outcome.is_err() && (form.action != "edit" || editing.is_some())),
+        editing,
         preset: None,
         message: Some(match &outcome {
             Ok(message) => Flash::Ok(message),
@@ -205,6 +245,10 @@ pub(crate) async fn handler_pat_post(
     };
     let content = page(&ctx, &headers, &me, shown, locale).await?;
     answer(&ctx, &headers, content, locale).await
+}
+
+fn open_in(editing: &Option<Result<Editing, String>>) -> Option<&Editing> {
+    editing.as_ref().and_then(|opened| opened.as_ref().ok())
 }
 
 /// `content` alone for a `data-async` submit, and as a page of its own
@@ -241,7 +285,7 @@ async fn revoke_token(ctx: &AppContext, me: &User, uid: &str, locale: Locale) ->
         access::get_pat(ctx.backend().as_ref(), &ctx.cipher, uid).await
     };
     if let (Some(token), Ok(None)) = (&revocable, &left) {
-        record(ctx, me, "pat.revoke", token).await;
+        record(ctx, me, "pat.revoke", token, named(token)).await;
     }
     let Err(error) = outcome else {
         return Ok(t::token_revoked(locale));
@@ -255,16 +299,20 @@ async fn revoke_token(ctx: &AppContext, me: &User, uid: &str, locale: Locale) ->
 }
 
 /// The entry `gitquarry token` writes for the same change.
-async fn record(ctx: &AppContext, me: &User, action: &str, token: &PersonalAccessToken) {
+async fn record(ctx: &AppContext, me: &User, action: &str, token: &PersonalAccessToken, detail: String) {
     gitquarry_core::storage::audit::record(
         ctx.backend().as_ref(),
         &ctx.cipher,
         &me.username,
         action,
         token.uid.as_str(),
-        Some(format!("token={} owner={}", token.uid, token.owner_uid)),
+        Some(detail),
     )
     .await;
+}
+
+fn named(token: &PersonalAccessToken) -> String {
+    format!("token={} owner={}", token.uid, token.owner_uid)
 }
 
 /// A token just made, for the one answer that shows its secret.
@@ -275,10 +323,7 @@ struct NewToken {
 
 impl NewToken {
     fn administers_instance(&self) -> bool {
-        self.token
-            .api
-            .as_ref()
-            .is_some_and(|grant| grant.scopes.iter().any(|scope| scope.is_instance_admin()))
+        self.token.api.as_ref().is_some_and(ApiGrant::administers_instance)
     }
 }
 
@@ -289,18 +334,59 @@ async fn create_token(
     form: &PatForm,
     locale: Locale,
 ) -> Result<NewToken, String> {
-    let plan = plan(ctx, headers, form, locale).await?;
+    let Plan { grant, lifetime } = plan(ctx, headers, form, locale).await?;
     let label = form.label.trim();
     access::validate_pat_label(label).map_err(|_| t::invalid_label(locale, access::MAX_PAT_LABEL_LEN))?;
-    let created = match plan.api {
-        Some(grant) => domain::pat::create_api(ctx, &me.uid, label, plan.repos, grant, plan.lifetime).await,
-        None => domain::pat::create(ctx, &me.uid, label, plan.repos, plan.lifetime).await,
+    let created = match grant.api {
+        Some(api) => domain::pat::create_api(ctx, &me.uid, label, grant.repos, api, lifetime).await,
+        None => domain::pat::create(ctx, &me.uid, label, grant.repos, lifetime).await,
     };
     match created.map_err(|e| refusal(&e, locale))? {
         Some((token, secret)) => {
-            record(ctx, me, "pat.create", &token).await;
+            record(ctx, me, "pat.create", &token, named(&token)).await;
             Ok(NewToken { token, secret })
         }
         None => Err(t::try_again(locale)),
+    }
+}
+
+/// Whether the edit widens the token is for [`domain::pat::edit`] to say, about
+/// the token as it is stored when the edit is written: only then is an identity
+/// asked for, and a form opened before somebody narrowed the token can't undo
+/// that without one.
+async fn edit_token(
+    ctx: &AppContext,
+    headers: &HeaderMap,
+    me: &User,
+    form: &PatForm,
+    editing: &Editing,
+    locale: Locale,
+) -> Result<String, String> {
+    let (change, _names) = editing.change(ctx, headers, form, locale).await?;
+    let edit = async |widening| {
+        domain::pat::edit(ctx, &me.uid, editing.token.uid.as_str(), &change, widening)
+            .await
+            .map_err(|e| failed(&e, locale))
+    };
+    let mut outcome = edit(Widening::Refused).await?;
+    if matches!(outcome, EditOutcome::Widens(_)) {
+        let attempt = form.reauth.trim();
+        // Not a wrong answer, so it doesn't count towards the lockout.
+        if attempt.is_empty() && reauth::can_reauth(me) {
+            return Err(t::edit_asks_identity(locale));
+        }
+        reauth::require_reauth_for_credential_change(ctx, me, attempt, locale).await?;
+        outcome = edit(Widening::Confirmed).await?;
+    }
+    match outcome {
+        EditOutcome::Edited(edited) => {
+            if edited.is_change() {
+                record(ctx, me, "pat.edit", &edited.after, edited.audit_detail()).await;
+            }
+            Ok(t::token_edited(locale))
+        }
+        EditOutcome::Refused(refused) => Err(edit_refusal(refused, locale)),
+        EditOutcome::Gone => Err(t::edit_gone(locale)),
+        EditOutcome::Widens(_) | EditOutcome::Conflict => Err(t::try_again(locale)),
     }
 }

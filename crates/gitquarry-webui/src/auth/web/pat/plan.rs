@@ -1,5 +1,5 @@
-//! What the create form asks for, resolved and checked but not created: what
-//! both creating a token and showing it beforehand start from.
+//! What the create and edit forms ask for, resolved and checked but not
+//! written: what both saving a token and showing it beforehand start from.
 
 use super::failed;
 use super::form::{Access, FILE, PatForm};
@@ -16,12 +16,17 @@ use gitquarry_i18n::web::auth::pat as t;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct Plan {
+    pub(super) grant: Grant,
+    pub(super) lifetime: Lifetime,
+}
+
+/// What a form gives access to.
+pub(super) struct Grant {
     pub(super) repos: BTreeMap<Uid, Permission>,
     /// The name of every repo in `repos`.
     pub(super) names: BTreeMap<Uid, String>,
     /// `None` for a git token.
     pub(super) api: Option<ApiGrant>,
-    pub(super) lifetime: Lifetime,
 }
 
 /// The token `form` asks for, its label aside.
@@ -35,6 +40,28 @@ pub(super) async fn plan(
     form: &PatForm,
     locale: Locale,
 ) -> Result<Plan, String> {
+    let grant = grant(ctx, headers, form, form.is_api(), locale).await?;
+    let max = ctx.api_limits.max_token_lifetime_days();
+    let asked = requested_lifetime(form, max, locale)?;
+    pat::check_grant(&grant.repos, grant.api.as_ref()).map_err(|e| refusal(&e, locale))?;
+    let lifetime = pat::lifetime_for(ctx, grant.api.as_ref(), asked);
+    lifetime.days(max).map_err(|e| refusal(&e.into(), locale))?;
+    Ok(Plan { grant, lifetime })
+}
+
+/// What `form` gives an API token, or a git one without `api`, resolved but
+/// not checked by [`pat::check_grant`].
+///
+/// # Errors
+///
+/// The message to show, naming the field at fault.
+pub(super) async fn grant(
+    ctx: &AppContext,
+    headers: &HeaderMap,
+    form: &PatForm,
+    api: bool,
+    locale: Locale,
+) -> Result<Grant, String> {
     let mut repos = BTreeMap::new();
     let mut names = BTreeMap::new();
     let picked = form
@@ -48,9 +75,7 @@ pub(super) async fn plan(
         repos.insert(uid.clone(), ceiling);
         names.insert(uid, name);
     }
-    let max = ctx.api_limits.max_token_lifetime_days();
-    let asked = requested_lifetime(form, max, locale)?;
-    let api = if form.is_api() {
+    let api = if api {
         Some(ApiGrant {
             scopes: form.api_scopes(),
             paths: resolve_paths(ctx, headers, form, locale).await?,
@@ -60,15 +85,7 @@ pub(super) async fn plan(
     } else {
         None
     };
-    pat::check_grant(&repos, api.as_ref()).map_err(|e| refusal(&e, locale))?;
-    let lifetime = pat::lifetime_for(ctx, api.as_ref(), asked);
-    lifetime.days(max).map_err(|e| refusal(&e.into(), locale))?;
-    Ok(Plan {
-        repos,
-        names,
-        api,
-        lifetime,
-    })
+    Ok(Grant { repos, names, api })
 }
 
 fn access_ceiling(access: &str, locale: Locale) -> Result<Permission, String> {
@@ -204,11 +221,11 @@ pub(super) fn refusal(error: &anyhow::Error, locale: Locale) -> String {
     }
 }
 
-/// The lifetime the create form asks for. A number in `expires_days` wins
+/// The lifetime the form asks for. A number in `expires_days` wins
 /// over the `lifetime` choice, since a browser keeps the preselected choice
 /// when only the number was filled in; with neither, the default applies.
 /// The operator maximum is enforced by `domain::pat`, not here.
-fn requested_lifetime(form: &PatForm, max: Option<u32>, locale: Locale) -> Result<Lifetime, String> {
+pub(super) fn requested_lifetime(form: &PatForm, max: Option<u32>, locale: Locale) -> Result<Lifetime, String> {
     let days = |raw: &str| {
         raw.parse()
             .map(Lifetime::Days)

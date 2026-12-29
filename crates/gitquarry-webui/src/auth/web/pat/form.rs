@@ -1,5 +1,6 @@
-//! What the create form posts, and the uses it can start filled in for.
+//! What the create and edit forms post, and the uses it can start filled in for.
 
+use super::repos::RepoChoices;
 use gitquarry_core::auth::entities::{ApiScope, Permission};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -9,6 +10,10 @@ pub(super) const REPO_ACCESS: &str = "repo_access:";
 pub(super) const PATH_KIND: &str = "path_kind:";
 pub(super) const PATH_REPO: &str = "path_repo:";
 pub(super) const PATH: &str = "path:";
+
+/// More paths than this are written in the by-hand field, since every row
+/// holds the whole list of repos.
+const MAX_FILLED_ROWS: usize = 8;
 
 /// The [`PATH_KIND`] of a single file; any other value is a directory.
 pub(super) const FILE: &str = "file";
@@ -45,6 +50,13 @@ pub(crate) struct PatForm {
     kind: String,
     #[serde(default)]
     pub(super) paths: String,
+    /// The password or 2FA code of an edit that widens the token; never sent
+    /// back in an answer.
+    #[serde(default)]
+    pub(super) reauth: String,
+    /// Ticked to take off the token the repos the form can't show.
+    #[serde(default)]
+    drop_unseen: String,
     /// The controls whose names aren't fixed: a box per API scope, named
     /// after it, a [`REPO_ACCESS`] per listed repo and the path rows.
     #[serde(flatten)]
@@ -82,6 +94,11 @@ pub(super) enum Preview {
     Summary,
 }
 
+/// The scopes the form has a checkbox for, in its order, and the only ones it
+/// reads back. An edit saves what the form shows, so it takes any other scope
+/// from the token.
+pub(super) const OFFERED_SCOPES: &[ApiScope] = &ApiScope::ALL;
+
 /// One row of the path builder, as typed.
 #[derive(Clone, Copy, Default)]
 pub(super) struct PathRow<'a> {
@@ -109,8 +126,9 @@ impl PatForm {
     }
 
     pub(super) fn api_scopes(&self) -> BTreeSet<ApiScope> {
-        ApiScope::ALL
-            .into_iter()
+        OFFERED_SCOPES
+            .iter()
+            .copied()
             .filter(|scope| self.has_scope(*scope))
             .collect()
     }
@@ -149,6 +167,58 @@ impl PatForm {
         }
         rows.into_values()
             .filter(|row| !row.repo.is_empty() || !row.path.is_empty())
+    }
+
+    pub(super) fn drops_unseen(&self) -> bool {
+        !self.drop_unseen.is_empty()
+    }
+
+    /// Whether no lifetime was chosen, which in the edit form keeps the
+    /// expiry the token has.
+    pub(super) fn leaves_lifetime(&self) -> bool {
+        self.lifetime.is_empty() && self.expires_days.trim().is_empty()
+    }
+
+    pub(super) fn tick(&mut self, scope: ApiScope) {
+        self.named.insert(scope.as_str().to_string(), "1".to_string());
+    }
+
+    /// Gives `repo` access up to `ceiling`: in the list, if it is there and
+    /// offers just that, and by hand otherwise.
+    pub(super) fn give(&mut self, repo: &str, ceiling: Permission, choices: &RepoChoices) {
+        let offered = choices
+            .listed
+            .iter()
+            .find(|choice| choice.name == repo)
+            .and_then(|choice| {
+                [Access::Read, Access::Write]
+                    .into_iter()
+                    .find(|access| access.ceiling() == ceiling && (choice.writable || *access == Access::Read))
+            });
+        match offered {
+            Some(access) => {
+                self.named
+                    .insert(format!("{REPO_ACCESS}{repo}"), access.as_str().to_string());
+            }
+            None => {
+                let separator = if self.scopes.is_empty() { "" } else { ", " };
+                let tier = format!("{ceiling:?}").to_lowercase();
+                self.scopes.push_str(&format!("{separator}{repo}:{tier}"));
+            }
+        }
+    }
+
+    /// Confines repos to `paths`, each a repo and a path in it.
+    pub(super) fn confine(&mut self, paths: &[(&str, &str)]) {
+        if paths.len() > MAX_FILLED_ROWS {
+            let lines: Vec<_> = paths.iter().map(|(repo, path)| format!("{repo}:{path}")).collect();
+            self.paths = lines.join("\n");
+            return;
+        }
+        for (row, (repo, path)) in paths.iter().enumerate() {
+            self.named.insert(format!("{PATH_REPO}{row}"), (*repo).to_string());
+            self.named.insert(format!("{PATH}{row}"), (*path).to_string());
+        }
     }
 
     pub(super) fn names_paths(&self) -> bool {

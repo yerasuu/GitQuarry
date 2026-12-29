@@ -1,11 +1,14 @@
-//! What a token will be able to do, in words, before it is made.
+//! What a token will be able to do, in words, before it is made or edited.
 
+use super::editing::{Editing, edit_refusal};
 use super::form::PatForm;
-use super::plan::{Plan, plan, refusal};
+use super::plan::{Grant, plan, refusal};
 use super::{failed, view};
+use crate::auth::web::reauth::can_reauth;
 use axum::http::HeaderMap;
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
+use gitquarry_core::auth::domain::pat::plan_edit;
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, User};
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::auth::pat as t;
@@ -26,6 +29,8 @@ pub(super) struct Reach {
     scopes: Option<Vec<ApiScope>>,
     repos: Vec<RepoReach>,
     expires_at: Option<String>,
+    /// Saving it takes a password or a 2FA code.
+    asks_identity: bool,
 }
 
 struct RepoReach {
@@ -46,10 +51,22 @@ enum Level {
 
 impl Summary {
     pub(super) async fn of(ctx: &AppContext, headers: &HeaderMap, me: &User, form: &PatForm, locale: Locale) -> Self {
-        let reach = match plan(ctx, headers, form, locale).await {
-            Ok(plan) => Reach::of(ctx, me, plan, locale).await,
-            Err(message) => Err(message),
-        };
+        Self::ready(Reach::of_new(ctx, headers, me, form, locale).await)
+    }
+
+    /// What the token `editing` would be once `form` is saved.
+    pub(super) async fn of_edit(
+        ctx: &AppContext,
+        headers: &HeaderMap,
+        me: &User,
+        form: &PatForm,
+        editing: &Editing,
+        locale: Locale,
+    ) -> Self {
+        Self::ready(Reach::of_edit(ctx, headers, me, form, editing, locale).await)
+    }
+
+    fn ready(reach: Result<Reach, String>) -> Self {
         match reach {
             Ok(reach) => Summary::Ready(reach),
             Err(message) => Summary::Refused(message),
@@ -79,26 +96,66 @@ impl Summary {
 }
 
 impl Reach {
-    async fn of(ctx: &AppContext, me: &User, mut plan: Plan, locale: Locale) -> Result<Self, String> {
+    async fn of_new(
+        ctx: &AppContext,
+        headers: &HeaderMap,
+        me: &User,
+        form: &PatForm,
+        locale: Locale,
+    ) -> Result<Self, String> {
+        let plan = plan(ctx, headers, form, locale).await?;
         let expires_at = plan.lifetime.expires_at(ctx).map_err(|e| refusal(&e.into(), locale))?;
+        Reach::of(ctx, me, plan.grant, expires_at, locale).await
+    }
+
+    async fn of_edit(
+        ctx: &AppContext,
+        headers: &HeaderMap,
+        me: &User,
+        form: &PatForm,
+        editing: &Editing,
+        locale: Locale,
+    ) -> Result<Self, String> {
+        let (change, names) = editing.change(ctx, headers, form, locale).await?;
+        let edited = plan_edit(ctx, editing.token.clone(), &change).map_err(|e| edit_refusal(e, locale))?;
+        let asks_identity = edited.widens() && can_reauth(me);
+        let grant = Grant {
+            repos: edited.after.scopes,
+            names,
+            api: edited.after.api,
+        };
+        let reach = Reach::of(ctx, me, grant, edited.after.expires_at, locale).await?;
+        Ok(Reach { asks_identity, ..reach })
+    }
+
+    /// Leaves out a repo of `grant` that has no name there.
+    async fn of(
+        ctx: &AppContext,
+        me: &User,
+        mut grant: Grant,
+        expires_at: Option<String>,
+        locale: Locale,
+    ) -> Result<Self, String> {
         let mut repos = Vec::new();
         // Package, account and admin scopes never reach into a repo, even one
         // the token names.
-        let reaches_repos = plan
+        let reaches_repos = grant
             .api
             .as_ref()
             .is_none_or(|grant| grant.scopes.iter().any(|scope| scope.is_repo_bound()));
         if reaches_repos {
-            for (uid, ceiling) in &plan.repos {
-                let name = plan.names.remove(uid).unwrap_or_default();
+            for (uid, ceiling) in &grant.repos {
+                let Some(name) = grant.names.remove(uid) else {
+                    continue;
+                };
                 let held = access::effective_permission_for_user(ctx.backend().as_ref(), &ctx.cipher, me, &name)
                     .await
                     .map_err(|e| failed(&e, locale))?;
                 let tier = held.map(|held| held.min(*ceiling));
-                let paths = plan.api.as_ref().and_then(|grant| grant.paths.get(uid));
+                let paths = grant.api.as_ref().and_then(|grant| grant.paths.get(uid));
                 repos.push(RepoReach {
-                    level: level(tier, plan.api.as_ref()),
-                    too_low: plan.api.as_ref().is_some_and(|grant| tier < needed(grant)),
+                    level: level(tier, grant.api.as_ref()),
+                    too_low: grant.api.as_ref().is_some_and(|grant| tier < needed(grant)),
                     paths: paths.into_iter().flatten().cloned().collect(),
                     name,
                 });
@@ -106,9 +163,10 @@ impl Reach {
             repos.sort_by(|a, b| a.name.cmp(&b.name));
         }
         Ok(Reach {
-            scopes: plan.api.map(|grant| grant.scopes.into_iter().collect()),
+            scopes: grant.api.map(|grant| grant.scopes.into_iter().collect()),
             repos,
             expires_at,
+            asks_identity: false,
         })
     }
 
@@ -149,6 +207,7 @@ impl Reach {
                     None => (t::summary_never_expires(locale)),
                 }
             }
+            @if self.asks_identity { p class="alert alert-warn" { (t::summary_asks_identity(locale)) } }
         }
     }
 }
