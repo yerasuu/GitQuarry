@@ -103,6 +103,18 @@ pub fn validate_tag_name(tag: &str) -> Result<()> {
     validate_ref_name(tag, "tag")
 }
 
+/// Refuses a tag that can't get a new release: with a part after the first
+/// one called `meta.json`, its records would sit below the key of another
+/// release's metadata (`releases/v1/meta.json` for `v1/meta.json`), which
+/// MinIO leaves out of listings, hiding the release. Refused on every store,
+/// so a bucket can still be copied to one like that.
+pub fn validate_release_tag(tag: &str) -> Result<()> {
+    if tag.split('/').skip(1).any(|part| part == "meta.json") {
+        bail!("tag {tag} can't have a release: no part of it after a '/' can be 'meta.json'");
+    }
+    Ok(())
+}
+
 /// Validates a branch name a client sends, by [`validate_tag_name`]'s
 /// rules: a name that passes is a valid `refs/heads/<name>`. `HEAD` is
 /// refused too, since git reads it as the symbolic ref.

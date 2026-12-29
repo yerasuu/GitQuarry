@@ -793,3 +793,26 @@ async fn a_release_gets_its_source_archives_though_its_repo_is_archived_right_af
     let names: Vec<&str> = release.assets.iter().map(|a| a.filename.as_str()).collect();
     assert_eq!(names, ["proj-v2.0.tar.gz", "proj-v2.0.zip"]);
 }
+
+/// `releases/v1/meta.json/meta.json` sits below the metadata of the release of
+/// `v1`, and MinIO leaves it out of the listings.
+#[tokio::test]
+async fn a_tag_below_the_metadata_of_another_release_gets_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let resolved = test_resolved(&ctx).await;
+    put_tag(&resolved, "v1/meta.json").await;
+    let locale = gitquarry_i18n::Locale::En;
+
+    let planned = plan_tag(&ctx, &resolved, "v1/meta.json", None, locale)
+        .await
+        .unwrap_err();
+    let created = create(&ctx, &resolved, "v1/meta.json", "t", "", false, false, "alice", locale)
+        .await
+        .unwrap_err();
+    for refused in [planned, created] {
+        let rejection = Rejection::of(&refused).expect("a rejection, not a storage failure");
+        assert_eq!(rejection.kind(), RejectionKind::Invalid);
+    }
+    assert!(resolved.remote.list_release_tags().await.unwrap().is_empty());
+}

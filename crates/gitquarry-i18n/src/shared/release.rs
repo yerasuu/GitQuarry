@@ -24,6 +24,15 @@ msg!(
 );
 
 msg!(
+    /// `domain::release::{plan_tag,create}`: a tag
+    /// `validate::validate_release_tag` refuses.
+    release_tag_unstorable(tag: &str) {
+        Locale::Es => "el tag '{tag}' no puede tener release: ninguna parte tras una '/' puede ser 'meta.json'",
+        Locale::En => "tag '{tag}' can't have a release: no part of it after a '/' can be 'meta.json'",
+    }
+);
+
+msg!(
     /// `domain::release::plan_tag`: the commit a new release's tag should
     /// point at names no commit of the repo.
     release_target_not_a_commit(target: &str) {

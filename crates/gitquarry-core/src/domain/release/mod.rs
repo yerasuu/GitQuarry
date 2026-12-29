@@ -26,6 +26,7 @@ use crate::git;
 use crate::storage::entities::RepoConfig;
 use crate::storage::remote::{Manifest, ReleaseMeta};
 use crate::storage::{Cas, cas_retry_backoff};
+use crate::validate;
 use anyhow::{Context, Result};
 use gitquarry_i18n::shared::release as msg;
 use gitquarry_wire::time::now_stamp;
@@ -108,6 +109,13 @@ fn not_a_tag(tag: &str, locale: gitquarry_i18n::Locale) -> anyhow::Error {
 
 fn release_not_found(tag: &str, locale: gitquarry_i18n::Locale) -> anyhow::Error {
     reject(RejectionKind::NotFound, msg::release_not_found(locale, tag))
+}
+
+/// [`RejectionKind::Invalid`] for a tag that
+/// [`validate::validate_release_tag`] refuses.
+fn check_release_tag(tag: &str, locale: gitquarry_i18n::Locale) -> Result<()> {
+    validate::validate_release_tag(tag)
+        .map_err(|_| reject(RejectionKind::Invalid, msg::release_tag_unstorable(locale, tag)))
 }
 
 /// Refuses a change to the releases or the refs of an archived repo. Every
@@ -266,7 +274,8 @@ pub enum TagPlan {
 ///
 /// [`RejectionKind::Archived`] for an archived repo,
 /// [`RejectionKind::AlreadyExists`] for a tag that has a release,
-/// [`RejectionKind::Invalid`] for a missing tag without a `target`, a
+/// [`RejectionKind::Invalid`] for a tag [`validate::validate_release_tag`]
+/// refuses, a missing tag without a `target`, a
 /// `target` that names no commit, a tag at another commit than it, or a new
 /// tag that doesn't fit next to another ([`check_tag_fits`]).
 pub async fn plan_tag(
@@ -277,6 +286,7 @@ pub async fn plan_tag(
     locale: gitquarry_i18n::Locale,
 ) -> Result<TagPlan> {
     require_unarchived(resolved, locale).await?;
+    check_release_tag(tag, locale)?;
     if resolved.remote.release_is_stored(tag).await? {
         return Err(reject(
             RejectionKind::AlreadyExists,
@@ -312,8 +322,9 @@ pub async fn plan_tag(
     }
 }
 
-/// [`RejectionKind::Invalid`] if `tag` isn't an actual tag on this repo, or
-/// stops being one meanwhile; `Cas::Conflict` if a release already exists for
+/// [`RejectionKind::Invalid`] if `tag` isn't an actual tag on this repo,
+/// stops being one meanwhile, or is one [`validate::validate_release_tag`]
+/// refuses; `Cas::Conflict` if a release already exists for
 /// it. The caller must hold no [`crate::app::Mirror`] of the repo.
 #[allow(clippy::too_many_arguments)]
 pub async fn create(
@@ -329,6 +340,7 @@ pub async fn create(
 ) -> Result<Cas> {
     require_unarchived(resolved, locale).await?;
     check_text(title, notes, locale)?;
+    check_release_tag(tag, locale)?;
     if !tag_exists(resolved, tag).await? {
         return Err(not_a_tag(tag, locale));
     }
