@@ -36,6 +36,8 @@ async fn the_list_carries_the_search_target_and_the_help_panel_in_both_languages
     )
     .await;
     let (es, en) = (&both[0], &both[1]);
+    assert!(es.contains(">tareas</a>") && es.contains("nueva tarea"), "{es}");
+    assert!(en.contains(">tasks</a>") && en.contains("(no tasks yet)"), "{en}");
     assert!(es.contains(r#"id="issue-query" data-shortcut="search""#), "{es}");
     assert!(es.contains(r#"data-shortcut="issues""#), "{es}");
     assert!(es.contains(r#"data-shortcut="new""#), "{es}");
@@ -46,7 +48,7 @@ async fn the_list_carries_the_search_target_and_the_help_panel_in_both_languages
     assert!(!es.contains("keyboard shortcuts"), "{es}");
 
     assert!(
-        en.contains("keyboard shortcuts") && en.contains("go to the issue list"),
+        en.contains("keyboard shortcuts") && en.contains("go to the task list"),
         "{en}"
     );
 }
@@ -71,7 +73,7 @@ async fn the_new_issue_form_carries_the_help_panel_without_a_search_row() {
     let f = tracker_fixture(&[]).await;
     let html = page(&f, "/team/proj?view=new_issue", "en").await;
     assert!(html.contains(r#"data-shortcut="issues""#), "{html}");
-    assert!(!html.contains("search the issues"), "{html}");
+    assert!(!html.contains("search the tasks"), "{html}");
 }
 
 #[tokio::test]

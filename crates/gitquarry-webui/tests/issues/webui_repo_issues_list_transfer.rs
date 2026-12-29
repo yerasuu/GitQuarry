@@ -93,8 +93,8 @@ async fn a_view_of_the_list_transfers_only_the_rows_it_shows() {
 
     // Query, shown issues and the count line.
     for (query, shown, count) in [
-        ("", 36..=60, "60 issues"),
-        ("&page=3", 1..=10, "60 issues"),
+        ("", 36..=60, "60 tasks"),
+        ("&page=3", 1..=10, "60 tasks"),
         ("&q=body-of-7.", 7..=7, "1 issue"),
     ] {
         proxy.sent.lock().unwrap().clear();

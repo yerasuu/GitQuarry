@@ -6,12 +6,12 @@ msg!(number_column() { Locale::Es => "#", Locale::En => "#" });
 msg!(title_column() { Locale::Es => "titulo", Locale::En => "title" });
 msg!(status_column() { Locale::Es => "estado", Locale::En => "status" });
 msg!(author_column() { Locale::Es => "autor", Locale::En => "author" });
-msg!(no_issues_yet_hint() { Locale::Es => "(sin issues aun)", Locale::En => "(no issues yet)" });
+msg!(no_issues_yet_hint() { Locale::Es => "(sin tareas aun)", Locale::En => "(no tasks yet)" });
 msg!(no_matches_hint() { Locale::Es => "(sin resultados)", Locale::En => "(no matches)" });
 msg!(search_button() { Locale::Es => "buscar", Locale::En => "search" });
 msg!(bulk_close_option() { Locale::Es => "cerrar", Locale::En => "close" });
 msg!(bulk_reopen_option() { Locale::Es => "reabrir", Locale::En => "reopen" });
-msg!(bulk_apply_button() { Locale::Es => "aplicar a los seleccionados", Locale::En => "apply to selected" });
+msg!(bulk_apply_button() { Locale::Es => "aplicar a las seleccionadas", Locale::En => "apply to selected" });
 msg!(bulk_add_label_option() { Locale::Es => "poner la etiqueta", Locale::En => "add label" });
 msg!(bulk_remove_label_option() { Locale::Es => "quitar la etiqueta", Locale::En => "remove label" });
 msg!(bulk_set_assignee_option() { Locale::Es => "asignar a", Locale::En => "set assignee" });
@@ -21,12 +21,12 @@ msg!(bulk_assignee_placeholder() {
     Locale::En => "user (empty unassigns)",
 });
 msg!(bulk_applied(changed: usize, total: usize) {
-    Locale::Es => "aplicado a {changed} de {total} issues",
-    Locale::En => "applied to {changed} of {total} issues",
+    Locale::Es => "aplicado a {changed} de {total} tareas",
+    Locale::En => "applied to {changed} of {total} tasks",
 });
 msg!(bulk_partly_applied(changed: usize, total: usize, failures: &str) {
-    Locale::Es => "aplicado a {changed} de {total} issues; sin aplicar: {failures}",
-    Locale::En => "applied to {changed} of {total} issues; not applied: {failures}",
+    Locale::Es => "aplicado a {changed} de {total} tareas; sin aplicar: {failures}",
+    Locale::En => "applied to {changed} of {total} tasks; not applied: {failures}",
 });
 msg!(bulk_label_required() {
     Locale::Es => "elige la etiqueta que poner o quitar",
@@ -37,12 +37,12 @@ msg!(open_status() { Locale::Es => "abierto", Locale::En => "open" });
 msg!(closed_status() { Locale::Es => "cerrado", Locale::En => "closed" });
 msg!(all_status_filter() { Locale::Es => "todos", Locale::En => "all" });
 
-msg!(new_issue_heading() { Locale::Es => "nuevo issue", Locale::En => "new issue" });
+msg!(new_issue_heading() { Locale::Es => "nueva tarea", Locale::En => "new task" });
 msg!(issue_template_label() { Locale::Es => "plantilla:", Locale::En => "template:" });
-msg!(new_issue_button() { Locale::Es => "nuevo issue", Locale::En => "new issue" });
+msg!(new_issue_button() { Locale::Es => "nueva tarea", Locale::En => "new task" });
 msg!(title_label() { Locale::Es => "titulo", Locale::En => "title" });
 msg!(body_label() { Locale::Es => "descripcion", Locale::En => "description" });
-msg!(create_issue_button() { Locale::Es => "crear issue", Locale::En => "create issue" });
+msg!(create_issue_button() { Locale::Es => "crear tarea", Locale::En => "create task" });
 
 msg!(opened_by_prefix() { Locale::Es => "abierto por ", Locale::En => "opened by " });
 msg!(opened_by_middle() { Locale::Es => " el ", Locale::En => " on " });
@@ -59,7 +59,7 @@ msg!(locked_comment_notice() {
     Locale::Es => "Esta conversacion esta bloqueada: solo los developers del repo pueden comentar.",
     Locale::En => "This conversation is locked: only the repo's developers can comment.",
 });
-msg!(pinned_heading() { Locale::Es => "Fijados", Locale::En => "Pinned" });
+msg!(pinned_heading() { Locale::Es => "Fijadas", Locale::En => "Pinned" });
 msg!(pin_limit_reached(max: usize) {
     Locale::Es => "ya hay {max} issues fijados en este repo; desfija uno antes",
     Locale::En => "this repo already has {max} pinned issues; unpin one first",
@@ -93,8 +93,8 @@ msg!(assignee_filter_placeholder() {
 });
 msg!(author_filter_placeholder() { Locale::Es => "autor", Locale::En => "author" });
 msg!(issue_count(count: usize) {
-    Locale::Es => "{count} issues",
-    Locale::En => "{count} issues",
+    Locale::Es => "{count} tareas",
+    Locale::En => "{count} tasks",
 });
 msg!(page_of(page: usize, last: usize) {
     Locale::Es => "pagina {page} de {last}",
@@ -175,8 +175,8 @@ msg!(assignees_picker_hint() {
     Locale::En => "comma-separated usernames; empty for unassigned",
 });
 msg!(status_tab_count(label: &str, count: usize) { Locale::Es => "{label} ({count})", Locale::En => "{label} ({count})" });
-msg!(no_open_issues_hint() { Locale::Es => "(sin issues abiertos)", Locale::En => "(no open issues)" });
-msg!(no_closed_issues_hint() { Locale::Es => "(sin issues cerrados)", Locale::En => "(no closed issues)" });
+msg!(no_open_issues_hint() { Locale::Es => "(sin tareas abiertas)", Locale::En => "(no open tasks)" });
+msg!(no_closed_issues_hint() { Locale::Es => "(sin tareas cerradas)", Locale::En => "(no closed tasks)" });
 
 msg!(composer_write() { Locale::Es => "escribir", Locale::En => "write" });
 msg!(composer_preview() { Locale::Es => "vista previa", Locale::En => "preview" });
@@ -199,14 +199,14 @@ msg!(composer_preview_too_large(max: usize) {
     Locale::En => "the text is over the {max}-byte preview limit",
 });
 
-msg!(query_input_label() { Locale::Es => "consulta de issues", Locale::En => "issue query" });
+msg!(query_input_label() { Locale::Es => "consulta de tareas", Locale::En => "task query" });
 msg!(query_placeholder() {
     Locale::Es => "is:open label:bug assignee:me texto",
     Locale::En => "is:open label:bug assignee:me text",
 });
 msg!(quick_filters_label() { Locale::Es => "filtros rapidos", Locale::En => "quick filters" });
-msg!(quick_assigned_to_me() { Locale::Es => "asignados a mi", Locale::En => "assigned to me" });
-msg!(quick_created_by_me() { Locale::Es => "creados por mi", Locale::En => "created by me" });
+msg!(quick_assigned_to_me() { Locale::Es => "asignadas a mi", Locale::En => "assigned to me" });
+msg!(quick_created_by_me() { Locale::Es => "creadas por mi", Locale::En => "created by me" });
 msg!(quick_clear_filters() { Locale::Es => "quitar filtros", Locale::En => "clear filters" });
 msg!(saved_filters_label() { Locale::Es => "filtros guardados", Locale::En => "saved filters" });
 msg!(save_filter_name_label() { Locale::Es => "nombre del filtro", Locale::En => "filter name" });
@@ -323,9 +323,9 @@ msg!(task_not_found() {
 });
 
 msg!(shortcuts_title() { Locale::Es => "atajos de teclado", Locale::En => "keyboard shortcuts" });
-msg!(shortcut_go_issues() { Locale::Es => "ir al listado de issues", Locale::En => "go to the issue list" });
-msg!(shortcut_new() { Locale::Es => "nuevo issue", Locale::En => "new issue" });
-msg!(shortcut_search() { Locale::Es => "buscar en los issues", Locale::En => "search the issues" });
+msg!(shortcut_go_issues() { Locale::Es => "ir al listado de tareas", Locale::En => "go to the task list" });
+msg!(shortcut_new() { Locale::Es => "nueva tarea", Locale::En => "new task" });
+msg!(shortcut_search() { Locale::Es => "buscar en las tareas", Locale::En => "search the tasks" });
 msg!(shortcut_edit() { Locale::Es => "editar este issue", Locale::En => "edit this issue" });
 msg!(shortcut_help() { Locale::Es => "mostrar esta ayuda", Locale::En => "show this help" });
 msg!(shortcut_close() { Locale::Es => "cerrar", Locale::En => "close" });
@@ -334,8 +334,8 @@ msg!(comment_body_label() { Locale::Es => "comentario", Locale::En => "comment" 
 msg!(bulk_action_label() { Locale::Es => "accion en lote", Locale::En => "bulk action" });
 msg!(select_column_label() { Locale::Es => "seleccionar", Locale::En => "select" });
 msg!(select_issue_label(number: u64) {
-    Locale::Es => "seleccionar el issue #{number}",
-    Locale::En => "select issue #{number}",
+    Locale::Es => "seleccionar la tarea #{number}",
+    Locale::En => "select task #{number}",
 });
 msg!(delete_filter_label(name: &str) {
     Locale::Es => "borrar el filtro {name}",

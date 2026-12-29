@@ -82,7 +82,7 @@ async fn bulk_adds_and_removes_a_label_on_every_selected_issue() {
     let (app, carol) = developer_session(&f).await;
 
     let page = bulk(&app, &carol, &[("action", "add_label"), ("label", "bug")], &[1, 3]).await;
-    assert_eq!(flash(&page), (true, "applied to 2 of 2 issues".to_string()));
+    assert_eq!(flash(&page), (true, "applied to 2 of 2 tasks".to_string()));
     assert_eq!(stored(&f, 1).await.labels, ["bug"]);
     assert!(stored(&f, 2).await.labels.is_empty());
     assert_eq!(stored(&f, 3).await.labels, ["bug"]);
@@ -152,7 +152,7 @@ async fn bulk_reports_each_issue_it_could_not_change_and_changes_the_rest() {
     let (ok, text) = flash(&page);
     assert!(!ok, "{text}");
     assert!(
-        text.starts_with("applied to 2 of 3 issues; not applied: #99 ("),
+        text.starts_with("applied to 2 of 3 tasks; not applied: #99 ("),
         "{text}"
     );
     assert_eq!(stored(&f, 1).await.milestone, Some(open));

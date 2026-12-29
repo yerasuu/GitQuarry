@@ -43,7 +43,7 @@ msg!(tree_tab() { Locale::Es => "arbol", Locale::En => "tree" });
 msg!(stats_tab() { Locale::Es => "estadisticas", Locale::En => "stats" });
 msg!(releases_tab() { Locale::Es => "lanzamientos", Locale::En => "releases" });
 msg!(tracker_tab() { Locale::Es => "tracker", Locale::En => "tracker" });
-msg!(issues_tab() { Locale::Es => "issues", Locale::En => "issues" });
+msg!(issues_tab() { Locale::Es => "tareas", Locale::En => "tasks" });
 msg!(merges_tab() { Locale::Es => "merge requests", Locale::En => "merge requests" });
 msg!(board_tab() { Locale::Es => "tablero", Locale::En => "board" });
 msg!(milestones_tab() { Locale::Es => "milestones", Locale::En => "milestones" });

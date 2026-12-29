@@ -56,7 +56,7 @@ async fn issue_routes_say_why_they_503_without_a_configured_tracker() {
 async fn issues_list_shows_hint_when_empty() {
     let f = tracker_fixture(&[]).await;
     let html = view(&f, "view=issues").await;
-    assert!(html.contains("no issues yet"));
+    assert!(html.contains("no tasks yet"));
 }
 
 #[tokio::test]

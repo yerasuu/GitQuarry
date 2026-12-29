@@ -144,7 +144,7 @@ async fn the_list_pages_by_25_and_clamps_past_the_last_page() {
     assert_eq!(list(&f, "&page=99").await, (1..=10).rev().collect::<Vec<_>>());
 
     let html = page(&f, "&page=2").await.body;
-    assert!(html.contains("60 issues"), "{html}");
+    assert!(html.contains("60 tasks"), "{html}");
     assert!(html.contains("page 2 of 3"), "{html}");
 }
 
