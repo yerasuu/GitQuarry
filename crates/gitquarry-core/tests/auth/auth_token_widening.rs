@@ -355,7 +355,17 @@ async fn a_token_gives_no_groups_to_run_but_its_own_and_those_inside_them() {
                 grant.groups = held.groups;
             })
             .await;
-        let target = env.token(&[ApiScope::PackagesRead], &[], as_is).await;
+        // Editing takes a giver that covers the target, and `account:read`
+        // alone would read every group, which a listed giver does not.
+        let target = env
+            .token(&[ApiScope::AccountRead], &[], |token| {
+                let held = Permissions::from(BTreeSet::from([ApiScope::AccountRead]));
+                let grant = token.api.as_mut().unwrap();
+                grant.permissions = held.levels;
+                grant.permissions.remove(&Subject::Groups);
+                grant.groups = None;
+            })
+            .await;
         if covered {
             env.given(env.edit(&giver, &target, &run(inner)).await);
         } else {
