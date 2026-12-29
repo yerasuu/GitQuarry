@@ -150,7 +150,7 @@ impl Page<'_> {
         let locale = self.locale;
         html! {
             (settings_section(&t::tokens_heading(locale), Some(&t::page_intro(locale)), html! {
-                table class="list" {
+                table class="list pat-tokens" {
                     tr {
                         th { (t::label_column_header(locale)) }
                         th { (t::kind_column_header(locale)) }
@@ -164,8 +164,8 @@ impl Page<'_> {
                     }
                     @for token in self.tokens {
                         tr {
-                            td { (token.label) }
-                            td {
+                            td data-label=(t::label_column_header(locale)) { (token.label) }
+                            td data-label=(t::kind_column_header(locale)) {
                                 @match &token.api {
                                     None => { (t::kind_git(locale)) }
                                     Some(grant) => {
@@ -174,7 +174,7 @@ impl Page<'_> {
                                     }
                                 }
                             }
-                            td {
+                            td data-label=(t::repos_label(locale)) {
                                 @for (i, (repo_uid, perm)) in token.scopes.iter().enumerate() {
                                     @if i > 0 { ", " }
                                     code { (self.repo_names.get(repo_uid).map(String::as_str).unwrap_or("?")) ":" (format!("{perm:?}").to_lowercase()) }
@@ -188,8 +188,8 @@ impl Page<'_> {
                                     }
                                 }
                             }
-                            td { (token.expires_at.as_deref().unwrap_or("—")) }
-                            td { (token.last_used_at.as_deref().unwrap_or("—")) }
+                            td data-label=(t::expires_column_header(locale)) { (token.expires_at.as_deref().unwrap_or("—")) }
+                            td data-label=(t::last_used_column_header(locale)) { (token.last_used_at.as_deref().unwrap_or("—")) }
                             td {
                                 @if !access::has_expired(token) {
                                     a class="btn secondary" href={ (URL) "?edit=" (token.uid.as_str()) "#edit-token" } { (t::edit_button(locale)) }

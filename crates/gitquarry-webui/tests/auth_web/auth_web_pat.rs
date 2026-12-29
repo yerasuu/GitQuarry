@@ -1234,3 +1234,24 @@ async fn pat_js_brings_the_answer_to_a_submit_into_view() {
     assert!(script.body.contains(r##""#pat-body > .flash, #pat-body > .alert""##));
     assert!(script.body.contains("scrollIntoView"));
 }
+
+/// On a phone each token is a block whose cells carry their column's name.
+#[tokio::test]
+async fn the_token_table_stacks_on_a_narrow_screen() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, session) = app_with_alice(dir.path()).await;
+    let fields = [
+        ("pat_action", "create"),
+        ("label", "ci"),
+        ("scopes", "alice/proj:developer"),
+    ];
+    let created = session.post(&app, "/_account/pat", &fields).await;
+    assert_eq!(created.status, StatusCode::OK, "{}", created.body);
+
+    let html = pat_page(&app, &session).await;
+    let css = session.get(&app, "/_assets/style.css").await.body;
+
+    assert!(html.contains(r#"<table class="list pat-tokens">"#), "{html}");
+    assert!(html.contains(r#"<td data-label="label">ci</td>"#), "{html}");
+    assert!(css.contains("table.pat-tokens td[data-label]::before"));
+}

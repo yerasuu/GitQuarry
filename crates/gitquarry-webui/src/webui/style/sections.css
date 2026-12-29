@@ -101,3 +101,15 @@
 .mr-top.no-side { grid-template-columns: minmax(0, 1fr); }
 .mr-edit { margin: var(--gap) 0; }
 .mr-edit > form { padding: var(--gap); border: 1px solid var(--border); border-radius: calc(var(--radius) * 2); background: var(--surface, transparent); }
+/* Six columns do not fit a phone and the last holds edit and revoke, so each
+   token becomes a block, its cells named by `data-label`. */
+@media (max-width: 640px) {
+  table.pat-tokens, table.pat-tokens tbody, table.pat-tokens tr, table.pat-tokens td { display: block; width: auto; }
+  table.pat-tokens tr:has(> th) {
+    position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden;
+    clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+  }
+  table.pat-tokens tr { padding: 0.4rem 0; border-bottom: 1px solid var(--border); }
+  table.pat-tokens td { padding: 0.15rem 0; border: 0; overflow-wrap: anywhere; }
+  table.pat-tokens td[data-label]::before { content: attr(data-label) ": "; color: var(--muted); }
+}
