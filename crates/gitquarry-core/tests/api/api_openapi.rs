@@ -342,6 +342,10 @@ async fn the_document_offers_no_instance_settings_or_backups() {
     let documented = operations(&spec);
     assert!(!documented.is_empty());
     for (path, method) in &documented {
+        // What the issues of one repo can be.
+        if path.ends_with("/repos/{uid}/tracker/settings") {
+            continue;
+        }
         for word in ["backup", "settings", "restore", "schedule"] {
             assert!(!path.contains(word), "{method} {path}");
         }

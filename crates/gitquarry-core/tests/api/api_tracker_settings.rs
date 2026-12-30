@@ -28,6 +28,7 @@ use gitquarry_wire::tracker::CardRefDto;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const SETTINGS: &[(Subject, Level)] = &[
     (Subject::Contents, Level::Read),
@@ -494,7 +495,7 @@ async fn the_columns_are_added_changed_moved_and_removed() {
     let before = assert_ok(&first);
     assert_eq!(
         before["columns"][0],
-        json!({ "index": 0, "name": "To do", "bound_state": null, "wip_limit": null })
+        json!({ "index": 0, "name": "To do", "bound_state": "open", "wip_limit": null })
     );
     assert_eq!(before["columns"].as_array().unwrap().len(), 4);
 
@@ -689,7 +690,7 @@ async fn only_who_may_on_the_web_and_with_the_permission_over_the_whole_repo() {
             "neither the code nor the issues",
             "alice",
             owner,
-            &[(Subject::Packages, Level::Read)],
+            &[(Subject::Releases, Level::Read)],
             &[],
             missing,
             missing,
@@ -833,6 +834,40 @@ async fn lose(ctx: &AppContext, proj: &ResolvedRepo, token: &Uid, loss: Loss) {
     }
 }
 
+impl World {
+    /// A `PATCH` to a server where `action` happens once every check a dry run
+    /// makes is done, right before the token is read again for the write.
+    async fn patch_losing(
+        &self,
+        token: &Uid,
+        bearer: &str,
+        path: &str,
+        body: &Value,
+        action: impl Future<Output = ()> + Send + 'static,
+    ) -> Page {
+        // Its first use is written down, which reads it once more.
+        self.get(bearer, path).await;
+        let key = format!(".conf/pat/{token}.json");
+        let uri = format!("{}/{path}", self.proj.uid);
+        let reads = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&reads);
+        let counting = Interrupted::new(self.ctx.backend(), Before::Get, key.clone(), async {}).when(move || {
+            seen.fetch_add(1, Ordering::SeqCst);
+            false
+        });
+        let dry = format!("{uri}?dry_run=true");
+        let page = call(&self.server(Arc::new(counting)), Method::PATCH, &dry, bearer, body, &[]).await;
+        assert_ok(&page);
+
+        let racing = Interrupted::new(self.ctx.backend(), Before::Get, key, action);
+        let racing = Arc::new(racing.skipping(reads.load(Ordering::SeqCst)));
+        let server = self.server(Arc::clone(&racing) as Arc<dyn Backend>);
+        let page = call(&server, Method::PATCH, &uri, bearer, body, &[]).await;
+        assert!(racing.happened().await, "{path}: not checked again for the write");
+        page
+    }
+}
+
 /// What lets the request through is taken away by another process once every check
 /// of it is done, right before what it writes.
 #[tokio::test]
@@ -856,19 +891,8 @@ async fn a_change_lands_only_if_it_still_may() {
             let w = world(true).await;
             let (token, mia) = made(&w.ctx, "mia", &w.proj.uid, Permission::Owner, SETTINGS, &[]).await;
             let (elsewhere, proj, uid) = (Arc::clone(&w.ctx), Arc::clone(&w.proj), token.clone());
-            // The token is read past the caches once its body arrived, and again
-            // by the check at the write.
-            let racing = Interrupted::new(
-                w.ctx.backend(),
-                Before::Download,
-                format!(".conf/pat/{token}.json"),
-                async move { lose(&elsewhere, &proj, &uid, loss).await },
-            );
-            let racing = Arc::new(racing.skipping(1));
-            let server = w.server(Arc::clone(&racing) as Arc<dyn Backend>);
-            let uri = format!("{}/{path}", w.proj.uid);
-            let page = call(&server, Method::PATCH, &uri, &mia, &body, &[]).await;
-            assert!(racing.happened().await, "{path}: never checked again");
+            let losing = async move { lose(&elsewhere, &proj, &uid, loss).await };
+            let page = w.patch_losing(&token, &mia, path, &body, losing).await;
 
             let is_list = path == "tracker/settings";
             let expected = match loss {
@@ -906,18 +930,12 @@ async fn a_change_to_the_columns_that_lands_first_wins() {
     let w = world(true).await;
     let (token, mia) = made(&w.ctx, "mia", &w.proj.uid, Permission::Owner, SETTINGS, &[]).await;
     let (elsewhere, uid) = (Arc::clone(&w.ctx), w.proj.uid.clone());
-    let racing = Interrupted::new(
-        w.ctx.backend(),
-        Before::Download,
-        format!(".conf/pat/{token}.json"),
-        async move {
-            let link = elsewhere.tracker.as_ref().unwrap();
-            assert!(tracker_client::remove_board_column(link, &uid, 0).await.unwrap());
-        },
-    );
-    let server = w.server(Arc::new(racing.skipping(1)));
-    let uri = format!("{}/board/columns/0", w.proj.uid);
-    let page = call(&server, Method::PATCH, &uri, &mia, &json!({ "name": "x" }), &[]).await;
+    let first = async move {
+        let link = elsewhere.tracker.as_ref().unwrap();
+        assert!(tracker_client::remove_board_column(link, &uid, 0).await.unwrap());
+    };
+    let body = json!({ "name": "x" });
+    let page = w.patch_losing(&token, &mia, "board/columns/0", &body, first).await;
     assert_error(&page, StatusCode::CONFLICT, "edit_conflict", "columns");
     assert_eq!(w.columns().await, ["In progress", "In review", "Done"]);
 }
