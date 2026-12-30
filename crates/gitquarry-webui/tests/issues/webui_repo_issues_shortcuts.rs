@@ -85,3 +85,11 @@ async fn issue_js_binds_to_the_rendered_help_panel_and_targets() {
     assert!(script.body.contains("issue-shortcuts"), "{}", script.body);
     assert!(script.body.contains("data-shortcut"), "{}", script.body);
 }
+
+#[tokio::test]
+async fn a_shortcut_leaves_the_caret_after_what_the_field_already_holds() {
+    let f = tracker_fixture(&[]).await;
+    let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
+    let script = Session::get_as(&app, "/_assets/issue.js", None).await.body;
+    assert!(script.contains("node.setSelectionRange(node.value.length, node.value.length)"));
+}

@@ -356,6 +356,10 @@
     }
     if (!node) return false;
     node.focus();
+    // A focused field keeps its old caret, at the start: what is typed next
+    // would run into the name already there.
+    if (node.name === "assignees" && /[^,\s]\s*$/.test(node.value)) node.value = node.value.trimEnd() + ", ";
+    if (node.setSelectionRange && node.type === "text") node.setSelectionRange(node.value.length, node.value.length);
     node.scrollIntoView({ block: "center" });
     return true;
   }
