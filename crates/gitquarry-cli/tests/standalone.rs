@@ -118,3 +118,43 @@ fn without_any_config_folder_the_missing_variables_are_named() {
         "{message}"
     );
 }
+
+/// `gq` can't check there who else can read the file.
+#[cfg(windows)]
+mod windows_keeps_tokens_out_of_the_hosts_file {
+    use super::*;
+
+    #[test]
+    fn a_token_found_there_is_refused_without_printing_it() {
+        let (home, _file) = logged_in();
+        let out = gq(home.path(), &["auth", "status", "--json"]);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        let printed = String::from_utf8_lossy(&out.stdout);
+        assert!(printed.contains("Credential Manager"), "{printed}");
+        assert!(!format!("{out:?}").contains("gqpat_"), "{out:?}");
+    }
+
+    #[test]
+    fn login_refuses_to_put_one_there() {
+        let home = tempfile::tempdir().unwrap();
+        let out = gq(
+            home.path(),
+            &[
+                "auth",
+                "login",
+                "--host",
+                "https://one.example",
+                "--with-token",
+                "--token-store",
+                "file",
+                "--json",
+            ],
+        );
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stdout).contains("Credential Manager"),
+            "{out:?}"
+        );
+        assert!(!home.path().join("config").exists());
+    }
+}

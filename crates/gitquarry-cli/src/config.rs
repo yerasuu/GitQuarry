@@ -4,9 +4,11 @@
 //! the file's entry for that host. There is deliberately no `--token` flag:
 //! a secret on the command line ends up in shell history and in every
 //! process listing. The file is `$XDG_CONFIG_HOME/gq/hosts.toml` (or
-//! `~/.config/gq/hosts.toml`, and `%APPDATA%\gq\hosts.toml` on Windows). An entry either holds its token or says the
-//! system keyring does; since it may hold tokens, the file is written 0600 in
-//! a 0700 directory and refused when group or others can read it.
+//! `~/.config/gq/hosts.toml`, and `%APPDATA%\gq\hosts.toml` on Windows). An
+//! entry either holds its token or says the system keyring does; since it may
+//! hold tokens, the file is written 0600 in a 0700 directory and refused when
+//! group or others can read it. Where the file can't be checked like that
+//! ([`FILE_MAY_HOLD_TOKENS`]), tokens are kept in the keyring only.
 
 use crate::error::{Error, Result};
 use crate::keyring_store::Item;
@@ -16,6 +18,11 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+
+/// Windows guards a file with an ACL, which std can't read, so `gq` can't tell
+/// whether others can read a token there. It then never adds one to the hosts
+/// file and never uses one it finds in it.
+const FILE_MAY_HOLD_TOKENS: bool = cfg!(unix);
 
 /// A bearer token. Never printed: `Debug` is redacted, and the only way to
 /// the secret is [`Token::expose`], for the `Authorization` header.
@@ -90,12 +97,30 @@ impl Place {
 /// Where `gq auth login` is asked to put the token.
 #[derive(Debug, Clone, Copy, PartialEq, clap::ValueEnum)]
 pub enum StoreChoice {
-    /// The system keyring, or the hosts file when there is none
+    /// The system keyring, or the hosts file when there is none (on Windows, or fail)
     Auto,
     /// The system keyring, or fail
     Keyring,
-    /// The hosts file, in plain text; the keyring is not contacted
+    /// The hosts file, in plain text; the keyring is not contacted (refused on Windows)
     File,
+}
+
+impl StoreChoice {
+    /// For `gq auth login` to call before it reads or sends the token.
+    ///
+    /// # Errors
+    ///
+    /// `usage` for [`StoreChoice::File`] where the hosts file may not hold
+    /// tokens.
+    pub fn check_supported(self) -> Result<()> {
+        if self == StoreChoice::File && !FILE_MAY_HOLD_TOKENS {
+            return Err(Error::usage(
+                "gq doesn't keep tokens in the hosts file on Windows: it can't check who can read it",
+            )
+            .with_hint("leave out --token-store to use Credential Manager, or set GQ_TOKEN instead of logging in"));
+        }
+        Ok(())
+    }
 }
 
 /// Where the token in use came from, for `gq auth status`.
@@ -197,6 +222,7 @@ fn read_file(path: &Path) -> Result<HostsFile> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(HostsFile::default()),
         Err(e) => return Err(Error::config(format!("cannot read {}: {e}", path.display()))),
     };
+    #[cfg(unix)]
     check_private(path)?;
     toml::from_str(&raw).map_err(|e| {
         // Only where, never `e` itself: it quotes the line, or the value of
@@ -229,11 +255,6 @@ fn check_private(path: &Path) -> Result<()> {
     Ok(())
 }
 
-#[cfg(not(unix))]
-fn check_private(_path: &Path) -> Result<()> {
-    Ok(())
-}
-
 /// Replaces the file whole: written to a 0600 sibling first, then renamed
 /// over it, so a crash never leaves half a file or a moment where it is
 /// readable by others.
@@ -246,7 +267,11 @@ fn write_file(path: &Path, file: &HostsFile) -> Result<()> {
     let tmp = dir.join(format!(".hosts.toml.{}.tmp", std::process::id()));
     let written = (|| {
         let mut out = open_private(&tmp)?;
-        out.write_all(b"# Written by gq. May hold API tokens: keep it mode 0600.\n")?;
+        out.write_all(if FILE_MAY_HOLD_TOKENS {
+            b"# Written by gq. May hold API tokens: keep it mode 0600.\n".as_slice()
+        } else {
+            b"# Written by gq. Tokens belong in Credential Manager, not here.\n"
+        })?;
         out.write_all(body.as_bytes())?;
         out.sync_all()?;
         std::fs::rename(&tmp, path)
@@ -302,7 +327,8 @@ pub struct Credentials {
 /// # Errors
 ///
 /// `not_logged_in` when no host or no token for it is configured; `config`
-/// for an unreadable or too open file, or a keyring that can't be read;
+/// for an unreadable or too open file, a token in a file that may not hold
+/// any (Windows), or a keyring that can't be read;
 /// `usage` for a bad host URL.
 pub fn resolve(flag: Option<&str>, allow_http: bool) -> Result<Credentials> {
     let env_token = token_from_env();
@@ -343,12 +369,23 @@ pub fn resolve(flag: Option<&str>, allow_http: bool) -> Result<Credentials> {
 
 fn stored_token(path: &Path, key: &str, entry: &HostEntry) -> Result<Token> {
     match (entry.store, &entry.token) {
+        (Place::File, Some(_)) if !FILE_MAY_HOLD_TOKENS => Err(Error::config(format!(
+            "refusing the token for {key} in {}: gq can't check on Windows who can read that file",
+            path.display()
+        ))
+        .with_hint(
+            "log in again to replace it with one in Credential Manager, and revoke it if others could read the file",
+        )),
         (Place::File, Some(token)) => Ok(token.clone()),
         (Place::Keyring, None) => Item::new(path, key)
             .load()
             .map_err(|reason| {
                 Error::config(format!("cannot read the token for {key} from the system keyring: {reason}")).with_hint(
-                    "unlock the keyring, set GQ_TOKEN, or log in again with `gq auth login --with-token --token-store file`",
+                    if FILE_MAY_HOLD_TOKENS {
+                        "unlock the keyring, set GQ_TOKEN, or log in again with `gq auth login --with-token --token-store file`"
+                    } else {
+                        "set GQ_TOKEN, or log in again from a session that can use Credential Manager"
+                    },
                 )
             })?
             .ok_or_else(|| {
@@ -406,9 +443,12 @@ pub struct Stored {
 ///
 /// # Errors
 ///
-/// `config` when the file can't be read or written, or for
-/// [`StoreChoice::Keyring`] with no usable keyring.
+/// `config` when the file can't be read or written, or when there is
+/// no usable keyring for [`StoreChoice::Keyring`], or for any choice where
+/// the hosts file may not hold tokens; `usage` as
+/// [`StoreChoice::check_supported`].
 pub fn store(host: &Url, token: Token, user: Option<String>, choice: StoreChoice) -> Result<Stored> {
+    choice.check_supported()?;
     let path = file_path()?;
     let mut file = read_file(&path)?;
     let key = host_key(host);
@@ -420,9 +460,16 @@ pub fn store(host: &Url, token: Token, user: Option<String>, choice: StoreChoice
     } else {
         match item.save(&token) {
             Ok(()) => (Place::Keyring, None),
-            Err(reason) if choice == StoreChoice::Keyring => {
-                return Err(Error::config(format!("cannot use the system keyring: {reason}"))
-                    .with_hint("pass --token-store file to keep the token in the hosts file, in plain text"));
+            Err(reason) if choice == StoreChoice::Keyring || !FILE_MAY_HOLD_TOKENS => {
+                return Err(
+                    Error::config(format!("cannot use the system keyring: {reason}")).with_hint(
+                        if FILE_MAY_HOLD_TOKENS {
+                            "pass --token-store file to keep the token in the hosts file, in plain text"
+                        } else {
+                            "log in from a session that can use Credential Manager, or set GQ_TOKEN"
+                        },
+                    ),
+                );
             }
             Err(reason) => (
                 Place::File,

@@ -21,7 +21,8 @@ and nothing ever prompts unless stdin is a terminal.
 Server: --host, else GQ_HOST, else the host last logged in to.
 Token:  GQ_TOKEN, else the token `gq auth login --with-token` stored for that host
         in the system keyring, or without one in $XDG_CONFIG_HOME/gq/hosts.toml
-        (~/.config/gq/hosts.toml, or %APPDATA%\\gq\\hosts.toml on Windows), mode 0600.
+        (~/.config/gq/hosts.toml), mode 0600. On Windows, in Credential Manager only,
+        with the host list in %APPDATA%\\gq\\hosts.toml.
 Repo:   -R/--repo namespace/name, else GQ_REPO.";
 
 const EXAMPLES: &str = "\

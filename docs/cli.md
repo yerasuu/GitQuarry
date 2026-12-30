@@ -77,7 +77,13 @@ that host. `--token-store` (or `GQ_TOKEN_STORE`) says where login puts it:
 |---|---|
 | `auto` (default) | The system keyring; the hosts file when there is none, with a note saying why |
 | `keyring` | The system keyring; fails when it can't be used, storing nothing |
-| `file` | The hosts file, in plain text; the keyring isn't contacted for the new token |
+| `file` | The hosts file, in plain text; the keyring isn't contacted for the new token. Refused on Windows |
+
+On Windows the token is only ever kept in Credential Manager: `gq` can't check
+there who else can read a file. `auto` fails instead of falling back to the
+hosts file, and a token found in that file is refused until you log in again
+(revoke it if others could read it). Where Credential Manager is out of reach,
+as in some remote sessions, set `GQ_TOKEN`.
 
 The keyring is the Secret Service on Linux (GNOME Keyring, KWallet, KeePassXC),
 the Keychain on macOS and Credential Manager on Windows. Servers and CI rarely
@@ -111,9 +117,9 @@ is locked or out of reach. Keyring entries belong to one hosts file: move that
 file, or point `XDG_CONFIG_HOME` elsewhere, and you have to log in again. A `gq`
 from before the keyring can't read a file with `store` in it.
 
-`gq` writes the file 0600 in a 0700 directory and refuses to read it when group or
-others can. There is no `--token` flag, so a token never lands in shell
-history or a process listing, and `gq` never prints it (`--verbose` traces
+On Linux and macOS `gq` writes the file 0600 in a 0700 directory and refuses to
+read it when group or others can. There is no `--token` flag, so a token never
+lands in shell history or a process listing, and `gq` never prints it (`--verbose` traces
 method, URL and status only). `http://` is refused except to `localhost`,
 `127.0.0.1` and `::1` unless `--allow-http`; redirects are followed only within
 the same origin.
