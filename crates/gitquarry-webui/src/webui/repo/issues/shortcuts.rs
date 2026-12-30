@@ -27,7 +27,8 @@ pub(super) fn help_panel(repo_name: &str, shortcuts: Shortcuts, locale: Locale) 
     let repo = url_encode(repo_name);
     html! {
         div id="issue-shortcuts" data-shortcuts-help="" data-keep="shortcuts" hidden role="dialog" aria-modal="true"
-            aria-labelledby="issue-shortcuts-title" tabindex="-1" {
+            aria-labelledby="issue-shortcuts-title" tabindex="-1"
+            data-suggest-label=(t::composer_suggestions(locale)) {
             h3 id="issue-shortcuts-title" { (t::shortcuts_title(locale)) }
             ul {
                 li { kbd { "g" } " " kbd { "i" } " " a data-shortcut="issues" href=(format!("/{repo}?view=issues")) { (t::shortcut_go_issues(locale)) } }

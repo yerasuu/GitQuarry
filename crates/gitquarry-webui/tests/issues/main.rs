@@ -11,6 +11,7 @@ mod webui_repo_issues_create;
 mod webui_repo_issues_field;
 mod webui_repo_issues_fields;
 mod webui_repo_issues_filter;
+mod webui_repo_issues_inline;
 mod webui_repo_issues_list;
 mod webui_repo_issues_list_transfer;
 mod webui_repo_issues_list_view;

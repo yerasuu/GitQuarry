@@ -1,12 +1,10 @@
 // The issue pages only, progressive enhancement: saving a sidebar field without
-// a reload and keyboard shortcuts.
+// a reload, keyboard shortcuts and autocomplete of assignees and issue numbers.
 // Without this file every form posts and reloads as before. Loaded after
 // `app.js`, whose functions it uses and whose `data-confirm` gate runs first.
 // Every text and URL comes from the markup the server renders.
 (function () {
   "use strict";
-
-  const help = document.getElementById("issue-shortcuts");
 
   // ---- Saving without reload ----------------------------------------------
   // The form is posted exactly as the browser would post it (same CSRF field,
@@ -132,6 +130,187 @@
   });
   document.addEventListener("focusout", function (event) {
     if (pending === event.target && pending.isConnected) flush(pending);
+  });
+
+  // ---- Autocomplete --------------------------------------------------------
+  // The two endpoints are the Markdown editor's: they need a session and view
+  // access to the repo, and only name users to who may see them. Suggestions
+  // are only ever set as text content and as a field's value.
+
+  const SUGGEST_DELAY_MS = 150;
+  const help = document.getElementById("issue-shortcuts");
+  const combos = new WeakMap();
+  let comboCount = 0;
+
+  // The part of the field being typed: all of it, or the name the caret is in
+  // of a comma-separated list.
+  function segment(input) {
+    const value = input.value;
+    if (!input.hasAttribute("data-suggest-list")) return { from: 0, to: value.length };
+    const caret = input.selectionStart;
+    const from = value.lastIndexOf(",", caret - 1) + 1;
+    const comma = value.indexOf(",", caret);
+    return { from: caret === 0 ? 0 : from, to: comma === -1 ? value.length : comma };
+  }
+
+  function combo(input) {
+    const list = document.createElement("ul");
+    list.className = "composer-suggest field-suggest";
+    list.id = "field-suggest-" + (comboCount += 1);
+    list.setAttribute("role", "listbox");
+    list.setAttribute("aria-label", (help && help.dataset.suggestLabel) || "");
+    list.hidden = true;
+    input.after(list);
+    input.setAttribute("autocomplete", "off");
+    input.setAttribute("role", "combobox");
+    input.setAttribute("aria-autocomplete", "list");
+    input.setAttribute("aria-controls", list.id);
+    input.setAttribute("aria-expanded", "false");
+
+    let values = [];
+    let active = -1;
+    let timer = null;
+    let request = null;
+
+    function close() {
+      clearTimeout(timer);
+      if (request) request.abort();
+      values = [];
+      active = -1;
+      list.hidden = true;
+      list.textContent = "";
+      input.setAttribute("aria-expanded", "false");
+      input.removeAttribute("aria-activedescendant");
+    }
+
+    // Nothing is chosen until the arrows choose it: Enter on a typed number
+    // must submit that number, not the first one that starts with it.
+    function highlight(index) {
+      active = index;
+      Array.from(list.children).forEach(function (node, i) {
+        node.setAttribute("aria-selected", String(i === index));
+      });
+      input.setAttribute("aria-activedescendant", list.children[index].id);
+    }
+
+    function choose(index) {
+      const value = values[index];
+      if (value === undefined) return;
+      const part = segment(input);
+      const head = input.value.slice(0, part.from);
+      const text = (head ? head + " " : "") + value;
+      input.value = text + input.value.slice(part.to);
+      input.setSelectionRange(text.length, text.length);
+      close();
+    }
+
+    function render(rows) {
+      list.textContent = "";
+      values = rows.map(function (row) { return row.value; });
+      active = -1;
+      rows.forEach(function (row, i) {
+        const option = document.createElement("li");
+        option.className = "composer-suggest-item";
+        option.id = list.id + "-" + i;
+        option.setAttribute("role", "option");
+        option.setAttribute("aria-selected", "false");
+        const key = document.createElement("span");
+        key.className = "composer-suggest-key";
+        key.textContent = row.value;
+        option.append(key);
+        if (row.hint) {
+          const hint = document.createElement("span");
+          hint.className = "composer-suggest-hint";
+          hint.textContent = row.hint;
+          option.append(hint);
+        }
+        // mousedown, not click: click would arrive after the field blurred.
+        option.addEventListener("mousedown", function (event) {
+          event.preventDefault();
+          choose(i);
+        });
+        list.append(option);
+      });
+      list.hidden = rows.length === 0;
+      input.setAttribute("aria-expanded", String(rows.length > 0));
+      input.removeAttribute("aria-activedescendant");
+    }
+
+    function ask(query) {
+      if (request) request.abort();
+      request = new AbortController();
+      const users = input.dataset.suggestUsers;
+      const params = new URLSearchParams({ repo: input.dataset.repo || "", q: query });
+      fetch((users || input.dataset.suggestIssues) + "?" + params.toString(), {
+        credentials: "same-origin",
+        headers: { Accept: "application/json" },
+        signal: request.signal,
+      })
+        .then(function (response) {
+          if (!response.ok) throw new Error(String(response.status));
+          return response.json();
+        })
+        .then(function (found) {
+          if (document.activeElement !== input) return;
+          const part = segment(input);
+          const taken = (input.value.slice(0, part.from) + "," + input.value.slice(part.to))
+            .split(",").map(function (name) { return name.trim(); });
+          render(found.map(function (row) {
+            return users ? { value: row.username } : { value: "#" + row.number, hint: row.title };
+          }).filter(function (row) {
+            return !taken.includes(row.value) && row.value !== "#" + input.dataset.suggestExclude;
+          }));
+        })
+        .catch(function (error) {
+          if (error.name !== "AbortError") close();
+        });
+    }
+
+    function later(anything) {
+      const part = segment(input);
+      const query = input.value.slice(part.from, part.to).trim();
+      close();
+      if (query === "" && !anything) return;
+      timer = setTimeout(function () { ask(query); }, SUGGEST_DELAY_MS);
+    }
+
+    input.addEventListener("keydown", function (event) {
+      if (event.isComposing) return;
+      if (list.hidden) {
+        if (event.key === "ArrowDown") {
+          event.preventDefault();
+          later(true);
+        }
+        return;
+      }
+      if (event.key === "ArrowDown") {
+        highlight((active + 1) % values.length);
+      } else if (event.key === "ArrowUp") {
+        highlight((active <= 0 ? values.length : active) - 1);
+      } else if ((event.key === "Enter" || event.key === "Tab") && active >= 0 && !event.ctrlKey && !event.metaKey) {
+        choose(active);
+      } else if (event.key === "Escape") {
+        close();
+      } else {
+        return;
+      }
+      event.preventDefault();
+    });
+    input.addEventListener("blur", close);
+    return function () { later(false); };
+  }
+
+  // Attached on first focus, so that fields of a swapped-in page get it too.
+  document.addEventListener("focusin", function (event) {
+    const input = event.target;
+    if (input instanceof HTMLInputElement && input.matches("[data-suggest-users], [data-suggest-issues]")
+      && !combos.has(input)) {
+      combos.set(input, combo(input));
+    }
+  });
+  document.addEventListener("input", function (event) {
+    const update = combos.get(event.target);
+    if (update) update();
   });
 
   // ---- Keyboard shortcuts ---------------------------------------------------

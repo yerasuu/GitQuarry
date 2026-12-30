@@ -197,8 +197,8 @@ pub(crate) fn composer_js_url() -> &'static str {
     &URL
 }
 
-/// `GET /_assets/issue.js` — saving without reload and keyboard
-/// shortcuts on the issue pages; only those load it.
+/// `GET /_assets/issue.js` — saving without reload, keyboard shortcuts and
+/// autocomplete on the issue pages; only those load it.
 async fn handler_issue_js(headers: axum::http::HeaderMap) -> Response {
     static ETAG: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| asset_etag(ISSUE_JS));
     static_asset_response(&headers, "text/javascript; charset=utf-8", ISSUE_JS, &ETAG, true)

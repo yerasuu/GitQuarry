@@ -112,7 +112,8 @@ fn render_add_form(issue: &IssueSummary, repo_name: &str, csrf_html: &str, local
                 }
             }
             label class="sr-only" for="relation-add-issue" { (t::relation_issue_label(locale)) }
-            input type="text" id="relation-add-issue" name="other" size="12" value=[kept("other")] required placeholder=(t::relation_issue_placeholder(locale));
+            input type="text" id="relation-add-issue" name="other" size="12" value=[kept("other")] required placeholder=(t::relation_issue_placeholder(locale))
+                data-suggest-issues="/_issues/suggest" data-suggest-exclude=(issue.number) data-repo=(repo_name);
             button type="submit" { (t::relation_add_button(locale)) }
         }
     }

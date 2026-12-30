@@ -228,7 +228,8 @@ impl Sidebar<'_> {
             self.form(
                 field,
                 html! {
-                    input type="text" name=(name) size="24" value=(value) aria-label=(hint) placeholder=(hint);
+                    input type="text" name=(name) size="24" value=(value) aria-label=(hint) placeholder=(hint)
+                        data-suggest-users="/_users/suggest" data-suggest-list="" data-repo=(self.repo_name);
                 },
             )
         })

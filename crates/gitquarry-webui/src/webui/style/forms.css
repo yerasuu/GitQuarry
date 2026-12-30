@@ -72,6 +72,8 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
                     margin: 0; padding: 2px 0; list-style: none; border: 1px solid var(--border-strong);
                     border-radius: var(--radius-sm); background: var(--surface); }
 .composer-suggest[hidden] { display: none; }
+/* A one-line field's list: where it stands, under the field. */
+.field-suggest { left: auto; }
 .composer-suggest-item { display: flex; gap: 8px; padding: 2px 8px; cursor: pointer; }
 .composer-suggest-item[aria-selected="true"] { background: var(--surface-3); }
 .composer-suggest-key { font-weight: 600; }
