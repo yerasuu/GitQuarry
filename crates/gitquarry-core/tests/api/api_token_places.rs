@@ -17,7 +17,7 @@ use gitquarry_core::storage::entities::OwnerRef;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{audit, settings};
 use gitquarry_i18n::Locale;
-use gitquarry_test_support::bucket_reads::{BucketCalls, Call};
+use gitquarry_test_support::counted::Counted;
 use gitquarry_test_support::namespaces::{group_of, move_repo, owned_repo, set_role, stored_group};
 use gitquarry_test_support::{Page, Work, account, git, send};
 use serde_json::{Value, json};
@@ -637,45 +637,30 @@ async fn the_audit_says_all_a_token_could_do_once_revoked() {
     }
 }
 
-/// An instance over the bucket of [`Env`], behind a cache as a server's is, that
-/// counts what each request asks the bucket for.
-struct Counted {
+/// An instance over the bucket of [`Env`] that counts what each request reads.
+struct CountedEnv {
     server: Env,
-    bucket: Arc<BucketCalls>,
+    counted: Counted,
 }
 
-impl Counted {
-    fn over(env: &Env, root: &Path) -> Counted {
-        let bucket = BucketCalls::over(env.ctx.backend());
-        let config = s3db::CacheConfig::default().with_ttl(std::time::Duration::from_secs(600));
-        let ctx = AppContext {
-            backend: Arc::new(s3db::CachedBackend::new(bucket.clone(), config)),
-            cipher: Arc::clone(&env.ctx.cipher),
-            ..gitquarry_test_support::ctx(root)
-        };
+impl CountedEnv {
+    async fn over(env: &Env, root: &Path) -> CountedEnv {
+        let counted = Counted::over(&env.ctx, root).await;
         let server = Env {
-            ctx: Arc::new(ctx),
+            ctx: Arc::clone(&counted.ctx),
             alice: env.alice.clone(),
             bob: env.bob.clone(),
             team: env.team.clone(),
             web: env.web.clone(),
         };
-        Counted { server, bucket }
+        CountedEnv { server, counted }
     }
 
     /// The answer, and how many objects it read that are there and that aren't.
     async fn call(&self, method: Method, uri: &str, secret: &str, body: &str) -> (StatusCode, String, usize, usize) {
-        self.bucket.take();
+        self.counted.reset();
         let page = self.server.call(method, uri, secret, body.to_string()).await;
-        let (mut found, mut missing) = (0, 0);
-        for call in self.bucket.take() {
-            if let Call::Get(key) = call {
-                match self.server.ctx.backend.get(&key).await.unwrap().1 {
-                    Some(_) => found += 1,
-                    None => missing += 1,
-                }
-            }
-        }
+        let (found, missing) = self.counted.reads().await;
         (page.status, page.body, found, missing)
     }
 }
@@ -713,7 +698,7 @@ async fn a_repo_out_of_the_places_costs_the_bucket_what_a_missing_one_does() {
     hidden.push(("team/web/deleted", deleted.uid));
     let reached = owned_repo(ctx, "team/web/app").await.uid;
 
-    let counted = Counted::over(&env, &dir.path().join("counted"));
+    let counted = CountedEnv::over(&env, &dir.path().join("counted")).await;
     let view = async |uid: &Uid, of: &str| {
         let uri = format!("/repos/{uid}{of}");
         counted.call(Method::GET, &uri, &secret, "").await
@@ -755,7 +740,7 @@ async fn a_group_out_of_the_places_costs_the_bucket_what_a_missing_one_does() {
     let (_, secret) = make(&[ApiScope::RepoRead, ApiScope::AccountWrite], &env.team.uid).await;
     let (agent, _) = make(&[ApiScope::RepoRead, ApiScope::AccountRead], &env.web.uid).await;
 
-    let counted = Counted::over(&env, &dir.path().join("counted"));
+    let counted = CountedEnv::over(&env, &dir.path().join("counted")).await;
     let uri = format!("/tokens/{}?dry_run=true", agent.uid);
     let give = async |body: &Value| counted.call(Method::PATCH, &uri, &secret, &body.to_string()).await;
     let in_repos = |uid: &Uid| json!({ "namespaces": [{ "uid": uid, "ceiling": "reporter" }] });
