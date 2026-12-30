@@ -58,8 +58,9 @@ cargo-lock-sha256: <sha256 of Cargo.lock at that commit>
    a release dir and runs
    `make-provenance.sh --repo . --tag vX.Y.Z --base-image IMAGE@sha256:HEX --out DIR/provenance.txt`.
    CI may also publish a `SHA256SUMS`; it is not trusted, only compared.
-3. **Approve.** The owner downloads the release dir and runs, on his own
-   machine:
+3. **Approve.** The owner downloads the release dir, without `gq`'s files
+   (`gq-*`: their `gq-SHA256SUMS` is not covered by this signature), and runs,
+   on his own machine:
    ```sh
    scripts/deploy/sign-release.sh --release-dir DIR --tag vX.Y.Z --repo . \
        --key ~/.ssh/release_key --signers deploy/release-signers
@@ -189,8 +190,19 @@ are built from pinned inputs.
 
 `scripts/check-reproducible.sh` builds twice and compares;
 `--against DIR` compares one build with the binaries in `DIR`, such as an
-unpacked release tarball. `scripts/vendor.sh DIR` makes the same bundle from
+unpacked release tarball. Without arguments it covers the server; add
+`-p gitquarry-cli --target <target>` for `gq`. `scripts/vendor.sh DIR` makes the same bundle from
 any checkout while the dependencies are still reachable.
+
+`gq` is rebuilt the same way, from the same vendor archive (a release asset of
+the server's workflow; `scripts/vendor.sh` remakes it):
+
+```sh
+scripts/release-build.sh --vendor target/vendor-bundle -p gitquarry-cli --target <target>
+```
+
+On Linux use the image above. On macOS and Windows the Xcode or MSVC version of
+the CI runner is part of the sha256 and isn't pinned.
 
 ## Not covered
 

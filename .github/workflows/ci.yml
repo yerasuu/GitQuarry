@@ -1,5 +1,7 @@
 name: ci
 
+# The server and its modules; `gq` is checked by gq-ci.yml.
+#
 # No secrets are used here and the trigger is pull_request (never
 # pull_request_target), so a fork's PR runs with a read-only token.
 on:
@@ -44,38 +46,11 @@ jobs:
           rustup default "$RUST_VERSION"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - run: cargo clippy --workspace --exclude gitquarry-cli --all-targets --all-features -- -D warnings
       # `--all-features` never builds the web UI without its default `tracker`.
       - run: cargo check -p gitquarry-webui --no-default-features
       - run: cargo check -p gitquarry --no-default-features
-      - run: cargo test --workspace --all-features
-
-  # `gq` is the one binary that also runs on macOS and Windows; the server and
-  # its modules are Linux-only, and `check` tests everything there.
-  gq:
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [macos-15, windows-2025]
-    runs-on: ${{ matrix.runner }}
-    defaults:
-      run:
-        shell: bash
-    env:
-      # aws-lc's assembly without installing NASM on the Windows runner.
-      AWS_LC_SYS_PREBUILT_NASM: "1"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install the toolchain
-        run: |
-          RUST_VERSION=$(scripts/check-toolchain.sh --version)
-          rustup toolchain install "$RUST_VERSION" --profile minimal
-          rustup default "$RUST_VERSION"
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo build --locked -p gitquarry-cli
-      - run: cargo test --locked -p gitquarry-cli
+      - run: cargo test --workspace --exclude gitquarry-cli --all-features
 
   practices:
     # check-practices.sh diffs against origin/$GITHUB_BASE_REF, so it needs

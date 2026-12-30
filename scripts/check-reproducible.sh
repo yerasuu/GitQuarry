@@ -20,17 +20,35 @@ fi
 sums=$(mktemp -d)
 trap 'rm -rf "$sums"' EXIT
 
+# With `--target` cargo leaves the binaries in a directory of their own.
+triple=
+previous=
+for arg in "$@"; do
+    case $arg in
+    --target=*) triple=${arg#--target=} ;;
+    *) [ "$previous" != --target ] || triple=$arg ;;
+    esac
+    previous=$arg
+done
+release=${triple:+$triple/}release
+
+# macOS before 15 has only shasum.
+sha256() {
+    if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi
+}
+
 # Hashes the executables of $1, by name.
 hash_binaries() {
-    (cd "$1" && find . -maxdepth 1 -type f -perm -u+x | LC_ALL=C sort | xargs -r sha256sum)
+    (cd "$1" && find . -maxdepth 1 -type f -perm -u+x | LC_ALL=C sort | while read -r file; do sha256 "$file"; done)
 }
 
 if [ -n "$against" ]; then
     "$root/scripts/release-build.sh" "$@"
-    hash_binaries "${CARGO_TARGET_DIR:-$root/target}/release" >"$sums/second"
+    hash_binaries "${CARGO_TARGET_DIR:-$root/target}/$release" >"$sums/second"
     # Only the names just built: DIR may hold a README and a LICENSE too.
     while read -r _ name; do
-        (cd "$against" && sha256sum "$name")
+        # Git Bash's sha256sum marks a binary-mode name with `*`.
+        (cd "$against" && sha256 "${name#\*}")
     done <"$sums/second" >"$sums/first"
 else
     CARGO_TARGET_DIR=$root/target/repro
@@ -38,7 +56,7 @@ else
     for run in first second; do
         cargo clean --quiet --manifest-path "$root/Cargo.toml"
         "$root/scripts/release-build.sh" "$@"
-        hash_binaries "$CARGO_TARGET_DIR/release" >"$sums/$run"
+        hash_binaries "$CARGO_TARGET_DIR/$release" >"$sums/$run"
     done
 fi
 

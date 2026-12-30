@@ -3,10 +3,10 @@
 #
 # Builds the release binaries with the flags the published ones are built with,
 # so that the release workflow, scripts/check-reproducible.sh and anyone
-# rebuilding a tag can't drift apart. Without arguments it builds every shipped
-# package; the server's are Linux-only, so on macOS and Windows (Git Bash, MSVC)
-# pass `-p gitquarry-cli`. `--vendor DIR` is a bundle made by scripts/vendor.sh: the build then
-# runs `--offline` from it.
+# rebuilding a tag can't drift apart. Without arguments it builds the server and
+# its modules (Linux only); `-p gitquarry-cli` builds `gq`, also on macOS and
+# Windows (Git Bash, MSVC). `--vendor DIR` is a bundle made by
+# scripts/vendor.sh: the build then runs `--offline` from it.
 #
 # The same sha256 needs the same toolchain, C compiler and libc as well: the
 # release uses the `rust:` image pinned in deploy/Dockerfile.
@@ -20,7 +20,7 @@ if [ "${1:-}" = --vendor ]; then
     shift 2
 fi
 [ "$#" -gt 0 ] || set -- -p gitquarry -p gitquarry-tracker -p gitquarry-artifacts \
-    -p gitquarry-federation -p gitquarry-cli
+    -p gitquarry-federation
 
 cd "$root"
 SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}

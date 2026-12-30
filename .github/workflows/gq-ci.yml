@@ -1,0 +1,72 @@
+name: gq-ci
+
+# The `gq` client's checks, apart from ci.yml (server and modules) so that one
+# failing doesn't turn the other red. Same trust rules as ci.yml: no secrets,
+# pull_request only, read-only token.
+#
+# Only documentation is skipped: the tests of `gq` start a real server, so
+# nearly any crate, the lockfile or a script can break them.
+on:
+  pull_request:
+    paths-ignore: &docs ["docs/**", "tag-changelog/**", "CHANGELOG.md"]
+  push:
+    branches: [develop, master]
+    paths-ignore: *docs
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gq-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the toolchain
+        run: |
+          RUST_VERSION=$(scripts/check-toolchain.sh --version)
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component rustfmt,clippy
+          rustup default "$RUST_VERSION"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo fmt -p gitquarry-cli --check
+      - run: cargo clippy --locked -p gitquarry-cli --all-targets -- -D warnings
+      - run: cargo test --locked -p gitquarry-cli
+
+  # `gq` is the one binary that also runs on macOS and Windows.
+  other-systems:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      # aws-lc's assembly without installing NASM on the x86-64 Windows runner.
+      AWS_LC_SYS_PREBUILT_NASM: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the toolchain
+        run: |
+          RUST_VERSION=$(scripts/check-toolchain.sh --version)
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --locked -p gitquarry-cli
+      - run: cargo test --locked -p gitquarry-cli

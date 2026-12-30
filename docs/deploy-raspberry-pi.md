@@ -5,8 +5,9 @@ image (`linux/amd64`, `linux/arm64`) to the public Docker Hub repository
 `yerasuu/gitquarry` for every `vX.Y.Z` tag. The GitHub release of the tag
 carries the two small files a Pi needs besides the image
 (`docker-compose.hub.yml`, `hub.env.example`), the
-`gitquarry-X.Y.Z-<target>.tar.gz` binaries, one SBOM per image platform and
-`SHA256SUMS` over all of them.
+`gitquarry-X.Y.Z-<target>.tar.gz` server binaries, one SBOM per image platform
+and `SHA256SUMS` over all of them. The `gq` client's files and their
+`gq-SHA256SUMS` are added by another workflow (see [the client](cli.md)).
 
 The image ships no configuration. You write `gitquarry.toml` (and the module
 files, if you run the modules) and mount it, exactly as with
@@ -33,7 +34,7 @@ variables.
    each of the four publishing jobs then waits for its own approval.
 5. Before the first tag, run the workflow by hand (Actions, release, "Run
    workflow"): that dry run builds both images, smoke-tests them and builds
-   the binaries, with no login and no push.
+   the binaries, with no login and no push. Do the same with gq-release.
 
 ## Requirements
 
@@ -191,8 +192,9 @@ start Docker after `time-sync.target` (drop-in for `docker.service`:
 ## Release pipeline
 
 `.github/workflows/release.yml`, on a `vX.Y.Z` tag push. A `workflow_dispatch`
-run is a dry run: it runs `verify`, `vendor`, `image-dry-run`, `binaries`, `gq` and
-`reproducible` only, with no environment, no secret and no push.
+run is a dry run: it runs `verify`, `vendor`, `image-dry-run`, `binaries` and
+`reproducible` only, with no environment, no secret and no push. It releases
+the server; `gq` is [released apart](#the-gq-pipeline).
 
 | Job | Runs on | What it protects |
 |---|---|---|
@@ -206,25 +208,47 @@ run is a dry run: it runs `verify`, `vendor`, `image-dry-run`, `binaries`, `gq` 
 | `sbom` | amd64 | SPDX SBOM per platform image (syft via `anchore/sbom-action`), attested on GitHub against the platform digest, attached to the release. |
 | `scan` | amd64 | Grype (`anchore/scan-action`) over each SBOM, SARIF to the Security tab. Informational only: never fails and nothing waits for it. |
 | `binaries` | native, in the Dockerfile's builder image | Tarballs linked against bookworm's glibc, hardened and checked. |
-| `gq` | macOS (Apple silicon and Intel) and Windows x86-64 | `gq` alone, from the same vendored sources, run once and packed as `gq-X.Y.Z-<target>.tar.gz`. Not built a second time by `reproducible`, nor signed with an Apple or Microsoft certificate. |
 | `reproducible` | native, in the Dockerfile's builder image | Builds the Linux binaries again and fails on a sha256 different from the tarballs'. `latest` and the GitHub release wait for it. |
-| `release` | amd64 | Waits for `smoke`, `sbom`, `binaries`, `gq` and `reproducible`; `SHA256SUMS` over every asset, provenance attestation for every asset, the GitHub release with the tag-changelog as notes. |
+| `release` | amd64 | Waits for `smoke`, `sbom`, `binaries` and `reproducible`; `SHA256SUMS` over its assets, provenance attestation for each, then adds them to the GitHub release of the tag (`scripts/ensure-release.sh` creates it, with the CHANGELOG section as body, if it isn't there). |
 
-A failed smoke test leaves `X.Y.Z` published on Docker Hub, but `latest` and
-the GitHub release stay where they were: fix forward with a new patch version,
+A failed smoke test leaves `X.Y.Z` published on Docker Hub, but `latest` stays
+where it was and the server's files don't reach the GitHub release (which may
+exist with `gq`'s alone): fix forward with a new patch version,
 and don't deploy that `X.Y.Z`. A failure after the smoke test (SBOM, release)
 can be retried with "Re-run failed jobs"; the published digest doesn't change.
 
 Every action is pinned by commit SHA with its version in a comment;
 Dependabot (`.github/dependabot.yml`) proposes one grouped update a week for
 the actions and one for the Dockerfile's base images, digest and tag together.
-CI installs the `rust-version` of `Cargo.toml`, and the `vendor`, `binaries`
-and `reproducible` jobs run in the builder image `deploy/Dockerfile` pins, so
+CI installs the `rust-version` of `Cargo.toml`, and the `vendor` jobs and the
+Linux `binaries` and `reproducible` jobs run in the builder image `deploy/Dockerfile` pins, so
 a Dependabot digest update needs nothing else. A Rust version bump also has to
 move `rust-version` and the README: `scripts/check-toolchain.sh` fails CI and
 the release until they agree. `ci.yml`
 also runs `cargo audit` (accepted advisories in `.cargo/audit.toml`) on every
 pull request and push.
+
+### The `gq` pipeline
+
+`.github/workflows/gq-release.yml` runs on the same tag and shares nothing with
+the above at run time: a failure in either leaves the other publishing. Its
+`workflow_dispatch` is a dry run without the `release` job.
+
+| Job | Runs on | What it protects |
+|---|---|---|
+| `verify`, `vendor` | amd64 | As above (`scripts/release-version.sh`, `scripts/vendor.sh`); the vendor archive is not published by this workflow. |
+| `binaries` | native for Linux (builder image), macOS and Windows, x86-64 and arm64 | `gq` alone, offline from the vendored sources, run once and packed as `gq-X.Y.Z-<target>.tar.gz`; the Linux ones are hardening-checked. |
+| `reproducible` | the same runners | Builds each target again and fails on a sha256 different from the tarball's. |
+| `release` | amd64 | `gq-SHA256SUMS`, provenance attestation per tarball, then adds them to the GitHub release. No Apple or Microsoft signature. |
+
+The GitHub release is created empty by whichever workflow gets there first, so
+for a while it lacks files. Each uploads only its own names. The macOS and
+Windows compilers come with the runner image and aren't pinned: if the image
+changes between `binaries` and `reproducible`, re-run all jobs.
+
+`ci.yml` checks the server and `gq-ci.yml` checks `gq` (Linux, macOS, Windows
+x86-64 and arm64); `gq-ci.yml` skips changes that only touch documentation, so
+don't make it a required check.
 
 ### Hardened build
 
@@ -264,8 +288,8 @@ For the image's binaries, copy them out first:
 ## Build notes and security
 
 - Workflows use `pull_request` (never `pull_request_target`) and grant no
-  token permission by default (`permissions: {}` in `release.yml`); each job
+  token permission by default (`permissions: {}` in both release workflows); each job
   names what it needs: `id-token` and `attestations: write` on `merge`,
   `sbom` and `release`, `security-events: write` on `scan`, `contents: write`
-  on `release`. The Docker Hub token is Read & Write on your account: scope it
+  on `release` (in `gq-release.yml`, only `release` gets more than read). The Docker Hub token is Read & Write on your account: scope it
   to this purpose and rotate it if leaked.
