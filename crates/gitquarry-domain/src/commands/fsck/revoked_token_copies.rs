@@ -4,7 +4,7 @@
 
 use crate::commands::operator;
 use anyhow::{Result, bail};
-use gitquarry_core::auth::domain::pat::ArchivedTraces;
+use gitquarry_core::auth::domain::pat::{ArchivedTraces, TokenKind};
 use gitquarry_core::crypto::Cipher;
 use gitquarry_core::storage::Backend;
 use tracing::{info, warn};
@@ -55,7 +55,11 @@ fn report(found: &ArchivedTraces) {
         found.revoked.len()
     );
     for token in &found.revoked {
-        info!("  - token {}: {}", token.uid, token.copies());
+        let kind = match token.kind {
+            TokenKind::Personal => "token",
+            TokenKind::Federation => "federation token",
+        };
+        info!("  - {kind} {}: {}", token.uid, token.copies());
     }
     if found.of_live_tokens > 0 {
         info!("{} of tokens that exist, never deleted", found.of_live_tokens);

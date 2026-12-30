@@ -122,9 +122,10 @@ gitquarry fsck --archived-credentials [--bucket NAME] [--apply]
 Counts the copies per collection, never their contents. `--apply` forgets
 them and counts again; exit 1 if any is left.
 
-Revoking a personal access token also left copies of its index entries, which
-hold no secret: which user it was of and which repos it made. Revocations no
-longer leave them, and the ones from before go with their own command:
+Revoking a personal or federation access token also left copies of its index
+entries, which hold no secret: which user it was of and, for a personal one,
+which repos it made. Taking a repo off a token left one too. Neither does any
+longer, and the ones from before go with their own command:
 
 ```
 gitquarry fsck --revoked-token-copies [--bucket NAME] [--apply]
@@ -138,6 +139,7 @@ the record of that token's deletion:
 
 - `.conf/index/pat-owner/<user uid>/.history/<token uid>/`
 - `.conf/index/pat-created/<token uid>/.history/<repo uid>/`
+- `.conf/index/token-owner/<username>/.history/<token uid>/` (federation)
 
 Anything else in there is listed and left alone. If a record of a deleted token
 is damaged, the command stops with an error and deletes nothing. It is refused

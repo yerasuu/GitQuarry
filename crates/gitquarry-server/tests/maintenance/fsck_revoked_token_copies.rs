@@ -10,7 +10,7 @@ use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{audit, list_all_keys};
 use gitquarry_test_support::files_backend;
 use s3db::Collection;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -117,6 +117,38 @@ async fn it_lists_by_default_and_deletes_only_with_apply() {
     let (code, text) = fsck(&config, &["--apply"]);
     assert_eq!(code, Some(0), "{text}");
     assert!(text.contains("nothing was changed"), "{text}");
+    assert_eq!(keys(&ctx).await, kept);
+}
+
+#[tokio::test]
+async fn it_covers_federation_tokens_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, config) = lab(dir.path()).await;
+    let backend = ctx.backend.as_ref();
+    let repos = BTreeSet::from([Uid::new()]);
+    let made =
+        gitquarry_federation::domain::token::create(backend, &ctx.cipher, "alice", "t", repos, false, None).await;
+    let (token, _secret) = made.unwrap().unwrap();
+    let gone = token.uid;
+    let index = Collection::new(".conf/index/token-owner/alice").without_history();
+    index.delete(backend, &ctx.cipher, gone.as_str()).await.unwrap();
+    let revoked = gitquarry_federation::domain::token::revoke(backend, &ctx.cipher, "alice", gone.as_str()).await;
+    assert!(revoked.unwrap());
+    let before = keys(&ctx).await;
+    let copies = format!(".conf/index/token-owner/alice/.history/{gone}/");
+    assert!(before.iter().any(|key| key.starts_with(&copies)), "{before:?}");
+
+    let (code, text) = fsck(&config, &[]);
+
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains(&format!("- federation token {gone}: 1")), "{text}");
+    assert_eq!(keys(&ctx).await, before);
+
+    let (code, text) = fsck(&config, &["--apply"]);
+
+    assert_eq!(code, Some(0), "{text}");
+    let mut kept = before;
+    kept.retain(|key| !key.starts_with(&copies));
     assert_eq!(keys(&ctx).await, kept);
 }
 

@@ -193,7 +193,7 @@ pub async fn revoke_tokens_of(
 /// depend on. Read and deleted here, never written.
 #[derive(Default, Serialize, Deserialize, Entity)]
 #[entity(collection = ".conf/tokens", without_history)]
-struct StoredToken {
+pub(crate) struct StoredToken {
     #[entity(key)]
     uid: Uid,
     #[serde(default)]
@@ -204,7 +204,7 @@ struct StoredToken {
 }
 
 /// The tokens of `owner`, as `gitquarry_federation::access` indexes them.
-fn owner_index(owner: &str) -> Collection {
+pub(crate) fn owner_index(owner: &str) -> Collection {
     Collection::new_owned(format!("{INDEX_PREFIX}/token-owner/{owner}")).without_history()
 }
 

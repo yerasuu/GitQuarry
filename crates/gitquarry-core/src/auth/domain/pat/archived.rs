@@ -1,7 +1,7 @@
-//! The copies s3db archived of the index entries of revoked tokens, from when a
-//! revocation still kept them. Nothing reads them and no later revocation
-//! reaches them, so they stay until an operator has them purged
-//! (`gitquarry fsck --revoked-token-copies --apply`).
+//! The copies s3db archived of the index entries of revoked tokens, personal and
+//! of federation, from when a revocation still kept them. Nothing reads them and
+//! no later revocation reaches them, so they stay until an operator has them
+//! purged (`gitquarry fsck --revoked-token-copies --apply`).
 //!
 //! A copy goes only with everything known about it: its key has the exact shape
 //! of one, it opens under that key, the token it names isn't stored, and s3db
@@ -16,6 +16,7 @@
 
 use crate::auth::access;
 use crate::auth::entities::PersonalAccessToken;
+use crate::auth::federation_token::{self, StoredToken};
 use crate::backup::replica_mark;
 use crate::storage::uid::Uid;
 use crate::storage::{INDEX_PREFIX, audit, is_stored, list_all_keys};
@@ -28,13 +29,65 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use tracing::warn;
 
 const READS_AT_ONCE: usize = 16;
-/// Under [`INDEX_PREFIX`], as [`access::owner_index`] names them.
-const OWNER_INDEXES: &str = "pat-owner";
-/// As [`access::created_index`] does.
-const CREATED_INDEXES: &str = "pat-created";
 /// As `storage::token_audit` does.
 const TRAILS: &str = "pat-audit";
 const HISTORY: &str = "/.history/";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenKind {
+    Personal,
+    Federation,
+}
+
+impl TokenKind {
+    fn tokens(self) -> Collection {
+        match self {
+            TokenKind::Personal => PersonalAccessToken::COLLECTION,
+            TokenKind::Federation => StoredToken::COLLECTION,
+        }
+    }
+
+    fn indexes(self) -> &'static [Indexes] {
+        match self {
+            TokenKind::Personal => &[Indexes::Owner, Indexes::Created],
+            TokenKind::Federation => &[Indexes::FederationOwner],
+        }
+    }
+}
+
+/// The indexes whose entries name a token.
+#[derive(Clone, Copy)]
+enum Indexes {
+    /// [`access::owner_index`].
+    Owner,
+    /// [`access::created_index`].
+    Created,
+    /// [`federation_token::owner_index`].
+    FederationOwner,
+}
+
+impl Indexes {
+    /// Under [`INDEX_PREFIX`].
+    fn folder(self) -> &'static str {
+        match self {
+            Indexes::Owner => "pat-owner",
+            Indexes::Created => "pat-created",
+            Indexes::FederationOwner => "token-owner",
+        }
+    }
+
+    /// The index of `scope`, if one could be of it.
+    fn of(self, scope: &str) -> Option<Collection> {
+        match self {
+            Indexes::Owner => is_minted_uid(scope).then(|| access::owner_index(&Uid::from(scope.to_string()))),
+            Indexes::Created => is_minted_uid(scope).then(|| access::created_index(&Uid::from(scope.to_string()))),
+            // Federation names the owner by username. s3db keeps its own records
+            // under names that start with a dot.
+            Indexes::FederationOwner => (access::validate_username(scope).is_ok() && !scope.starts_with('.'))
+                .then(|| federation_token::owner_index(scope)),
+        }
+    }
+}
 
 /// One archived version of an index entry: the copy, the record of when it was
 /// archived, or both.
@@ -47,8 +100,12 @@ struct Version {
     keys: BTreeSet<String>,
 }
 
+/// The archived versions of the entries of each token.
+type ByToken = BTreeMap<String, BTreeMap<String, Version>>;
+
 /// A token that was deleted, and the archived copies that may go.
 pub struct RevokedToken {
+    pub kind: TokenKind,
     pub uid: Uid,
     versions: Vec<Version>,
 }
@@ -101,9 +158,24 @@ impl ArchivedTraces {
     /// nothing says then which tokens were revoked.
     pub async fn find(backend: &dyn Backend, cipher: &Cipher) -> Result<Self> {
         let mut found = ArchivedTraces::default();
-        let mut by_token: BTreeMap<String, BTreeMap<String, Version>> = BTreeMap::new();
-        for indexes in [OWNER_INDEXES, CREATED_INDEXES] {
-            let root = format!("{INDEX_PREFIX}/{indexes}/");
+        for kind in [TokenKind::Personal, TokenKind::Federation] {
+            let by_token = found.list(backend, kind).await?;
+            let trails = match kind {
+                TokenKind::Personal => trail_events(backend).await?,
+                TokenKind::Federation => Vec::new(),
+            };
+            found.sort_out(backend, cipher, kind, by_token, &trails).await?;
+        }
+        found.skipped.sort();
+        found.skipped.dedup();
+        Ok(found)
+    }
+
+    /// What is archived of the entries that name a token of `kind`.
+    async fn list(&mut self, backend: &dyn Backend, kind: TokenKind) -> Result<ByToken> {
+        let mut by_token = ByToken::new();
+        for &indexes in kind.indexes() {
+            let root = format!("{INDEX_PREFIX}/{}/", indexes.folder());
             let keys = list_all_keys(backend, &root)
                 .await
                 .with_context(|| format!("listing {root}"))?;
@@ -112,7 +184,7 @@ impl ArchivedTraces {
                     continue;
                 };
                 let Some((token, version)) = archived.and_then(|parts| parts.version(indexes)) else {
-                    found.skip(&key, "not a name gitquarry gives");
+                    self.skip(&key, "not a name gitquarry gives");
                     continue;
                 };
                 let id = format!("{}/{}/{}", version.index.prefix, version.name, version.version);
@@ -120,22 +192,33 @@ impl ArchivedTraces {
                 versions.entry(id).or_insert(version).keys.insert(key);
             }
         }
-        let trails = trail_events(backend).await?;
-        if by_token.is_empty() && trails.is_empty() {
-            return Ok(found);
-        }
+        Ok(by_token)
+    }
 
+    /// Tells the tokens of `by_token`, all of one `kind`, that were revoked from the
+    /// rest, and counts those of `trails` that don't exist.
+    async fn sort_out(
+        &mut self,
+        backend: &dyn Backend,
+        cipher: &Cipher,
+        kind: TokenKind,
+        mut by_token: ByToken,
+        trails: &[String],
+    ) -> Result<()> {
+        if by_token.is_empty() && trails.is_empty() {
+            return Ok(());
+        }
         // Listed after the copies: a token is stored before any of its is archived.
-        let tokens = &PersonalAccessToken::COLLECTION;
+        let tokens = kind.tokens();
         let live: HashSet<String> = tokens.list_names(backend).await?.into_iter().collect();
-        found.trail_events = trails.iter().filter(|token| !live.contains(*token)).count();
+        self.trail_events += trails.iter().filter(|token| !live.contains(*token)).count();
         by_token.retain(|token, versions| {
             let is_live = live.contains(token);
-            found.of_live_tokens += if is_live { versions.len() } else { 0 };
+            self.of_live_tokens += if is_live { versions.len() } else { 0 };
             !is_live
         });
         if by_token.is_empty() {
-            return Ok(found);
+            return Ok(());
         }
         let deleted: HashSet<String> = tokens
             .list_tombstones(backend, cipher)
@@ -147,21 +230,20 @@ impl ArchivedTraces {
         for (token, versions) in by_token {
             if !deleted.contains(&token) {
                 for key in versions.values().flat_map(|version| &version.keys) {
-                    found.skip(key, "its token isn't there, and nothing says that it was revoked");
+                    self.skip(key, "its token isn't there, and nothing says that it was revoked");
                 }
                 continue;
             }
-            let versions = found.openable(backend, cipher, versions.into_values()).await?;
+            let versions = self.openable(backend, cipher, versions.into_values()).await?;
             if !versions.is_empty() {
-                found.revoked.push(RevokedToken {
+                self.revoked.push(RevokedToken {
+                    kind,
                     uid: Uid::from(token),
                     versions,
                 });
             }
         }
-        found.skipped.sort();
-        found.skipped.dedup();
-        Ok(found)
+        Ok(())
     }
 
     /// The copies [`Self::purge`] deletes.
@@ -262,7 +344,7 @@ impl ArchivedTraces {
 
 /// `false`, with nothing deleted, if the token is there again.
 async fn forget(backend: &dyn Backend, token: &RevokedToken, copies: &mut usize) -> Result<bool> {
-    let key = PersonalAccessToken::COLLECTION.key(token.uid.as_str())?;
+    let key = token.kind.tokens().key(token.uid.as_str())?;
     if is_stored(backend, &key).await.context("looking for the token")? {
         return Ok(false);
     }
@@ -301,7 +383,7 @@ struct Parts<'a> {
 
 impl<'a> Parts<'a> {
     /// The version it is of in one of the `indexes`, and the uid of its token.
-    fn version(&self, indexes: &str) -> Option<(&'a str, Version)> {
+    fn version(&self, indexes: Indexes) -> Option<(&'a str, Version)> {
         let file = self.file;
         // s3db uses the second on a store that refuses a key as long as the first.
         let version = file
@@ -309,14 +391,13 @@ impl<'a> Parts<'a> {
             .or_else(|| file.strip_suffix(".time"))
             .or_else(|| file.strip_suffix(".json"))?;
         let is_shaped = !version.is_empty() && !version.starts_with('.');
-        if !is_shaped || !is_minted_uid(self.scope) || !is_minted_uid(self.name) {
+        if !is_shaped || !is_minted_uid(self.name) {
             return None;
         }
-        let scope = Uid::from(self.scope.to_string());
-        let (token, index) = if indexes == OWNER_INDEXES {
-            (self.name, access::owner_index(&scope))
-        } else {
-            (self.scope, access::created_index(&scope))
+        let index = indexes.of(self.scope)?;
+        let token = match indexes {
+            Indexes::Owner | Indexes::FederationOwner => self.name,
+            Indexes::Created => self.scope,
         };
         let version = Version {
             index,
