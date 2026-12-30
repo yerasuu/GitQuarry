@@ -956,11 +956,11 @@ async fn creating_and_revoking_a_token_is_audited() {
         .unwrap();
     let expiry = tokens[0].expires_at.as_deref().unwrap();
     let named = format!("token={uid} owner={owner}");
-    let made = format!(
-        "{named} by=password; grant: kind=git label=\"ci\" class=normal repos=[{proj}:reporter] namespaces=[] \
-         expires_at={expiry}"
-    );
-    for (entry, detail) in entries.iter().zip([made, named]) {
+    let grant =
+        format!("grant: kind=git label=\"ci\" class=normal repos=[{proj}:reporter] namespaces=[] expires_at={expiry}");
+    let made = format!("{named} by=password; {grant}");
+    let revoked = format!("{named} by=session; {grant}");
+    for (entry, detail) in entries.iter().zip([made, revoked]) {
         assert_eq!(entry.detail.as_deref(), Some(detail.as_str()));
         assert!(!detail.contains(&secret));
     }

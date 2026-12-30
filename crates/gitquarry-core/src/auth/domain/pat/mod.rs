@@ -3,8 +3,8 @@
 //! entities' shapes allow. See [`crate::domain::repo`]'s doc comment for
 //! the `domain`/`web` boundary this follows: transport-agnostic,
 //! `anyhow::Result`, no CSRF/session concerns, and nothing audited by itself:
-//! the caller does with [`record_created`], [`record_edited`] and
-//! [`record_renewed`], naming who confirmed it. Repo names are never
+//! the caller does with [`record_created`], [`record_edited`],
+//! [`record_renewed`] and [`record_revoked`], naming who confirmed it. Repo names are never
 //! resolved here — the caller (a web handler) resolves them to uids first,
 //! same convention federation's own `domain::token::create` follows.
 
@@ -19,7 +19,7 @@ pub use edit::{
 };
 use edit::{hold_to, lasts_longer};
 pub use places::{MAX_PLACES_PER_TOKEN, Selection, candidate_repos, place_name};
-pub use trail::{record_created, record_edited, record_renewed};
+pub use trail::{record_created, record_edited, record_renewed, record_revoked};
 
 use crate::app::AppContext;
 use crate::auth::access;

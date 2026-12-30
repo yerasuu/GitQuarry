@@ -550,3 +550,80 @@ async fn the_audit_says_all_a_token_may_do_once_edited_or_renewed() {
         assert!(!detail.contains(&secret) && !detail.contains(&stored.token_hash));
     }
 }
+
+/// Revoking leaves no token to look at, so the entry tells all it could do, and
+/// a group that can't be read costs it that name alone.
+#[tokio::test]
+async fn the_audit_says_all_a_token_could_do_once_revoked() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path()).await;
+    let ctx = &env.ctx;
+    let repo = owned_repo(ctx, "alice/proj").await.uid;
+    let selection = Selection {
+        repos: BTreeMap::from([(repo.clone(), Reporter)]),
+        namespaces: BTreeMap::from([(env.alice.clone(), Reporter), (env.team.uid.clone(), Developer)]),
+    };
+    let scopes = [ApiScope::RepoWrite, ApiScope::RepoCreate, ApiScope::AccountWrite];
+    let grant = ApiGrant {
+        create_in: Some(CreateIn::Listed(BTreeSet::from([env.team.uid.clone()]))),
+        adds_created: true,
+        ..ApiGrant::from(Permissions::from(BTreeSet::from(scopes)))
+    };
+    let make = async |label| {
+        let grant = Some(grant.clone());
+        let made = pat::create_over(ctx, &env.alice, label, selection.clone(), grant, Lifetime::Default);
+        made.await.unwrap().unwrap()
+    };
+    let (other, _) = make("agent").await;
+    let (caller, secret) = make("caller").await;
+
+    let backend = ctx.backend();
+    for (uri, token, team_is_readable) in [(other.uid.as_str(), &other, true), ("self", &caller, false)] {
+        if !team_is_readable {
+            let key = ".conf/groups/team.json";
+            let (_, etag) = backend.get(key).await.unwrap();
+            assert!(etag.is_some(), "{key} is where the group is");
+            let _ = backend
+                .put_cas(key, b"damaged".to_vec(), etag.as_deref())
+                .await
+                .unwrap();
+        }
+        let uri = format!("/tokens/{uri}");
+        let page = env.call(Method::DELETE, &uri, &secret, String::new()).await;
+        assert_eq!(page.status, StatusCode::OK, "{uri}: {}", page.body);
+        let stored = access::get_pat(backend.as_ref(), &ctx.cipher, token.uid.as_str()).await;
+        assert!(stored.unwrap().is_none());
+
+        let trail = audit::list_recent(&ctx.backend(), &ctx.cipher).await.unwrap();
+        let entry = trail
+            .iter()
+            .find(|entry| entry.action == "pat.revoke" && entry.target == token.uid.as_str())
+            .unwrap();
+        assert_eq!(entry.actor, "alice");
+        let detail = entry.detail.as_deref().unwrap();
+        let team = if team_is_readable {
+            format!("{}(\"team\")", env.team.uid)
+        } else {
+            env.team.uid.to_string()
+        };
+        let mut named = [
+            format!("{}(\"alice\"):reporter", env.alice),
+            format!("{team}:developer"),
+        ];
+        named.sort();
+        for part in [
+            format!(
+                "token={} owner={} by=token:{}; grant: kind=api ",
+                token.uid, env.alice, caller.uid
+            ),
+            format!(" label={:?} class=sensitive ", token.label),
+            " permissions=contents:write,".to_string(),
+            format!(" create_in=[{team}] adds_created=true "),
+            format!(" repos=[{repo}:reporter] namespaces=[{}] ", named.join(", ")),
+            format!(" expires_at={}", token.expires_at.as_deref().unwrap()),
+        ] {
+            assert!(detail.contains(&part), "no {part:?} in {detail}");
+        }
+        assert!(!detail.contains(&secret) && !detail.contains(&token.token_hash));
+    }
+}

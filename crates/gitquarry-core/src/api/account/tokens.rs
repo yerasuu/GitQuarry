@@ -255,14 +255,7 @@ pub(in crate::api) async fn revoke_token(
             if mode == Mode::Apply {
                 let revoked = pat::revoke(ctx, &token.owner_uid, token.uid.as_str(), false).await;
                 let kept = kept_after_revoke(revoked)?;
-                let detail = Some(format!("token={} owner={}", token.uid, token.owner_uid));
-                if token.uid == principal.token().uid {
-                    // The trail `record_account` writes to went with the
-                    // token, so only the instance-wide one is left.
-                    audit::record_in_instance_trail(ctx, principal, "pat.revoke", token.uid.as_str(), detail).await;
-                } else {
-                    audit::record_account(ctx, principal, "pat.revoke", token.uid.as_str(), detail).await;
-                }
+                audit::record_token_revocation(ctx, principal, &token).await;
                 if let Some(kept) = kept {
                     return Err(kept);
                 }

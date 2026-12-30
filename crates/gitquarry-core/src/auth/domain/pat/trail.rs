@@ -1,7 +1,8 @@
-//! What the instance-wide audit trail says of a token made, edited or renewed,
-//! whichever surface it was done through: who confirmed it and all the token can
-//! do from then on, since the token itself may be gone, or say something else, by
-//! the time somebody reads it. Never the secret nor its hash.
+//! What the instance-wide audit trail says of a token made, edited, renewed or
+//! revoked, whichever surface it was done through: who confirmed it and all the
+//! token can do from then on, or could until revoked, since the token itself may
+//! be gone, or say something else, by the time somebody reads it. Never the
+//! secret nor its hash.
 
 use super::edit::{Edited, EditedBy, repo_access};
 use crate::app::AppContext;
@@ -30,6 +31,14 @@ pub async fn record_edited(ctx: &AppContext, actor: &str, edited: &Edited, by: E
 /// The `pat.renew` entry of a renewal, as [`record_created`].
 pub async fn record_renewed(ctx: &AppContext, actor: &str, renewed: &Edited, by: EditedBy<'_>) {
     record_change(ctx, actor, "pat.renew", renewed, by).await;
+}
+
+/// The `pat.revoke` entry of `token` as it was before [`super::revoke`] took it,
+/// as [`record_created`]. Called after the revocation, which what can't be read
+/// for the entry therefore can't stop.
+pub async fn record_revoked(ctx: &AppContext, actor: &str, token: &PersonalAccessToken, by: EditedBy<'_>) {
+    let head = format!("token={} owner={} by={by}", token.uid, token.owner_uid);
+    record(ctx, actor, "pat.revoke", token, head).await;
 }
 
 async fn record_change(ctx: &AppContext, actor: &str, action: &str, edited: &Edited, by: EditedBy<'_>) {

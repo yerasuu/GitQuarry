@@ -15,6 +15,7 @@ use crate::app::AppContext;
 use crate::auth::access;
 use crate::auth::domain::pat::{self, Edited, EditedBy};
 use crate::auth::entities::Permission;
+use crate::auth::entities::PersonalAccessToken;
 use crate::storage::token_audit::{self, TokenEvent};
 use crate::storage::uid::Uid;
 use crate::storage::{audit, settings};
@@ -67,6 +68,16 @@ pub(super) async fn record_token_renewal(ctx: &AppContext, principal: &ApiPrinci
     let by = EditedBy::Token(&principal.token().uid);
     pat::record_renewed(ctx, &principal.user().username, renewed, by).await;
     record_in_token_trail(ctx, principal, "pat.renew", None).await;
+}
+
+/// A `pat.revoke` of `token`. The calling token revoking itself takes its own
+/// trail with it, so only the instance-wide entry is left of that.
+pub(super) async fn record_token_revocation(ctx: &AppContext, principal: &ApiPrincipal, token: &PersonalAccessToken) {
+    let by = EditedBy::Token(&principal.token().uid);
+    pat::record_revoked(ctx, &principal.user().username, token, by).await;
+    if token.uid != principal.token().uid {
+        record_in_token_trail(ctx, principal, "pat.revoke", None).await;
+    }
 }
 
 /// The instance-wide entry alone, for a write that leaves the token no trail of

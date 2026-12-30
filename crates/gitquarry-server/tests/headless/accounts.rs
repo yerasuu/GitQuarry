@@ -230,6 +230,15 @@ async fn tokens_are_created_listed_and_revoked() {
     ] {
         assert!(detail.contains(&part), "no {part:?} in {detail}");
     }
+    let revoked = entries.iter().find(|e| e.action == "pat.revoke").unwrap();
+    let detail = revoked.detail.as_deref().unwrap();
+    for part in [
+        format!("token={} owner=", ci[0]),
+        " by=operator; grant: kind=git label=\"ci\" class=normal ".to_string(),
+        format!(" repos=[{hidden}:developer] namespaces=[] expires_at={}", ci[6]),
+    ] {
+        assert!(detail.contains(&part), "no {part:?} in {detail}");
+    }
 }
 
 #[tokio::test]

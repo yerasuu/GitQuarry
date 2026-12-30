@@ -399,7 +399,7 @@ async fn revoke_token(ctx: &AppContext, me: &User, uid: &str, locale: Locale) ->
         access::get_pat(ctx.backend().as_ref(), &ctx.cipher, uid).await
     };
     if let (Some(token), Ok(None)) = (&revocable, &left) {
-        record_revoked(ctx, me, token).await;
+        domain::pat::record_revoked(ctx, &me.username, token, EditedBy::Session).await;
     }
     let Err(error) = outcome else {
         return Ok(t::token_revoked(locale));
@@ -410,19 +410,6 @@ async fn revoke_token(ctx: &AppContext, me: &User, uid: &str, locale: Locale) ->
         Ok(None) => t::revoke_copy_left(locale),
         Err(e) => failed(&e, locale),
     })
-}
-
-/// The entry `gitquarry token` writes for the same change.
-async fn record_revoked(ctx: &AppContext, me: &User, token: &PersonalAccessToken) {
-    gitquarry_core::storage::audit::record(
-        ctx.backend().as_ref(),
-        &ctx.cipher,
-        &me.username,
-        "pat.revoke",
-        token.uid.as_str(),
-        Some(format!("token={} owner={}", token.uid, token.owner_uid)),
-    )
-    .await;
 }
 
 /// A token just made, for the one answer that shows its secret.

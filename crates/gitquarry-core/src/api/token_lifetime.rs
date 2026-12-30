@@ -155,8 +155,7 @@ pub(super) async fn revoke(
             if mode == Mode::Apply {
                 let revoked = pat::revoke(ctx, &principal.user().uid, token.uid.as_str(), false).await;
                 let kept = kept_after_revoke(revoked)?;
-                let detail = Some(format!("token={}", token.uid));
-                audit::record_in_instance_trail(ctx, principal, "pat.revoke", token.uid.as_str(), detail).await;
+                audit::record_token_revocation(ctx, principal, token).await;
                 if let Some(kept) = kept {
                     return Err(kept);
                 }
