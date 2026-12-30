@@ -322,3 +322,129 @@ async fn edit_narrows_a_token_and_never_widens_it() {
     let human = server.gq_as(&writer, &["token", "edit", uid, "--label", "x"]).await;
     assert!(human.ok().stdout.starts_with("Edited token "), "{}", human.stdout);
 }
+
+/// The uid of the token `secret`.
+async fn uid_of(server: &Server, secret: &str) -> String {
+    let status = server.gq_as(secret, &["auth", "status", "--json"]).await;
+    status.ok().json()["whoami"]["token"]["uid"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn edit_widens_up_to_the_caller_and_shows_where_a_token_reaches() {
+    use gitquarry_core::auth::domain::pat::{self, Edit, Widening};
+    use gitquarry_core::auth::entities::{ApiScope, Permission};
+    use std::collections::BTreeMap;
+    let server = Server::start().await;
+    gitquarry_core::domain::repo::create(&server.ctx, "alice/two", None, None, None, Visibility::Private)
+        .await
+        .unwrap()
+        .unwrap();
+    let writer = server
+        .token_with(
+            &[REPO, "alice/two"],
+            &[ApiScope::AccountWrite, ApiScope::RepoAdmin],
+            &[],
+        )
+        .await;
+    let status = server.gq_as(&writer, &["auth", "status", "--json"]).await;
+    let whoami = status.ok().json()["whoami"].clone();
+    let alice = whoami["user"]["uid"].as_str().unwrap().to_string();
+    let writer_uid = whoami["token"]["uid"].as_str().unwrap().to_string();
+    let owner = gitquarry_core::storage::uid::Uid::from(alice.clone());
+    let place = Edit {
+        namespaces: Some(BTreeMap::from([(owner.clone(), Permission::Owner)])),
+        ..Edit::default()
+    };
+    pat::edit(&server.ctx, &owner, &writer_uid, &place, Widening::Confirmed)
+        .await
+        .unwrap();
+
+    let target = server.token_with(&[REPO], &[ApiScope::RepoRead], &[]).await;
+    let uid = uid_of(&server, &target).await;
+    let edit = async |rest: &[&str]| {
+        let mut args = vec!["token", "edit", uid.as_str(), "--json"];
+        args.extend_from_slice(rest);
+        server.gq_as(&writer, &args).await
+    };
+
+    // The other was made to outlast the caller, which it may not once given more.
+    edit(&["--add-repo", "alice/two"]).await.exits(3);
+    let added = edit(&["--add-repo", "alice/two", "--expires-days", "20"]).await;
+    let repos = added.ok().json()["repos"].clone();
+    let mut tiers: Vec<_> = repos
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|repo| repo["ceiling"].as_str().unwrap())
+        .collect();
+    tiers.sort_unstable();
+    assert_eq!(tiers, ["owner", "reporter"]);
+
+    let removed = edit(&["--remove-permission", "releases:read"]).await;
+    let held = serde_json::json!({"contents": "read", "merge_requests": "read"});
+    assert_eq!(removed.ok().json()["permissions"], held);
+    edit(&["--remove-permission", "releases:read"]).await.exits(2);
+    edit(&["--remove-permission", "contents:write"]).await.exits(2);
+
+    let namespace = format!("{alice}:reporter");
+    let placed = edit(&["--namespace", &namespace]).await;
+    let namespaces = serde_json::json!([{"uid": alice, "ceiling": "reporter"}]);
+    assert_eq!(placed.ok().json()["namespaces"], namespaces);
+    let listed = server.gq_as(&writer, &["token", "list"]).await;
+    let line = format!("namespaces {alice}:reporter");
+    assert!(listed.ok().stdout.contains(&line), "{}", listed.stdout);
+    let viewed = server.gq_as(&writer, &["token", "view", &uid]).await;
+    let line = format!("Namespaces: {alice}:reporter\n");
+    assert!(viewed.ok().stdout.contains(&line), "{}", viewed.stdout);
+    let status = server.gq_as(&target, &["auth", "status"]).await;
+    assert!(
+        status.ok().stdout.contains("Namespaces:\n  alice  reporter"),
+        "{}",
+        status.stdout
+    );
+    let cleared = edit(&["--no-namespaces"]).await;
+    assert_eq!(cleared.ok().json()["namespaces"], serde_json::json!([]));
+
+    let forks = edit(&[
+        "--permission",
+        "contents:read",
+        "--permission",
+        "fork:write",
+        "--adds-created",
+        "true",
+    ])
+    .await;
+    assert_eq!(forks.ok().json()["adds_created"], true);
+    let viewed = server.gq_as(&writer, &["token", "view", &uid]).await;
+    assert!(viewed.ok().stdout.contains("Adds made:  true"), "{}", viewed.stdout);
+    let forks = edit(&["--adds-created", "false"]).await;
+    assert_eq!(forks.ok().json()["adds_created"], false);
+
+    // What the caller lacks is refused, with where to go for it.
+    let wider = edit(&["--permission", "packages:read", "--packages-in", "own"]).await;
+    wider.exits(3);
+    let hint = wider.json()["error"]["hint"].as_str().unwrap().to_string();
+    assert!(hint.contains("/_account/pat"), "{hint}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_token_takes_from_itself_without_a_uid_and_never_gives_itself_more() {
+    let server = Server::start().await;
+    let before = server.gq(&["auth", "status", "--json"]).await;
+    assert_eq!(before.ok().json()["whoami"]["token"]["permissions"]["merge"], "write");
+
+    let narrowed = server
+        .gq(&["token", "edit", "--remove-permission", "merge:write", "--json"])
+        .await;
+    assert_eq!(narrowed.ok().json()["permissions"]["merge"], serde_json::Value::Null);
+    assert_eq!(narrowed.json()["current"], true);
+
+    let wider = server
+        .gq(&["token", "edit", "--permission", "merge:write", "--json"])
+        .await;
+    wider.exits(3);
+    server.gq(&["token", "edit"]).await.exits(2);
+}

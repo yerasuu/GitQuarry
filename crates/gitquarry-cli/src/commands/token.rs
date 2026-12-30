@@ -3,7 +3,7 @@ use crate::cli::{ConfirmArgs, PageArgs, WriteArgs, outcome};
 use crate::client::{Client, RepoName, append_query};
 use crate::error::{Error, Result};
 use crate::{output, paging};
-use clap::{Subcommand, ValueEnum};
+use clap::{Args, Subcommand, ValueEnum};
 use reqwest::Method;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -32,7 +32,7 @@ pub enum Command {
     /// Your tokens (tokens:read), or a user's as an admin (admin_tokens:read); never a secret
     #[command(after_help = "\
 Lists every token of yours, this one marked current: git and API tokens,
-what they may do and until when. --user lists another user's, for an
+what they may do, where and until when. --user lists another user's, for an
 instance admin with admin_tokens:read.
 
 Examples:
@@ -92,10 +92,13 @@ Examples:
         #[command(flatten)]
         page: PageArgs,
     },
-    /// Change a token of yours that has no more than this one, keeping its secret (tokens:write)
+    /// Change a token of yours, this one by default, keeping its secret (tokens:write)
     #[command(after_help = "\
-Changes what is given and leaves the rest. Any --repo, or any --permission,
-takes the place of all the token has; --path takes the place of one repo's paths.
+Changes what is given and leaves the rest. Any --repo, --namespace or
+--permission takes the place of all of that kind the token has; --add-repo and
+--remove-permission change one and keep the others; --path takes the place of
+one repo's paths. Without a uid it changes this token, which may only take from
+itself. --add-repo, --path and --repo on it need tokens:read.
 This token must have every permission, repo, tier and path the other has, even to
 take from it or rename it, so it never edits a git token. A new permission or
 repo, a higher tier, another path or a later expiry is refused unless this token
@@ -115,40 +118,11 @@ Examples:
   gq token edit <uid> --label ci
   gq token edit <uid> --permission contents:read --expires-days 7 --dry-run
   gq token edit <uid> --repo team/web:developer --repo team/api:reporter
+  gq token edit <uid> --add-repo team/api:developer
+  gq token edit <uid> --namespace <group-uid>:reporter
+  gq token edit --remove-permission issues:write
   gq token edit <uid> --repo team/web:reporter --path team/web:docs")]
-    Edit {
-        /// The token's uid, as `gq token list` shows it
-        uid: String,
-        /// Its new label
-        #[arg(long, value_name = "TEXT")]
-        label: Option<String>,
-        /// A permission it is to have, such as contents:read; repeat for each one
-        #[arg(long = "permission", value_name = "RESOURCE:LEVEL", value_parser = parse_permission)]
-        permissions: Vec<(String, String)>,
-        /// Where it creates repos: `own`, or the uid of a group or of its owner; repeat for each uid
-        #[arg(long, value_name = "PLACE")]
-        create_in: Vec<String>,
-        /// Which groups it reaches: `own`, or a group's uid; repeat for each uid
-        #[arg(long, value_name = "PLACE")]
-        groups: Vec<String>,
-        /// Whose packages it reaches: `own`, or the uid of a group or of its owner; repeat for each uid
-        #[arg(long, value_name = "PLACE")]
-        packages_in: Vec<String>,
-        /// The older name of what --permission gives, such as repo:read; repeat for each one
-        #[arg(long = "scope", value_name = "SCOPE", conflicts_with_all = ["permissions", "create_in", "groups"])]
-        scopes: Vec<String>,
-        /// A repo it is to have, by uid or namespace/name, and the most it may do there; repeat for each one
-        #[arg(long = "repo", value_name = "REPO:TIER", value_parser = parse_repo_tier)]
-        repos: Vec<(String, Tier)>,
-        /// A path it is to have in a repo, by uid or namespace/name; repeat for each one
-        #[arg(long = "path", value_name = "REPO:PATH", value_parser = parse_repo_path)]
-        paths: Vec<(String, String)>,
-        /// Days from now the token expires, no later than this one if that is later than it would
-        #[arg(long, value_name = "N")]
-        expires_days: Option<u32>,
-        #[command(flatten)]
-        write: WriteArgs,
-    },
+    Edit(Box<EditArgs>),
     /// Push a token's expiry to N days from now (default 90, or 30 for a sensitive or an administration one)
     #[command(after_help = "\
 Sets the expiry, it doesn't add to it: fewer days than the token has left
@@ -201,6 +175,59 @@ Examples:
     },
 }
 
+#[derive(Debug, Args)]
+pub struct EditArgs {
+    /// The token's uid, as `gq token list` shows it (default: this token)
+    uid: Option<String>,
+    /// Its new label
+    #[arg(long, value_name = "TEXT")]
+    label: Option<String>,
+    /// A permission it is to have, such as contents:read; repeat for each one
+    #[arg(long = "permission", value_name = "RESOURCE:LEVEL", value_parser = parse_permission)]
+    permissions: Vec<(String, String)>,
+    /// A permission to take off it, with the whole resource; repeat for each one
+    #[arg(long = "remove-permission", value_name = "RESOURCE:LEVEL", value_parser = parse_permission,
+          conflicts_with_all = ["permissions", "scopes"])]
+    removed: Vec<(String, String)>,
+    /// Whether it may add to itself the repos it makes (`repo:create`, `fork:write`)
+    #[arg(long, value_name = "BOOL", conflicts_with = "scopes")]
+    adds_created: Option<bool>,
+    /// Where it creates repos: `own`, or the uid of a group or of its owner; repeat for each uid
+    #[arg(long, value_name = "PLACE")]
+    create_in: Vec<String>,
+    /// Which groups it reaches: `own`, or a group's uid; repeat for each uid
+    #[arg(long, value_name = "PLACE")]
+    groups: Vec<String>,
+    /// Whose packages it reaches: `own`, or the uid of a group or of its owner; repeat for each uid
+    #[arg(long, value_name = "PLACE")]
+    packages_in: Vec<String>,
+    /// The older name of what --permission gives, such as repo:read; repeat for each one
+    #[arg(long = "scope", value_name = "SCOPE", conflicts_with_all = ["permissions", "create_in", "groups"])]
+    scopes: Vec<String>,
+    /// A repo it is to have, by uid or namespace/name, and the most it may do there; repeat for each one
+    #[arg(long = "repo", value_name = "REPO:TIER", value_parser = parse_repo_tier)]
+    repos: Vec<(String, Tier)>,
+    /// A repo to add to those it has, or give another tier; without TIER a new one gets reporter
+    #[arg(long = "add-repo", value_name = "REPO[:TIER]", value_parser = parse_added_repo,
+          conflicts_with = "repos")]
+    added_repos: Vec<(String, Option<Tier>)>,
+    /// A group or personal namespace it is to have, by uid, and the most it may do in its repos; repeat for
+    /// each one: they take the place of all it has
+    #[arg(long = "namespace", value_name = "UID:TIER", value_parser = parse_repo_tier)]
+    namespaces: Vec<(String, Tier)>,
+    /// Take every group and personal namespace off it
+    #[arg(long, conflicts_with = "namespaces")]
+    no_namespaces: bool,
+    /// A path it is to have in a repo, by uid or namespace/name; repeat for each one
+    #[arg(long = "path", value_name = "REPO:PATH", value_parser = parse_repo_path)]
+    paths: Vec<(String, String)>,
+    /// Days from now the token expires, no later than this one if that is later than it would
+    #[arg(long, value_name = "N")]
+    expires_days: Option<u32>,
+    #[command(flatten)]
+    write: WriteArgs,
+}
+
 fn parse_permission(raw: &str) -> std::result::Result<(String, String), String> {
     raw.split_once(':')
         .map(|(resource, level)| (resource.to_string(), level.to_string()))
@@ -214,6 +241,13 @@ fn parse_repo_tier(raw: &str) -> std::result::Result<(String, Tier), String> {
     Ok((repo.to_string(), Tier::from_str(tier, false)?))
 }
 
+fn parse_added_repo(raw: &str) -> std::result::Result<(String, Option<Tier>), String> {
+    match raw.rsplit_once(':') {
+        Some(_) => parse_repo_tier(raw).map(|(repo, tier)| (repo, Some(tier))),
+        None => Ok((raw.to_string(), None)),
+    }
+}
+
 /// Split at the first `:`, which neither a uid nor a repo's name holds and a
 /// path may.
 fn parse_repo_path(raw: &str) -> std::result::Result<(String, String), String> {
@@ -222,12 +256,13 @@ fn parse_repo_path(raw: &str) -> std::result::Result<(String, String), String> {
         .ok_or_else(|| format!("`{raw}` is not REPO:PATH"))
 }
 
-/// The `repos` of an edit of the token `uid`: those of `tiers`, or every one
-/// it names now when only paths are given, since the API takes the whole list.
+/// The `repos` of an edit of the token `uid`: those of `tiers`, or else every
+/// one it names now with those of `added`, since the API takes the whole list.
 async fn edited_repos(
     client: &Client,
     uid: &str,
     tiers: &[(String, Tier)],
+    added: &[(String, Option<Tier>)],
     paths: &[(String, String)],
 ) -> Result<Vec<Value>> {
     let mut ceilings = BTreeMap::new();
@@ -238,6 +273,19 @@ async fn edited_repos(
         let token = client.get(client.url(&["tokens", uid])?).await?;
         for repo in token["repos"].as_array().into_iter().flatten() {
             ceilings.insert(output::field(repo, "repo_uid"), repo["ceiling"].clone());
+        }
+    }
+    for (repo, tier) in added {
+        let repo_uid = repo_uid(client, repo).await?;
+        match tier {
+            Some(tier) => {
+                ceilings.insert(repo_uid, json!(tier.as_str()));
+            }
+            None => {
+                ceilings
+                    .entry(repo_uid)
+                    .or_insert_with(|| json!(Tier::Reporter.as_str()));
+            }
         }
     }
     let mut lists = BTreeMap::<String, Vec<&str>>::new();
@@ -256,6 +304,26 @@ async fn edited_repos(
         repo
     });
     Ok(repos.collect())
+}
+
+/// What is left of the permissions of `token` without those of `removed`. Taking
+/// `read` or `write` takes the resource, so nothing nobody asked to keep stays.
+fn without_permissions(token: &Value, removed: &[(String, String)]) -> Result<BTreeMap<String, String>> {
+    let held: BTreeMap<String, String> = token["permissions"]
+        .as_object()
+        .ok_or_else(|| Error::usage("a git token has no permissions"))?
+        .iter()
+        .filter_map(|(resource, level)| Some((resource.clone(), level.as_str()?.to_string())))
+        .collect();
+    let mut left = held.clone();
+    for (resource, level) in removed {
+        let has = held.get(resource);
+        if !has.is_some_and(|has| has == level || (has == "write" && level == "read")) {
+            return Err(Error::usage(format!("the token doesn't have {resource}:{level}")));
+        }
+        left.remove(resource);
+    }
+    Ok(left)
 }
 
 pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
@@ -284,11 +352,12 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
                             label,
                             output::field(token, "kind"),
                             output::permissions(token),
+                            output::selection(token),
                             output::field(token, "expires_at"),
                         ]
                     })
                     .collect();
-                output::table(&["UID", "LABEL", "KIND", "MAY", "EXPIRES"], &rows)
+                output::table(&["UID", "LABEL", "KIND", "MAY", "WHERE", "EXPIRES"], &rows)
             });
             ctx.out.more(&body);
         }
@@ -332,79 +401,7 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
             });
             ctx.out.more(&body);
         }
-        Command::Edit {
-            uid,
-            label,
-            permissions,
-            create_in,
-            groups,
-            packages_in,
-            scopes,
-            repos,
-            paths,
-            expires_days,
-            write,
-        } => {
-            let mut fields = Map::new();
-            if let Some(label) = label {
-                fields.insert("label".into(), json!(label));
-            }
-            if !permissions.is_empty() {
-                let given = permissions.len();
-                let permissions: BTreeMap<_, _> = permissions.into_iter().collect();
-                if permissions.len() != given {
-                    return Err(Error::usage(
-                        "--permission names a resource twice: give it one level, and `write` includes `read`",
-                    ));
-                }
-                fields.insert("permissions".into(), json!(permissions));
-            }
-            for (key, given) in [
-                ("create_in", create_in),
-                ("groups", groups),
-                ("packages_in", packages_in),
-            ] {
-                match given.as_slice() {
-                    [] => {}
-                    [all] if matches!(all.as_str(), "own" | "instance") => {
-                        fields.insert(key.into(), json!(all));
-                    }
-                    uids => {
-                        fields.insert(key.into(), json!({ "listed": uids }));
-                    }
-                }
-            }
-            if !scopes.is_empty() {
-                fields.insert("scopes".into(), json!(scopes));
-            }
-            if !repos.is_empty() || !paths.is_empty() {
-                let repos = edited_repos(&client, &uid, &repos, &paths).await?;
-                fields.insert("repos".into(), json!(repos));
-            }
-            if let Some(days) = expires_days {
-                fields.insert("expires_days".into(), json!(days));
-            }
-            if fields.is_empty() {
-                return Err(Error::usage(
-                    "nothing to change: give --label, --permission, --repo, --path or --expires-days",
-                ));
-            }
-            let url = client.url(&["tokens", &uid])?;
-            let body = client
-                .write(Method::PATCH, url, Some(&Value::Object(fields)), &write)
-                .await?;
-            ctx.out.show(&body, |body| {
-                format!(
-                    "{}\n\n{}",
-                    outcome(
-                        &write,
-                        &format!("Edited token {uid}"),
-                        &format!("Would leave token {uid} as:")
-                    ),
-                    describe(body)
-                )
-            });
-        }
+        Command::Edit(args) => edit(&client, ctx, *args).await?,
         Command::Renew { uid, days, write } => {
             let mut fields = Map::new();
             if let Some(days) = days {
@@ -453,6 +450,115 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
             });
         }
     }
+    Ok(())
+}
+
+async fn edit(client: &Client, ctx: &Ctx, args: EditArgs) -> Result<()> {
+    let EditArgs {
+        uid,
+        label,
+        permissions,
+        create_in,
+        groups,
+        packages_in,
+        scopes,
+        removed,
+        adds_created,
+        repos,
+        added_repos,
+        namespaces,
+        no_namespaces,
+        paths,
+        expires_days,
+        write,
+    } = args;
+    // This token's own permissions take no `tokens:read` to learn.
+    let (uid, own) = match uid {
+        Some(uid) => (uid, None),
+        None => {
+            let mut url = client.url(&["whoami"])?;
+            url.query_pairs_mut().append_pair("limit", "1");
+            let token = client.get(url).await?["token"].take();
+            (output::field(&token, "uid"), Some(token))
+        }
+    };
+    let mut fields = Map::new();
+    if let Some(label) = label {
+        fields.insert("label".into(), json!(label));
+    }
+    if !permissions.is_empty() {
+        let given = permissions.len();
+        let permissions: BTreeMap<_, _> = permissions.into_iter().collect();
+        if permissions.len() != given {
+            return Err(Error::usage(
+                "--permission names a resource twice: give it one level, and `write` includes `read`",
+            ));
+        }
+        fields.insert("permissions".into(), json!(permissions));
+    }
+    if !removed.is_empty() {
+        let token = match own {
+            Some(token) => token,
+            None => client.get(client.url(&["tokens", &uid])?).await?,
+        };
+        fields.insert("permissions".into(), json!(without_permissions(&token, &removed)?));
+    }
+    if let Some(adds_created) = adds_created {
+        fields.insert("adds_created".into(), json!(adds_created));
+    }
+    if !namespaces.is_empty() || no_namespaces {
+        let namespaces: Vec<Value> = namespaces
+            .iter()
+            .map(|(uid, tier)| json!({ "uid": uid, "ceiling": tier.as_str() }))
+            .collect();
+        fields.insert("namespaces".into(), json!(namespaces));
+    }
+    for (key, given) in [
+        ("create_in", create_in),
+        ("groups", groups),
+        ("packages_in", packages_in),
+    ] {
+        match given.as_slice() {
+            [] => {}
+            [all] if matches!(all.as_str(), "own" | "instance") => {
+                fields.insert(key.into(), json!(all));
+            }
+            uids => {
+                fields.insert(key.into(), json!({ "listed": uids }));
+            }
+        }
+    }
+    if !scopes.is_empty() {
+        fields.insert("scopes".into(), json!(scopes));
+    }
+    if !repos.is_empty() || !added_repos.is_empty() || !paths.is_empty() {
+        let repos = edited_repos(client, &uid, &repos, &added_repos, &paths).await?;
+        fields.insert("repos".into(), json!(repos));
+    }
+    if let Some(days) = expires_days {
+        fields.insert("expires_days".into(), json!(days));
+    }
+    if fields.is_empty() {
+        return Err(Error::usage(
+            "nothing to change: give --label, --permission, --repo, --namespace, --path, --expires-days or \
+             another of the options of `gq token edit --help`",
+        ));
+    }
+    let url = client.url(&["tokens", &uid])?;
+    let body = client
+        .write(Method::PATCH, url, Some(&Value::Object(fields)), &write)
+        .await?;
+    ctx.out.show(&body, |body| {
+        format!(
+            "{}\n\n{}",
+            outcome(
+                &write,
+                &format!("Edited token {uid}"),
+                &format!("Would leave token {uid} as:")
+            ),
+            describe(body)
+        )
+    });
     Ok(())
 }
 
@@ -529,6 +635,8 @@ fn describe(token: &Value) -> String {
         format!("Creates in: {}", output::places(token, "create_in")),
         format!("Groups:     {}", output::places(token, "groups")),
         format!("Packages:   {}", output::places(token, "packages_in")),
+        format!("Namespaces: {}", output::namespaces(token)),
+        format!("Adds made:  {}", output::field(token, "adds_created")),
         format!("Expires:    {}", output::field(token, "expires_at")),
         format!("Last used:  {}", output::field(token, "last_used_at")),
         String::new(),

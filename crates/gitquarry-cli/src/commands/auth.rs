@@ -162,7 +162,37 @@ async fn status(ctx: &Ctx) -> Result<()> {
                 output::field(token, "expires_at")
             ),
             format!("May:     {}", output::permissions(token)),
+            format!("Class:   {}", output::field(token, "class")),
         ];
+        for (key, label) in [
+            ("create_in", "Creates in"),
+            ("groups", "Groups"),
+            ("packages_in", "Packages in"),
+        ] {
+            if !token[key].is_null() {
+                lines.push(format!("{label}: {}", output::places(token, key)));
+            }
+        }
+        if token["adds_created"].as_bool() == Some(true) {
+            lines.push("Adds to itself the repos it makes".to_string());
+        }
+        let namespaces: Vec<String> = token["namespaces"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|place| {
+                // `namespace` is null once it gives the token nothing.
+                let name = match &place["namespace"] {
+                    Value::Null => format!("{} (gives nothing now)", output::field(place, "uid")),
+                    _ => output::field(place, "namespace"),
+                };
+                format!("  {name}  {}", output::field(place, "ceiling"))
+            })
+            .collect();
+        if !namespaces.is_empty() {
+            lines.push("Namespaces:".to_string());
+            lines.extend(namespaces);
+        }
         let repos: Vec<String> = output::items(&whoami["repos"])
             .iter()
             .map(|repo| {

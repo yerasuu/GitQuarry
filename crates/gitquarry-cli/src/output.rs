@@ -235,6 +235,50 @@ pub fn places(token: &Value, key: &str) -> String {
     }
 }
 
+/// The groups and personal namespaces `token` names, as in `<uid>:developer`;
+/// `-` for none.
+pub fn namespaces(token: &Value) -> String {
+    let named: Vec<String> = token["namespaces"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|place| format!("{}:{}", field(place, "uid"), field(place, "ceiling")))
+        .collect();
+    if named.is_empty() {
+        "-".to_string()
+    } else {
+        named.join(", ")
+    }
+}
+
+/// Everywhere `token` reaches, in one line: how many repos it names, its
+/// namespaces and where its other permissions are held; `-` for nowhere.
+pub fn selection(token: &Value) -> String {
+    let mut parts = Vec::new();
+    match token["repos"].as_array().map_or(0, Vec::len) {
+        0 => {}
+        1 => parts.push("1 repo".to_string()),
+        repos => parts.push(format!("{repos} repos")),
+    }
+    if token["namespaces"].as_array().is_some_and(|named| !named.is_empty()) {
+        parts.push(format!("namespaces {}", namespaces(token)));
+    }
+    for (key, label) in [
+        ("create_in", "creates in"),
+        ("groups", "groups"),
+        ("packages_in", "packages"),
+    ] {
+        if !token[key].is_null() {
+            parts.push(format!("{label} {}", places(token, key)));
+        }
+    }
+    if parts.is_empty() {
+        "-".to_string()
+    } else {
+        parts.join("; ")
+    }
+}
+
 /// The `items` array of a listing, empty when absent.
 pub fn items(body: &Value) -> &[Value] {
     body.get("items").and_then(Value::as_array).map_or(&[], Vec::as_slice)
