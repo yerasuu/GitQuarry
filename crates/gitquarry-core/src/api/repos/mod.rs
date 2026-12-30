@@ -16,7 +16,7 @@ mod write;
 pub(super) use read::{list, view};
 pub(super) use write::{create, fork, update};
 
-use super::auth::{ApiPrincipal, Area};
+use super::auth::{ApiPrincipal, Area, enough};
 use super::error::{ApiError, ErrorCode};
 use super::resource::{Id, Operation, Resource, Stamps};
 use crate::app::{AppContext, ResolvedRepo};
@@ -24,13 +24,16 @@ use crate::auth::entities::Permission;
 use crate::auth::token_permissions::{Level, Subject};
 use crate::client_url;
 use crate::storage::entities::{RepoConfig, Visibility};
+use crate::storage::even_reads::EvenReads;
 use crate::storage::remote::Remote;
+use crate::storage::settings;
 use crate::storage::uid::Uid;
 use crate::validate;
 use axum::extract::{FromRequestParts, RawPathParams};
 use axum::http::HeaderMap;
 use axum::http::request::Parts;
 use gitquarry_wire::time::format_unix_secs;
+use gitquarry_wire::without_contents;
 use serde::Serialize;
 use std::convert::Infallible;
 
@@ -218,15 +221,16 @@ pub(in crate::api) fn parse_uid(raw: &str) -> Option<Uid> {
 }
 
 /// The repo `uid` names, if this request may do `op` on it in `area`, with
-/// the request's effective permission there. A uid the token doesn't name is
-/// refused before anything is read or, by a token with places, after the same
-/// reads as one of no repo, so the answer can't time whether the repo exists; a
+/// the request's effective permission there. A uid the token can have nothing to do
+/// with is refused before anything is read, and any other after the same reads as one of
+/// no repo ([`EvenReads`]), so the answer can't time whether the repo exists; a
 /// malformed, unknown, soft-deleted or unreadable one is the same [`no_such_repo`].
 ///
 /// # Errors
 ///
 /// `not_found` as above, `forbidden` for a readable repo where `op` needs
-/// more, `internal` on storage failures.
+/// more, `internal` on storage failures, and on a damaged repo for an owner of the
+/// token who may see it.
 pub(in crate::api) async fn repo(
     ctx: &AppContext,
     principal: &ApiPrincipal,
@@ -234,34 +238,80 @@ pub(in crate::api) async fn repo(
     RepoUid(uid): RepoUid,
     op: Operation,
 ) -> Result<(Target, Permission), ApiError> {
-    let uid = uid.ok_or_else(no_such_repo)?;
-    let ceiling = principal.ceiling_on_sent(ctx, area, &uid).await;
-    if ceiling.map_err(|e| ApiError::internal(&e))?.is_none() {
-        return Err(no_such_repo());
-    }
-    let resolved = ResolvedRepo {
-        remote: ctx.remote_for_uid(&uid),
-        uid,
-    };
-    let (config, config_etag) = resolved
-        .remote
-        .find_repo_config()
-        .await
-        .map_err(|e| ApiError::internal(&e))?
+    let uid = uid
+        .filter(|uid| principal.may_reach(area, uid))
         .ok_or_else(no_such_repo)?;
-    if config.deleted_at.is_some() || config.full_name.is_empty() {
+    let mut reads = EvenReads::new(ctx);
+    let found = reach(ctx, &mut reads, principal, area, &uid)
+        .await
+        .map_err(|e| ApiError::internal(&e))?;
+    let Some((config, etag, permission)) = found else {
+        let refused = async {
+            reads.fill_groups().await?;
+            reads.fill(1, 1).await
+        };
+        refused.await.map_err(|e| ApiError::internal(&e))?;
         return Err(no_such_repo());
-    }
-    let permission = principal
-        .require(ctx, area, &resolved.uid, &config.full_name, op.needs())
-        .await?;
+    };
+    let permission = enough(Some(permission), op.needs())?;
     let target = Target {
         full_name: config.full_name.clone(),
-        resolved,
+        resolved: ResolvedRepo {
+            remote: ctx.remote_for_uid(&uid),
+            uid,
+        },
         config,
-        config_etag: Some(config_etag),
+        config_etag: Some(etag),
     };
     Ok((target, permission))
+}
+
+/// The config of the repo `uid`, its etag and the request's permission there, if that
+/// lets it read the repo.
+async fn reach(
+    ctx: &AppContext,
+    reads: &mut EvenReads<'_>,
+    principal: &ApiPrincipal,
+    area: Area,
+    uid: &Uid,
+) -> anyhow::Result<Option<(RepoConfig, String, Permission)>> {
+    let read = settings::find_repo_config(reads.backend(), uid.as_str(), &ctx.cipher);
+    let found = match reads.read(read).await? {
+        Ok(found) => found,
+        Err(e) => return damaged(principal, uid, e).map(|()| None),
+    };
+    let Some((config, etag)) = found else {
+        return Ok(None);
+    };
+    if config.deleted_at.is_some() || config.full_name.is_empty() {
+        return Ok(None);
+    }
+    if let Some((namespace, _slug)) = config.full_name.rsplit_once('/') {
+        reads.read_groups(namespace).await?;
+    }
+    let permission = match principal.permission_by_config(ctx, area, uid, &config).await {
+        Ok(permission) => permission.filter(|&p| p >= Permission::Reporter),
+        Err(e) => return damaged(principal, uid, e).map(|()| None),
+    };
+    Ok(permission.map(|permission| (config, etag, permission)))
+}
+
+/// `error`, from the damaged records of the repo `uid`, for a token that names it whose
+/// owner has it for certain. To any other it would say that the repo exists, so it is
+/// logged and there is no such repo.
+fn damaged(principal: &ApiPrincipal, uid: &Uid, error: anyhow::Error) -> anyhow::Result<()> {
+    let (user, token) = (principal.user(), principal.token());
+    let is_granted = user.is_admin || user.repos.get(uid) >= Some(&Permission::Reporter);
+    if is_granted && token.scopes.contains_key(uid) {
+        return Err(error);
+    }
+    tracing::error!(
+        target: "gitquarry::api",
+        repo = %uid,
+        error = %without_contents(&error),
+        "a damaged repo is answered as one that doesn't exist"
+    );
+    Ok(())
 }
 
 /// The one answer for a repo this request can't see, whatever the reason,

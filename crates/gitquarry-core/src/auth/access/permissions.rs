@@ -242,6 +242,29 @@ pub async fn effective_permission_for_user(
     Ok(effective_permission(user, &chain, repo, &repo_uid, owner.as_ref()))
 }
 
+/// [`effective_permission_for_user`] for a caller that has read the config of the
+/// repo `repo_uid`, called `repo`, and gives the `owner` in it. Reads nothing but the
+/// groups in the name.
+///
+/// # Errors
+///
+/// A group can't be read.
+pub(crate) async fn permission_by_config(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    user: &User,
+    repo: &str,
+    repo_uid: &Uid,
+    owner: Option<&OwnerRef>,
+) -> Result<Option<Permission>> {
+    let chain = match repo.rsplit_once('/') {
+        Some((namespace, _slug)) => ancestor_group_chain(backend, cipher, namespace).await?,
+        None => Vec::new(),
+    };
+    let owner = owner.filter(|(OwnerRef::User(uid) | OwnerRef::Group(uid))| !uid.is_empty());
+    Ok(effective_permission(user, &chain, repo, repo_uid, owner))
+}
+
 /// [`effective_permission_for_user`], for a caller that only has `username`
 /// in hand (e.g. `git::ssh`'s auth path, before any `User` has been
 /// fetched at all) and needs the one extra lookup that implies.

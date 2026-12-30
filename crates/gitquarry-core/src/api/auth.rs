@@ -189,26 +189,6 @@ impl ApiPrincipal {
         Ok(repo.map(|repo| tier.min(repo)))
     }
 
-    /// [`Self::ceiling`] on a uid the request sent, which may be of no repo or of
-    /// one the token has nothing to do with: refusing either takes the same reads
-    /// ([`access::token_ceiling_on_sent`]).
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::ceiling`].
-    pub(super) async fn ceiling_on_sent(
-        &self,
-        ctx: &AppContext,
-        area: Area,
-        repo_uid: &Uid,
-    ) -> Result<Option<Permission>> {
-        let Some(tier) = tier(&self.reach, area) else {
-            return Ok(None);
-        };
-        let repo = access::token_ceiling_on_sent(ctx, &self.token, repo_uid).await?;
-        Ok(repo.map(|repo| tier.min(repo)))
-    }
-
     /// The most this token's permissions allow in `area` on any repo, before
     /// its ceiling on one applies; `None` without one in `area`. Never enough
     /// by itself to act on a repo.
@@ -243,6 +223,19 @@ impl ApiPrincipal {
         Ok(self.packages_ceiling().filter(|_| within))
     }
 
+    /// [`Self::packages_ceiling_in`] the last group of `chain`, which is its whole
+    /// `access::ancestor_group_chain`. Reads nothing.
+    pub fn packages_ceiling_over(&self, chain: &[Group]) -> Option<Permission> {
+        let is_within = match (self.reach.packages_in()?, chain.last()) {
+            (Within::Own, group) => group.is_some(),
+            (Within::Listed(places), Some(group)) => access::linked_groups(chain, &group.uid)
+                .iter()
+                .any(|group| places.contains(&group.uid)),
+            (Within::Listed(_), None) => false,
+        };
+        self.packages_ceiling().filter(|_| is_within)
+    }
+
     /// What this request may do in `area` on the repo: the owner's current
     /// permission on `full_name`, capped by [`Self::ceiling`] on `repo_uid`.
     /// The caller passes both because a token names repos by uid and
@@ -266,6 +259,41 @@ impl ApiPrincipal {
         Ok(owner.map(|p| p.min(ceiling)))
     }
 
+    /// [`Self::permission_on`] for the repo `repo_uid` whose `config` has just been
+    /// read, asking for nothing but that and the groups in its name.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::permission_on`].
+    pub(super) async fn permission_by_config(
+        &self,
+        ctx: &AppContext,
+        area: Area,
+        repo_uid: &Uid,
+        config: &RepoConfig,
+    ) -> Result<Option<Permission>> {
+        let Some(ceiling) = self.ceiling(ctx, area, repo_uid).await? else {
+            return Ok(None);
+        };
+        let (backend, owner) = (ctx.backend(), config.owner.as_ref());
+        let held = access::permission_by_config(
+            backend.as_ref(),
+            &ctx.cipher,
+            &self.user,
+            &config.full_name,
+            repo_uid,
+            owner,
+        );
+        Ok(held.await?.map(|p| p.min(ceiling)))
+    }
+
+    /// Whether the token may have anything to do with the repo `repo_uid`, as far as
+    /// can be told without reading it.
+    pub(super) fn may_reach(&self, area: Area, repo_uid: &Uid) -> bool {
+        self.scope_ceiling(area).is_some()
+            && (!self.token.namespaces.is_empty() || self.token.scopes.contains_key(repo_uid))
+    }
+
     /// [`Self::permission_on`], as the gate an endpoint puts before acting:
     /// the permission when it reaches `needed`. A repo the request can't
     /// even read is `not_found`, as a private repo is to a stranger, so a
@@ -287,15 +315,7 @@ impl ApiPrincipal {
             .permission_on(ctx, area, repo_uid, full_name)
             .await
             .map_err(|e| ApiError::internal(&e))?;
-        match permission {
-            Some(p) if p >= needed => Ok(p),
-            Some(p) if p >= Permission::Reporter => Err(ApiError::new(
-                ErrorCode::Forbidden,
-                "this token does not allow that on this repo",
-            )
-            .with_hint("the token's permissions, its ceiling on the repo, or its owner's permission are too low")),
-            _ => Err(super::repos::no_such_repo()),
-        }
+        enough(permission, needed)
     }
 
     /// Whether the token opens `path` in `repo_uid`, as [`Self::require_path`]
@@ -598,5 +618,18 @@ fn admit(ctx: &AppContext, parts: &Parts, principal: ApiPrincipal) -> Result<Api
         Err(limits::rate_limited("this token is over its request rate"))
     } else {
         Ok(principal)
+    }
+}
+
+/// `permission` when it reaches `needed`, or the refusal [`ApiPrincipal::require`] says.
+pub(super) fn enough(permission: Option<Permission>, needed: Permission) -> Result<Permission, ApiError> {
+    match permission {
+        Some(p) if p >= needed => Ok(p),
+        Some(p) if p >= Permission::Reporter => Err(ApiError::new(
+            ErrorCode::Forbidden,
+            "this token does not allow that on this repo",
+        )
+        .with_hint("the token's permissions, its ceiling on the repo, or its owner's permission are too low")),
+        _ => Err(super::repos::no_such_repo()),
     }
 }

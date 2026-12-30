@@ -79,22 +79,27 @@ pub async fn ancestor_group_chain(backend: &dyn Backend, cipher: &Cipher, namesp
 ///
 /// A group can't be read.
 pub async fn enclosing_groups(backend: &dyn Backend, cipher: &Cipher, name: &str, uid: &Uid) -> Result<Vec<Group>> {
-    let mut expected = Some(uid.clone());
-    let mut enclosing = ancestor_group_chain(backend, cipher, name).await?;
-    enclosing.reverse();
-    if enclosing.first().is_none_or(|group| group.name != name) {
+    let chain = ancestor_group_chain(backend, cipher, name).await?;
+    if chain.last().is_none_or(|group| group.name != name) {
         return Ok(Vec::new());
     }
-    let linked = enclosing
+    Ok(linked_groups(&chain, uid).into_iter().cloned().collect())
+}
+
+/// The groups of `chain`, an [`ancestor_group_chain`], that `uid` is really inside,
+/// innermost first and itself included: see [`enclosing_groups`]. Empty if its last
+/// one isn't `uid`.
+pub(crate) fn linked_groups<'a>(chain: &'a [Group], uid: &'a Uid) -> Vec<&'a Group> {
+    let mut expected = Some(uid);
+    chain
         .iter()
+        .rev()
         .take_while(|group| {
-            let is_next = expected.as_ref() == Some(&group.uid);
-            expected.clone_from(&group.parent);
+            let is_next = expected == Some(&group.uid);
+            expected = group.parent.as_ref();
             is_next
         })
-        .count();
-    enclosing.truncate(linked);
-    Ok(enclosing)
+        .collect()
 }
 
 /// [`super::users::resolve_user_uid`], for [`Group`].

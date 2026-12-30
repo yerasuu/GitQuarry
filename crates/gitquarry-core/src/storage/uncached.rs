@@ -6,6 +6,7 @@ use async_trait::async_trait;
 use s3db::{AtomicBackend, DeleteOutcome, ListPage, RangeBackend, SpooledBackend};
 use std::collections::HashSet;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::io::AsyncWrite;
 
@@ -91,12 +92,49 @@ struct Latest {
     /// again as part of the write, so what it has of it is no older than this backend's own reads,
     /// and a second download would tell nothing new.
     written: Mutex<HashSet<String>>,
+    tally: Arc<Tally>,
+}
+
+/// What a [`latest_tallied`] backend has asked the bucket for.
+#[derive(Debug, Default)]
+pub(crate) struct Tally {
+    found: AtomicUsize,
+    missing: AtomicUsize,
+    failed: AtomicBool,
+}
+
+impl Tally {
+    /// How many objects were read, and how many reads found none.
+    pub(crate) fn reads(&self) -> (usize, usize) {
+        (self.found.load(Ordering::Relaxed), self.missing.load(Ordering::Relaxed))
+    }
+
+    /// Whether the bucket failed to answer a read since this was last asked.
+    pub(crate) fn take_failed(&self) -> bool {
+        self.failed.swap(false, Ordering::Relaxed)
+    }
+
+    fn note(&self, read: &Result<(Vec<u8>, Option<String>)>) {
+        let Ok((_, etag)) = read else {
+            self.failed.store(true, Ordering::Relaxed);
+            return;
+        };
+        let count = if etag.is_some() { &self.found } else { &self.missing };
+        count.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 /// `backend` as the bucket has it: an object is downloaded the first time it is asked for here, then
 /// remembered by what is returned alone. See [`crate::app::AppContext::latest_backend`].
 pub(crate) fn latest(backend: Arc<dyn Backend>) -> Arc<dyn Backend> {
-    Arc::new(s3db::RequestCache::new(Arc::new(Latest::new(backend))))
+    latest_tallied(backend).0
+}
+
+/// [`latest`], with the count of what it reads.
+pub(crate) fn latest_tallied(backend: Arc<dyn Backend>) -> (Arc<dyn Backend>, Arc<Tally>) {
+    let latest = Latest::new(backend);
+    let tally = Arc::clone(&latest.tally);
+    (Arc::new(s3db::RequestCache::new(Arc::new(latest))), tally)
 }
 
 impl Latest {
@@ -104,6 +142,7 @@ impl Latest {
         Latest {
             inner,
             written: Mutex::default(),
+            tally: Arc::default(),
         }
     }
 
@@ -116,14 +155,18 @@ impl Latest {
 impl Backend for Latest {
     async fn get(&self, key: &str) -> Result<(Vec<u8>, Option<String>)> {
         let is_own_write = self.written().contains(key);
-        match is_own_write {
+        let read = match is_own_write {
             true => self.inner.get(key).await,
             false => self.inner.get_uncached(key).await,
-        }
+        };
+        self.tally.note(&read);
+        read
     }
 
     async fn get_uncached(&self, key: &str) -> Result<(Vec<u8>, Option<String>)> {
-        self.inner.get_uncached(key).await
+        let read = self.inner.get_uncached(key).await;
+        self.tally.note(&read);
+        read
     }
 
     async fn put_cas(&self, key: &str, body: Vec<u8>, expected_etag: Option<&str>) -> Result<Cas> {

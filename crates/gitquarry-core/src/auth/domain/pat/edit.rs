@@ -323,20 +323,18 @@ async fn covers_within(
     inner: &PersonalAccessToken,
     held: impl Fn(&ApiGrant) -> Option<Within>,
 ) -> Result<bool> {
-    let owner = &outer.owner_uid;
     let places = |token: &PersonalAccessToken| token.api.as_ref().and_then(|grant| held(&grant.translated()));
     let (outer, inner) = match (places(outer), places(inner)) {
         (_, None) | (Some(Within::Own), Some(_)) => return Ok(true),
         (None, Some(_)) | (Some(Within::Listed(_)), Some(Within::Own)) => return Ok(false),
         (Some(Within::Listed(outer)), Some(Within::Listed(inner))) => (outer, inner),
     };
-    covers_listed(ctx, owner, &outer, &inner).await
+    covers_listed(ctx, &outer, &inner).await
 }
 
 /// Whether `outer` makes repos everywhere `inner` does, a group standing for
 /// those inside it too.
 async fn covers_creation(ctx: &AppContext, outer: &PersonalAccessToken, inner: &PersonalAccessToken) -> Result<bool> {
-    let owner = &outer.owner_uid;
     let place = |token: &PersonalAccessToken| {
         token
             .api
@@ -347,16 +345,14 @@ async fn covers_creation(ctx: &AppContext, outer: &PersonalAccessToken, inner: &
         (_, None)
         | (Some(CreateIn::Instance), Some(CreateIn::Instance))
         | (Some(CreateIn::Own), Some(CreateIn::Own | CreateIn::Listed(_))) => Ok(true),
-        (Some(CreateIn::Listed(outer)), Some(CreateIn::Listed(inner))) => {
-            covers_listed(ctx, owner, &outer, &inner).await
-        }
+        (Some(CreateIn::Listed(outer)), Some(CreateIn::Listed(inner))) => covers_listed(ctx, &outer, &inner).await,
         (None | Some(CreateIn::Instance | CreateIn::Own | CreateIn::Listed(_)), Some(_)) => Ok(false),
     }
 }
 
-async fn covers_listed(ctx: &AppContext, owner: &Uid, outer: &BTreeSet<Uid>, inner: &BTreeSet<Uid>) -> Result<bool> {
+async fn covers_listed(ctx: &AppContext, outer: &BTreeSet<Uid>, inner: &BTreeSet<Uid>) -> Result<bool> {
     for uid in inner.difference(outer) {
-        if !places::is_within(ctx, owner, uid, outer).await? {
+        if !places::is_within(ctx, uid, outer).await? {
             return Ok(false);
         }
     }
