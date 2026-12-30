@@ -311,14 +311,18 @@ async fn create_local_mr_from_remote(writes: MirrorWrites<'_>, remote_mr: &Remot
         gitquarry_i18n::Locale::DEFAULT,
     )
     .await?;
-    if remote_mr.state == RemoteMrState::Closed {
-        // `Conflict`: someone changed it already; it stays open here as they left it.
-        let _ = merge_request::close(ctx, resolved, mr.number, None, gitquarry_i18n::Locale::DEFAULT).await?;
-    }
+    // Stored before the close, which an archive meanwhile refuses: without the
+    // link the next pass would import this merge request again. A closed one has
+    // no cursor until the close lands, so that the next pass takes the forge's
+    // state instead of reopening it there with ours.
+    let closed = remote_mr.state == RemoteMrState::Closed;
     let link = ExternalPrLink {
         local_number: mr.number,
         external_number: remote_mr.number,
-        remote_updated_cursor: remote_mr.updated_at.clone(),
+        remote_updated_cursor: match closed {
+            true => String::new(),
+            false => remote_mr.updated_at.clone(),
+        },
         ..Default::default()
     };
     // The `Cas` is checked, not discarded: a conflict means the local MR
@@ -342,6 +346,19 @@ async fn create_local_mr_from_remote(writes: MirrorWrites<'_>, remote_mr: &Remot
             mr.number,
             remote_mr.number
         );
+    }
+    if closed {
+        // `Conflict`: someone changed it already; it stays open here as they left it.
+        let _ = merge_request::close(ctx, resolved, mr.number, None, gitquarry_i18n::Locale::DEFAULT).await?;
+        access::merge_mr_link(
+            ctx.backend().as_ref(),
+            &ctx.cipher,
+            &resolved.uid,
+            &mirror.id,
+            mr.number,
+            |stored| stored.remote_updated_cursor.clone_from(&remote_mr.updated_at),
+        )
+        .await?;
     }
     Ok(mr.number)
 }

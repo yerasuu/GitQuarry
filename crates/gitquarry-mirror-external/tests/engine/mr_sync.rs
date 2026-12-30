@@ -14,10 +14,13 @@ use gitquarry_core::domain::repo;
 use gitquarry_core::storage::merge_requests::{self, CommentAnchor, DiffSide, MrComment, MrStatus};
 use gitquarry_mirror_external::access::{self, ExternalMirror, ExternalMirrorProvider, ExternalPrLink, SyncDirection};
 use gitquarry_mirror_external::{domain, engine};
-use gitquarry_test_support::interrupted::{archived_meanwhile, changed_meanwhile, deleted_meanwhile};
+use gitquarry_test_support::interrupted::{
+    Before, Interrupted, archived_meanwhile, changed_meanwhile, deleted_meanwhile,
+};
 use gitquarry_test_support::{Work, ctx, git, set_archived};
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 const T0: &str = "2024-01-01T00:00:00Z";
@@ -1186,4 +1189,43 @@ async fn a_repo_deleted_during_the_sweep_imports_no_comment() {
     w.sweep().await;
     w.sweep().await;
     assert_eq!(comments().await, 1);
+}
+
+/// Without its link the next pass would import the same merge request again.
+#[tokio::test]
+async fn a_repo_archived_while_a_closed_mr_is_imported_gets_it_only_once() {
+    let mut closed = FakeMr::open(7, "feature", "external title", "alice", T0);
+    closed.state = "closed";
+    let w = world(SyncDirection::Bidirectional, with_mr(closed)).await;
+    let scratch = tempfile::tempdir().unwrap();
+    let stored = Arc::new(AtomicBool::new(false));
+    let mark = Arc::clone(&stored);
+    let marking = Interrupted::new(
+        Arc::clone(&w.ctx.backend),
+        Before::PutUnder,
+        format!("repos/{}/merges/", w.repo.uid),
+        async move { mark.store(true, Ordering::SeqCst) },
+    );
+    let marked = AppContext {
+        backend: Arc::new(marking),
+        cipher: Arc::clone(&w.ctx.cipher),
+        ..ctx(&scratch.path().join("marked"))
+    };
+    let (server, repo, archiving) = archived_meanwhile(&marked, &w.repo.uid, scratch.path(), move || {
+        stored.load(Ordering::SeqCst)
+    });
+
+    engine::sync_repo_mirrors(&server, &repo, engine::SyncTrigger::Sweep)
+        .await
+        .unwrap();
+    assert!(archiving.happened().await);
+    assert_eq!(w.links().await.len(), 1);
+
+    set_archived(&w.ctx, &w.repo, false).await;
+    w.sweep().await;
+
+    let local = w.local_mrs().await;
+    assert_eq!(local.len(), 1);
+    assert_eq!(local[0].status, MrStatus::Closed);
+    assert_eq!(w.gitlab.read().unwrap().mrs[0].state, "closed");
 }
