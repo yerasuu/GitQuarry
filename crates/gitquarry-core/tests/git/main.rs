@@ -13,6 +13,7 @@ mod git_browse_submodules;
 mod git_browse_tree;
 mod git_cancelled;
 mod git_codeowners;
+mod git_hidden_reads;
 mod git_http;
 mod git_http_moved;
 mod git_lfs;

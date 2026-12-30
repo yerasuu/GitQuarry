@@ -4,9 +4,8 @@ use super::credential::{Credential, Proof, federation_ceiling, git_ceiling};
 use super::route::Kind;
 use crate::app::{AppContext, Attempt};
 use crate::auth::access;
-use crate::auth::entities::{Permission, User};
-use crate::crypto::Cipher;
-use crate::storage::Backend;
+use crate::auth::entities::{Permission, PersonalAccessToken, User};
+use crate::domain::repo_lookup::{Asker, NamedRepo, RepoLookup};
 use crate::storage::entities::{RepoConfig, Visibility};
 use crate::storage::remote::AccessLost;
 use crate::storage::uid::Uid;
@@ -127,27 +126,66 @@ impl Denial {
 /// section 2): without it, a token-shaped `username` just falls through to
 /// the password path and fails there, same as before federation existed at
 /// all.
+///
+/// `lookup` is the one that found `repo`. Whoever may not know of it is refused
+/// after the same reads, and by the same answer, as for a name of no repo
+/// ([`refuse_missing`](super::unreadable::refuse_missing)). `visibility` is what `repo` counts as here.
 pub(super) async fn authorize(
     ctx: &AppContext,
+    lookup: &mut RepoLookup<'_>,
     headers: &HeaderMap,
     client: &str,
-    name: &str,
-    repo_uid: &Uid,
+    repo: &NamedRepo,
     visibility: Visibility,
     required: Permission,
 ) -> Result<Authz> {
     if required == Permission::Reporter && visibility.is_readable_by_link() {
         return Ok(Authz::Allowed(None));
     }
-    let caller = match authenticate(ctx, headers, client, repo_uid).await? {
+    let is_open = visibility.is_readable_by_link();
+    let asker = unknown_asker(headers);
+    if matches!(asker, Asker::Refused) {
+        // A token's places are told by them, before anybody's permission is.
+        lookup.read_groups_of(repo).await?;
+    }
+    let caller = match authenticate(ctx, headers, client, &repo.resolved.uid).await? {
         Ok(caller) => caller,
-        Err(denial) => return Ok(Authz::Denied(denial)),
+        Err(denial) => {
+            if !is_open {
+                lookup.refuse(asker).await?;
+            }
+            return Ok(Authz::Denied(denial));
+        }
     };
-    let perm = caller.permission_on(ctx.backend().as_ref(), &ctx.cipher, name).await?;
-    Ok(match refusal(perm, required, visibility) {
-        None => Authz::Allowed(Some(caller)),
-        Some(denial) => Authz::Denied(denial),
-    })
+    let held = lookup.permission(&caller.user, repo).await?;
+    let refused = refusal(held.map(|p| p.min(caller.ceiling)), required, visibility);
+    // Not for a repo its owner can't see: a name of no repo doesn't count as a use.
+    if !matches!(refused, Some(Denial::NotFound))
+        && let Some(token) = &caller.token
+    {
+        access::touch_pat_last_used(ctx.backend().as_ref(), &ctx.cipher, token).await;
+    }
+    let Some(denial) = refused else {
+        return Ok(Authz::Allowed(Some(caller)));
+    };
+    if matches!(denial, Denial::NotFound) {
+        lookup.refuse(Asker::User(&caller.user)).await?;
+        // A token that gives less than its owner has keeps nothing from them.
+        let is_known = held >= Some(Permission::Reporter);
+        return Ok(Authz::Denied(match is_known {
+            true => denial,
+            false => caller.missing_repo(ctx, client),
+        }));
+    }
+    Ok(Authz::Denied(denial))
+}
+
+/// Who `headers` come from, while no credential in them has been accepted.
+pub(super) fn unknown_asker(headers: &HeaderMap) -> Asker<'static> {
+    match basic_credentials(headers) {
+        Some(_) => Asker::Refused,
+        None => Asker::Anonymous,
+    }
 }
 
 pub(super) fn refusal(held: Option<Permission>, required: Permission, visibility: Visibility) -> Option<Denial> {
@@ -192,6 +230,8 @@ pub(super) struct Caller {
     /// The most the credential allows: never what its owner may do just because
     /// it happens to belong to an admin.
     ceiling: Permission,
+    /// The local token it came with, to note that it was used.
+    token: Option<Box<PersonalAccessToken>>,
 }
 
 impl Caller {
@@ -200,6 +240,7 @@ impl Caller {
             credential: Credential::new(&user, proof),
             user: Box::new(user),
             ceiling,
+            token: None,
         }
     }
 
@@ -211,11 +252,18 @@ impl Caller {
         (self.user.username, self.credential)
     }
 
-    /// The user's own permission on the repo called `name`, capped at what the
-    /// credential gives.
-    async fn permission_on(&self, backend: &dyn Backend, cipher: &Cipher, name: &str) -> Result<Option<Permission>> {
-        let held = access::effective_permission_for_user(backend, cipher, &self.user, name).await?;
-        Ok(held.map(|p| p.min(self.ceiling)))
+    pub(super) fn user(&self) -> &User {
+        &self.user
+    }
+
+    /// How the credential, accepted for a repo its owner can't see, is refused by a
+    /// name of no repo: a token covers none, and the owner of a password is known.
+    pub(super) fn missing_repo(&self, ctx: &AppContext, client: &str) -> Denial {
+        if self.credential.is_token() {
+            ctx.git_rate_limiter.count_refused_token(client);
+            return Denial::Unauthorized;
+        }
+        Denial::NotFound
     }
 }
 
@@ -383,17 +431,19 @@ async fn resolve_local_pat(ctx: &AppContext, presented: Presented<'_>, repo_uid:
     let Some(token) = access::resolve_by_secret(ctx.backend().as_ref(), &ctx.cipher, presented.secret).await? else {
         return Ok(None);
     };
-    let Some(ceiling) = git_ceiling(ctx.backend().as_ref(), &ctx.cipher, &token, repo_uid).await? else {
+    // Before what the token gives, or only one for a repo that exists would read it.
+    let Some(user) = access::resolve_user_uid(ctx.backend().as_ref(), &ctx.cipher, &token.owner_uid).await? else {
         return Ok(None);
     };
-    let Some(user) = access::resolve_user_uid(ctx.backend().as_ref(), &ctx.cipher, &token.owner_uid).await? else {
+    let Some(ceiling) = git_ceiling(ctx.backend().as_ref(), &ctx.cipher, &token, repo_uid).await? else {
         return Ok(None);
     };
     if !presented.belongs_to(&user.username) {
         return Ok(None);
     }
-    access::touch_pat_last_used(ctx.backend().as_ref(), &ctx.cipher, &token).await;
-    Ok(Some(Caller::new(user, Proof::pat(&token), ceiling)))
+    let mut caller = Caller::new(user, Proof::pat(&token), ceiling);
+    caller.token = Some(Box::new(token));
+    Ok(Some(caller))
 }
 
 /// What git shows the user when [`Denial::NeedsToken`] refuses a password.

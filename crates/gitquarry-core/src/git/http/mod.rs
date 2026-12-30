@@ -27,6 +27,7 @@ mod unreadable;
 use crate::app::{AppContext, REQUEST_BACKEND, ResolvedRepo};
 use crate::auth::entities::Permission;
 use crate::client_url;
+use crate::domain::repo_lookup::{Asker, Named, NamedRepo, RepoLookup};
 use crate::owner_quota::{hold_room, usage};
 use crate::storage::entities::RepoConfig;
 use crate::storage::remote::{AccessLost, Remote, WriteGuard};
@@ -49,7 +50,7 @@ use pack::{
 pub(crate) use route::is_fetch;
 use route::{Kind, advertised_subcommand, classify, speaks_git};
 use std::sync::Arc;
-use tracing::{error, warn};
+use tracing::error;
 use unreadable::{answer_moved, refuse_missing};
 
 /// Request bodies for `POST .../info/lfs/objects/batch` only ever list
@@ -74,26 +75,37 @@ pub async fn middleware(
         return next.run(req).await;
     };
     let speaks_git = speaks_git(kind, oid, &req);
-    let found = match existing_repo(&ctx, &name).await {
+    let (mut lookup, named) = match RepoLookup::find(&ctx, &name).await {
         Ok(found) => found,
         Err(e) => {
             error!(error = %e, "git-http repo lookup failed");
             return (StatusCode::INTERNAL_SERVER_ERROR, "internal error").into_response();
         }
     };
+    // A soft-deleted repo (`domain::repo::delete`) is invisible over every
+    // transport until restored or purged.
+    let named = match named {
+        Named::Repo(repo) if repo.config.deleted_at.is_some() => Named::Nothing,
+        named => named,
+    };
+    let is_open = matches!(&named, Named::Repo(repo) if repo.config.visibility.is_readable_by_link());
+    // Sent on unless the repo is anyone's to read: a 400 about the
+    // malformed request would tell a private repo from a missing one.
+    if !speaks_git && !is_open {
+        return match lookup.refuse(Asker::Anonymous).await {
+            Ok(()) => next.run(req).await,
+            Err(e) => {
+                error!(error = %e, "git-http repo lookup failed");
+                (StatusCode::INTERNAL_SERVER_ERROR, "internal error").into_response()
+            }
+        };
+    }
     let oid = oid.map(str::to_string);
     let client = client_key(&ctx, req.headers(), addr.ip());
-    let result = match found {
-        // Sent on unless the repo is anyone's to read: a 400 about the
-        // malformed request would tell a private repo from a missing one.
-        Some(found) if !speaks_git && !found.config.visibility.is_readable_by_link() => return next.run(req).await,
-        Some(found) => handle(&ctx, &name, found, kind, oid.as_deref(), client, req).await,
-        None if !speaks_git => return next.run(req).await,
-        None => match crate::domain::repo_redirect::moved(&ctx, &name).await {
-            Ok(Some(moved)) => answer_moved(&ctx, &moved, kind, &client, req).await,
-            Ok(None) => refuse_missing(&ctx, kind, &client, req).await,
-            Err(e) => Err(e.context("looking for where a repo moved")),
-        },
+    let result = match named {
+        Named::Repo(repo) => handle(&ctx, &mut lookup, repo, kind, oid.as_deref(), client, req).await,
+        Named::Former(moved) => answer_moved(&ctx, &mut lookup, &moved, kind, &client, req).await,
+        Named::Nothing => refuse_missing(&ctx, &mut lookup, kind, &client, req).await,
     };
     match result {
         Ok(resp) => resp,
@@ -105,25 +117,6 @@ pub async fn middleware(
             }
         },
     }
-}
-
-struct Found {
-    resolved: ResolvedRepo,
-    config: RepoConfig,
-}
-
-/// The repo called `name` and its config. `None` also for a soft-deleted one
-/// (`domain::repo::delete`), invisible over every transport until restored or
-/// purged, and for one with no config, which nothing says who may read.
-async fn existing_repo(ctx: &AppContext, name: &str) -> Result<Option<Found>> {
-    let Some(resolved) = ctx.resolve_repo(name).await? else {
-        return Ok(None);
-    };
-    let Some((config, _etag)) = resolved.remote.find_repo_config().await? else {
-        warn!(repo = %resolved.uid, "refusing a repo that has no config.json");
-        return Ok(None);
-    };
-    Ok(config.deleted_at.is_none().then_some(Found { resolved, config }))
 }
 
 /// A request the client got wrong, kept apart from server failures so it
@@ -214,19 +207,20 @@ async fn refuse_late_lfs_write(ctx: &AppContext, caller: &Caller, repo_uid: &Uid
 
 async fn handle(
     ctx: &Arc<AppContext>,
-    name: &str,
-    Found { resolved, config }: Found,
+    lookup: &mut RepoLookup<'_>,
+    repo: NamedRepo,
     kind: Kind,
     oid: Option<&str>,
     client_key: String,
     req: Request,
 ) -> Result<Response> {
+    let NamedRepo {
+        full_name: name,
+        resolved,
+        config,
+    } = &repo;
     match kind {
         Kind::InfoRefs | Kind::UploadPack | Kind::ReceivePack => {
-            let advertised = match kind {
-                Kind::InfoRefs => Some(advertised_subcommand(req.uri().query())?),
-                _ => None,
-            };
             let required = if kind == Kind::ReceivePack {
                 Permission::Developer
             } else {
@@ -234,10 +228,10 @@ async fn handle(
             };
             let caller = match authorize(
                 ctx,
+                lookup,
                 req.headers(),
                 &client_key,
-                name,
-                &resolved.uid,
+                &repo,
                 config.visibility,
                 required,
             )
@@ -245,6 +239,11 @@ async fn handle(
             {
                 Authz::Allowed(caller) => caller,
                 Authz::Denied(reason) => return Ok(reason.into_git_response()),
+            };
+            // Not before, or what is wrong with the request would tell a private repo from a missing one.
+            let advertised = match kind {
+                Kind::InfoRefs => Some(advertised_subcommand(req.uri().query())?),
+                _ => None,
             };
             let actor = caller.as_ref().map(Caller::username);
             // A push opens with `GET info/refs?service=git-receive-pack`, so
@@ -271,7 +270,7 @@ async fn handle(
             // valid push into a failure. The push's own refs reach the
             // external side on the next sweep either way.
             if !is_push {
-                crate::mirror::sync_external_before_serving(ctx, &resolved).await;
+                crate::mirror::sync_external_before_serving(ctx, resolved).await;
             }
             // A fetch only reads the mirror, so it takes the repo's lock
             // shared and stops queueing behind other fetches and web views
@@ -279,13 +278,13 @@ async fn handle(
             // the mirror to itself.
             match kind {
                 Kind::InfoRefs => {
-                    let mirror = ctx.open_mirror_read(&resolved).await?;
+                    let mirror = ctx.open_mirror_read(resolved).await?;
                     let git_subcmd = advertised.context("info/refs without a parsed service")?;
                     info_refs_response(ctx, name, &resolved.uid, &mirror, git_subcmd, actor).await
                 }
                 Kind::UploadPack => {
                     let body = PackBody::from_request(req, MAX_UPLOAD_PACK_BODY_BYTES)?;
-                    let mirror = ctx.open_mirror_read(&resolved).await?;
+                    let mirror = ctx.open_mirror_read(resolved).await?;
                     upload_pack_response(ctx, name, &resolved.uid, mirror, body, actor)
                 }
                 Kind::ReceivePack => {
@@ -295,7 +294,7 @@ async fn handle(
                     // view of this repo while its pack trickles in.
                     let pack = spool_body(ctx, PackBody::from_request(req, MAX_PACK_BODY_BYTES)?).await?;
                     let shutdown = ctx.shutdown.clone();
-                    let (ctx, name) = (Arc::clone(ctx), name.to_string());
+                    let (ctx, name, resolved) = (Arc::clone(ctx), name.clone(), repo.resolved);
                     shutdown
                         .run_to_end(async move { receive_push(&ctx, &name, &resolved, pack, caller).await })
                         .await?
@@ -310,16 +309,7 @@ async fn handle(
             client_url::settle_host(&mut headers, req.uri());
             let body = read_capped(req.into_body(), MAX_LFS_BATCH_BYTES, "reading LFS batch body").await?;
             let required = crate::git::lfs::required_permission(&crate::git::lfs::peek_operation(&body));
-            let caller = match authorize(
-                ctx,
-                &headers,
-                &client_key,
-                name,
-                &resolved.uid,
-                config.visibility,
-                required,
-            )
-            .await?
+            let caller = match authorize(ctx, lookup, &headers, &client_key, &repo, config.visibility, required).await?
             {
                 Authz::Allowed(caller) => caller,
                 Authz::Denied(reason) => return Ok(crate::git::lfs::denial_response(reason)),
@@ -336,7 +326,7 @@ async fn handle(
             let actor = caller.as_ref().map(Caller::username);
             client_url::settle_scheme(ctx, &mut headers).await?;
             let base = client_url::base_url(&headers);
-            crate::git::lfs::batch_response(&ctx.lfs_limits, &resolved, name, base.as_deref(), body, actor, usage).await
+            crate::git::lfs::batch_response(&ctx.lfs_limits, resolved, name, base.as_deref(), body, actor, usage).await
         }
         Kind::LfsObject => {
             let oid = oid.context("missing LFS oid")?;
@@ -348,10 +338,10 @@ async fn handle(
             };
             let caller = match authorize(
                 ctx,
+                lookup,
                 req.headers(),
                 &client_key,
-                name,
-                &resolved.uid,
+                &repo,
                 config.visibility,
                 required,
             )
@@ -426,7 +416,7 @@ async fn handle(
                     }
                     Some(_) | None => None,
                 };
-                let stored = crate::git::lfs::store_object(&guarded(ctx, &resolved, caller), oid, &object).await;
+                let stored = crate::git::lfs::store_object(&guarded(ctx, resolved, caller), oid, &object).await;
                 if let Some(lost) = stored.as_ref().err().and_then(AccessLost::of) {
                     return Ok(crate::git::lfs::denial_response(lost.into()));
                 }
@@ -453,16 +443,7 @@ async fn handle(
                 Permission::Reporter
             };
             let headers = req.headers().clone();
-            let caller = match authorize(
-                ctx,
-                &headers,
-                &client_key,
-                name,
-                &resolved.uid,
-                config.visibility,
-                required,
-            )
-            .await?
+            let caller = match authorize(ctx, lookup, &headers, &client_key, &repo, config.visibility, required).await?
             {
                 Authz::Allowed(caller) => caller,
                 Authz::Denied(reason) => return Ok(crate::git::lfs::denial_response(reason)),
@@ -490,10 +471,10 @@ async fn handle(
         Kind::LfsLocksVerify => {
             let caller = match authorize(
                 ctx,
+                lookup,
                 req.headers(),
                 &client_key,
-                name,
-                &resolved.uid,
+                &repo,
                 config.visibility,
                 Permission::Reporter,
             )
@@ -510,10 +491,10 @@ async fn handle(
             let id = oid.context("missing lock id")?;
             let caller = match authorize(
                 ctx,
+                lookup,
                 req.headers(),
                 &client_key,
-                name,
-                &resolved.uid,
+                &repo,
                 config.visibility,
                 Permission::Developer,
             )
