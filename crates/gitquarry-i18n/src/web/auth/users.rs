@@ -143,12 +143,12 @@ msg!(make_admin_confirm(username: &str) {
     Locale::En => "grant '{username}' full admin access (settings/users/private repos)?",
 });
 msg!(remove_admin_confirm(username: &str) {
-    Locale::Es => "¿quitar el acceso de admin a '{username}'? sus tokens con algún permiso admin_* se revocan enteros y no se pueden recuperar.",
-    Locale::En => "remove admin access from '{username}'? their tokens with any admin_* permission are revoked whole, for good.",
+    Locale::Es => "¿quitar el acceso de admin a '{username}'? sus tokens con algún permiso admin_*, o que crean repositorios en cualquier espacio de la instancia, se revocan enteros y no se pueden recuperar.",
+    Locale::En => "remove admin access from '{username}'? their tokens with any admin_* permission, or that create repos in any namespace, are revoked whole, for good.",
 });
 msg!(admin_tokens_kept(username: &str) {
-    Locale::Es => "'{username}' no es admin, pero no se han podido revocar todos sus tokens con permisos admin_*. Mientras tanto esos permisos no valen; repite el cambio para revocarlos.",
-    Locale::En => "'{username}' is not an admin, but not all of their tokens with admin_* permissions could be revoked. Those permissions do nothing meanwhile; make the change again to revoke them.",
+    Locale::Es => "'{username}' no es admin, pero no se han podido revocar todos sus tokens con permisos admin_* o que crean repositorios en cualquier espacio de la instancia. Mientras tanto eso no les vale; repite el cambio para revocarlos.",
+    Locale::En => "'{username}' is not an admin, but not all of their tokens with admin_* permissions, or that create repos in any namespace, could be revoked. Neither works meanwhile; make the change again to revoke them.",
 });
 msg!(disable_totp_confirm(username: &str) {
     Locale::Es => "¿desactivar 2FA de '{username}'? su cuenta quedara protegida solo por la contraseña.",

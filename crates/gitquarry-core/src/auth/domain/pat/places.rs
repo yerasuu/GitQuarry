@@ -147,8 +147,7 @@ fn gives_nothing(before: Option<&PersonalAccessToken>, after: &PersonalAccessTok
 /// Whether an owner who isn't an instance admin now gets, or keeps where it isn't
 /// theirs to keep, what only an admin's token has: a permission over the instance
 /// that `before` didn't, or at a higher level; more time for those it had, which is
-/// a renewal by another name; or, in an edit, making repos in any namespace. A new
-/// token may say the last, as `repo:admin` does for anybody.
+/// a renewal by another name; or making repos in any namespace.
 async fn outranks_owner(
     ctx: &AppContext,
     before: Option<&PersonalAccessToken>,
@@ -162,12 +161,11 @@ async fn outranks_owner(
     let gains = held(after)
         .iter()
         .any(|(subject, level)| subject.place() == Place::Instance && had.get(subject) < Some(level));
-    let keeps = before.is_some_and(|before| {
+    let lasts = before.is_some_and(|before| {
         let administers = after.api.as_ref().is_some_and(ApiGrant::administers_instance);
-        owner::creates_anywhere(after)
-            || administers && lasts_longer(after.expires_at.as_deref(), before.expires_at.as_deref())
+        administers && lasts_longer(after.expires_at.as_deref(), before.expires_at.as_deref())
     });
-    Ok((gains || keeps) && !owner::is_admin(ctx, &after.owner_uid).await?)
+    Ok((gains || lasts || owner::creates_anywhere(after)) && !owner::is_admin(ctx, &after.owner_uid).await?)
 }
 
 /// Whether `after` names a place to make repos in, which `before` didn't, where

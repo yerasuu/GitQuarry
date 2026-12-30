@@ -708,8 +708,8 @@ async fn another_token_takes_none_past_its_creation_plus_its_maximum() {
     assert_eq!(within.status, StatusCode::OK, "{}", within.body);
 }
 
-/// A `repo:admin` token made by somebody who never was an instance admin, which
-/// is stored as creating repos in any namespace all the same.
+/// A `repo:admin` token that a release up to 0.8.0 made for somebody who never was
+/// an instance admin, stored as creating repos in any namespace all the same.
 #[tokio::test]
 async fn an_ordinary_repo_admin_token_renews_and_loses_only_the_creation_it_never_had() {
     let dir = tempfile::tempdir().unwrap();
@@ -727,6 +727,13 @@ async fn an_ordinary_repo_admin_token_renews_and_loses_only_the_creation_it_neve
         uid: record.uid,
         bearer: format!("Bearer {secret}"),
     };
+    gitquarry_test_support::stored_by_names(
+        env.ctx.backend().as_ref(),
+        &env.ctx.cipher,
+        &token.uid,
+        &[ApiScope::RepoAdmin],
+    )
+    .await;
     let made = env.stored(&token).await.unwrap();
     let held = made.api.as_ref().unwrap().translated().into_owned();
     assert_eq!(held.create_in, Some(CreateIn::Instance));

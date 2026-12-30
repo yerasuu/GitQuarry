@@ -75,8 +75,9 @@ it away. 'email add' and 'email remove' are for the other addresses.
 'permission set' grants a repo to the account, or with '*' every repo. The
 tiers are guest, reporter, developer, maintainer and owner.
 
-'admin set NAME off' also revokes their access tokens with any admin_*
-permission, whole. If it can't revoke them all, run it again.
+'admin set NAME off' also revokes, whole, their access tokens with any admin_*
+permission and those that create repos in any namespace, as repo:admin does.
+If it can't revoke them all, run it again.
 
 'moderator' may manage the linked instances without being an admin.";
 
@@ -380,7 +381,7 @@ async fn set_admin(ctx: &AppContext, account: &User, on: bool) -> Result<Option<
     let said = match revoked.len() {
         0 => format!("admin: {}", shown_on_off(on)),
         tokens => format!(
-            "admin: {}, {tokens} token(s) with admin permissions revoked",
+            "admin: {}, {tokens} token(s) that reached the whole instance revoked",
             shown_on_off(on)
         ),
     };

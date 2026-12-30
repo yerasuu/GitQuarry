@@ -459,6 +459,9 @@ fn names_what_it_makes(grant: &ApiGrant) -> bool {
 /// hold only non-root paths `validate::validate_tree_path` accepts: a path is matched against request paths by whole segments, so
 /// anything else would either never match or match more than it says.
 ///
+/// For an owner who isn't an instance admin, `repo:admin` comes without the
+/// creation of repos it says for anybody ([`CreateIn::Instance`]).
+///
 /// # Errors
 ///
 /// An invalid label or path, a [`GrantError`] or a [`LifetimeError`];
@@ -500,7 +503,7 @@ pub async fn create_over(
 
     let secret = access::generate_secret();
     let now = unix_secs();
-    let token = PersonalAccessToken {
+    let mut token = PersonalAccessToken {
         uid: Uid::new(),
         owner_uid: owner_uid.clone(),
         label: label.to_string(),
@@ -514,6 +517,10 @@ pub async fn create_over(
         api: api.map(|grant| grant.translated().into_owned()),
         namespaces: selection.namespaces,
     };
+    // Or it would start to create anywhere, unseen, the day its owner was made an admin.
+    if owner::creates_anywhere(&token) && !owner::is_admin(ctx, owner_uid).await? {
+        owner::drop_inert_creation(&token.clone(), &mut token);
+    }
     if let Some(refused) = places::refusal(ctx, None, &token).await? {
         return Err(refused.into());
     }
@@ -978,10 +985,12 @@ pub async fn revoke(ctx: &AppContext, owner_uid: &Uid, uid: &str, caller_is_admi
         .context(ArchivedTokenKept)
 }
 
-/// Revokes, whole, every token of `owner_uid` with a permission over the instance,
-/// for when they aren't an instance admin: it would do all it says again the day
-/// they were made one. Adds each to `revoked` as it goes, also when it fails.
-/// Whoever asked has to audit them ([`record_revoked`]).
+/// Revokes, whole, every token of `owner_uid` with a permission over the instance or
+/// that creates repos in any namespace, for when they aren't an instance admin: it
+/// would do all it says again the day they were made one. With `promoting`, for when
+/// they are about to be, all but those that `repo:admin` lets create anywhere. Adds
+/// each to `revoked` as it goes, also when it fails. Whoever asked has to audit them
+/// ([`record_revoked`]).
 ///
 /// The archived copies of revoked tokens open nothing, so not purging them now is
 /// only logged: the next revocation retries it.
@@ -992,13 +1001,14 @@ pub async fn revoke(ctx: &AppContext, owner_uid: &Uid, uid: &str, caller_is_admi
 pub(in crate::auth) async fn revoke_administering(
     ctx: &AppContext,
     owner_uid: &Uid,
+    promoting: bool,
     revoked: &mut Vec<PersonalAccessToken>,
 ) -> Result<()> {
     let tokens = access::read_every_token_of(ctx.latest_backend().as_ref(), &ctx.cipher, owner_uid).await?;
     let mut kept = None;
     let before = revoked.len();
     for token in tokens {
-        if !token.api.as_ref().is_some_and(ApiGrant::administers_instance) {
+        if !owner::reaches_instance(&token, promoting) {
             continue;
         }
         match delete(ctx, &token).await {

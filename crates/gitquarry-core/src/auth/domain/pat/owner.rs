@@ -1,7 +1,7 @@
 //! What an edit or a renewal doesn't give back to the token of somebody who
-//! isn't an instance admin. Nothing here runs on demotion, which revokes the ones
-//! with permissions over the instance ([`super::revoke_administering`]): any other
-//! stays as it is stored until somebody writes it.
+//! isn't an instance admin, nor a new one gets. Nothing here runs on demotion, which
+//! revokes the ones that reach the whole instance ([`super::revoke_administering`]):
+//! any other stays as it is stored until somebody writes it.
 
 use crate::app::AppContext;
 use crate::auth::access;
@@ -22,18 +22,29 @@ pub(super) fn creates_anywhere(token: &PersonalAccessToken) -> bool {
     grant.is_some_and(|grant| grant.create_in == Some(CreateIn::Instance))
 }
 
+/// Whether `token` has [`CreateIn::Instance`] as `repo:admin` gives it to anybody:
+/// `settings:write` tells that name from a token somebody asked `instance` for.
+fn by_repo_admin(token: &PersonalAccessToken) -> bool {
+    let grant = token.api.as_ref().map(ApiGrant::translated);
+    grant.is_some_and(|grant| grant.permissions.get(&Subject::Settings) >= Some(&Level::Write))
+}
+
+/// Whether `token` has to go when its owner stops being an instance admin or, with
+/// `promoting`, before they become one. Those `repo:admin` lets create
+/// anywhere are left alone then: releases up to 0.8.0 gave that to everybody's, so
+/// it doesn't say that the owner was an admin before.
+pub(super) fn reaches_instance(token: &PersonalAccessToken, promoting: bool) -> bool {
+    token.api.as_ref().is_some_and(ApiGrant::administers_instance)
+        || creates_anywhere(token) && !(promoting && by_repo_admin(token))
+}
+
 /// Takes [`CreateIn::Instance`] and `repo:create` off `after`, for an owner who
 /// isn't an instance admin, where `repo:admin` put them there: it says both for
 /// anybody, so refusing those tokens would stop every one of them from being
-/// renewed, and neither does anything for such an owner. `settings:write` tells
-/// that name from a token somebody asked `instance` for, which is left to be
-/// refused. Whether it took them.
+/// renewed, and neither does anything for such an owner. One that somebody asked
+/// `instance` for is left to be refused. Whether it took them.
 pub(super) fn drop_inert_creation(before: &PersonalAccessToken, after: &mut PersonalAccessToken) -> bool {
-    let settings = |grant: &ApiGrant| grant.translated().permissions.get(&Subject::Settings) >= Some(&Level::Write);
-    let by_repo_admin = [before, after]
-        .iter()
-        .any(|token| token.api.as_ref().is_some_and(settings));
-    if !by_repo_admin || !creates_anywhere(after) {
+    if !(by_repo_admin(before) || by_repo_admin(after)) || !creates_anywhere(after) {
         return false;
     }
     let Some(api) = after.api.as_mut() else {

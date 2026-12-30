@@ -7,7 +7,7 @@ use gitquarry_core::auth::domain::pat::{self, Edit, EditError, EditOutcome, Gran
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, PersonalAccessToken};
 use gitquarry_core::auth::token_permissions::{CATALOGUE, CreateIn, Level, Permissions, Place, Subject};
 use gitquarry_core::storage::uid::Uid;
-use gitquarry_test_support::{account, namespaces::owned_repo, set_admin};
+use gitquarry_test_support::{account, namespaces::owned_repo, set_admin, stored_by_names};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -191,13 +191,42 @@ async fn an_edit_for_a_demoted_admin_gives_admin_permissions_no_time_and_keeps_n
     assert!(matches!(renewed, Renewal::Renewed { .. }), "{renewed:?}");
 }
 
-/// `repo:admin` says `instance` for anybody, so an edit takes it off.
+/// Asked for by itself it is refused, and `repo:admin`, which says it for anybody,
+/// comes without it.
+#[tokio::test]
+async fn only_the_token_of_an_instance_admin_is_made_to_create_repos_anywhere() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path()).await;
+    let anywhere = || Permissions {
+        create_in: Some(CreateIn::Instance),
+        ..also(Subject::RepoCreate, Level::Write)
+    };
+    let refused = why(env.make(anywhere(), Permission::Owner).await);
+    assert!(matches!(refused, GrantError::OwnerNotAdmin), "{refused}");
+    let held = async || {
+        let made = env.make(older(ApiScope::RepoAdmin), Permission::Owner).await;
+        env.stored(&made.unwrap().unwrap().0.uid).await.api.unwrap()
+    };
+    let mut expected = older(ApiScope::RepoAdmin).translated().into_owned();
+    expected.create_in = None;
+    expected.permissions.remove(&Subject::RepoCreate);
+    assert_eq!(held().await, expected);
+
+    set_admin(&env.ctx, "alice", true).await;
+    env.make(anywhere(), Permission::Owner).await.unwrap().unwrap();
+    assert_eq!(held().await, older(ApiScope::RepoAdmin).translated().into_owned());
+}
+
+/// Releases up to 0.8.0 let `repo:admin` say `instance` for anybody, so an edit
+/// takes it off.
 #[tokio::test]
 async fn an_edit_of_an_ordinary_repo_admin_token_takes_only_its_creation_off() {
     let dir = tempfile::tempdir().unwrap();
     let env = Env::new(dir.path()).await;
     let made = env.make(older(ApiScope::RepoAdmin), Permission::Owner).await;
     let (token, _) = made.unwrap().unwrap();
+    let backend = env.ctx.backend();
+    stored_by_names(backend.as_ref(), &env.ctx.cipher, &token.uid, &[ApiScope::RepoAdmin]).await;
     let mut expected = env.stored(&token.uid).await.api.unwrap().translated().into_owned();
     expected.create_in = None;
     expected.permissions.remove(&Subject::RepoCreate);
