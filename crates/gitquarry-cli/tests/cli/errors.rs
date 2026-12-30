@@ -180,11 +180,3 @@ async fn verbose_traces_requests_without_the_token() {
     assert!(run.stderr.contains("> GET"), "{}", run.stderr);
     assert!(run.stderr.contains("200 OK"), "{}", run.stderr);
 }
-
-#[tokio::test(flavor = "multi_thread")]
-async fn completion_prints_a_script() {
-    let home = tempfile::tempdir().unwrap();
-    let run = run_gq(home.path(), &["completion", "bash"], &[], None).await;
-    run.ok();
-    assert!(run.stdout.contains("gq"), "{}", run.stdout);
-}

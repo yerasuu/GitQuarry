@@ -1,4 +1,6 @@
 use crate::server::Server;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn login_status_logout_round_trip_through_a_private_hosts_file() {
@@ -17,13 +19,9 @@ async fn login_status_logout_round_trip_through_a_private_hosts_file() {
     assert_eq!(login.json()["token_store"], "file");
 
     let file = server.config_dir().join("hosts.toml");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode(&file), 0o600);
-        assert_eq!(mode(&server.config_dir()), 0o700);
-    }
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&file), 0o600);
+    assert_eq!(mode(&server.config_dir()), 0o700);
 
     // No GQ_HOST, no GQ_TOKEN: both come from the file now.
     let status = server.gq_with(&["auth", "status", "--json"], &[], None).await;
@@ -60,28 +58,6 @@ async fn login_checks_the_token_before_storing_it() {
     assert!(!server.config_dir().join("hosts.toml").exists());
 }
 
-#[cfg(unix)]
-#[tokio::test(flavor = "multi_thread")]
-async fn a_hosts_file_others_can_read_is_refused() {
-    use std::os::unix::fs::PermissionsExt;
-    let server = Server::start().await;
-    server
-        .gq_with(
-            &["auth", "login", "--with-token"],
-            &[("GQ_HOST", &server.url)],
-            Some(server.token.as_bytes()),
-        )
-        .await
-        .ok();
-    let file = server.config_dir().join("hosts.toml");
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
-
-    let run = server.gq_with(&["auth", "status", "--json"], &[], None).await;
-    run.exits(1);
-    assert_eq!(run.json()["error"]["code"], "config");
-    assert!(run.stderr.contains("chmod 600"), "{}", run.stderr);
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn a_redirect_to_another_origin_is_not_followed_with_the_token() {
     let server = Server::start().await;
@@ -97,32 +73,6 @@ async fn a_redirect_to_another_origin_is_not_followed_with_the_token() {
     assert_ne!(run.code, 0, "{}", run.stdout);
 }
 
-/// The parser quotes the line it stops at, which here is a token's.
-#[cfg(unix)]
-#[tokio::test(flavor = "multi_thread")]
-async fn a_broken_hosts_file_is_reported_without_its_tokens() {
-    let server = Server::start().await;
-    server
-        .gq_with(
-            &["auth", "login", "--with-token"],
-            &[("GQ_HOST", &server.url)],
-            Some(server.token.as_bytes()),
-        )
-        .await
-        .ok();
-    let file = server.config_dir().join("hosts.toml");
-    for (token, line) in [("\"hunter2-marker", "line 2"), ("8675309", "line 2")] {
-        // Overwritten in place, so it keeps the private mode `gq` gave it.
-        std::fs::write(&file, format!("[hosts.\"https://git.example\"]\ntoken = {token}\n")).unwrap();
-
-        let run = server.gq_with(&["auth", "status", "--json"], &[], None).await;
-        run.exits(1);
-        assert_eq!(run.json()["error"]["code"], "config");
-        assert!(!run.stderr.contains(token.trim_matches('"')), "{}", run.stderr);
-        assert!(run.stderr.contains(line), "{}", run.stderr);
-    }
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn a_hosts_file_from_before_the_keyring_still_works() {
     let server = Server::start().await;
@@ -134,9 +84,7 @@ async fn a_hosts_file_from_before_the_keyring_still_works() {
     server.gq_with(&["auth", "logout"], &[], None).await.ok();
 }
 
-/// Only on Linux, where [`crate::server::run_gq`] leaves no keyring to reach:
-/// on macOS and Windows these would write to the developer's own.
-#[cfg(target_os = "linux")]
+/// [`crate::server::run_gq`] leaves `gq` no keyring to reach.
 mod without_a_keyring {
     use super::*;
 
@@ -205,17 +153,6 @@ mod without_a_keyring {
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn an_entry_with_a_token_that_says_keyring_is_refused_without_printing_it() {
-    let server = Server::start().await;
-    write_hosts(&server, "store = \"keyring\"\ntoken = \"hunter2-marker\"\n");
-
-    let run = server.gq_with(&["auth", "status", "--json"], &[], None).await;
-    run.exits(1);
-    assert_eq!(run.json()["error"]["code"], "config");
-    assert!(!run.stderr.contains("hunter2-marker"), "{}", run.stderr);
-}
-
 /// A private hosts file whose only and default entry, this server's, is `entry`.
 fn write_hosts(server: &Server, entry: &str) {
     let dir = server.config_dir();
@@ -226,9 +163,5 @@ fn write_hosts(server: &Server, entry: &str) {
         format!("default = \"{0}\"\n\n[hosts.\"{0}\"]\n{entry}", server.url),
     )
     .unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
-    }
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
 }

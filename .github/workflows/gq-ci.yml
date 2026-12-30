@@ -44,7 +44,8 @@ jobs:
       - run: cargo clippy --locked -p gitquarry-cli --all-targets -- -D warnings
       - run: cargo test --locked -p gitquarry-cli
 
-  # `gq` is the one binary that also runs on macOS and Windows.
+  # `gq` is the one binary that also runs on macOS and Windows. Its server runs
+  # on Linux only, so of its tests these run the ones in tests/standalone.
   other-systems:
     strategy:
       fail-fast: false

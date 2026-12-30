@@ -1,9 +1,9 @@
 //! `gq` run as a subprocess against a real in-process GitQuarry API: each
 //! test starts its own server over a fresh bucket and drives the shipped
-//! binary through its command line only. The server
-//! needs a Unix; tests/standalone.rs is what also runs on Windows.
+//! binary through its command line only. The server runs on Linux only;
+//! tests/standalone is what also runs on macOS and Windows.
 
-#![cfg(unix)]
+#![cfg(target_os = "linux")]
 
 mod auth;
 mod board;
