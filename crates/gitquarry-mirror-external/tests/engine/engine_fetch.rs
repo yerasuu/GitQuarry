@@ -42,6 +42,7 @@ async fn mirror_to(
     .unwrap();
     // A local path: `domain::create` refuses one, the sync takes it.
     mirror.remote_url = target.to_string_lossy().to_string();
+    crate::store(ctx, repo, &mirror).await;
     mirror
 }
 
@@ -140,8 +141,7 @@ async fn a_run_fetches_a_bounded_number_of_refs_and_the_next_one_the_rest() {
         first.errors
     );
 
-    let (mut mirror, _) = domain::get(&ctx, &repo.uid, &mirror.id).await.unwrap().unwrap();
-    mirror.remote_url = target.to_string_lossy().to_string();
+    let (mirror, _) = domain::get(&ctx, &repo.uid, &mirror.id).await.unwrap().unwrap();
     let second = sync_mirror_once(&ctx, &repo, &mirror, SyncTrigger::Sweep)
         .await
         .unwrap();

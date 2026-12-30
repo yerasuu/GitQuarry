@@ -17,6 +17,7 @@ use crate::validate::{
     validate_mirror_label, validate_mirror_tag_patterns, validate_mirror_token, validate_mirror_url,
 };
 use anyhow::{Context, Result, bail};
+use gitquarry_core::app::AppContext;
 use gitquarry_core::crypto::Cipher;
 use gitquarry_core::storage::history::forget_deleted_history;
 use gitquarry_core::storage::uid::Uid;
@@ -547,6 +548,63 @@ pub const MAX_MR_EXPORT_ATTEMPTS: u32 = 5;
 pub const DEFAULT_MAX_DELETIONS_PER_RUN: u32 = 5;
 
 impl ExternalMirror {
+    /// Whether a run that read `self` may still write by it now that the mirror
+    /// is stored as `now`: nobody changed where it writes, as whom or what, nor
+    /// disabled it. A mirror that was disabled already runs only when asked to.
+    ///
+    /// Every field is named, so that adding one has to say which kind it is.
+    pub(crate) fn still_ordered_by(&self, now: &Self) -> bool {
+        let Self {
+            remote_url,
+            token,
+            provider,
+            direction,
+            enabled,
+            branch_patterns,
+            tag_patterns,
+            deletions,
+            move_tags,
+            max_deletions_per_run,
+            on_diverge,
+            sync_merge_requests,
+            sync_releases,
+            // Change no write of a run under way.
+            id: _,
+            label: _,
+            applied_retention_days: _,
+            release_trash_retention_days: _,
+            sync_priority: _,
+            // What runs record themselves.
+            deletions_ready: _,
+            ref_status_reasons: _,
+            last_synced: _,
+            ref_status: _,
+            last_error: _,
+            last_notice: _,
+            release_status: _,
+            release_asset_status: _,
+            release_list_etag: _,
+            mr_export_failures: _,
+            mr_discovery_cursor: _,
+            rate_limited_until: _,
+            created_at: _,
+            updated_at: _,
+        } = now;
+        (*enabled || !self.enabled)
+            && self.remote_url == *remote_url
+            && self.token == *token
+            && self.provider == *provider
+            && self.direction == *direction
+            && self.branch_patterns == *branch_patterns
+            && self.tag_patterns == *tag_patterns
+            && self.deletions == *deletions
+            && self.move_tags == *move_tags
+            && self.max_deletions_per_run == *max_deletions_per_run
+            && self.on_diverge == *on_diverge
+            && self.sync_merge_requests == *sync_merge_requests
+            && self.sync_releases == *sync_releases
+    }
+
     /// The name to show a person; see `validate::display_name`. Never
     /// stored: an edit form shows [`Self::label`] as it is.
     pub fn display_name(&self) -> String {
@@ -731,6 +789,22 @@ pub async fn get_external_mirror(
     mirror_id: &str,
 ) -> Result<(Option<ExternalMirror>, Option<String>)> {
     mirrors_collection(uid).get(backend, cipher, mirror_id).await
+}
+
+/// `seen` as stored now, past the read cache: another process may have just
+/// changed it. `None` once it no longer orders what `seen` did
+/// ([`ExternalMirror::still_ordered_by`]), or is deleted.
+///
+/// # Errors
+///
+/// The bucket can't be read; nothing says then that `seen` still stands.
+pub(crate) async fn unchanged_since(
+    ctx: &AppContext,
+    uid: &Uid,
+    seen: &ExternalMirror,
+) -> Result<Option<ExternalMirror>> {
+    let (now, _etag) = get_external_mirror(ctx.latest_backend().as_ref(), &ctx.cipher, uid, &seen.id).await?;
+    Ok(now.filter(|now| seen.still_ordered_by(now)))
 }
 
 /// Every mirror configured for this repo. Mirror count per repo is

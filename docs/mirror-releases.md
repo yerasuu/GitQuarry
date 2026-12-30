@@ -31,6 +31,10 @@ asset whose replacement was cut halfway included.
 A deleted repo syncs no release either, and one deleted during a sync gets
 nothing further written to the forge. Restoring it carries on the same way.
 
+Nor does a sync go on writing to the forge once its mirror is changed, disabled
+or deleted, or its release sync turned off: the next sync goes by the new
+settings.
+
 ## What syncs, per provider
 
 | Provider | Releases | Assets | Draft | Prerelease |

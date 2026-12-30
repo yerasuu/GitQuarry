@@ -32,7 +32,7 @@ pub use reason::{AssetReason, ReleaseReason};
 pub use resolve::{AUDIT_RELEASE_FORCE, RELEASE_DATE_TOLERANCE};
 
 use crate::access::{self, ExternalMirror, ExternalMirrorProvider, RefDeletionMode};
-use crate::archived::{WhileWritable, WritesRefused};
+use crate::archived::{MirrorWrites, WhileWritable, WritesRefused};
 use crate::deletion::{PendingDeletion, ReleaseDeletion};
 use crate::engine::SyncTrigger;
 use crate::notice::SyncNotice;
@@ -79,6 +79,9 @@ pub struct ReleaseReport {
     pub archived: bool,
     /// The same for a repo deleted meanwhile, until it is restored.
     pub repo_deleted: bool,
+    /// The same for a mirror changed, disabled or deleted meanwhile, until the
+    /// next pass, which goes by what is stored then.
+    pub mirror_changed: bool,
     /// The mirror's provider has no release sync, so nothing was tried.
     pub unsupported: Option<String>,
     /// `(tag, asset, side written)` for each asset uploaded or downloaded,
@@ -97,7 +100,8 @@ pub struct ReleaseReport {
 
 impl ReleaseReport {
     /// Records why `e` stops the pass, if it does: neither the forge's rate
-    /// limit nor an archived or deleted repo is a failure of the release it happened to.
+    /// limit, an archived or deleted repo nor a changed mirror is a failure of the
+    /// release it happened to.
     fn stopped_by(&mut self, e: &anyhow::Error) -> bool {
         if let Some(until) = rate_limit::limited_until(e) {
             self.postponed = Some(until);
@@ -105,6 +109,7 @@ impl ReleaseReport {
             match WritesRefused::of(e) {
                 Some(WritesRefused::Archived) => self.archived = true,
                 Some(WritesRefused::Deleted) => self.repo_deleted = true,
+                Some(WritesRefused::MirrorChanged) => self.mirror_changed = true,
                 Some(WritesRefused::Unread(_)) | None => {}
             }
         }
@@ -112,7 +117,7 @@ impl ReleaseReport {
     }
 
     fn stopped(&self) -> bool {
-        self.postponed.is_some() || self.archived || self.repo_deleted
+        self.postponed.is_some() || self.archived || self.repo_deleted || self.mirror_changed
     }
 
     /// One line naming what did not sync, or `None`. Conflicts count, like
@@ -131,6 +136,9 @@ impl ReleaseReport {
         }
         if self.archived {
             return Some(WritesRefused::Archived.outcome());
+        }
+        if self.mirror_changed {
+            return Some(WritesRefused::MirrorChanged.outcome());
         }
         if let Some((tag, error)) = self.errors.first() {
             let more = match self.errors.len() {
@@ -190,9 +198,9 @@ fn asset_redirects(remote_url: &str, trust: &AssetTrust) -> forge::RedirectPolic
     forge::RedirectPolicy::new(std::sync::Arc::new(forge::SystemResolver), cidrs)
 }
 
-/// One release pass for `mirror`, which only needs its id: the stored
-/// record is read again here, because the ref phase that ran just before
-/// updated which tags are in sync.
+/// One release pass for `mirror`. It goes by the stored record, read again
+/// here because the ref phase that ran just before updated which tags are in
+/// sync, and does nothing if releases or the mirror were turned off since.
 ///
 /// A provider without a release client (`Other`) is [`ReleaseReport::unsupported`], not an `Err`, so the
 /// phases around it still run. A release that fails is recorded on its
@@ -229,13 +237,24 @@ pub async fn sync_releases_once(
     let Some(stored) = fresh else {
         bail!("no such external mirror: {}", mirror.id);
     };
+    if (mirror.sync_releases && !stored.sync_releases) || (mirror.enabled && !stored.enabled) {
+        return Ok(ReleaseReport {
+            mirror_changed: true,
+            ..ReleaseReport::default()
+        });
+    }
     if let Some(until) = rate_limit::standing(&stored, trigger) {
         return Ok(ReleaseReport {
             postponed: Some(until),
             ..ReleaseReport::default()
         });
     }
-    let Some(api) = release_api(ctx, &stored)?.map(|api| WhileWritable { resolved, api }) else {
+    let writes = MirrorWrites {
+        ctx,
+        resolved,
+        mirror: &stored,
+    };
+    let Some(api) = release_api(ctx, &stored)?.map(|api| WhileWritable { writes, api }) else {
         return Ok(ReleaseReport {
             unsupported: Some("releases are not supported by this provider".to_string()),
             ..ReleaseReport::default()

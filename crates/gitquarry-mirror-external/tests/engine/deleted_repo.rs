@@ -7,7 +7,8 @@ use gitquarry_mirror_external::access::{ExternalMirror, SyncDirection};
 use gitquarry_mirror_external::domain;
 use gitquarry_mirror_external::engine::sync_one_mirror_now;
 use gitquarry_mirror_external::publish::run::publish_mirror_now;
-use gitquarry_mirror_external::publish::{MirrorToken, PublishMirror};
+use gitquarry_mirror_external::publish::{self, MirrorToken, PublishMirror};
+use gitquarry_test_support::store_publish_mirror;
 use std::time::Duration;
 use tokio::net::TcpListener;
 
@@ -52,11 +53,13 @@ impl Fixture {
         };
         let mirror = domain::create(&ctx, &repo.uid, mirror).await.unwrap();
         let publish = PublishMirror {
-            id: "public".to_string(),
+            label: "public".to_string(),
             remote_url,
             token,
+            publish_branches: ["main".to_string()].into(),
             ..Default::default()
         };
+        let publish = publish::create(&ctx, &repo.uid, publish).await.unwrap();
         Fixture {
             _root: root,
             ctx,
@@ -128,5 +131,30 @@ async fn a_new_repo_with_the_name_of_a_purged_one_revives_none_of_its_mirrors() 
 
     assert!(refused[0].contains("no such external mirror"), "{refused:?}");
     assert!(refused[1].contains("nothing is written to the remote"), "{refused:?}");
+    assert!(f.nobody_reached_the_remote().await);
+}
+
+#[tokio::test]
+async fn what_was_asked_for_before_its_mirror_was_disabled_contacts_no_remote() {
+    let mut f = Fixture::new().await;
+    f.publish.enabled = true;
+    let uid = &f.repo.uid;
+    store_publish_mirror(&f.ctx, uid, &f.publish.id, &f.publish).await;
+
+    let refused = f
+        .asked_before(async {
+            let mut mirror = f.mirror.clone();
+            mirror.enabled = false;
+            crate::store(&f.ctx, &f.repo, &mirror).await;
+            let mut publish = f.publish.clone();
+            publish.enabled = false;
+            store_publish_mirror(&f.ctx, uid, &publish.id, &publish).await;
+        })
+        .await;
+
+    assert!(
+        refused.iter().all(|error| error.contains("was disabled")),
+        "{refused:?}"
+    );
     assert!(f.nobody_reached_the_remote().await);
 }

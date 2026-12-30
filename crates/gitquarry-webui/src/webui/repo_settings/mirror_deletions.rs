@@ -209,6 +209,7 @@ fn restore_refused_text(refused: &RestoreRefused, locale: gitquarry_i18n::Locale
         RestoreRefused::Policy(reason) => t::restore_refused_policy(locale, reason),
         RestoreRefused::Archived => gitquarry_i18n::shared::repo::repo_is_archived(locale),
         RestoreRefused::Deleted => gitquarry_i18n::shared::repo::write_lost_repo(locale),
+        RestoreRefused::MirrorChanged => t::refused_mirror_changed(locale),
     }
 }
 

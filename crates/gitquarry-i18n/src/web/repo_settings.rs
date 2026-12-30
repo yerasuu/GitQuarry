@@ -399,6 +399,14 @@ msg!(notice_deleted() {
     Locale::Es => "el repo está borrado: el mirror no se sincroniza hasta restaurarlo",
     Locale::En => "the repo is deleted: the mirror isn't synced until it is restored",
 });
+msg!(notice_mirror_changed() {
+    Locale::Es => "el mirror se cambió o se desactivó durante la sincronización: lo que faltaba espera a la siguiente",
+    Locale::En => "the mirror was changed or disabled during the sync: what was left waits for the next one",
+});
+msg!(refused_mirror_changed() {
+    Locale::Es => "el mirror se ha cambiado, desactivado o borrado entretanto: no se ha escrito nada, revísalo antes de repetirlo",
+    Locale::En => "the mirror was changed, disabled or deleted meanwhile: nothing was written, check it before trying again",
+});
 msg!(notice_and_more(list: &str, more: usize) {
     Locale::Es => "{list} y {more} más",
     Locale::En => "{list} and {more} more",

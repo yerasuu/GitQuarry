@@ -381,7 +381,7 @@ pub async fn get(ctx: &AppContext, uid: &Uid, mirror_id: &str) -> Result<Option<
     get_from(ctx.backend().as_ref(), ctx, uid, mirror_id).await
 }
 
-/// [`get`] past the read cache, for a run nobody is there to watch.
+/// [`get`] past the read cache, for a run: what it publishes can't be taken back.
 async fn get_latest(ctx: &AppContext, uid: &Uid, mirror_id: &str) -> Result<Option<(PublishMirror, String)>> {
     get_from(ctx.latest_backend().as_ref(), ctx, uid, mirror_id).await
 }

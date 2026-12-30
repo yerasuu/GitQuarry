@@ -62,7 +62,7 @@ that follows Track A on mirrors with `sync_releases` on (`releases/`, §9 and
 | `ref_status` | ref name to `InSync` / `Diverged` / `Error(text)`, UI-facing, kept apart from `last_synced` so a failing ref never loses its last good sha |
 | `ref_status_reasons` | ref name to why its status is what it is (`TagMoved`, `NotACommit`, ...), written in the same write as the status (`set_ref_status_with_reason`) |
 | `last_error` | what the last sync didn't do: a failure (credential rejected, host unreachable) or something it held back on purpose; `None` when it recovered |
-| `last_notice` | set when `last_error` is no failure: its kind (diverged, deletions held back by a breaker, synced refs a full record has no room for, release conflicts, rate limit, an archived or deleted repo whose mirror waits, ...) and names, which the mirrors tab words in the reader's language and `gitquarry mirror list|show` prints as a code |
+| `last_notice` | set when `last_error` is no failure: its kind (diverged, deletions held back by a breaker, synced refs a full record has no room for, release conflicts, rate limit, an archived or deleted repo whose mirror waits, a mirror changed during its sync, ...) and names, which the mirrors tab words in the reader's language and `gitquarry mirror list|show` prints as a code |
 | `sync_merge_requests`, `mr_export_failures`, `mr_discovery_cursor` | Track B state (§2.7) |
 | `rate_limited_until` | Unix time the forge's rate limit ends; the MR and release syncs of a sweep or a pre-serve run send it nothing before (`rate_limit.rs`, §9.4) |
 
@@ -99,7 +99,8 @@ Locks: a whole sweep of one repo takes `mirror-sweep/<uid>` first
 repo are synced sequentially, highest `sync_priority` first and equal
 priorities by id (`engine::sort_by_sync_priority`, #298). A soft-deleted repo is skipped (its refs must not
 be pushed to a third party after the owner deleted it), and one deleted while a
-sync runs or waits its turn is noticed before the next write (§8.3). `[V]`
+sync runs or waits its turn is noticed before the next write (§8.3), as is a
+mirror changed meanwhile. `[V]`
 
 Both the pre-serve hook and the periodic sweep call the same
 `sync_repo_mirrors`, and each passes a `SyncTrigger` saying which of them
@@ -995,10 +996,10 @@ ForceRestoreRequest, actor)` returns a `ForceRestorePlan`; `list_forced`,
 preview showed and the `DiffLimits`. Refusals are typed: `ForceRefused`
 (`NotPreviewed`, `InSync`, `DirectionForbids`, `Protected`,
 `HeadNeedsConfirmation`, `ConfirmationMismatch`, `Capped`, `Policy`,
-`Archived`, `Deleted`),
+`Archived`, `Deleted`, `MirrorChanged`),
 `divergence::DivergenceRefused` (out of scope, a side missing, a side `Moved`
 since the preview, fetch limits) and `ForceRestoreRefused` (`NoRecord`,
-`Moved`, `ObjectsMissing`, `Policy`, `Archived`, `Deleted`).
+`Moved`, `ObjectsMissing`, `Policy`, `Archived`, `Deleted`, `MirrorChanged`).
 
 **Archived repos.** Nothing is forced or restored on either side, the forge's
 included: a force, its preview, a restore of an overwrite or of a deletion and
@@ -1031,6 +1032,17 @@ restore that was waiting for its turn is refused. Approved deletions stay
 approved. Restoring the repo resumes its mirrors with the next sync; a purge
 deletes them, and a new repo that takes the name has none of them.
 
+**Mirrors changed meanwhile.** Whatever waits for its turn goes by the mirror as
+it is stored when that turn comes, not as it was when it was asked for, and what
+runs long compares the two again before each write to the forge, past the read
+cache (`archived::MirrorWrites`). It stops when the mirror was deleted or
+disabled, or when its URL, token, provider, direction, patterns, deletions, tag
+moves, conflict level or what it syncs changed (`still_ordered_by`); a label, a
+priority or a retention stops nothing. What is left is no failure and the next
+sync does it by the new settings. A "sync now" whose mirror was disabled while
+it waited, a force and a restore are refused instead. A mirror that was disabled
+already still syncs when asked to.
+
 **Checks**, the same in the preview and the apply, before anything is
 written: the ref in `branch_patterns`/`tag_patterns`; the mirror's direction
 writes the overwritten side; the repo not archived nor deleted; not a protected branch or
@@ -1041,8 +1053,9 @@ most `MAX_FORCES_PER_WINDOW` (10) forces of the mirror in `FORCE_CAP_WINDOW`
 neither side moved from them; for `RemoteWins`, the repo's push policy
 (`InboundGate::check`: deleted repo, quota, signatures, blob
 ceiling). The apply also needs the pins, the full ref name typed exactly, and
-for the branch `HEAD` points at a separate confirmation. It holds the repo's
-sweep lock (`engine::sweep_lock_key`) throughout.
+for the branch `HEAD` points at a separate confirmation, and the mirror still as
+it was asked with. It holds the repo's sweep lock (`engine::sweep_lock_key`)
+throughout.
 
 **Apply.** The remote ref is fetched into a `divergence::Workspace` (§10) and
 everything happens from there; the served mirror is never written.

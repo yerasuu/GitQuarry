@@ -6,7 +6,7 @@ use super::prefetch::{MAX_FETCH_REFS_PER_SWEEP, needs_remote_objects, prefetch_r
 use super::report::{SyncReport, record_error, record_outcome};
 use super::{SyncTrigger, redacted};
 use crate::access::{self, RefStatusReason, RefSyncStatus};
-use crate::archived::allow_writes;
+use crate::archived::MirrorWrites;
 use crate::pulled_refs::{Persisted, PulledRef, persist_pulled_refs};
 use crate::ref_state::{CutSafe, RefChanges};
 use crate::unsaved::take_back_unsaved_refs;
@@ -91,7 +91,8 @@ async fn apply_pulls(
 /// On an archived repo it only purges what expired and reports
 /// [`SyncReport::archived`]; on a deleted one it does nothing and reports
 /// [`SyncReport::repo_deleted`]. One that becomes either meanwhile ends the
-/// sweep there, before its next write to the remote.
+/// sweep there, before its next write to the remote, and so does a change to the
+/// mirror as stored ([`SyncReport::mirror_changed`]): `mirror` has to be it.
 ///
 /// Moving a tag (`move_tags`), propagating a deletion (`deletions`) and
 /// resolving a divergence by the mirror's conflict level (`on_diverge`) are
@@ -119,7 +120,8 @@ pub async fn sync_mirror_once(
 ) -> Result<SyncReport> {
     debug!(repo = %resolved.uid, mirror = %mirror.id, ?trigger, "mirror ref sync");
     let mut report = SyncReport::default();
-    if let Err(refused) = allow_writes(resolved).await {
+    let writes = MirrorWrites { ctx, resolved, mirror };
+    if let Err(refused) = writes.allowed().await {
         if !report.wait_for(&refused) {
             return Err(refused.into());
         }
@@ -362,7 +364,7 @@ pub async fn sync_mirror_once(
         };
 
         if let Some(RefAction::Push(_) | RefAction::MoveRemote { .. }) = &action
-            && let Err(refused) = allow_writes(resolved).await
+            && let Err(refused) = writes.allowed().await
         {
             if !report.wait_for(&refused) {
                 record_error(&mut changes, &ref_name, refused.to_string(), &mut report);
@@ -489,6 +491,16 @@ pub async fn sync_mirror_once(
         };
 
         record_outcome(&mut changes, &ref_name, outcome, &mut report);
+    }
+    // A pull is a write too, and the patterns that chose it may be others by now.
+    if !report.waits()
+        && !pulls.is_empty()
+        && let Err(refused) = writes.same_mirror().await
+        && !report.wait_for(&refused)
+    {
+        for pull in pulls.drain(..) {
+            record_error(&mut changes, &pull.ref_name, refused.to_string(), &mut report);
+        }
     }
     if report.waits() {
         // Neither would be written: an archived or deleted repo takes no change from a

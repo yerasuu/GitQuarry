@@ -208,6 +208,14 @@ unchanged. What differs:
   stays confirmed, and its force push happens after unarchiving. The same goes
   for a deleted repo until it is restored, also when it is deleted while
   "publish now" waits for its turn.
+- **A run publishes by the mirror as it is stored when its turn comes**, not as
+  it was when "publish now" was pressed: a path excluded while it waited is not
+  published, and a mirror disabled or deleted while it waited publishes nothing.
+  Any edit of the mirror while the run is under way (an exclusion added above
+  all) is noticed right before the push: nothing is pushed, the run is recorded
+  as failed, and the next one goes by the new settings. A history run asks before
+  it stores its mapping too: one edited after that leaves the epoch mapped by the
+  old filter, and the next run is refused until the epoch is bumped.
 
 ## 5. Gates before anything leaves
 

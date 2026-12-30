@@ -92,6 +92,7 @@ fn refused_text(error: &anyhow::Error, locale: Locale) -> String {
             ForceRefused::Policy(reason) => t::refused_policy(locale, reason),
             ForceRefused::Archived => gitquarry_i18n::shared::repo::repo_is_archived(locale),
             ForceRefused::Deleted => gitquarry_i18n::shared::repo::write_lost_repo(locale),
+            ForceRefused::MirrorChanged => gitquarry_i18n::web::repo_settings::refused_mirror_changed(locale),
         };
     }
     match error.downcast_ref::<DivergenceRefused>() {
@@ -117,6 +118,7 @@ fn restore_refused_text(error: &anyhow::Error, locale: Locale) -> String {
         Some(ForceRestoreRefused::Policy(reason)) => t::refused_policy(locale, reason),
         Some(ForceRestoreRefused::Archived) => gitquarry_i18n::shared::repo::repo_is_archived(locale),
         Some(ForceRestoreRefused::Deleted) => gitquarry_i18n::shared::repo::write_lost_repo(locale),
+        Some(ForceRestoreRefused::MirrorChanged) => gitquarry_i18n::web::repo_settings::refused_mirror_changed(locale),
         None => cap_error(&without_contents(error)),
     }
 }

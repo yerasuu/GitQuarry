@@ -171,6 +171,7 @@ impl Fixture {
                 .await
                 .unwrap();
         }
+        crate::point_at(&ctx, &repo, &mirror.id, &target).await;
         Fixture {
             _root: root,
             ctx,
@@ -182,10 +183,9 @@ impl Fixture {
     }
 
     /// One tick as `trigger`, with the mirror as stored, the way a sweep
-    /// reads it, pointed at the local target.
+    /// reads it.
     async fn sync_as(&self, trigger: SyncTrigger) -> SyncReport {
-        let mut mirror = self.stored().await;
-        mirror.remote_url = self.target.to_string_lossy().to_string();
+        let mirror = self.stored().await;
         sync_mirror_once(&self.ctx, &self.repo, &mirror, trigger).await.unwrap()
     }
 

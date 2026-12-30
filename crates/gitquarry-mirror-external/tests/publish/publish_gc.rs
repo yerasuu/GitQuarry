@@ -60,10 +60,7 @@ impl Fixture {
             unmapped: UnmappedPolicy::Passthrough,
             ..Default::default()
         };
-        let mut mirror = publish::create(&ctx, &repo.uid, wanted).await.unwrap();
-        // Stored through the validated path, pointed at the local bare repo
-        // in memory only, as the history run's own tests do.
-        mirror.remote_url = public.to_string_lossy().to_string();
+        let mirror = crate::create_at(&ctx, &repo.uid, wanted, &public).await;
         let fx = Self {
             root,
             _public_dir: public_dir,
@@ -98,17 +95,13 @@ impl Fixture {
 
     /// A confirmed bump that excludes `docs/`, through the settings path.
     async fn bump(&mut self) {
-        let (mut stored, etag) = publish::get(&self.ctx, &self.repo.uid, &self.mirror.id)
-            .await
-            .unwrap()
-            .unwrap();
-        stored.filter.exclude.push("docs/**".to_string());
-        stored.filter_epoch += 1;
-        let _ = publish::update(&self.ctx, &self.repo.uid, &stored, &etag)
+        let bump = |mirror: &mut PublishMirror| {
+            mirror.filter.exclude.push("docs/**".to_string());
+            mirror.filter_epoch += 1;
+        };
+        self.mirror = crate::update(&self.ctx, &self.repo.uid, &self.mirror.id, bump)
             .await
             .unwrap();
-        stored.remote_url = self.mirror.remote_url.clone();
-        self.mirror = stored;
     }
 
     /// Epoch 0 published, bumped, epoch 1 published.

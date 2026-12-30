@@ -24,7 +24,7 @@ use gitquarry_mirror_external::domain;
 use gitquarry_mirror_external::engine::{SyncReport, SyncTrigger, sync_mirror_once, sync_repo_mirrors};
 use gitquarry_mirror_external::force::{ForcedOverwrite, list_forced};
 use gitquarry_mirror_external::notice::SyncNotice;
-use gitquarry_test_support::interrupted::{archived_meanwhile, deleted_meanwhile};
+use gitquarry_test_support::interrupted::{archived_meanwhile, changed_meanwhile, deleted_meanwhile};
 use gitquarry_test_support::{Work, ctx, git, set_archived};
 use s3db::{CacheConfig, CachedBackend, Collection, SpooledBackend};
 use std::path::PathBuf;
@@ -189,6 +189,7 @@ impl Fixture {
                 .await
                 .unwrap();
         }
+        crate::point_at(&ctx, &repo, &mirror.id, &target).await;
         Fixture {
             _root: root,
             ctx,
@@ -200,10 +201,9 @@ impl Fixture {
     }
 
     /// One tick as `trigger`, with the mirror as stored, the way a sweep
-    /// reads it, pointed at the local target.
+    /// reads it.
     async fn sync_as(&self, trigger: SyncTrigger) -> SyncReport {
-        let mut mirror = self.stored().await;
-        mirror.remote_url = self.target.to_string_lossy().to_string();
+        let mirror = self.stored().await;
         sync_mirror_once(&self.ctx, &self.repo, &mirror, trigger).await.unwrap()
     }
 
@@ -258,12 +258,12 @@ impl Fixture {
     }
 
     async fn set_retention(&self, days: u32) {
-        let (mut mirror, etag) = domain::get(&self.ctx, &self.repo.uid, &self.mirror_id)
+        let (mut mirror, _etag) = domain::get(&self.ctx, &self.repo.uid, &self.mirror_id)
             .await
             .unwrap()
             .unwrap();
         mirror.applied_retention_days = Some(days);
-        let _ = domain::update(&self.ctx, &self.repo.uid, &mirror, &etag).await.unwrap();
+        crate::store(&self.ctx, &self.repo, &mirror).await;
     }
 
     /// The records of applied deletions.
@@ -347,9 +347,9 @@ async fn applied_records_are_purged_once_the_retention_is_over() {
 async fn applied_records_follow_the_mirrors_own_retention() {
     let h = history().await;
     let f = Fixture::new(&h, Case::new(&h, RefDeletionMode::Off)).await;
-    let (mut mirror, etag) = domain::get(&f.ctx, &f.repo.uid, &f.mirror_id).await.unwrap().unwrap();
+    let (mut mirror, _etag) = domain::get(&f.ctx, &f.repo.uid, &f.mirror_id).await.unwrap().unwrap();
     mirror.applied_retention_days = Some(7);
-    let _ = domain::update(&f.ctx, &f.repo.uid, &mirror, &etag).await.unwrap();
+    crate::store(&f.ctx, &f.repo, &mirror).await;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -391,8 +391,7 @@ async fn a_retention_raised_during_a_sync_keeps_the_records() {
     let bucket = Arc::clone(&f.ctx.backend);
     let server = Arc::new(CachedBackend::new(Arc::clone(&bucket), CacheConfig::default()));
     f.ctx.backend = server.clone();
-    let mut mirror = f.stored().await;
-    mirror.remote_url = f.target.to_string_lossy().to_string();
+    let mirror = f.stored().await;
     f.ctx.backend = bucket;
     f.set_retention(30).await;
     f.ctx.backend = server;
@@ -868,18 +867,9 @@ async fn an_archived_repo_syncs_no_ref_until_it_is_unarchived() {
 async fn a_sync_of_an_archived_repo_does_not_make_the_mirror_ready_to_delete() {
     let h = history().await;
     let f = Fixture::new(&h, Case::new(&h, RefDeletionMode::Auto)).await;
-    let (mut mirror, etag) = domain::get(&f.ctx, &f.repo.uid, &f.mirror_id).await.unwrap().unwrap();
+    let (mut mirror, _etag) = domain::get(&f.ctx, &f.repo.uid, &f.mirror_id).await.unwrap().unwrap();
     mirror.deletions_ready = false;
-    let _ = Collection::new_owned(format!("repos/{}/mirrors", f.repo.uid))
-        .put(
-            f.ctx.backend().as_ref(),
-            &f.ctx.cipher,
-            &mirror.id,
-            &mirror,
-            Some(&etag),
-        )
-        .await
-        .unwrap();
+    crate::store(&f.ctx, &f.repo, &mirror).await;
     set_archived(&f.ctx, &f.repo, true).await;
 
     sync_repo_mirrors(&f.ctx, &f.repo, SyncTrigger::Sweep).await.unwrap();
@@ -941,8 +931,7 @@ async fn an_approved_deletion_waits_while_the_repo_is_archived() {
 async fn archived_during(f: &Fixture, when: impl Fn() -> bool + Send + Sync + 'static) -> SyncReport {
     let scratch = tempfile::tempdir().unwrap();
     let (server, repo, archiving) = archived_meanwhile(&f.ctx, &f.repo.uid, scratch.path(), when);
-    let mut mirror = f.stored().await;
-    mirror.remote_url = f.target.to_string_lossy().to_string();
+    let mirror = f.stored().await;
     let report = sync_mirror_once(&server, &repo, &mirror, SyncTrigger::Sweep)
         .await
         .unwrap();
@@ -1037,8 +1026,7 @@ async fn a_deleted_repo_syncs_no_ref_until_it_is_restored() {
 async fn deleted_during(f: &Fixture, when: impl Fn() -> bool + Send + Sync + 'static) -> SyncReport {
     let scratch = tempfile::tempdir().unwrap();
     let (server, repo, deleting) = deleted_meanwhile(&f.ctx, &f.repo.uid, scratch.path(), when);
-    let mut mirror = f.stored().await;
-    mirror.remote_url = f.target.to_string_lossy().to_string();
+    let mirror = f.stored().await;
     let report = sync_mirror_once(&server, &repo, &mirror, SyncTrigger::Sweep)
         .await
         .unwrap();
@@ -1086,6 +1074,86 @@ async fn a_repo_deleted_during_a_sync_has_no_further_ref_deleted_on_the_forge() 
     core_repo::restore(&f.ctx, &f.repo).await.unwrap();
     f.sync().await;
     assert_eq!(f.remote(NEW_TWO).await, None);
+}
+
+type Edit = fn(&mut ExternalMirror);
+
+/// Syncs `f` on a server that finds the mirror changed by `edit` once `when` holds.
+async fn edited_during(f: &Fixture, when: impl Fn() -> bool + Send + Sync + 'static, edit: Edit) -> SyncReport {
+    let scratch = tempfile::tempdir().unwrap();
+    let mirror = f.stored().await;
+    let id = mirror.id.clone();
+    let (server, repo, editing) =
+        changed_meanwhile(&f.ctx, &f.repo.uid, scratch.path(), when, |ctx, repo| async move {
+            // As it is by then: the run records in it what it has done so far.
+            let (mut mirror, _etag) = domain::get(&ctx, &repo.uid, &id).await.unwrap().unwrap();
+            edit(&mut mirror);
+            crate::store(&ctx, &repo, &mirror).await;
+        });
+    let report = sync_mirror_once(&server, &repo, &mirror, SyncTrigger::Sweep)
+        .await
+        .unwrap();
+    assert!(editing.happened().await);
+    report
+}
+
+#[tokio::test]
+async fn a_mirror_changed_during_a_sync_pushes_nothing_more_by_what_it_was() {
+    let edits: [(&str, Edit); 4] = [
+        ("disabled", |m| m.enabled = false),
+        ("pull only", |m| m.direction = SyncDirection::PullOnly),
+        ("out of scope", |m| m.branch_patterns = ["main".to_string()].into()),
+        ("elsewhere", |m| m.remote_url = "/nowhere/else.git".to_string()),
+    ];
+    for (what, edit) in edits {
+        let h = history().await;
+        let mut case = Case::new(&h, RefDeletionMode::Off);
+        case.local.extend([(NEW_ONE, h.b.as_str()), (NEW_TWO, h.c.as_str())]);
+        let f = Fixture::new(&h, case).await;
+        let first = f.target.join(NEW_ONE);
+
+        let report = edited_during(&f, move || first.exists(), edit).await;
+
+        assert_eq!(f.remote(NEW_ONE).await, Some(h.b.clone()), "{what}");
+        assert_eq!(f.remote(NEW_TWO).await, None, "{what}");
+        assert_eq!((report.pushed, report.errors.len()), (1, 0), "{what}: {report:?}");
+        let told = report.failure_summary().unwrap_or_default();
+        assert!(told.contains("the mirror was changed"), "{what}: {told}");
+        assert_eq!(f.state(NEW_TWO).await, (None, None), "{what}");
+    }
+}
+
+/// What a label or a priority says changes no write.
+#[tokio::test]
+async fn a_mirror_renamed_during_a_sync_goes_on() {
+    let h = history().await;
+    let mut case = Case::new(&h, RefDeletionMode::Off);
+    case.local.extend([(NEW_ONE, h.b.as_str()), (NEW_TWO, h.c.as_str())]);
+    let f = Fixture::new(&h, case).await;
+    let first = f.target.join(NEW_ONE);
+
+    let report = edited_during(&f, move || first.exists(), |m| m.label = "renamed".to_string()).await;
+
+    assert_eq!(report.failure_summary(), None);
+    assert_eq!(f.remote(NEW_TWO).await, Some(h.c.clone()));
+    assert_eq!(f.stored().await.label, "renamed");
+}
+
+#[tokio::test]
+async fn deletions_turned_off_during_a_sync_delete_nothing_more_on_the_forge() {
+    let h = history().await;
+    let mut case = Case::new(&h, RefDeletionMode::Auto)
+        .with(NEW_ONE, &h.b, None, Some(&h.b))
+        .with(NEW_TWO, &h.c, None, Some(&h.c));
+    case.max_deletions_per_run = Some(5);
+    let f = Fixture::new(&h, case).await;
+    let first = f.target.join(NEW_ONE);
+
+    let report = edited_during(&f, move || !first.exists(), |m| m.deletions = RefDeletionMode::Off).await;
+
+    assert_eq!(f.remote(NEW_TWO).await, Some(h.c.clone()));
+    assert_eq!(report.deletions_applied, [NEW_ONE], "{report:?}");
+    assert_eq!(f.applied().await.len(), 1, "the deletion left undone has a record");
 }
 
 /// Decision #278: a tag the forge deleted isn't deleted here while its
@@ -1141,9 +1209,9 @@ async fn a_cancelled_deletion_stays_cancelled_under_auto() {
     cancel(&f.ctx, &f.repo.uid, REPO, &f.mirror_id, entry, "alice")
         .await
         .unwrap();
-    let (mut mirror, etag) = domain::get(&f.ctx, &f.repo.uid, &f.mirror_id).await.unwrap().unwrap();
+    let (mut mirror, _etag) = domain::get(&f.ctx, &f.repo.uid, &f.mirror_id).await.unwrap().unwrap();
     mirror.deletions = RefDeletionMode::Auto;
-    let _ = domain::update(&f.ctx, &f.repo.uid, &mirror, &etag).await.unwrap();
+    crate::store(&f.ctx, &f.repo, &mirror).await;
 
     let report = f.sync().await;
 
@@ -1219,9 +1287,9 @@ async fn the_first_deleting_run_remembers_a_ref_git_refuses_here() {
     let blob = git(h.work.path(), &["rev-parse", &format!("{}:f.txt", h.a)]).await;
     let case = Case::new(&h, RefDeletionMode::Auto).with(DELETED_HERE, &h.a, Some(&blob), Some(&h.a));
     let f = Fixture::new(&h, case).await;
-    let (mut mirror, etag) = domain::get(&f.ctx, &f.repo.uid, &f.mirror_id).await.unwrap().unwrap();
+    let (mut mirror, _etag) = domain::get(&f.ctx, &f.repo.uid, &f.mirror_id).await.unwrap().unwrap();
     mirror.deletions_ready = false;
-    let _ = domain::update(&f.ctx, &f.repo.uid, &mirror, &etag).await.unwrap();
+    crate::store(&f.ctx, &f.repo, &mirror).await;
 
     f.sync().await;
 
@@ -1248,8 +1316,7 @@ async fn a_branch_just_pushed_here_is_deleted_when_the_forge_deleted_it() {
     git(&served, &["update-ref", DELETED_THERE, &h.b]).await;
     assert_eq!(repo.remote.get_manifest().await.unwrap().0.refs[DELETED_THERE], h.a);
     assert_eq!(f.local(DELETED_THERE).await.as_ref(), Some(&h.b));
-    let mut mirror = f.stored().await;
-    mirror.remote_url = f.target.to_string_lossy().to_string();
+    let mirror = f.stored().await;
 
     let report = sync_mirror_once(&cached, &repo, &mirror, SyncTrigger::Sweep)
         .await
@@ -1278,8 +1345,7 @@ async fn server_of(f: &Fixture) -> (AppContext, ResolvedRepo) {
 }
 
 async fn synced_by_server(f: &Fixture, (server, repo): &(AppContext, ResolvedRepo)) -> SyncReport {
-    let mut mirror = f.stored().await;
-    mirror.remote_url = f.target.to_string_lossy().to_string();
+    let mirror = f.stored().await;
     sync_mirror_once(server, repo, &mirror, SyncTrigger::Sweep)
         .await
         .unwrap()
@@ -1369,20 +1435,20 @@ async fn a_branch_another_process_has_just_pushed_here_is_not_deleted_on_the_for
     assert!(f.applied().await.is_empty());
 }
 
-/// The forge of the stored mirror doesn't resolve, so a sync that starts leaves its error.
+/// The forge of the mirror isn't there, so a sync that starts leaves its error.
 #[tokio::test]
 async fn a_mirror_or_repo_another_process_has_just_turned_off_is_not_synced() {
     for delete_repo in [false, true] {
         let h = history().await;
         let f = Fixture::new(&h, Case::new(&h, RefDeletionMode::Auto)).await;
+        crate::point_at(&f.ctx, &f.repo, &f.mirror_id, &f.target.with_file_name("nowhere.git")).await;
         let (server, repo) = server_of(&f).await;
         if delete_repo {
             change_config(&f, |config| config.deleted_at = Some(1)).await;
         } else {
             let mut mirror = f.stored().await;
             mirror.enabled = false;
-            let etag = domain::get(&f.ctx, &f.repo.uid, &f.mirror_id).await.unwrap().unwrap().1;
-            let _ = domain::update(&f.ctx, &f.repo.uid, &mirror, &etag).await.unwrap();
+            crate::store(&f.ctx, &f.repo, &mirror).await;
         }
 
         sync_repo_mirrors(&server, &repo, SyncTrigger::Sweep).await.unwrap();

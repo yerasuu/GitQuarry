@@ -130,6 +130,7 @@ impl Fixture {
         }
         let (mut stored, _etag) = domain::get(&ctx, &repo.uid, &mirror.id).await.unwrap().unwrap();
         stored.remote_url = target.to_string_lossy().to_string();
+        gitquarry_test_support::store_mirror(&ctx, &repo.uid, &stored.id, &stored).await;
         let report = sync_mirror_once(&ctx, &repo, &stored, SyncTrigger::Sweep)
             .await
             .unwrap();

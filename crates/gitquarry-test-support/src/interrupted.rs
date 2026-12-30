@@ -122,7 +122,9 @@ pub fn deleted_meanwhile(
     })
 }
 
-fn changed_meanwhile<C: Future<Output = ()> + Send + 'static>(
+/// [`archived_meanwhile`], but the other process does `change`, given the repo as
+/// it sees it.
+pub fn changed_meanwhile<C: Future<Output = ()> + Send + 'static>(
     ctx: &AppContext,
     uid: &Uid,
     scratch: &Path,

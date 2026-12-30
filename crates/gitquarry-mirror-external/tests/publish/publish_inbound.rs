@@ -16,9 +16,7 @@ use gitquarry_mirror_external::publish::inbound::{
 };
 use gitquarry_mirror_external::publish::log::RunOutcome;
 use gitquarry_mirror_external::publish::run::publish_mirror_now;
-use gitquarry_mirror_external::publish::{
-    self, IdentityMapping, MirrorToken, PublishMirror, PublishMode, UnmappedPolicy,
-};
+use gitquarry_mirror_external::publish::{IdentityMapping, MirrorToken, PublishMirror, PublishMode, UnmappedPolicy};
 use gitquarry_test_support::{Work, ctx, git};
 use std::path::{Path, PathBuf};
 
@@ -75,10 +73,7 @@ impl Fixture {
             ..Default::default()
         };
         customize(&mut wanted);
-        let mut mirror = publish::create(&ctx, &repo.uid, wanted).await.unwrap();
-        // Stored through the validated path, then pointed at the local bare
-        // repo in memory only, as the publish run tests do.
-        mirror.remote_url = public.to_string_lossy().to_string();
+        let mirror = crate::create_at(&ctx, &repo.uid, wanted, &public).await;
         Self {
             _root: root,
             _public_dir: public_dir,
@@ -97,17 +92,13 @@ impl Fixture {
     }
 
     async fn bump_epoch(&mut self, exclude: &str) {
-        let (mut stored, etag) = publish::get(&self.ctx, &self.repo.uid, &self.mirror.id)
-            .await
-            .unwrap()
-            .unwrap();
-        stored.filter.exclude.push(exclude.to_string());
-        stored.filter_epoch += 1;
-        let _ = publish::update(&self.ctx, &self.repo.uid, &stored, &etag)
+        let bump = |mirror: &mut PublishMirror| {
+            mirror.filter.exclude.push(exclude.to_string());
+            mirror.filter_epoch += 1;
+        };
+        self.mirror = crate::update(&self.ctx, &self.repo.uid, &self.mirror.id, bump)
             .await
             .unwrap();
-        stored.remote_url = self.mirror.remote_url.clone();
-        self.mirror = stored;
     }
 
     async fn public_main(&self) -> String {

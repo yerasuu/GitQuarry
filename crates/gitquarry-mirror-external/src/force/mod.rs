@@ -44,7 +44,7 @@ pub use restore::{
     restore_overwritten,
 };
 
-use crate::access::{ExternalMirror, OnDiverge};
+use crate::access::{self, ExternalMirror, OnDiverge};
 use crate::divergence::{
     CommitPage, DiffLimits, Divergence, DivergenceRefused, MirrorRefName, Offsets, Pins, Side, Workspace,
 };
@@ -157,6 +157,9 @@ pub enum ForceRefused {
     Archived,
     /// The repo is deleted: neither side is forced, the forge's included.
     Deleted,
+    /// The mirror was changed, disabled or deleted since the caller read it, so
+    /// this may not be what was asked for any more.
+    MirrorChanged,
 }
 
 impl fmt::Display for ForceRefused {
@@ -173,6 +176,9 @@ impl fmt::Display for ForceRefused {
             Self::Policy(reason) => write!(f, "refused by this repo's own policy: {reason}"),
             Self::Archived => f.write_str("the repo is archived and read-only: unarchive it first"),
             Self::Deleted => f.write_str("the repo is deleted: restore it first"),
+            Self::MirrorChanged => {
+                f.write_str("the mirror was changed, disabled or deleted meanwhile: look at it again before forcing")
+            }
         }
     }
 }
@@ -248,7 +254,9 @@ pub async fn preview_force(
 ///
 /// Holds the repo's sweep lock and its lease ([`sweep_lease`]) throughout, so
 /// no sync of this repo's mirrors interleaves with it, neither here nor in
-/// another process on the bucket: the command runs beside the server. The
+/// another process on the bucket: the command runs beside the server. `mirror`
+/// is compared with the stored one once it is this force's turn, and again right
+/// before the overwrite. The
 /// record is written before the overwrite and removed again if the overwrite
 /// doesn't happen; the mirror then remembers the ref as synced at the written
 /// sha. Audited as [`AUDIT_REF_FORCE`].
@@ -282,7 +290,11 @@ pub async fn apply_force(
         actor,
         confirm_head: confirmation.confirm_head,
     };
-    match lease.run(force_pinned(ctx, resolved, mirror, request, pins, by)).await {
+    let forced = async {
+        let mirror = same_mirror(ctx, resolved, mirror).await?;
+        force_pinned(ctx, resolved, &mirror, request, pins, by).await
+    };
+    match lease.run(forced).await {
         Some(forced) => forced,
         None => bail!(sweep_lease::LOST),
     }
@@ -306,7 +318,19 @@ pub(crate) async fn apply_policy(
     pins: Pins<'_>,
     level: OnDiverge,
 ) -> Result<ForcedOverwrite> {
-    force_pinned(ctx, resolved, mirror, request, pins, ForcedBy::Policy(level)).await
+    let mirror = same_mirror(ctx, resolved, mirror).await?;
+    force_pinned(ctx, resolved, &mirror, request, pins, ForcedBy::Policy(level)).await
+}
+
+/// `mirror` as stored now.
+///
+/// # Errors
+///
+/// [`ForceRefused::MirrorChanged`]; the mirror can't be read.
+async fn same_mirror(ctx: &AppContext, resolved: &ResolvedRepo, mirror: &ExternalMirror) -> Result<ExternalMirror> {
+    access::unchanged_since(ctx, &resolved.uid, mirror)
+        .await?
+        .ok_or_else(|| ForceRefused::MirrorChanged.into())
 }
 
 /// Who asked for a force, which decides the actor, the `HEAD` confirmation
@@ -509,6 +533,10 @@ async fn force_remote(
         Ok(()) => still_allowed(resolved, ref_name, confirm_head).await,
         Err(e) => Err(e),
     };
+    let ready = match ready {
+        Ok(()) => same_mirror(ctx, resolved, mirror).await.map(|_same| ()),
+        Err(e) => Err(e),
+    };
     if let Err(e) = ready {
         discard_record(ctx, resolved, mirror, &name).await;
         return Err(e);
@@ -636,6 +664,7 @@ async fn force_local(
     confirm_head: bool,
 ) -> Result<ForcedOverwrite> {
     let ref_name = &wanted.ref_name;
+    same_mirror(ctx, resolved, mirror).await?;
     let (name, record) = record::record_forced(ctx, &resolved.uid, &mirror.id, wanted).await?;
     let moved = PulledRef {
         ref_name: ref_name.clone(),

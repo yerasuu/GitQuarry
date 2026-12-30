@@ -12,7 +12,7 @@ use super::pending::{
 };
 use super::plan::{DeletionBlock, DeletionCandidate, DeletionDecision, DeletionSide, ProtectedRefs, plan_deletions};
 use crate::access::{self, ExternalMirror, RefStatusReason};
-use crate::archived::WritesRefused;
+use crate::archived::{MirrorWrites, WritesRefused};
 use crate::notice::{HeldRef, SyncNotice};
 use anyhow::{Context, Result};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
@@ -44,8 +44,8 @@ pub(crate) struct DeletionRun {
     /// `(ref, error)` for a deletion that was refused or failed; already
     /// redacted. The ref loop records them as errors and leaves them.
     pub(crate) failed: Vec<(String, String)>,
-    /// The repo was archived or deleted while the phase ran: the deletions left
-    /// wait, approvals included.
+    /// The repo was archived or deleted, or the mirror changed, while the phase
+    /// ran: the deletions left wait, approvals included.
     pub(crate) refused: Option<WritesRefused>,
 }
 
@@ -64,8 +64,8 @@ enum Failure {
     /// landed or still land. Its record stays; a forge gets no further push
     /// this run, as in [`Self::Transport`].
     Unknown(String),
-    /// The repo is archived or deleted by now. Nothing changed, and nothing
-    /// else is deleted this run on either side.
+    /// The repo is archived or deleted by now, or the mirror changed. Nothing was
+    /// written, and nothing else is deleted this run on either side.
     Refused(WritesRefused),
 }
 
@@ -247,6 +247,20 @@ pub(crate) async fn run_deletions(
 }
 
 impl Applier<'_> {
+    /// Another look at the mirror's settings: the plan is as old as its slowest
+    /// deletion.
+    async fn same_mirror(&self) -> Result<(), Failure> {
+        let writes = MirrorWrites {
+            ctx: self.ctx,
+            resolved: self.resolved,
+            mirror: self.mirror,
+        };
+        writes.same_mirror().await.map_err(|refused| match refused {
+            WritesRefused::Unread(_) => Failure::Failed(refused.to_string()),
+            refused => Failure::Refused(refused),
+        })
+    }
+
     /// Records the deletion, applies it, and only then forgets the ref and
     /// audits it. The record comes first so a deletion that lands is never
     /// without what restores it; one that can't land takes its record back.
@@ -332,6 +346,7 @@ impl Applier<'_> {
                 "'{ref_name}' became protected or this repo's default branch; not deleted on the forge"
             )));
         }
+        self.same_mirror().await?;
         let token = mirror.token.expose();
         let pushed = crate::git_remote::push_atomic_with_leases(
             self.bare_repo,
@@ -384,6 +399,7 @@ impl Applier<'_> {
         if let Some(refused) = WritesRefused::by(&config) {
             return Err(Failure::Refused(refused));
         }
+        self.same_mirror().await?;
         // Decision #278 (#275): a tag can't go while its release exists, or
         // the release is left without a tag and a later tag of that name
         // inherits it. The plan already kept out every tag released when it

@@ -44,6 +44,7 @@ pub(super) fn text(notice: &SyncNotice, locale: Locale) -> Option<String> {
         }
         SyncNotice::Archived => t::notice_archived(locale),
         SyncNotice::Deleted => t::notice_deleted(locale),
+        SyncNotice::MirrorChanged => t::notice_mirror_changed(locale),
         SyncNotice::Unknown => return None,
     })
 }

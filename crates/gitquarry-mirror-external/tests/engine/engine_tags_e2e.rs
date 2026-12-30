@@ -259,6 +259,7 @@ impl World {
         )
         .await
         .unwrap();
+        crate::point_at(&ctx, &repo, &mirror.id, &target).await;
         World {
             _root: root,
             ctx,
@@ -272,8 +273,7 @@ impl World {
     }
 
     async fn sync(&self) -> SyncReport {
-        let mut mirror = self.stored().await;
-        mirror.remote_url = self.target.to_string_lossy().to_string();
+        let mirror = self.stored().await;
         let report = sync_mirror_once(&self.ctx, &self.repo, &mirror, SyncTrigger::Sweep)
             .await
             .unwrap();
@@ -290,12 +290,12 @@ impl World {
     }
 
     async fn edit_mirror(&self, edit: impl FnOnce(&mut ExternalMirror)) {
-        let (mut mirror, etag) = domain::get(&self.ctx, &self.repo.uid, &self.mirror_id)
+        let (mut mirror, _etag) = domain::get(&self.ctx, &self.repo.uid, &self.mirror_id)
             .await
             .unwrap()
             .unwrap();
         edit(&mut mirror);
-        let _ = domain::update(&self.ctx, &self.repo.uid, &mirror, &etag).await.unwrap();
+        crate::store(&self.ctx, &self.repo, &mirror).await;
     }
 
     async fn state(&self, name: &str) -> (Option<RefSyncStatus>, Option<RefStatusReason>) {

@@ -11,7 +11,7 @@ use gitquarry_mirror_external::publish::log::{self, RunOutcome};
 use gitquarry_mirror_external::publish::preview::{PublicSide, RefPreview, preview};
 use gitquarry_mirror_external::publish::run::{publish_mirror_now, publish_repo_mirrors};
 use gitquarry_mirror_external::publish::{self, MirrorToken, PublishMirror, Publisher, UnmappedPolicy};
-use gitquarry_test_support::interrupted::{archived_meanwhile, deleted_meanwhile};
+use gitquarry_test_support::interrupted::{archived_meanwhile, changed_meanwhile, deleted_meanwhile};
 use gitquarry_test_support::{Work, ctx, git, set_archived};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -43,33 +43,24 @@ impl Fixture {
         git(&public, &["init", "--quiet", "--bare"]).await;
 
         allow_host(&ctx, "example.invalid").await;
-        let mut mirror = publish::create(
-            &ctx,
-            &repo.uid,
-            PublishMirror {
-                label: "public".to_string(),
-                remote_url: "https://example.invalid/acme/public.git".to_string(),
-                token: MirrorToken::new(TOKEN.to_string()),
-                publisher: Some(Publisher {
-                    name: "Acme Publisher".to_string(),
-                    email: "publish@acme.example".to_string(),
-                }),
-                filter: FilterConfig {
-                    mode: FilterMode::Exclude,
-                    exclude: vec!["deploy/**".to_string()],
-                    ..Default::default()
-                },
-                publish_branches: ["main".to_string()].into(),
-                unmapped: UnmappedPolicy::Passthrough,
+        let wanted = PublishMirror {
+            label: "public".to_string(),
+            remote_url: "https://example.invalid/acme/public.git".to_string(),
+            token: MirrorToken::new(TOKEN.to_string()),
+            publisher: Some(Publisher {
+                name: "Acme Publisher".to_string(),
+                email: "publish@acme.example".to_string(),
+            }),
+            filter: FilterConfig {
+                mode: FilterMode::Exclude,
+                exclude: vec!["deploy/**".to_string()],
                 ..Default::default()
             },
-        )
-        .await
-        .unwrap();
-        // Stored through the validated path, then pointed at the local bare
-        // repo in memory only, the same way the external mirror's engine
-        // tests reach a real push target without a network.
-        mirror.remote_url = public.to_string_lossy().to_string();
+            publish_branches: ["main".to_string()].into(),
+            unmapped: UnmappedPolicy::Passthrough,
+            ..Default::default()
+        };
+        let mirror = crate::create_at(&ctx, &repo.uid, wanted, &public).await;
         Self {
             _root: root,
             _public_dir: public_dir,
@@ -88,6 +79,11 @@ impl Fixture {
 
     async fn public_head(&self) -> Option<String> {
         public_ref(&self.public, "refs/heads/main").await
+    }
+
+    /// Stores the mirror as the test left it.
+    async fn store(&self) {
+        crate::store(&self.ctx, &self.repo.uid, &self.mirror).await;
     }
 
     async fn log(&self) -> log::PublishLog {
@@ -366,19 +362,19 @@ async fn a_remote_that_rejects_the_push_is_an_error_and_nothing_is_recorded_as_p
 
 #[tokio::test]
 async fn the_token_never_shows_in_an_error_or_a_run_record() {
-    let fx = Fixture::new().await;
+    let mut fx = Fixture::new().await;
     start(&fx).await;
-    let mut broken = fx.mirror.clone();
-    broken.remote_url = fx.public.with_file_name("nowhere.git").to_string_lossy().to_string();
+    fx.mirror.remote_url = fx.public.with_file_name("nowhere.git").to_string_lossy().to_string();
+    fx.store().await;
     fx.work.push(&fx.repo, "refs/heads/main").await;
 
-    let err = publish_mirror_now(&fx.ctx, &fx.repo, &broken).await.unwrap_err();
+    let err = publish_mirror_now(&fx.ctx, &fx.repo, &fx.mirror).await.unwrap_err();
 
     assert!(!format!("{err:#} {err:?}").contains(TOKEN), "{err:#}");
     let log = fx.log().await;
     assert!(log.last_error.is_some());
     assert!(!format!("{log:?}").contains(TOKEN));
-    assert!(!format!("{broken:?}").contains(TOKEN), "Debug redacts the token");
+    assert!(!format!("{:?}", fx.mirror).contains(TOKEN), "Debug redacts the token");
     let stored = publish::get(&fx.ctx, &fx.repo.uid, &fx.mirror.id)
         .await
         .unwrap()
@@ -389,13 +385,13 @@ async fn the_token_never_shows_in_an_error_or_a_run_record() {
 
 #[tokio::test]
 async fn a_mirror_without_a_publisher_is_blocked_before_any_push() {
-    let fx = Fixture::new().await;
+    let mut fx = Fixture::new().await;
     start(&fx).await;
-    let mut anonymous = fx.mirror.clone();
-    anonymous.publisher = None;
+    fx.mirror.publisher = None;
+    fx.store().await;
     fx.work.push(&fx.repo, "refs/heads/main").await;
 
-    let err = publish_mirror_now(&fx.ctx, &fx.repo, &anonymous).await.unwrap_err();
+    let err = publish_mirror_now(&fx.ctx, &fx.repo, &fx.mirror).await.unwrap_err();
 
     assert!(err.to_string().contains("Identity"), "{err:#}");
     assert_eq!(fx.public_head().await, None);
@@ -433,6 +429,7 @@ async fn the_preview_shows_the_sha_the_next_publish_pushes() {
 /// The verdict of a dry run, and whether the run that follows it publishes.
 async fn preview_and_run(fx: &Fixture) -> (bool, anyhow::Result<log::PublishRun>) {
     fx.work.push(&fx.repo, "refs/heads/main").await;
+    fx.store().await;
     let passed = preview(&fx.ctx, &fx.repo, &fx.mirror).await.unwrap().passed();
     (passed, publish_mirror_now(&fx.ctx, &fx.repo, &fx.mirror).await)
 }
@@ -538,7 +535,7 @@ async fn a_snapshot_preview_judges_only_the_branches_a_run_publishes() {
     assert!(!passed, "a run with no branch publishes nothing");
 }
 
-/// Its forge doesn't resolve, so a run that starts leaves a record of its failure.
+/// A run that starts leaves a record, if only of its failure.
 #[tokio::test]
 async fn a_mirror_or_repo_another_process_has_just_turned_off_is_not_published() {
     type Change = fn(&mut RepoConfig);
@@ -552,8 +549,7 @@ async fn a_mirror_or_repo_another_process_has_just_turned_off_is_not_published()
         let uid = &fx.repo.uid;
         let (mut mirror, _) = publish::get(&fx.ctx, uid, &fx.mirror.id).await.unwrap().unwrap();
         mirror.enabled = true;
-        let (_, etag) = publish::get(&fx.ctx, uid, &mirror.id).await.unwrap().unwrap();
-        let _ = publish::update(&fx.ctx, uid, &mirror, &etag).await.unwrap();
+        crate::store(&fx.ctx, uid, &mirror).await;
         let server = AppContext {
             backend: Arc::new(s3db::CachedBackend::new(fx.ctx.backend(), s3db::CacheConfig::default())),
             ..ctx(&fx._root.path().join("server"))
@@ -576,9 +572,8 @@ async fn a_mirror_or_repo_another_process_has_just_turned_off_is_not_published()
             .await
             .unwrap();
         } else {
-            let (_, etag) = publish::get(&fx.ctx, uid, &mirror.id).await.unwrap().unwrap();
             mirror.enabled = false;
-            let _ = publish::update(&fx.ctx, uid, &mirror, &etag).await.unwrap();
+            crate::store(&fx.ctx, uid, &mirror).await;
         }
 
         publish_repo_mirrors(&server, &repo).await.unwrap();
@@ -733,4 +728,136 @@ async fn a_repo_deleted_while_a_snapshot_is_built_is_not_published() {
 
     gitquarry_core::domain::repo::restore(&fx.ctx, &fx.repo).await.unwrap();
     assert_eq!(fx.publish().await.unwrap().outcome, RunOutcome::Published);
+}
+
+/// What "publish now" answers when it is asked for during a sweep of the repo,
+/// with the mirror as it is then, and `change` happens before the sweep ends.
+async fn asked_before(fx: &Fixture, change: impl Future<Output = ()>) -> anyhow::Result<log::PublishRun> {
+    let sweep = fx.ctx.locks.lock(&format!("mirror-sweep/{}", fx.repo.uid)).await;
+    let mut publish = std::pin::pin!(publish_mirror_now(&fx.ctx, &fx.repo, &fx.mirror));
+    tokio::select! {
+        biased;
+        _ = &mut publish => panic!("the publish didn't wait for the sweep"),
+        () = change => {}
+    }
+    drop(sweep);
+    publish.await
+}
+
+/// A mirror that publishes `docs/`, and the same one excluding it.
+async fn with_private_docs() -> (Fixture, PublishMirror) {
+    let fx = Fixture::new().await;
+    start(&fx).await;
+    fx.work
+        .commit(&[("docs/plan.md", "internal-only: plans\n")], "plan\n")
+        .await;
+    fx.work.push(&fx.repo, "refs/heads/main").await;
+    let mut excluding = fx.mirror.clone();
+    excluding.filter.exclude.push("docs/**".to_string());
+    (fx, excluding)
+}
+
+#[tokio::test]
+async fn a_path_excluded_while_a_publish_waits_is_not_published() {
+    let (fx, excluding) = with_private_docs().await;
+
+    let run = asked_before(&fx, crate::store(&fx.ctx, &fx.repo.uid, &excluding)).await;
+
+    assert_eq!(run.unwrap().outcome, RunOutcome::Published);
+    assert_nowhere(&fx.public, "internal-only").await;
+}
+
+#[tokio::test]
+async fn a_mirror_turned_off_or_deleted_while_a_publish_waits_publishes_nothing() {
+    for delete in [false, true] {
+        let mut fx = Fixture::new().await;
+        fx.mirror.enabled = true;
+        fx.store().await;
+        start(&fx).await;
+        fx.work.push(&fx.repo, "refs/heads/main").await;
+        let uid = &fx.repo.uid;
+
+        let refused = asked_before(&fx, async {
+            if delete {
+                publish::delete(&fx.ctx, uid, &fx.mirror.id).await.unwrap();
+            } else {
+                let mut disabled = fx.mirror.clone();
+                disabled.enabled = false;
+                crate::store(&fx.ctx, uid, &disabled).await;
+            }
+        })
+        .await
+        .unwrap_err()
+        .to_string();
+
+        let why = if delete {
+            "no such publish mirror"
+        } else {
+            "was disabled"
+        };
+        assert!(refused.contains(why), "{refused}");
+        assert_eq!(fx.public_head().await, None);
+        assert!(fx.log().await.runs.is_empty());
+    }
+}
+
+/// The user sees that it is off, and asks for it anyway.
+#[tokio::test]
+async fn a_mirror_that_was_off_already_is_published_when_asked_for() {
+    let fx = Fixture::new().await;
+    assert!(!fx.mirror.enabled);
+    start(&fx).await;
+
+    assert_eq!(fx.publish().await.unwrap().outcome, RunOutcome::Published);
+}
+
+#[tokio::test]
+async fn a_path_excluded_while_a_snapshot_is_built_is_not_published() {
+    let (fx, excluding) = with_private_docs().await;
+    let scratch = tempfile::tempdir().unwrap();
+    // The first look is the one that lets the run start.
+    let looks = AtomicUsize::new(0);
+    let (server, repo, excluded) = changed_meanwhile(
+        &fx.ctx,
+        &fx.repo.uid,
+        scratch.path(),
+        move || looks.fetch_add(1, Ordering::SeqCst) > 0,
+        |ctx, repo| async move { crate::store(&ctx, &repo.uid, &excluding).await },
+    );
+
+    let refused = publish_mirror_now(&server, &repo, &fx.mirror).await;
+
+    assert!(excluded.happened().await);
+    assert_nowhere(&fx.public, "internal-only").await;
+    let refused = refused.unwrap_err().to_string();
+    assert!(refused.contains("changed during this run"), "{refused}");
+    assert_eq!(fx.log().await.runs[0].outcome, RunOutcome::Failed);
+
+    assert_eq!(fx.publish().await.unwrap().outcome, RunOutcome::Published);
+    assert_nowhere(&fx.public, "internal-only").await;
+}
+
+#[tokio::test]
+async fn a_mirror_deleted_while_a_snapshot_is_built_publishes_nothing_and_leaves_no_log() {
+    let fx = Fixture::new().await;
+    start(&fx).await;
+    fx.work.push(&fx.repo, "refs/heads/main").await;
+    let scratch = tempfile::tempdir().unwrap();
+    let looks = AtomicUsize::new(0);
+    let id = fx.mirror.id.clone();
+    let (server, repo, deleted) = changed_meanwhile(
+        &fx.ctx,
+        &fx.repo.uid,
+        scratch.path(),
+        move || looks.fetch_add(1, Ordering::SeqCst) > 0,
+        |ctx, repo| async move { publish::delete(&ctx, &repo.uid, &id).await.unwrap() },
+    );
+
+    let refused = publish_mirror_now(&server, &repo, &fx.mirror).await;
+
+    assert!(deleted.happened().await);
+    assert_eq!(fx.public_head().await, None);
+    let refused = refused.unwrap_err().to_string();
+    assert!(refused.contains("deleted during this run"), "{refused}");
+    assert!(fx.log().await.runs.is_empty());
 }

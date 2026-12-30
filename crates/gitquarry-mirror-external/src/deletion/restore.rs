@@ -68,6 +68,8 @@ pub enum RestoreRefused {
     Archived,
     /// The repo is deleted: neither side is restored, the forge's included.
     Deleted,
+    /// The mirror was changed, disabled or deleted since the caller read it.
+    MirrorChanged,
 }
 
 impl std::fmt::Display for RestoreRefused {
@@ -88,6 +90,9 @@ impl std::fmt::Display for RestoreRefused {
             RestoreRefused::Policy(reason) => write!(f, "refused by this repo's own policy: {reason}"),
             RestoreRefused::Archived => f.write_str("the repo is archived and read-only: unarchive it first"),
             RestoreRefused::Deleted => f.write_str("the repo is deleted: restore it first"),
+            RestoreRefused::MirrorChanged => {
+                f.write_str("the mirror was changed, disabled or deleted meanwhile: look at it again before restoring")
+            }
         }
     }
 }
@@ -253,6 +258,9 @@ async fn prepare(
         if let Some(reason) = gate.check(ctx, &local_mirror.path, &ref_name, None, sha).await? {
             return Err(RestoreRefused::Policy(reason).into());
         }
+    }
+    if access::unchanged_since(ctx, &resolved.uid, mirror).await?.is_none() {
+        return Err(RestoreRefused::MirrorChanged.into());
     }
     Ok(Prepared {
         plan: RestorePlan {

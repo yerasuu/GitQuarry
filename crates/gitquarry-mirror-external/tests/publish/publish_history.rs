@@ -16,7 +16,9 @@ use gitquarry_mirror_external::publish::run::publish_mirror_now;
 use gitquarry_mirror_external::publish::{
     self, IdentityMapping, MirrorToken, PublishMirror, PublishMode, UnmappedPolicy,
 };
-use gitquarry_test_support::interrupted::{Before, Interrupted, archived_meanwhile, deleted_meanwhile};
+use gitquarry_test_support::interrupted::{
+    Before, Interrupted, archived_meanwhile, changed_meanwhile, deleted_meanwhile,
+};
 use gitquarry_test_support::{Work, ctx, git, set_archived};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -65,10 +67,7 @@ impl Fixture {
             ..Default::default()
         };
         customize(&mut wanted);
-        let mut mirror = publish::create(&ctx, &repo.uid, wanted).await.unwrap();
-        // Stored through the validated path, then pointed at the local bare
-        // repo in memory only, as the snapshot run's tests do.
-        mirror.remote_url = public.to_string_lossy().to_string();
+        let mirror = crate::create_at(&ctx, &repo.uid, wanted, &public).await;
         Self {
             root,
             _public_dir: public_dir,
@@ -93,17 +92,8 @@ impl Fixture {
         log::get(&self.ctx, &self.repo.uid, &self.mirror.id).await.unwrap()
     }
 
-    /// Saves `edit` over the stored mirror through the same `update` the
-    /// settings page uses, keeping the in-memory remote URL.
     async fn update(&mut self, edit: impl FnOnce(&mut PublishMirror)) -> anyhow::Result<()> {
-        let (mut stored, etag) = publish::get(&self.ctx, &self.repo.uid, &self.mirror.id)
-            .await
-            .unwrap()
-            .unwrap();
-        edit(&mut stored);
-        let _ = publish::update(&self.ctx, &self.repo.uid, &stored, &etag).await?;
-        stored.remote_url = self.mirror.remote_url.clone();
-        self.mirror = stored;
+        self.mirror = crate::update(&self.ctx, &self.repo.uid, &self.mirror.id, edit).await?;
         Ok(())
     }
 }
@@ -216,7 +206,7 @@ async fn the_same_history_gives_the_same_public_shas_on_every_run_and_every_node
     // another node, or a restore, computes from scratch.
     let other_dir = tempfile::tempdir().unwrap();
     let other_public = bare(other_dir.path()).await;
-    let mut other = publish::create(
+    let other = crate::create_at(
         &fx.ctx,
         &fx.repo.uid,
         PublishMirror {
@@ -224,10 +214,9 @@ async fn the_same_history_gives_the_same_public_shas_on_every_run_and_every_node
             remote_url: "https://example.invalid/acme/second.git".to_string(),
             ..fx.mirror.clone()
         },
+        &other_public,
     )
-    .await
-    .unwrap();
-    other.remote_url = other_public.to_string_lossy().to_string();
+    .await;
     publish_mirror_now(&fx.ctx, &fx.repo, &other).await.unwrap();
     assert_eq!(public_ref(&other_public, "refs/heads/main").await, Some(next));
     assert_eq!(
@@ -465,8 +454,10 @@ async fn changing_the_filter_without_confirming_the_bump_pushes_nothing() {
     // a mirror changed behind the settings page, and an in-repo filter.
     let mut edited = fx.mirror.clone();
     edited.filter.exclude.push("docs/**".to_string());
+    crate::store(&fx.ctx, &fx.repo.uid, &edited).await;
     let err = publish_mirror_now(&fx.ctx, &fx.repo, &edited).await.unwrap_err();
     assert!(err.to_string().contains("epoch bump"), "{err:#}");
+    crate::store(&fx.ctx, &fx.repo.uid, &fx.mirror).await;
     fx.work
         .commit(
             &[(".gitquarry/publish.toml", "exclude = [\"docs/**\"]\n")],
@@ -699,19 +690,19 @@ async fn mktag(dir: &Path, body: &str) -> String {
 
 #[tokio::test]
 async fn the_token_never_shows_in_an_error_a_run_record_or_debug_output() {
-    let fx = Fixture::new().await;
+    let mut fx = Fixture::new().await;
     start(&fx).await;
-    let mut broken = fx.mirror.clone();
-    broken.remote_url = fx.public.with_file_name("nowhere.git").to_string_lossy().to_string();
+    fx.mirror.remote_url = fx.public.with_file_name("nowhere.git").to_string_lossy().to_string();
+    crate::store(&fx.ctx, &fx.repo.uid, &fx.mirror).await;
     fx.work.push(&fx.repo, "refs/heads/main").await;
 
-    let err = publish_mirror_now(&fx.ctx, &fx.repo, &broken).await.unwrap_err();
+    let err = publish_mirror_now(&fx.ctx, &fx.repo, &fx.mirror).await.unwrap_err();
 
     assert!(!format!("{err:#} {err:?}").contains(TOKEN), "{err:#}");
     let log = fx.log().await;
     assert!(log.last_error.is_some());
     assert!(!format!("{log:?}").contains(TOKEN));
-    assert!(!format!("{broken:?}").contains(TOKEN));
+    assert!(!format!("{:?}", fx.mirror).contains(TOKEN));
 }
 
 #[tokio::test]
@@ -935,4 +926,48 @@ async fn a_repo_deleted_while_its_history_is_rewritten_is_not_published() {
     gitquarry_core::domain::repo::restore(&fx.ctx, &fx.repo).await.unwrap();
     fx.publish().await.unwrap();
     assert!(fx.public_head().await.is_some());
+}
+
+/// Excluded before the run stored anything, the next one publishes the epoch.
+/// Excluded after, the epoch already maps those commits to what they were, so the
+/// next one is refused until the epoch is bumped. No run publishes the path.
+#[tokio::test]
+async fn a_path_excluded_while_the_history_is_rewritten_is_not_published() {
+    for stored in [false, true] {
+        let mut fx = Fixture::new().await;
+        start(&fx).await;
+        fx.work
+            .commit(&[("docs/internal.md", "internal-only: plans\n")], "docs\n")
+            .await;
+        fx.work.push(&fx.repo, "refs/heads/main").await;
+        let mut excluding = fx.mirror.clone();
+        excluding.filter.exclude.push("docs/**".to_string());
+        let scratch = tempfile::tempdir().unwrap();
+        // The first look lets the run start, the second one lets it store.
+        let looks = AtomicUsize::new(0);
+        let (server, repo, excluded) = changed_meanwhile(
+            &fx.ctx,
+            &fx.repo.uid,
+            scratch.path(),
+            move || looks.fetch_add(1, Ordering::SeqCst) > usize::from(stored),
+            |ctx, repo| async move { crate::store(&ctx, &repo.uid, &excluding).await },
+        );
+
+        let refused = publish_mirror_now(&server, &repo, &fx.mirror).await;
+
+        assert!(excluded.happened().await);
+        assert_eq!(fx.public_head().await, None);
+        let refused = refused.unwrap_err().to_string();
+        assert!(refused.contains("changed during this run"), "{refused}");
+
+        if stored {
+            let refused = fx.publish().await.unwrap_err().to_string();
+            assert!(refused.contains("epoch"), "{refused}");
+            assert_eq!(fx.public_head().await, None);
+            fx.update(|m| m.filter_epoch += 1).await.unwrap();
+        }
+        fx.publish().await.unwrap();
+        assert!(fx.public_head().await.is_some());
+        assert_nowhere(&fx.public, "internal-only").await;
+    }
 }

@@ -238,12 +238,8 @@ impl Fixture {
             ..Default::default()
         };
         let stored = domain::create(&ctx, &repo.uid, mirror).await.unwrap();
-        // The form only takes http(s) URLs; every call below gets the mirror
-        // as stored but pointed at the local bare repo.
-        let mirror = ExternalMirror {
-            remote_url: to,
-            ..stored
-        };
+        // The form only takes http(s) URLs.
+        let mirror = crate::point_at(&ctx, &repo, &stored.id, Path::new(&to)).await;
         Fixture {
             root,
             ctx,

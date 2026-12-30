@@ -91,6 +91,8 @@ pub enum SyncNotice {
     Archived,
     /// The repo is deleted: the mirror waits for its restore.
     Deleted,
+    /// Somebody changed or disabled the mirror while it was syncing.
+    MirrorChanged,
     #[serde(other)]
     Unknown,
 }
@@ -113,6 +115,7 @@ impl SyncNotice {
             SyncNotice::RateLimited { .. } => "rate_limited",
             SyncNotice::Archived => "archived",
             SyncNotice::Deleted => "deleted",
+            SyncNotice::MirrorChanged => "mirror_changed",
             SyncNotice::Unknown => "unknown",
         }
     }

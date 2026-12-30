@@ -130,6 +130,7 @@ impl Fixture {
                 .await
                 .unwrap();
         }
+        crate::point_at(&ctx, &repo, &mirror.id, &target).await;
         Fixture {
             root,
             ctx,
@@ -140,13 +141,12 @@ impl Fixture {
         }
     }
 
-    /// The stored mirror, pointed at the local target.
+    /// The mirror as stored.
     async fn mirror(&self) -> ExternalMirror {
-        let (mut mirror, _etag) = domain::get(&self.ctx, &self.repo.uid, &self.mirror_id)
+        let (mirror, _etag) = domain::get(&self.ctx, &self.repo.uid, &self.mirror_id)
             .await
             .unwrap()
             .unwrap();
-        mirror.remote_url = self.target.to_string_lossy().to_string();
         mirror
     }
 
@@ -241,12 +241,12 @@ impl Fixture {
     }
 
     async fn set_retention(&self, days: u32) {
-        let (mut mirror, etag) = domain::get(&self.ctx, &self.repo.uid, &self.mirror_id)
+        let (mut mirror, _etag) = domain::get(&self.ctx, &self.repo.uid, &self.mirror_id)
             .await
             .unwrap()
             .unwrap();
         mirror.applied_retention_days = Some(days);
-        let _ = domain::update(&self.ctx, &self.repo.uid, &mirror, &etag).await.unwrap();
+        crate::store(&self.ctx, &self.repo, &mirror).await;
     }
 
     /// Backdates the only record there is.
@@ -898,4 +898,28 @@ async fn a_deleted_repo_gets_no_deleted_ref_put_back_on_the_forge() {
     gitquarry_core::domain::repo::restore(&f.ctx, &f.repo).await.unwrap();
     f.restore(DeletionSide::Remote, BRANCH).await.unwrap();
     assert_eq!(f.remote(BRANCH).await, Some(h.b.clone()));
+}
+
+/// The page it is asked from shows the mirror as it was: the ref would go to a
+/// forge the mirror no longer names.
+#[tokio::test]
+async fn a_ref_is_not_put_back_by_a_mirror_changed_since() {
+    let h = history().await;
+    let f = Fixture::new(&h, SyncDirection::PushOnly).await;
+    f.deleted_here(&[BRANCH]).await;
+    let seen = f.mirror().await;
+    crate::point_at(&f.ctx, &f.repo, &f.mirror_id, Path::new("/nowhere/else.git")).await;
+    let request = RestoreRequest {
+        side: DeletionSide::Remote,
+        ref_name: BRANCH,
+        expected_sha: None,
+        new_name: None,
+    };
+
+    let result = restore_deleted_ref(&f.ctx, &f.repo, &seen, request, "alice").await;
+
+    assert_eq!(f.remote(BRANCH).await, None);
+    let refused = format!("{:?}", result.unwrap_err());
+    assert!(refused.contains("the mirror was changed"), "{refused}");
+    assert_eq!(f.records().await[0].status, PendingStatus::Applied);
 }

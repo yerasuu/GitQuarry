@@ -125,6 +125,7 @@ impl Fixture {
             remote_url: target.to_string_lossy().to_string(),
             ..stored
         };
+        gitquarry_test_support::store_mirror(&ctx, &repo.uid, &mirror.id, &mirror).await;
         let name = MAIN.parse().unwrap();
         apply_force(
             &ctx,

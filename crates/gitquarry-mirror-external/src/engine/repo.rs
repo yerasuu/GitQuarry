@@ -6,7 +6,7 @@ use super::report::SyncReport;
 use super::sweep::sweep_lock_key;
 use super::{SyncTrigger, redacted};
 use crate::access::{self};
-use crate::archived::{WritesRefused, allow_writes};
+use crate::archived::{MirrorWrites, WritesRefused};
 use crate::notice::SyncNotice;
 use crate::rate_limit::limited_until;
 use crate::sweep_lease;
@@ -136,13 +136,14 @@ async fn stored_now(ctx: &AppContext, uid: &Uid, mirror_id: &str) -> Result<Opti
 /// limit in the MR phase does hold back the releases, whatever `trigger`: both
 /// ask the same API with the same token. An archived or
 /// deleted repo holds back every phase ([`crate::archived`]), and one that
-/// becomes so meanwhile whatever is left.
+/// becomes so meanwhile whatever is left, as does a change to the mirror.
 async fn sync_phases(
     ctx: &AppContext,
     resolved: &ResolvedRepo,
     mirror: &access::ExternalMirror,
     trigger: SyncTrigger,
 ) -> Option<String> {
+    let writes = MirrorWrites { ctx, resolved, mirror };
     let refs = sync_mirror_once(ctx, resolved, mirror, trigger).await;
     let waits = refs.as_ref().is_ok_and(SyncReport::waits);
     let refs_synced = refs.is_ok() && !waits;
@@ -171,7 +172,7 @@ async fn sync_phases(
     let mut runs = !waits;
     if runs
         && (mirror.sync_merge_requests || syncs_releases)
-        && let Err(refused) = allow_writes(resolved).await
+        && let Err(refused) = writes.allowed().await
     {
         runs = false;
         failure.get_or_insert(refused.outcome());
@@ -258,12 +259,13 @@ async fn record_sync_outcome(
 /// it), this syncs exactly the one mirror a user clicked and surfaces
 /// whatever `Err` it hits straight back to them instead of swallowing it.
 ///
-/// Only `mirror`'s id is used: the mirror synced is the stored one as it is
-/// once every sync before this one is done, which may have changed it.
+/// The mirror synced is the stored one as it is once every sync before this
+/// one is done, which may have changed it. `mirror`, as the user saw it, only
+/// tells which one, and whether it was disabled while this waited.
 ///
 /// # Errors
 ///
-/// The mirror is gone, its repo is archived or deleted by the time it is this
+/// The mirror is gone, or disabled since `mirror` was read, its repo is archived or deleted by the time it is this
 /// sync's turn, its sync failed as a whole or for some ref, or another
 /// server on the same bucket kept this repo's mirrors to itself
 /// ([`sweep_lease`]).
@@ -277,7 +279,7 @@ pub async fn sync_one_mirror_now(
     // queue behind it, not sync the same mirror alongside it.
     let _sweep_guard = ctx.locks.lock(&sweep_lock_key(&resolved.uid)).await;
     let lease = sweep_lease::take(ctx, &resolved.uid).await?;
-    match lease.run(sync_stored_mirror_now(ctx, resolved, &mirror.id)).await {
+    match lease.run(sync_stored_mirror_now(ctx, resolved, mirror)).await {
         Some(outcome) => outcome,
         None => bail!(sweep_lease::LOST),
     }
@@ -285,10 +287,17 @@ pub async fn sync_one_mirror_now(
 
 /// [`sync_one_mirror_now`] once it is this caller's turn: it holds the repo's
 /// sweep lock and its lease.
-async fn sync_stored_mirror_now(ctx: &AppContext, resolved: &ResolvedRepo, mirror_id: &str) -> Result<()> {
-    let Some((mirror, _etag)) = stored_now(ctx, &resolved.uid, mirror_id).await? else {
-        bail!("no such external mirror: {mirror_id}");
+async fn sync_stored_mirror_now(
+    ctx: &AppContext,
+    resolved: &ResolvedRepo,
+    seen: &access::ExternalMirror,
+) -> Result<()> {
+    let Some((mirror, _etag)) = stored_now(ctx, &resolved.uid, &seen.id).await? else {
+        bail!("no such external mirror: {}", seen.id);
     };
+    if seen.enabled && !mirror.enabled {
+        bail!("the mirror was disabled before its turn came: nothing was synced");
+    }
     // A ref that failed to push is exactly what this click needs to hear about,
     // and so is anything else that kept a phase from its end.
     match sync_phases(ctx, resolved, &mirror, SyncTrigger::Manual).await {

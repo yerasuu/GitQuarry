@@ -39,13 +39,18 @@ use tracing::{debug, info, warn};
 /// sweep of the same repo, the same exclusion as
 /// [`crate::engine::sync_one_mirror_now`].
 ///
+/// What is published is the stored mirror as it is once its turn comes.
+/// `mirror`, as the user saw it, only tells which one, and whether it was
+/// disabled while this waited.
+///
 /// # Errors
 ///
 /// Whatever stopped the run from publishing: a gate, a public branch moved
-/// by somebody else, the remote, the repo archived or deleted meanwhile. The run
-/// is recorded either way. Or the repo is archived or deleted already, or another server on
-/// the same bucket kept its mirrors to itself ([`crate::sweep_lease`]), and
-/// then nothing ran.
+/// by somebody else, the remote, the repo archived or deleted meanwhile, the
+/// mirror changed meanwhile. The run is recorded either way. Or the repo is
+/// archived or deleted already, the mirror is gone or was disabled since
+/// `mirror` was read, or another server on the same bucket kept its mirrors to
+/// itself ([`crate::sweep_lease`]), and then nothing ran.
 pub async fn publish_mirror_now(
     ctx: &AppContext,
     resolved: &ResolvedRepo,
@@ -55,7 +60,13 @@ pub async fn publish_mirror_now(
     let lease = sweep_lease::take(ctx, &resolved.uid).await?;
     let publish = async {
         allow_writes(resolved).await?;
-        publish_once(ctx, resolved, mirror).await
+        let Some((stored, etag)) = super::get_latest(ctx, &resolved.uid, &mirror.id).await? else {
+            bail!("no such publish mirror: {}", mirror.id);
+        };
+        if mirror.enabled && !stored.enabled {
+            bail!("the publish mirror was disabled before its turn came: nothing was published");
+        }
+        publish_once(ctx, resolved, &stored, &etag).await
     };
     match lease.run(publish).await {
         Some(run) => run,
@@ -97,8 +108,8 @@ pub async fn publish_repo_mirrors(ctx: &AppContext, resolved: &ResolvedRepo) -> 
     }
     let publish_enabled = async {
         for (listed, _etag) in mirrors.iter().filter(|(mirror, _etag)| mirror.enabled) {
-            let mirror = match super::get_latest(ctx, &resolved.uid, &listed.id).await {
-                Ok(Some((mirror, _etag))) if mirror.enabled => mirror,
+            let (mirror, etag) = match super::get_latest(ctx, &resolved.uid, &listed.id).await {
+                Ok(Some((mirror, etag))) if mirror.enabled => (mirror, etag),
                 Ok(_) => continue,
                 Err(e) => {
                     warn!(target: "publish", repo = %resolved.uid, mirror = %listed.id, error = %without_contents(&e), "couldn't read the publish mirror, not published");
@@ -109,7 +120,7 @@ pub async fn publish_repo_mirrors(ctx: &AppContext, resolved: &ResolvedRepo) -> 
                 debug!(target: "publish", repo = %resolved.uid, %refused, "not published");
                 break;
             }
-            if let Err(e) = publish_once(ctx, resolved, &mirror).await {
+            if let Err(e) = publish_once(ctx, resolved, &mirror, &etag).await {
                 warn!(
                     target: "publish",
                     repo = %resolved.uid,
@@ -135,9 +146,14 @@ struct Push {
 }
 
 /// Runs and records one publish of `mirror`. The caller holds the sweep
-/// lock. `mirror` is used as given, never re-read: the same contract as
-/// [`crate::engine::sync_mirror_once`].
-async fn publish_once(ctx: &AppContext, resolved: &ResolvedRepo, mirror: &PublishMirror) -> Result<PublishRun> {
+/// lock and read `mirror`, stored as `etag`, under it: [`allow_push`] refuses
+/// the push once another version is stored.
+async fn publish_once(
+    ctx: &AppContext,
+    resolved: &ResolvedRepo,
+    mirror: &PublishMirror,
+    etag: &str,
+) -> Result<PublishRun> {
     let started = Instant::now();
     let mut run = PublishRun {
         started_at: gitquarry_core::storage::audit::format_unix_secs(unix_secs()),
@@ -153,7 +169,7 @@ async fn publish_once(ctx: &AppContext, resolved: &ResolvedRepo, mirror: &Publis
         outcome: RunOutcome::Failed,
         error: None,
     };
-    let result = execute(ctx, resolved, mirror, &mut run).await;
+    let result = execute(ctx, resolved, mirror, etag, &mut run).await;
     run.duration_ms = started.elapsed().as_millis().try_into().unwrap_or(u64::MAX);
     // The mirror's own credentials come out of everything the run stores or
     // returns: `stored_error` only strips URL userinfo, and the far side's
@@ -183,11 +199,17 @@ async fn publish_once(ctx: &AppContext, resolved: &ResolvedRepo, mirror: &Publis
     let recorded = record(ctx, resolved, mirror, &run, fingerprint).await;
     // A purge that listed the repo before any of it was written doesn't delete
     // it, however the run ended.
-    if purged_meanwhile(resolved).await
-        && let Err(e) = discard(ctx, resolved, mirror).await
+    if purged_meanwhile(resolved).await {
+        if let Err(e) = discard(ctx, resolved, mirror).await {
+            warn!(target: "publish", repo = %resolved.uid, mirror = %mirror.id, error = %without_contents(&e),
+                "the repo was purged during a publish run, but what the run stored couldn't be removed");
+        }
+    // The deletion of a mirror takes its log, and this run may have written another.
+    } else if matches!(super::get_latest(ctx, &resolved.uid, &mirror.id).await, Ok(None))
+        && let Err(e) = log::delete(ctx, &resolved.uid, &mirror.id).await
     {
         warn!(target: "publish", repo = %resolved.uid, mirror = %mirror.id, error = %without_contents(&e),
-            "the repo was purged during a publish run, but what the run stored couldn't be removed");
+            "the mirror was deleted during a publish run, but the run's log couldn't be removed");
     }
     match (result, recorded) {
         (Err(e), _) => Err(anyhow::anyhow!(run.error.unwrap_or_else(|| stored_error(
@@ -217,12 +239,40 @@ async fn discard(ctx: &AppContext, resolved: &ResolvedRepo, mirror: &PublishMirr
     Ok(())
 }
 
+/// Asked right before the push, past the read cache: building what is pushed can
+/// take minutes, and what goes out can't be taken back. So the repo has to be
+/// neither archived nor deleted, the host still allowed, and the mirror exactly
+/// the one the run was built from. Any edit of it refuses the push, a path newly
+/// excluded above all; the next run goes by the new version.
+///
+/// # Errors
+///
+/// Any of that isn't so, or can't be read.
+pub(super) async fn allow_push(
+    ctx: &AppContext,
+    resolved: &ResolvedRepo,
+    mirror: &PublishMirror,
+    etag: &str,
+) -> Result<()> {
+    allow_writes(resolved).await?;
+    let host = audit::host_gate(&mirror.remote_url, &super::allowed_hosts(ctx).await?);
+    if let Some(error) = host_summary(&host) {
+        bail!("blocked by the host gate, nothing was pushed: {error}");
+    }
+    match super::get_latest(ctx, &resolved.uid, &mirror.id).await? {
+        Some((_same, now)) if now == etag => Ok(()),
+        Some(_edited) => bail!("the publish mirror was changed during this run: nothing was pushed, publish it again"),
+        None => bail!("the publish mirror was deleted during this run: nothing was pushed"),
+    }
+}
+
 /// The run itself; sets `run`'s outcome, refs and host gate as it goes, and
 /// returns the fingerprint of what the public side holds afterwards.
 async fn execute(
     ctx: &AppContext,
     resolved: &ResolvedRepo,
     mirror: &PublishMirror,
+    etag: &str,
     run: &mut PublishRun,
 ) -> Result<Fingerprint> {
     // The publish edge of the host allowlist: narrowing it after a mirror
@@ -245,20 +295,22 @@ async fn execute(
     let log = log::get(ctx, &resolved.uid, &mirror.id).await?;
     match mirror.mode {
         PublishMode::Snapshot => {
-            execute_snapshot(ctx, resolved, mirror, run, remote_refs, log).await?;
+            execute_snapshot(ctx, resolved, (mirror, etag), run, remote_refs, log).await?;
             Ok(Fingerprint {
                 config: config_fingerprint(mirror),
                 repo_files: repo_files_fingerprint(None),
             })
         }
-        PublishMode::History => super::history::run::execute(ctx, resolved, mirror, run, &remote_refs, &log).await,
+        PublishMode::History => {
+            super::history::run::execute(ctx, resolved, (mirror, etag), run, &remote_refs, &log).await
+        }
     }
 }
 
 async fn execute_snapshot(
     ctx: &AppContext,
     resolved: &ResolvedRepo,
-    mirror: &PublishMirror,
+    (mirror, etag): (&PublishMirror, &str),
     run: &mut PublishRun,
     remote_refs: std::collections::HashMap<String, String>,
     log: PublishLog,
@@ -353,7 +405,7 @@ async fn execute_snapshot(
         }
         refspecs.push(format!("{}:{}", to_hex(&push.commit), push.ref_name));
     }
-    allow_writes(resolved).await?;
+    allow_push(ctx, resolved, mirror, etag).await?;
     git_remote::push_atomic_to_remote_url(&scratch_repo, url, token, &refspecs, ctx.mirror_pack_memory).await?;
     run.outcome = RunOutcome::Published;
     Ok(())

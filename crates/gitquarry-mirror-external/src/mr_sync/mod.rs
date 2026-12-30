@@ -18,7 +18,7 @@
 //! tick), inbound comments by `synced_remote_comment_ids`.
 
 use crate::access::{self, ExternalMirror, ExternalMirrorProvider, ExternalPrLink};
-use crate::archived::{WhileWritable, WritesRefused};
+use crate::archived::{MirrorWrites, WhileWritable, WritesRefused};
 use crate::engine::{SyncTrigger, redacted};
 use crate::rate_limit::{self, limited_until};
 use anyhow::{Result, bail};
@@ -85,7 +85,8 @@ fn build_forge(mirror: &ExternalMirror) -> Result<Box<dyn ForgeApi>> {
 /// mirrors themselves. The forge's rate limit does end the pass: every request
 /// after it would only be refused, and may make the limit longer. Until it
 /// ends, only a [`SyncTrigger::Manual`] pass asks the forge again. The repo being
-/// archived or deleted meanwhile ends it too, before the first write to the forge.
+/// archived or deleted meanwhile, or the mirror changed, ends it too, before the
+/// next write to the forge.
 ///
 /// # Errors
 ///
@@ -106,7 +107,7 @@ pub async fn sync_merge_requests_once(
         return Err(postponed(ForgeError::RateLimited { until }.into()));
     }
     let forge = WhileWritable {
-        resolved,
+        writes: MirrorWrites { ctx, resolved, mirror },
         api: build_forge(mirror)?,
     };
     match sync_merge_requests_once_with(ctx, resolved, mirror, &forge).await {

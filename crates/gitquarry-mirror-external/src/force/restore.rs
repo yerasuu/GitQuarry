@@ -51,6 +51,8 @@ pub enum ForceRestoreRefused {
     Archived,
     /// The repo is deleted: neither side is restored, the forge's included.
     Deleted,
+    /// The mirror was changed, disabled or deleted since the caller read it.
+    MirrorChanged,
 }
 
 impl std::fmt::Display for ForceRestoreRefused {
@@ -70,6 +72,9 @@ impl std::fmt::Display for ForceRestoreRefused {
             Self::Policy(reason) => write!(f, "refused by this repo's own policy: {reason}"),
             Self::Archived => f.write_str("the repo is archived and read-only: unarchive it first"),
             Self::Deleted => f.write_str("the repo is deleted: restore it first"),
+            Self::MirrorChanged => {
+                f.write_str("the mirror was changed, disabled or deleted meanwhile: look at it again before restoring")
+            }
         }
     }
 }
@@ -133,6 +138,12 @@ async fn restore_unredacted(
     request: ForceRestoreRequest<'_>,
     actor: &str,
 ) -> Result<ForceRestorePlan> {
+    let same_mirror = async || {
+        access::unchanged_since(ctx, &resolved.uid, mirror)
+            .await?
+            .ok_or_else(|| anyhow::Error::from(ForceRestoreRefused::MirrorChanged))
+    };
+    let mirror = &same_mirror().await?;
     let (name, record) = record::list_named(ctx.latest_backend().as_ref(), &ctx.cipher, &resolved.uid, &mirror.id)
         .await?
         .into_iter()
@@ -174,6 +185,7 @@ async fn restore_unredacted(
     if config.archived {
         return Err(ForceRestoreRefused::Archived.into());
     }
+    same_mirror().await?;
     if !already_there {
         match record.side {
             Side::Local => restore_local(ctx, resolved, &served.path, &record).await?,

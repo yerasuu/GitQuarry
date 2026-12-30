@@ -50,7 +50,7 @@ use gitquarry_core::maintenance::repack::KeptObject;
 use gitquarry_core::storage::entities::RepoConfig;
 use gitquarry_core::storage::settings;
 use gitquarry_core::storage::uid::Uid;
-use gitquarry_core::storage::{Backend, Cas};
+use gitquarry_core::storage::{Backend, Cas, REPOS_PREFIX};
 use s3db::Entity;
 use std::path::Path;
 use std::sync::Arc;
@@ -240,6 +240,32 @@ async fn create_account(ctx: &AppContext, new_user: NewUser<'_>) -> anyhow::Resu
         ..self::ctx(root.path())
     };
     user::create(&without_federation, new_user, &mut Vec::new()).await
+}
+
+/// Writes a mirror's record as given, past the validation that only lets the URL
+/// of a real forge in: a run goes by what is stored, so that is where a local
+/// target has to be.
+pub async fn store_mirror(ctx: &AppContext, uid: &Uid, id: &str, record: &(impl serde::Serialize + Sync)) {
+    store_record(ctx, format!("{REPOS_PREFIX}/{uid}/mirrors"), id, record).await;
+}
+
+/// [`store_mirror`], for a publish mirror.
+pub async fn store_publish_mirror(ctx: &AppContext, uid: &Uid, id: &str, record: &(impl serde::Serialize + Sync)) {
+    store_record(ctx, format!("{REPOS_PREFIX}/{uid}/publish-mirrors"), id, record).await;
+}
+
+async fn store_record(ctx: &AppContext, collection: String, id: &str, record: &(impl serde::Serialize + Sync)) {
+    let records = s3db::Collection::new_owned(collection).without_history();
+    let backend = ctx.backend();
+    let (_, etag) = records
+        .get::<serde::de::IgnoredAny>(backend.as_ref(), &ctx.cipher, id)
+        .await
+        .expect("reading the mirror's record");
+    let cas = records
+        .put(backend.as_ref(), &ctx.cipher, id, record, etag.as_deref())
+        .await
+        .expect("writing the mirror's record");
+    assert_eq!(cas, Cas::Ok);
 }
 
 /// A user who logs in with [`PASSWORD`]. The first one switches login

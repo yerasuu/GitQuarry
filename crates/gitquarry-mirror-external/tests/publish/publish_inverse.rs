@@ -12,11 +12,11 @@ use gitquarry_mirror_external::publish::inverse::command::parse_args;
 use gitquarry_mirror_external::publish::inverse::private_commits;
 use gitquarry_mirror_external::publish::log::{PublishRun, RunOutcome};
 use gitquarry_mirror_external::publish::run::publish_mirror_now;
-use gitquarry_mirror_external::publish::{
-    self, IdentityMapping, MirrorToken, PublishMirror, PublishMode, UnmappedPolicy,
-};
+use gitquarry_mirror_external::publish::{IdentityMapping, MirrorToken, PublishMirror, PublishMode, UnmappedPolicy};
+use gitquarry_test_support::interrupted::changed_meanwhile;
 use gitquarry_test_support::{Work, ctx, git};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const MIT: &str = "SPDX-License-Identifier: MIT\n\nPermission is hereby granted...\n";
 
@@ -65,8 +65,7 @@ impl Fixture {
             unmapped: UnmappedPolicy::Passthrough,
             ..Default::default()
         };
-        let mut mirror = publish::create(&ctx, &repo.uid, wanted).await.unwrap();
-        mirror.remote_url = public.to_string_lossy().to_string();
+        let mirror = crate::create_at(&ctx, &repo.uid, wanted, &public).await;
         Self {
             _root: root,
             _public_dir: public_dir,
@@ -275,15 +274,10 @@ async fn a_corrupt_inverse_shard_is_a_hard_error() {
     assert!(format!("{err:#}").contains("doesn't open"), "{err:#}");
 }
 
-/// Two nodes publish the same history at once under different identity
-/// maps, both from an empty mapping: one of them stops before its push. The
+/// Two nodes publish the same history under different identity maps, both from
+/// an empty mapping: the first one reads the mirror right before its map is
+/// changed. It stops before it stores anything, so the epoch is the other's. The
 /// inverse accepting many private commits per key doesn't loosen this.
-///
-/// The repo's lease (#316) makes the second wait for the first, so it is
-/// refused for publishing under a filter other than the epoch's. Without
-/// the lease it got as far as storing its mapping and was refused there
-/// ("already mapped to something else in this epoch"), which is still what
-/// stops a node whose lease expired under it.
 #[tokio::test]
 async fn two_nodes_publishing_one_epoch_under_different_identities_leave_one_history() {
     let fx = Fixture::new().await;
@@ -303,26 +297,32 @@ async fn two_nodes_publishing_one_epoch_under_different_identities_leave_one_his
         }],
         ..fx.mirror.clone()
     };
-
-    let (one, two) = tokio::join!(
-        publish_mirror_now(&fx.ctx, &fx.repo, &fx.mirror),
-        publish_mirror_now(&other_node, &fx.repo, &renamed),
+    let scratch = tempfile::tempdir().unwrap();
+    // The first look is the one that lets the run start.
+    let looks = AtomicUsize::new(0);
+    let (node, repo, changed) = changed_meanwhile(
+        &fx.ctx,
+        &fx.repo.uid,
+        scratch.path(),
+        move || looks.fetch_add(1, Ordering::SeqCst) > 0,
+        |ctx, repo| async move { crate::store(&ctx, &repo.uid, &renamed).await },
     );
 
-    let (won, lost) = match (one, two) {
-        (Ok(won), Err(lost)) | (Err(lost), Ok(won)) => (won, lost),
-        (one, two) => panic!("expected exactly one run to fail: {one:?} / {two:?}"),
-    };
+    let lost = publish_mirror_now(&node, &repo, &fx.mirror).await.unwrap_err();
+    let won = publish_mirror_now(&other_node, &fx.repo, &fx.mirror).await.unwrap();
+
+    assert!(changed.happened().await);
+    assert!(format!("{lost:#}").contains("changed during this run"), "{lost:#}");
     assert_eq!(won.outcome, RunOutcome::Published);
-    let refusal = format!("{lost:#}");
-    assert!(
-        refusal.contains("has changed since") || refusal.contains("already mapped to something else in this epoch"),
-        "{refusal}"
-    );
     assert_eq!(
         Some(fx.public_rev("refs/heads/main").await),
         won.refs[0].public_head,
         "the public side holds the winner's history only"
+    );
+    let authors = git(&fx.public, &["log", "--format=%ae", "refs/heads/main"]).await;
+    assert!(
+        authors.lines().all(|email| email == "dev@users.noreply.example.org"),
+        "{authors}"
     );
 }
 

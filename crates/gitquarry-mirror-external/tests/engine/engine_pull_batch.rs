@@ -211,6 +211,7 @@ impl World {
         )
         .await
         .unwrap();
+        crate::point_at(&ctx, &repo, &mirror.id, &target).await;
         let world = World {
             root,
             ctx,
@@ -255,8 +256,7 @@ impl World {
     }
 
     async fn sync(&self) -> SyncReport {
-        let mut mirror = self.stored().await;
-        mirror.remote_url = self.target.to_string_lossy().to_string();
+        let mirror = self.stored().await;
         sync_mirror_once(&self.ctx, &self.repo, &mirror, SyncTrigger::Sweep)
             .await
             .unwrap()
@@ -273,13 +273,9 @@ impl World {
 
     /// Changes the stored mirror's settings.
     async fn configure(&self, change: impl FnOnce(&mut access::ExternalMirror)) {
-        let (mut mirror, etag) = domain::get(&self.ctx, &self.repo.uid, &self.mirror_id)
-            .await
-            .unwrap()
-            .unwrap();
+        let mut mirror = self.stored().await;
         change(&mut mirror);
-        let cas = domain::update(&self.ctx, &self.repo.uid, &mirror, &etag).await.unwrap();
-        assert_eq!(cas, Cas::Ok);
+        self.store(&self.mirror_id, &mirror).await;
     }
 
     async fn edit_manifest(&self, change: impl FnOnce(&mut Manifest)) {
@@ -316,28 +312,9 @@ impl World {
         .unwrap();
     }
 
-    /// Writes a mirror's record as given, past the validation that only lets
-    /// a real forge's URL in, so that a whole sweep can reach a local target.
-    async fn store(&self, id: &str, record: &impl serde::Serialize) {
-        let mirrors = s3db::Collection::new_owned(format!("repos/{}/mirrors", self.repo.uid));
-        let backend = self.ctx.backend();
-        let (_, etag) = mirrors
-            .get::<access::ExternalMirror>(backend.as_ref(), &self.ctx.cipher, id)
-            .await
-            .unwrap();
-        let cas = mirrors
-            .put(backend.as_ref(), &self.ctx.cipher, id, record, etag.as_deref())
-            .await
-            .unwrap();
-        assert_eq!(cas, Cas::Ok);
-    }
-
-    /// Changes the first mirror's record and points it at the local forge.
-    async fn store_local(&self, change: impl FnOnce(&mut access::ExternalMirror)) {
-        let mut mirror = self.stored().await;
-        mirror.remote_url = self.target.to_string_lossy().to_string();
-        change(&mut mirror);
-        self.store(&self.mirror_id, &mirror).await;
+    /// Writes a mirror's record, whatever version wrote it.
+    async fn store(&self, id: &str, record: &(impl serde::Serialize + Sync)) {
+        gitquarry_test_support::store_mirror(&self.ctx, &self.repo.uid, id, record).await;
     }
 
     /// A second mirror, synced after the first, of a forge of its own that
@@ -889,7 +866,6 @@ async fn a_failed_pull_of_an_unsaved_ref_never_has_the_next_mirror_delete_it() {
     let w = World::new().await;
     let pulled = w.forge_gets(&[LOST], "pulled\n").await;
     w.pulled_but_never_stored(LOST, &pulled).await;
-    w.store_local(|_| {}).await;
     let (_, second) = w.second_mirror(&[("refs/heads/main", &w.base), (LOST, &pulled)]).await;
     // Only the first mirror's write: the second one starts from a served
     // mirror the first one already took the ref out of.
@@ -906,14 +882,14 @@ async fn a_failed_pull_of_an_unsaved_ref_never_has_the_next_mirror_delete_it() {
 async fn sync_now_runs_with_the_mirror_as_stored_not_as_the_page_read_it() {
     let w = World::new().await;
     git(&w.target, &["update-ref", LOST, &w.base]).await;
-    w.store_local(|m| {
+    w.configure(|m| {
         m.direction = access::SyncDirection::Bidirectional;
         m.deletions = access::RefDeletionMode::Auto;
         m.last_synced.insert(LOST.to_string(), w.base.clone());
     })
     .await;
     let as_read = w.stored().await;
-    w.store_local(|m| m.deletions = access::RefDeletionMode::Off).await;
+    w.configure(|m| m.deletions = access::RefDeletionMode::Off).await;
 
     sync_one_mirror_now(&w.ctx, &w.repo, &as_read).await.unwrap();
 
@@ -928,7 +904,7 @@ async fn an_unsaved_ref_only_a_later_mirror_tracks_survives_an_earlier_mirrors_w
         w.pulled_but_never_stored(LOST, &pulled).await;
         let (second_id, second) = w.second_mirror(&[("refs/heads/main", &w.base), (LOST, &pulled)]).await;
         git(&w.target, &["update-ref", "-d", LOST]).await;
-        w.store_local(|m| {
+        w.configure(|m| {
             m.direction = direction;
             m.last_synced.remove(LOST);
         })
@@ -1098,8 +1074,7 @@ async fn a_branch_just_pushed_here_is_pulled_when_the_forge_is_ahead_of_it() {
         ],
     )
     .await;
-    let mut mirror = w.stored().await;
-    mirror.remote_url = w.target.to_string_lossy().to_string();
+    let mirror = w.stored().await;
     w.take_writes();
 
     let report = sync_mirror_once(&cached, &repo, &mirror, SyncTrigger::Sweep)
@@ -1118,8 +1093,7 @@ async fn a_push_the_cache_does_not_know_of_yet_is_not_rolled_back() {
     w.configure(|m| m.direction = access::SyncDirection::Bidirectional)
         .await;
     let (cached, repo, served, pushed) = pushed_behind_the_cache(&w).await;
-    let mut mirror = w.stored().await;
-    mirror.remote_url = w.target.to_string_lossy().to_string();
+    let mirror = w.stored().await;
 
     let report = sync_mirror_once(&cached, &repo, &mirror, SyncTrigger::Sweep)
         .await
@@ -1141,7 +1115,7 @@ fn as_older_version_wrote(mirror: &access::ExternalMirror) -> serde_json::Value 
 async fn the_preview_after_upgrading_leaves_out_what_the_first_sweep_will_not_delete() {
     let w = World::new().await;
     git(&w.target, &["update-ref", LOST, &w.base]).await;
-    w.store_local(|m| {
+    w.configure(|m| {
         m.direction = access::SyncDirection::PushOnly;
         m.deletions = access::RefDeletionMode::Auto;
         m.last_synced.insert(LOST.to_string(), w.base.clone());
@@ -1176,7 +1150,7 @@ async fn the_first_sweep_after_upgrading_deletes_nothing() {
                 m.refs.insert(gone.to_string(), w.base.clone());
             })
             .await;
-            w.store_local(|m| {
+            w.configure(|m| {
                 m.direction = direction;
                 m.deletions = deletions;
                 m.last_synced.insert(LOST.to_string(), lost.clone());
@@ -1313,8 +1287,7 @@ async fn keeping_unsaved_commits_across_a_purge_leaves_nothing_of_the_repo() {
     let unsaved = w.forge_gets(&[LOST], "pulled\n").await;
     w.pulled_but_never_stored(LOST, &unsaved).await;
     git(&w.target, &["update-ref", "-d", LOST]).await;
-    let mut mirror = w.stored().await;
-    mirror.remote_url = w.target.to_string_lossy().to_string();
+    let mirror = w.stored().await;
     let repo = w.other_host.resolve_repo("alice/source").await.unwrap().unwrap();
     *w.watched.purged_before_a_pack.lock().unwrap() = Some(repo);
 
@@ -1393,7 +1366,7 @@ async fn unsaved_commits_only_a_later_mirror_tracks_outlive_an_earlier_mirrors_w
         &["push", "-qf", &second_url, &format!("{rewritten}:{LOST}")],
     )
     .await;
-    w.store_local(|m| {
+    w.configure(|m| {
         m.branch_patterns = ["main".to_string(), "new".to_string()].into();
     })
     .await;
@@ -1525,8 +1498,7 @@ async fn a_sync_cut_short_remembers_the_push_it_had_made() {
     )
     .unwrap();
     std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let mut mirror = w.stored().await;
-    mirror.remote_url = w.target.to_string_lossy().to_string();
+    let mirror = w.stored().await;
 
     tokio::select! {
         report = sync_mirror_once(&w.ctx, &w.repo, &mirror, SyncTrigger::PreServe) => panic!("not cut: {report:?}"),
@@ -1566,8 +1538,7 @@ async fn cut_while_writing_refs(w: &World, state: &str) -> PathBuf {
     )
     .unwrap();
     std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let mut mirror = w.stored().await;
-    mirror.remote_url = w.target.to_string_lossy().to_string();
+    let mirror = w.stored().await;
 
     tokio::select! {
         report = sync_mirror_once(&w.ctx, &w.repo, &mirror, SyncTrigger::PreServe) => panic!("not cut: {report:?}"),
@@ -1676,7 +1647,6 @@ async fn a_pull_with_a_config_that_logs() {
 async fn refs_missing_from_a_full_record_are_named_on_the_mirror() {
     let w = World::new().await;
     create_refs(&w.target, (0..800).map(|i| long_name("tags", i)), &w.base).await;
-    w.store_local(|_| {}).await;
 
     w.sweep().await;
     w.sweep().await;

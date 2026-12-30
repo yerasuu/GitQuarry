@@ -117,6 +117,7 @@ impl World {
         };
         configure(&mut mirror);
         let mirror = domain::create(&ctx, &repo.uid, mirror).await.unwrap();
+        crate::point_at(&ctx, &repo, &mirror.id, &target).await;
         World {
             _root: root,
             ctx,
@@ -130,13 +131,12 @@ impl World {
         }
     }
 
-    /// The mirror as stored, pointed at the bare repo.
+    /// The mirror as stored.
     async fn mirror(&self) -> ExternalMirror {
-        let (mut mirror, _etag) = domain::get(&self.ctx, &self.repo.uid, &self.mirror_id)
+        let (mirror, _etag) = domain::get(&self.ctx, &self.repo.uid, &self.mirror_id)
             .await
             .unwrap()
             .unwrap();
-        mirror.remote_url = self.target.to_string_lossy().to_string();
         mirror
     }
 

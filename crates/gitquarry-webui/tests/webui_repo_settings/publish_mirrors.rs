@@ -8,6 +8,7 @@ use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::entities::Permission;
 use gitquarry_mirror_external::publish::log::PublishLog;
 use gitquarry_mirror_external::publish::{self, FilterConfig, FilterMode, MirrorToken, PublishMirror, Publisher};
+use gitquarry_test_support::store_publish_mirror;
 use gitquarry_test_support::undeletable::Undeletable;
 use gitquarry_test_support::{PASSWORD, Work, git};
 use std::sync::Arc;
@@ -568,9 +569,13 @@ async fn published_history_mirror(gq: &Instance, public: &std::path::Path) -> Pu
         remote_url: public.to_string_lossy().to_string(),
         ..mirror.clone()
     };
+    // The record names the local repo only while the run lasts: the form posts
+    // the URL of a forge.
+    store_publish_mirror(&gq.ctx, &resolved.uid, &mirror.id, &local).await;
     publish::run::publish_mirror_now(&gq.ctx, &resolved, &local)
         .await
         .unwrap();
+    store_publish_mirror(&gq.ctx, &resolved.uid, &mirror.id, &mirror).await;
     mirror
 }
 

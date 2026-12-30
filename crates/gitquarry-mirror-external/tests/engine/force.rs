@@ -10,7 +10,7 @@ use gitquarry_core::events::RepoEvent;
 use gitquarry_core::storage::audit::AuditEntry;
 use gitquarry_core::storage::entities::RepoConfig;
 use gitquarry_core::storage::{Backend, Cas};
-use gitquarry_mirror_external::access::{ExternalMirror, OnDiverge, RefSyncStatus};
+use gitquarry_mirror_external::access::{ExternalMirror, OnDiverge, RefSyncStatus, SyncDirection};
 use gitquarry_mirror_external::divergence::{DiffLimits, DivergenceRefused, MirrorRefName, Pins, Side};
 use gitquarry_mirror_external::domain;
 use gitquarry_mirror_external::engine::{SyncTrigger, sync_mirror_once};
@@ -100,12 +100,8 @@ impl Fixture {
         };
         configure(&mut mirror);
         let stored = domain::create(&ctx, &repo.uid, mirror).await.unwrap();
-        // The form only takes http(s) URLs; every call below gets the mirror
-        // as stored but pointed at the local bare repo.
-        let mirror = ExternalMirror {
-            remote_url: target.to_string_lossy().to_string(),
-            ..stored
-        };
+        // The form only takes http(s) URLs.
+        let mirror = crate::point_at(&ctx, &repo, &stored.id, &target).await;
         let mut f = Fixture {
             _root: root,
             ctx,
@@ -225,16 +221,13 @@ impl Fixture {
             .collect()
     }
 
-    /// The mirror as the bucket holds it now, pointed at the bare repo.
+    /// The mirror as the bucket holds it now.
     async fn stored_mirror(&self) -> ExternalMirror {
         let (stored, _etag) = domain::get(&self.ctx, &self.repo.uid, &self.mirror.id)
             .await
             .unwrap()
             .unwrap();
-        ExternalMirror {
-            remote_url: self.mirror.remote_url.clone(),
-            ..stored
-        }
+        stored
     }
 
     async fn protect_main(&self) {
@@ -869,4 +862,49 @@ async fn a_deleted_repo_gets_no_overwrite_of_the_forge_put_back() {
     );
     assert_eq!(f.remote_main().await, f.local);
     assert_eq!(f.records().await[0].status, ForcedStatus::Applied);
+}
+
+#[tokio::test]
+async fn a_mirror_disabled_while_a_force_uploads_does_not_overwrite_the_forge() {
+    let f = Fixture::new().await;
+    let mut disabled = f.mirror.clone();
+    disabled.enabled = false;
+    let elsewhere = ctx(&f._root.path().join("elsewhere"));
+
+    let forced = forced_during(&f, ForceDirection::LocalWins, |there| async move {
+        let elsewhere = AppContext {
+            backend: there.backend,
+            cipher: there.cipher,
+            ..elsewhere
+        };
+        crate::store(&elsewhere, &there.repo, &disabled).await;
+    })
+    .await;
+
+    let refused = force_refused(forced).to_string();
+    assert!(refused.contains("the mirror was changed"), "{refused}");
+}
+
+/// As the page shows it, the mirror still pushes: that was turned off since.
+#[tokio::test]
+async fn nothing_is_overwritten_or_put_back_by_a_mirror_changed_since() {
+    let f = Fixture::new().await;
+    f.apply(ForceDirection::LocalWins).await.unwrap();
+    let mut changed = f.stored_mirror().await;
+    changed.direction = SyncDirection::PullOnly;
+    crate::store(&f.ctx, &f.repo, &changed).await;
+
+    let put_back = f.restore(Side::Remote, &f.remote).await;
+
+    assert_eq!(f.remote_main().await, f.local);
+    let refused = format!("{:?}", put_back.unwrap_err());
+    assert!(refused.contains("the mirror was changed"), "{refused}");
+    assert_eq!(f.records().await[0].status, ForcedStatus::Applied);
+
+    let moved = f.remote_commit("moved again").await;
+    let forced = f
+        .apply_with(ForceDirection::LocalWins, (&f.local, &moved), MAIN, true)
+        .await;
+    assert_eq!(f.remote_main().await, moved);
+    assert!(force_refused(forced).to_string().contains("the mirror was changed"));
 }

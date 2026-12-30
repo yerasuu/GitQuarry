@@ -67,6 +67,9 @@ pub struct SyncReport {
     pub archived: bool,
     /// The same for a deleted repo, until it is restored.
     pub repo_deleted: bool,
+    /// The same for a mirror changed, disabled or deleted since the run read
+    /// it: the next run goes by what is stored then.
+    pub mirror_changed: bool,
 }
 
 impl SyncReport {
@@ -76,13 +79,14 @@ impl SyncReport {
         match refused {
             WritesRefused::Archived => self.archived = true,
             WritesRefused::Deleted => self.repo_deleted = true,
+            WritesRefused::MirrorChanged => self.mirror_changed = true,
             WritesRefused::Unread(_) => return false,
         }
         true
     }
 
     pub(super) fn waits(&self) -> bool {
-        self.archived || self.repo_deleted
+        self.archived || self.repo_deleted || self.mirror_changed
     }
 
     /// How much of the mirror's per-run deletion cap this run's ref phase
@@ -97,7 +101,8 @@ impl SyncReport {
     /// deletions a circuit breaker held back, conflict resolutions the
     /// force cap held back and refs the mirror's record has no room for, after
     /// any ref that failed; deletions waiting for
-    /// approval don't. An archived or deleted repo is said before any of it.
+    /// approval don't. An archived or deleted repo, or a mirror changed
+    /// meanwhile, is said before any of it.
     pub fn failure_summary(&self) -> Option<String> {
         self.outcome().map(|(text, _)| text)
     }
@@ -109,6 +114,9 @@ impl SyncReport {
         }
         if self.archived {
             return Some(WritesRefused::Archived.outcome());
+        }
+        if self.mirror_changed {
+            return Some(WritesRefused::MirrorChanged.outcome());
         }
         if let Some((ref_name, error)) = self.errors.first() {
             let more = match self.errors.len() {

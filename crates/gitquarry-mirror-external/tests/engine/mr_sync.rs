@@ -13,7 +13,7 @@ use gitquarry_core::domain::merge_request::{self, NewMergeRequest};
 use gitquarry_core::storage::merge_requests::{self, CommentAnchor, DiffSide, MrComment, MrStatus};
 use gitquarry_mirror_external::access::{self, ExternalMirror, ExternalMirrorProvider, ExternalPrLink, SyncDirection};
 use gitquarry_mirror_external::{domain, engine};
-use gitquarry_test_support::interrupted::{archived_meanwhile, deleted_meanwhile};
+use gitquarry_test_support::interrupted::{archived_meanwhile, changed_meanwhile, deleted_meanwhile};
 use gitquarry_test_support::{Work, ctx, git, set_archived};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -1040,5 +1040,43 @@ async fn a_repo_deleted_during_the_sweep_exports_neither_a_merge_request_nor_a_c
         assert_eq!(w.gitlab.read().unwrap().mrs.len(), 1);
         let external = w.links().await[0].external_number;
         assert_eq!(w.remote_note_bodies(external), ["said here"]);
+    }
+}
+
+/// One sweep of `w` on a server that finds the mirror changed by `edit` after
+/// its first request to the forge.
+async fn swept_while_edited(w: &World, edit: fn(&mut ExternalMirror)) {
+    let scratch = tempfile::tempdir().unwrap();
+    let gitlab = Arc::clone(&w.gitlab);
+    let asked = move || gitlab.read().unwrap().requests > 0;
+    let id = w.mirror.id.clone();
+    let (server, repo, editing) =
+        changed_meanwhile(&w.ctx, &w.repo.uid, scratch.path(), asked, |ctx, repo| async move {
+            let (mut mirror, _etag) = domain::get(&ctx, &repo.uid, &id).await.unwrap().unwrap();
+            edit(&mut mirror);
+            crate::store(&ctx, &repo, &mirror).await;
+        });
+    engine::sync_repo_mirrors(&server, &repo, engine::SyncTrigger::Sweep)
+        .await
+        .unwrap();
+    assert!(editing.happened().await);
+}
+
+#[tokio::test]
+async fn a_mirror_changed_during_the_sweep_exports_no_merge_request() {
+    let edits: [fn(&mut ExternalMirror); 3] = [
+        |m| m.enabled = false,
+        |m| m.sync_merge_requests = false,
+        |m| m.direction = SyncDirection::PullOnly,
+    ];
+    for edit in edits {
+        let w = world(SyncDirection::Bidirectional, FakeGitLab::default()).await;
+        w.local_mr("local title", "bob").await;
+
+        swept_while_edited(&w, edit).await;
+
+        assert!(w.gitlab.read().unwrap().mrs.is_empty());
+        let (stored, _etag) = domain::get(&w.ctx, &w.repo.uid, &w.mirror.id).await.unwrap().unwrap();
+        assert!(stored.mr_export_failures.is_empty(), "{:?}", stored.mr_export_failures);
     }
 }

@@ -1,4 +1,5 @@
-//! Nothing is written to a remote while the repo is archived or deleted: no
+//! Nothing is written to a remote while the repo is archived or deleted, nor by
+//! a mirror that was changed, disabled or deleted since the run read it: no
 //! push, no deletion, no release and no merge request, whoever asks and however
 //! long ago the run started. A run that starts on such a repo waits for it to
 //! be unarchived or restored; one under way asks again, past the read cache,
@@ -10,11 +11,12 @@
 //! one answers nothing for it.
 //!
 //! What is left is the window between that question and the write itself: a
-//! write already on its way when the repo is archived or deleted still lands.
+//! write already on its way when the answer changes still lands.
 
+use crate::access::{self, ExternalMirror};
 use crate::notice::SyncNotice;
 use anyhow::Result;
-use gitquarry_core::app::ResolvedRepo;
+use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::storage::entities::RepoConfig;
 use gitquarry_forge_clients::{
     Conditional, DeleteOutcome, DownloadedAsset, ForgeApi, MrPatch, NewRemoteMr, ReleaseApi, ReleaseCaps,
@@ -30,8 +32,11 @@ pub(crate) enum WritesRefused {
     Archived,
     /// Soft-deleted, a purge under way included.
     Deleted,
-    /// The repo's config couldn't be read, for this reason, so nothing says
-    /// that it may. A purged repo has none.
+    /// The mirror no longer orders what the run read, or is gone. The next run
+    /// goes by the mirror as it is then.
+    MirrorChanged,
+    /// The repo's config or the mirror couldn't be read, for this reason, so
+    /// nothing says that it may. A purged repo has none.
     Unread(String),
 }
 
@@ -64,6 +69,10 @@ impl WritesRefused {
                 "the repo is deleted: the mirror isn't synced until it is restored".to_string(),
                 Some(SyncNotice::Deleted),
             ),
+            Self::MirrorChanged => (
+                "the mirror was changed or disabled during the sync: what is left waits for the next one".to_string(),
+                Some(SyncNotice::MirrorChanged),
+            ),
             Self::Unread(_) => (self.to_string(), None),
         }
     }
@@ -74,9 +83,10 @@ impl std::fmt::Display for WritesRefused {
         match self {
             Self::Archived => f.write_str("the repo is archived and read-only: unarchive it first"),
             Self::Deleted => f.write_str("the repo is deleted: restore it first"),
+            Self::MirrorChanged => f.write_str("the mirror was changed, disabled or deleted meanwhile"),
             Self::Unread(error) => write!(
                 f,
-                "couldn't read whether the repo is archived or deleted, so nothing is written to the remote: {error}"
+                "couldn't read whether the repo or the mirror still allows it, so nothing is written to the remote: {error}"
             ),
         }
     }
@@ -93,10 +103,37 @@ pub(crate) async fn allow_writes(resolved: &ResolvedRepo) -> Result<(), WritesRe
     }
 }
 
-/// A forge's client whose writes fail with [`WritesRefused`], nothing sent,
-/// while the repo is archived or deleted. Reads always go through.
-pub(crate) struct WhileWritable<'a, A> {
+/// A run of `mirror`, as the run read it.
+#[derive(Clone, Copy)]
+pub(crate) struct MirrorWrites<'a> {
+    pub(crate) ctx: &'a AppContext,
     pub(crate) resolved: &'a ResolvedRepo,
+    pub(crate) mirror: &'a ExternalMirror,
+}
+
+impl MirrorWrites<'_> {
+    /// Whether the run may write now: [`allow_writes`] and
+    /// [`Self::same_mirror`].
+    pub(crate) async fn allowed(&self) -> Result<(), WritesRefused> {
+        allow_writes(self.resolved).await?;
+        self.same_mirror().await
+    }
+
+    /// Whether the mirror still orders what the run read, for a caller that has
+    /// just read the repo's config.
+    pub(crate) async fn same_mirror(&self) -> Result<(), WritesRefused> {
+        match access::unchanged_since(self.ctx, &self.resolved.uid, self.mirror).await {
+            Ok(Some(_)) => Ok(()),
+            Ok(None) => Err(WritesRefused::MirrorChanged),
+            Err(e) => Err(WritesRefused::Unread(without_contents(&e))),
+        }
+    }
+}
+
+/// A forge's client whose writes fail with [`WritesRefused`], nothing sent,
+/// once [`MirrorWrites::allowed`] refuses them. Reads always go through.
+pub(crate) struct WhileWritable<'a, A> {
+    pub(crate) writes: MirrorWrites<'a>,
     pub(crate) api: A,
 }
 
@@ -111,17 +148,17 @@ impl ForgeApi for WhileWritable<'_, Box<dyn ForgeApi>> {
     }
 
     async fn create_merge_request(&self, new: NewRemoteMr) -> Result<RemoteMr> {
-        allow_writes(self.resolved).await?;
+        self.writes.allowed().await?;
         self.api.create_merge_request(new).await
     }
 
     async fn update_merge_request(&self, number: u64, patch: MrPatch) -> Result<()> {
-        allow_writes(self.resolved).await?;
+        self.writes.allowed().await?;
         self.api.update_merge_request(number, patch).await
     }
 
     async fn accept_merge_request(&self, number: u64) -> Result<RemoteMr> {
-        allow_writes(self.resolved).await?;
+        self.writes.allowed().await?;
         self.api.accept_merge_request(number).await
     }
 
@@ -130,7 +167,7 @@ impl ForgeApi for WhileWritable<'_, Box<dyn ForgeApi>> {
     }
 
     async fn add_comment(&self, number: u64, body: &str) -> Result<RemoteComment> {
-        allow_writes(self.resolved).await?;
+        self.writes.allowed().await?;
         self.api.add_comment(number, body).await
     }
 }
@@ -150,17 +187,17 @@ impl ReleaseApi for WhileWritable<'_, Box<dyn ReleaseApi>> {
     }
 
     async fn create_release(&self, tag: &str, fields: &ReleaseFields) -> Result<RemoteRelease> {
-        allow_writes(self.resolved).await?;
+        self.writes.allowed().await?;
         self.api.create_release(tag, fields).await
     }
 
     async fn update_release(&self, id: u64, fields: &ReleaseFields) -> Result<RemoteRelease> {
-        allow_writes(self.resolved).await?;
+        self.writes.allowed().await?;
         self.api.update_release(id, fields).await
     }
 
     async fn delete_release(&self, id: u64) -> Result<DeleteOutcome> {
-        allow_writes(self.resolved).await?;
+        self.writes.allowed().await?;
         self.api.delete_release(id).await
     }
 
@@ -171,7 +208,7 @@ impl ReleaseApi for WhileWritable<'_, Box<dyn ReleaseApi>> {
         source: Box<dyn AsyncRead + Send + Unpin>,
         size: u64,
     ) -> Result<RemoteAsset> {
-        allow_writes(self.resolved).await?;
+        self.writes.allowed().await?;
         self.api.upload_asset(release_id, name, source, size).await
     }
 
@@ -180,7 +217,7 @@ impl ReleaseApi for WhileWritable<'_, Box<dyn ReleaseApi>> {
     }
 
     async fn delete_asset(&self, asset_id: u64) -> Result<DeleteOutcome> {
-        allow_writes(self.resolved).await?;
+        self.writes.allowed().await?;
         self.api.delete_asset(asset_id).await
     }
 

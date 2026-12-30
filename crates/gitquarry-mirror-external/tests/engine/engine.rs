@@ -1,4 +1,4 @@
-use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::app::AppContext;
 use gitquarry_mirror_external::engine::*;
 use gitquarry_mirror_external::{access, domain};
 use gitquarry_test_support::{Work, ctx, git};
@@ -146,6 +146,7 @@ async fn tick_as(
     .await
     .unwrap();
     mirror.remote_url = target.to_string_lossy().to_string();
+    crate::store(&ctx, &repo, &mirror).await;
     if let Some(sha) = last_synced {
         mirror
             .last_synced
@@ -371,10 +372,7 @@ async fn sync_mirror_once_pushes_a_changed_local_ref_to_the_external_target() {
 
     // Created via the real validated path (`domain::create` ->
     // `access::set_external_mirror`, http(s)-only) to prove that part
-    // works too, then `remote_url` is overridden in-memory to the real
-    // bare repo above: `sync_mirror_once` takes whatever `ExternalMirror`
-    // it's handed and never re-validates/re-fetches it, so this only
-    // swaps what the *push itself* targets, not what got persisted.
+    // works too, then the record is pointed at the real bare repo above.
     allow_mirror_host(&ctx, "example.invalid").await;
     let mut mirror = domain::create(
         &ctx,
@@ -390,6 +388,7 @@ async fn sync_mirror_once_pushes_a_changed_local_ref_to_the_external_target() {
     .await
     .unwrap();
     mirror.remote_url = target_path.to_string_lossy().to_string();
+    crate::store(&ctx, &source, &mirror).await;
 
     let report = sync_mirror_once(&ctx, &source, &mirror, SyncTrigger::Sweep)
         .await
@@ -451,6 +450,7 @@ async fn sync_mirror_once_only_pushes_branches_matching_the_configured_pattern()
     .await
     .unwrap();
     mirror.remote_url = target_path.to_string_lossy().to_string();
+    crate::store(&ctx, &source, &mirror).await;
 
     let report = sync_mirror_once(&ctx, &source, &mirror, SyncTrigger::Sweep)
         .await
@@ -513,6 +513,7 @@ async fn sync_mirror_once_pulls_a_new_ref_from_the_external_target() {
     .await
     .unwrap();
     mirror.remote_url = target_path.to_string_lossy().to_string();
+    crate::store(&ctx, &source, &mirror).await;
 
     let report = sync_mirror_once(&ctx, &source, &mirror, SyncTrigger::Sweep)
         .await
@@ -593,6 +594,7 @@ async fn sync_mirror_once_marks_a_genuine_divergence_without_forcing_either_side
     .await
     .unwrap();
     mirror.remote_url = target_path.to_string_lossy().to_string();
+    crate::store(&ctx, &source, &mirror).await;
 
     let report = sync_mirror_once(&ctx, &source, &mirror, SyncTrigger::Sweep)
         .await
@@ -617,18 +619,6 @@ async fn sync_mirror_once_marks_a_genuine_divergence_without_forcing_either_side
         persisted.ref_status.get("refs/heads/main"),
         Some(&access::RefSyncStatus::Diverged)
     );
-}
-
-/// Writes the mirror's record as given, past the validation that only lets a
-/// real forge's URL in.
-async fn store_as_is(ctx: &AppContext, repo: &ResolvedRepo, mirror: &access::ExternalMirror) {
-    let mirrors = s3db::Collection::new_owned(format!("repos/{}/mirrors", repo.uid));
-    let (_, etag) = domain::get(ctx, &repo.uid, &mirror.id).await.unwrap().unwrap();
-    let cas = mirrors
-        .put(ctx.backend().as_ref(), &ctx.cipher, &mirror.id, mirror, Some(&etag))
-        .await
-        .unwrap();
-    assert_eq!(cas, gitquarry_core::storage::Cas::Ok);
 }
 
 /// The bug the "sync now" button used to have: it called
@@ -671,7 +661,7 @@ async fn sync_one_mirror_now_surfaces_a_real_failure_instead_of_swallowing_it() 
         .to_string_lossy()
         .to_string();
 
-    store_as_is(&ctx, &source, &broken).await;
+    crate::store(&ctx, &source, &broken).await;
 
     assert!(sync_one_mirror_now(&ctx, &source, &broken).await.is_err());
 }
@@ -726,7 +716,7 @@ async fn a_refusal_quoting_the_token_comes_back_and_is_stored_without_it() {
     .unwrap();
     mirror.remote_url = target_path.to_string_lossy().to_string();
 
-    store_as_is(&ctx, &source, &mirror).await;
+    crate::store(&ctx, &source, &mirror).await;
 
     let error = sync_one_mirror_now(&ctx, &source, &mirror).await.unwrap_err();
     let error = format!("{error:#}");
@@ -837,6 +827,7 @@ async fn sync_mirror_once_refuses_a_pull_that_violates_the_repos_own_policy() {
     .await
     .unwrap();
     mirror.remote_url = target_path.to_string_lossy().to_string();
+    crate::store(&ctx, &source, &mirror).await;
 
     let report = sync_mirror_once(&ctx, &source, &mirror, SyncTrigger::Sweep)
         .await

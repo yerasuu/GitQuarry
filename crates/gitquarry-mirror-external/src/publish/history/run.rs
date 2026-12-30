@@ -16,7 +16,6 @@
 
 use super::build::{self, Built, Outgoing};
 use super::{Plan, Rewrite, fresh_entries};
-use crate::archived::allow_writes;
 use crate::force::purged_meanwhile;
 use crate::git_remote;
 use crate::publish::epoch::{Fingerprint, config_fingerprint, published_epoch};
@@ -25,6 +24,7 @@ use crate::publish::log::{self, GateRecord, PublicHead, PublishLog, PublishRun, 
 use crate::publish::mapping::{Table, epoch_prefix, pack_store};
 use crate::publish::objects::{Oid, count_reachable, from_hex, to_hex};
 use crate::publish::preview::is_published_ref;
+use crate::publish::run::allow_push;
 use crate::publish::scratch::init_scratch;
 use crate::publish::{PublishMirror, audit::GateReport};
 use anyhow::{Context, Result, bail};
@@ -35,7 +35,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tracing::{info, warn};
 
-/// Runs a history publish of `mirror`. `remote_refs` is the public side as
+/// Runs a history publish of `mirror`, stored as `etag`. `remote_refs` is the public side as
 /// `ls-remote` saw it; `log` is the mirror's log as the run started.
 /// Returns the fingerprint of what the public side holds afterwards.
 ///
@@ -45,7 +45,7 @@ use tracing::{info, warn};
 pub(in crate::publish) async fn execute(
     ctx: &AppContext,
     resolved: &ResolvedRepo,
-    mirror: &PublishMirror,
+    (mirror, etag): (&PublishMirror, &str),
     run: &mut PublishRun,
     remote_refs: &HashMap<String, String>,
     log: &PublishLog,
@@ -235,6 +235,9 @@ pub(in crate::publish) async fn execute(
             .context("the publish task panicked")??;
     }
 
+    // Before storing too: an epoch maps each commit once, so what a run stores
+    // under a filter edited meanwhile keeps the next one from publishing in it.
+    allow_push(ctx, resolved, mirror, etag).await?;
     // Stored before the push, and in this order, so that the bucket never
     // describes an object it doesn't hold: the pack, the blobs the epoch has
     // seen excluded, the inverse, then the mapping that says which commits
@@ -304,7 +307,7 @@ pub(in crate::publish) async fn execute(
     })
     .await
     .context("recording the refs about to be pushed")?;
-    allow_writes(resolved).await?;
+    allow_push(ctx, resolved, mirror, etag).await?;
     run.forced = !leases.is_empty();
     info!(
         target: "publish",
