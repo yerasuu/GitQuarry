@@ -28,13 +28,16 @@ tokio = { workspace = true, features = ["rt", "macros", "fs", "io-std", "io-util
 toml = { workspace = true }
 
 [dev-dependencies]
+tempfile = { workspace = true }
+
+# What tests/cli starts a real server with, which doesn't compile on Windows.
+[target.'cfg(unix)'.dev-dependencies]
 axum = { workspace = true }
 futures = { workspace = true }
 gitquarry-core = { workspace = true, features = ["default"] }
 gitquarry-i18n = { workspace = true }
 gitquarry-test-support = { workspace = true }
 s3db = { workspace = true }
-tempfile = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "process"] }
 
 [lints.rust]
