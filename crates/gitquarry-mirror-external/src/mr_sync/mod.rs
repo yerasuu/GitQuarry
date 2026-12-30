@@ -86,7 +86,7 @@ fn build_forge(mirror: &ExternalMirror) -> Result<Box<dyn ForgeApi>> {
 /// after it would only be refused, and may make the limit longer. Until it
 /// ends, only a [`SyncTrigger::Manual`] pass asks the forge again. The repo being
 /// archived or deleted meanwhile, or the mirror changed, ends it too, before the
-/// next write to the forge.
+/// next write to either side.
 ///
 /// # Errors
 ///
@@ -106,11 +106,12 @@ pub async fn sync_merge_requests_once(
     if let Some(until) = rate_limit::standing(mirror, trigger) {
         return Err(postponed(ForgeError::RateLimited { until }.into()));
     }
+    let writes = MirrorWrites { ctx, resolved, mirror };
     let forge = WhileWritable {
-        writes: MirrorWrites { ctx, resolved, mirror },
+        writes,
         api: build_forge(mirror)?,
     };
-    match sync_merge_requests_once_with(ctx, resolved, mirror, &forge).await {
+    match sync_merge_requests_once_with(writes, &forge).await {
         Ok(()) => {
             rate_limit::remember(ctx, &resolved.uid, mirror, None).await;
             Ok(())
@@ -137,12 +138,8 @@ fn ends_the_pass(e: &anyhow::Error) -> bool {
 
 /// Takes `forge` separately from `mirror` so the provider-specific client is
 /// built once per pass in [`sync_merge_requests_once`].
-async fn sync_merge_requests_once_with(
-    ctx: &AppContext,
-    resolved: &ResolvedRepo,
-    mirror: &ExternalMirror,
-    forge: &dyn ForgeApi,
-) -> Result<()> {
+async fn sync_merge_requests_once_with(writes: MirrorWrites<'_>, forge: &dyn ForgeApi) -> Result<()> {
+    let MirrorWrites { ctx, resolved, mirror } = writes;
     let uid = &resolved.uid;
 
     let links = access::list_mr_links(ctx.backend().as_ref(), &ctx.cipher, uid, &mirror.id).await?;
@@ -181,11 +178,13 @@ async fn sync_merge_requests_once_with(
             unmirrored_branches += 1;
             continue;
         }
-        match create_local_mr_from_remote(ctx, resolved, mirror, remote_mr).await {
+        match create_local_mr_from_remote(writes, remote_mr).await {
             Ok(local_number) => {
                 linked_by_external.insert(remote_mr.number, local_number);
                 linked_locals.insert(local_number);
             }
+            // Before the cursor moves, so that the next pass lists the rest again.
+            Err(e) if ends_the_pass(&e) => return Err(e),
             Err(e) => {
                 warn!(repo = %uid, mirror = %mirror.id, label = ?mirror.label, external_number = remote_mr.number, error = %redacted(&e, mirror), "couldn't mirror an external MR locally");
                 let updated = remote_mr.updated_at.as_str();
@@ -273,7 +272,7 @@ async fn sync_merge_requests_once_with(
     }
 
     for local_number in linked_locals {
-        if let Err(e) = sync_one_linked_mr(ctx, resolved, mirror, forge, local_number).await {
+        if let Err(e) = sync_one_linked_mr(writes, forge, local_number).await {
             if ends_the_pass(&e) {
                 return Err(e);
             }
@@ -292,12 +291,11 @@ async fn sync_merge_requests_once_with(
 /// its own very next pass and drives the real `mark_merged_externally` path
 /// (with its `merged_at`/`merge_commit_sha` bookkeeping) instead of this
 /// function half-doing that job with less information.
-async fn create_local_mr_from_remote(
-    ctx: &AppContext,
-    resolved: &ResolvedRepo,
-    mirror: &ExternalMirror,
-    remote_mr: &RemoteMr,
-) -> Result<u64> {
+async fn create_local_mr_from_remote(writes: MirrorWrites<'_>, remote_mr: &RemoteMr) -> Result<u64> {
+    // Once for all of it: cut before the link is stored, the merge request would
+    // be imported again.
+    writes.allowed().await?;
+    let MirrorWrites { ctx, resolved, mirror } = writes;
     let author = imported_author(mirror, &remote_mr.author);
     let mr = merge_request::import(
         ctx,
@@ -384,13 +382,8 @@ async fn record_synced_comment(
 /// endpoint, never a plain field patch), then — only if neither side just
 /// merged this tick — ordinary title/description/open-closed last-write-wins
 /// against the link's `remote_updated_cursor`, then comments both ways.
-async fn sync_one_linked_mr(
-    ctx: &AppContext,
-    resolved: &ResolvedRepo,
-    mirror: &ExternalMirror,
-    forge: &dyn ForgeApi,
-    local_number: u64,
-) -> Result<()> {
+async fn sync_one_linked_mr(writes: MirrorWrites<'_>, forge: &dyn ForgeApi, local_number: u64) -> Result<()> {
+    let MirrorWrites { ctx, resolved, mirror } = writes;
     let uid = &resolved.uid;
     let (Some(mut link), _link_etag) =
         access::get_mr_link(ctx.backend().as_ref(), &ctx.cipher, uid, &mirror.id, local_number).await?
@@ -417,6 +410,7 @@ async fn sync_one_linked_mr(
                 .merged_by
                 .as_deref()
                 .map(|login| imported_author(mirror, login));
+            writes.allowed().await?;
             merge_request::mark_merged_externally(ctx, resolved, local_number, sha, merged_by.as_deref()).await?;
         }
     } else if allows_push && local_mr.status == MrStatus::Merged && remote_mr.state != RemoteMrState::Merged {
@@ -445,6 +439,7 @@ async fn sync_one_linked_mr(
                 RemoteMrState::Merged => {}
             }
             local_mr.updated_at = remote_mr.updated_at.clone();
+            writes.allowed().await?;
             if merge_requests::put_merge_request(
                 ctx.backend().as_ref(),
                 &ctx.cipher,
@@ -492,7 +487,7 @@ async fn sync_one_linked_mr(
         true => merge_requests::list_mr_comments_with_keys(&ctx.backend(), &ctx.cipher, uid, local_number).await?,
         false => Vec::new(),
     };
-    // Returned only at the end, so that what this pass did export is on the link.
+    // Returned only at the end, so that what this pass did sync is on the link.
     let mut ended = None;
     for (key, comment) in &local_comments {
         if comment.origin.is_some() || link.synced_local_comment_keys.contains(key) {
@@ -531,6 +526,10 @@ async fn sync_one_linked_mr(
     for rc in &remote_comments {
         if link.synced_remote_comment_ids.contains(&rc.id) {
             continue;
+        }
+        if let Err(refused) = writes.allowed().await {
+            ended = Some(refused.into());
+            break;
         }
         // No anchor: the forge APIs this imports from expose issue-style
         // comments, which carry no diff position of their own.

@@ -6,6 +6,7 @@ use super::super::ReleaseSide;
 use super::local_fields;
 use super::state::{Local, Remote};
 use crate::access::ExternalMirror;
+use crate::archived::MirrorWrites;
 use crate::release_link::{self, ExternalReleaseLink};
 use anyhow::{Result, bail};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
@@ -41,6 +42,21 @@ pub(in crate::releases) struct Target<'a> {
 }
 
 impl Target<'_> {
+    /// Asked right before each write to this repo, as `api` does before each one
+    /// to the forge ([`crate::archived::WhileWritable`]).
+    ///
+    /// # Errors
+    ///
+    /// [`crate::archived::WritesRefused`], which ends the pass.
+    pub(in crate::releases) async fn allow_local_write(&self) -> Result<()> {
+        let writes = MirrorWrites {
+            ctx: self.ctx,
+            resolved: self.resolved,
+            mirror: self.mirror,
+        };
+        Ok(writes.allowed().await?)
+    }
+
     pub(super) async fn apply(
         &self,
         plan: ReleasePlan,
@@ -121,6 +137,7 @@ impl Target<'_> {
                     bail!("release {tag} to pull without a listed remote one");
                 };
                 let fields = &remote.fields;
+                self.allow_local_write().await?;
                 let cas = release::create(
                     self.ctx,
                     self.resolved,
@@ -149,6 +166,7 @@ impl Target<'_> {
                 meta.is_draft = fields.draft;
                 meta.is_prerelease = fields.prerelease;
                 meta.mark_edited();
+                self.allow_local_write().await?;
                 // Against the etag the digest was taken from, not a fresh
                 // read: a local edit since then must fail here rather than
                 // be overwritten by the forge's older copy.

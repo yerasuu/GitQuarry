@@ -10,6 +10,7 @@ use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use gitquarry_core::app::{AppContext, ResolvedRepo, TrackerLink};
 use gitquarry_core::domain::merge_request::{self, NewMergeRequest};
+use gitquarry_core::domain::repo;
 use gitquarry_core::storage::merge_requests::{self, CommentAnchor, DiffSide, MrComment, MrStatus};
 use gitquarry_mirror_external::access::{self, ExternalMirror, ExternalMirrorProvider, ExternalPrLink, SyncDirection};
 use gitquarry_mirror_external::{domain, engine};
@@ -17,7 +18,7 @@ use gitquarry_test_support::interrupted::{archived_meanwhile, changed_meanwhile,
 use gitquarry_test_support::{Work, ctx, git, set_archived};
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 const T0: &str = "2024-01-01T00:00:00Z";
 const T1: &str = "2024-01-01T00:00:01Z";
@@ -93,7 +94,11 @@ struct FakeGitLab {
     limited_from: Option<u32>,
     /// Requests for anything but MRs, which is the releases.
     release_requests: u32,
+    meanwhile: Mutex<Option<Meanwhile>>,
 }
+
+/// What happens before a GET of a path with that ending is answered.
+type Meanwhile = (&'static str, futures::future::BoxFuture<'static, ()>);
 
 type Shared = Arc<RwLock<FakeGitLab>>;
 
@@ -117,6 +122,16 @@ async fn handle(State(state): State<Shared>, req: Request) -> Response {
         return StatusCode::NOT_FOUND.into_response();
     };
     let segments: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
+    let meanwhile = match method == Method::GET {
+        true => {
+            let gl = state.read().unwrap();
+            gl.meanwhile.lock().unwrap().take_if(|(end, _)| path.ends_with(*end))
+        }
+        false => None,
+    };
+    if let Some((_, action)) = meanwhile {
+        action.await;
+    }
     let mut gl = state.write().unwrap();
     gl.requests += 1;
     if gl.limited_from.is_some_and(|first| gl.requests >= first) {
@@ -1079,4 +1094,96 @@ async fn a_mirror_changed_during_the_sweep_exports_no_merge_request() {
         let (stored, _etag) = domain::get(&w.ctx, &w.repo.uid, &w.mirror.id).await.unwrap().unwrap();
         assert!(stored.mr_export_failures.is_empty(), "{:?}", stored.mr_export_failures);
     }
+}
+
+/// A sweep of `w` during which another process deletes the repo while the forge
+/// answers the GET of a path that ends in `end`.
+async fn swept_while_deleted(w: &World, end: &'static str) {
+    let elsewhere = AppContext {
+        backend: w.ctx.backend(),
+        cipher: Arc::clone(&w.ctx.cipher),
+        ..ctx(&w._dir.path().join("elsewhere"))
+    };
+    let deleting = async move {
+        let repo = elsewhere.resolve_repo("team/proj").await.unwrap().unwrap();
+        repo::delete(&elsewhere, &repo, "team/proj").await.unwrap();
+    };
+    *w.gitlab.write().unwrap().meanwhile.lock().unwrap() = Some((end, Box::pin(deleting)));
+    w.sweep().await;
+    assert!(w.gitlab.read().unwrap().meanwhile.lock().unwrap().is_none());
+}
+
+#[tokio::test]
+async fn a_repo_deleted_during_the_sweep_imports_no_merge_request() {
+    let mut gitlab = with_mr(FakeMr::open(7, "feature", "first", "alice", T0));
+    gitlab.mrs.push(FakeMr::open(8, "feature", "second", "alice", T1));
+    let w = world(SyncDirection::Bidirectional, gitlab).await;
+
+    swept_while_deleted(&w, "/merge_requests").await;
+
+    assert!(w.local_mrs().await.is_empty());
+    assert!(w.links().await.is_empty());
+
+    repo::restore(&w.ctx, &w.repo).await.unwrap();
+    w.sweep().await;
+    w.sweep().await;
+    assert_eq!(w.local_mrs().await.len(), 2);
+}
+
+#[tokio::test]
+async fn a_repo_deleted_during_the_sweep_takes_no_change_of_a_merge_request() {
+    for merged in [false, true] {
+        let mut remote = FakeMr::open(7, "feature", "t", "bob", T0);
+        match merged {
+            true => merge(&mut remote),
+            false => {
+                remote.title = "renamed there".to_string();
+                remote.updated_at = T1.to_string();
+            }
+        }
+        let w = world(SyncDirection::Bidirectional, with_mr(remote)).await;
+        let number = w.local_mr("t", "bob").await;
+        w.link(number, 7).await;
+
+        swept_while_deleted(&w, "/merge_requests/7").await;
+
+        let local = &w.local_mrs().await[0];
+        assert_eq!((local.title.as_str(), local.status), ("t", MrStatus::Open));
+
+        repo::restore(&w.ctx, &w.repo).await.unwrap();
+        w.sweep().await;
+        let local = &w.local_mrs().await[0];
+        match merged {
+            true => assert_eq!(local.status, MrStatus::Merged),
+            false => assert_eq!(local.title, "renamed there"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_repo_deleted_during_the_sweep_imports_no_comment() {
+    let mut gitlab = with_mr(FakeMr::open(7, "feature", "t", "bob", T0));
+    gitlab.notes.entry(7).or_default().push(FakeNote {
+        id: 90,
+        author: "alice".to_string(),
+        body: "said there".to_string(),
+    });
+    let w = world(SyncDirection::Bidirectional, gitlab).await;
+    let number = w.local_mr("t", "bob").await;
+    w.link(number, 7).await;
+    let comments = async || {
+        merge_request::list_comments(&w.ctx, &w.repo, number)
+            .await
+            .unwrap()
+            .len()
+    };
+
+    swept_while_deleted(&w, "/notes").await;
+
+    assert_eq!(comments().await, 0);
+
+    repo::restore(&w.ctx, &w.repo).await.unwrap();
+    w.sweep().await;
+    w.sweep().await;
+    assert_eq!(comments().await, 1);
 }

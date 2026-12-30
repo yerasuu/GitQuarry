@@ -1590,3 +1590,26 @@ async fn a_deletion_the_forge_did_not_make_leaves_no_record() {
         assert!(f.applied().await.is_empty(), "{script}");
     }
 }
+
+/// What expired is still there for whoever restores the repo.
+#[tokio::test]
+async fn a_repo_deleted_during_a_sync_pulls_nothing_and_purges_nothing() {
+    let h = history().await;
+    let mut case = Case::new(&h, RefDeletionMode::Off);
+    case.local.push((NEW_ONE, &h.b));
+    case.remote.push((NEW_TWO, &h.c));
+    let f = Fixture::new(&h, case).await;
+    let long_ago = gitquarry_core::storage::audit::format_unix_secs(1_600_000_000);
+    f.store_applied("applied-old", &long_ago).await;
+    let first = f.target.join(NEW_ONE);
+
+    deleted_during(&f, move || first.exists()).await;
+
+    assert_eq!(f.local(NEW_TWO).await, None);
+    assert_eq!(f.applied().await.len(), 1);
+
+    core_repo::restore(&f.ctx, &f.repo).await.unwrap();
+    f.sync().await;
+    assert_eq!(f.local(NEW_TWO).await, Some(h.c.clone()));
+    assert!(f.applied().await.is_empty());
+}

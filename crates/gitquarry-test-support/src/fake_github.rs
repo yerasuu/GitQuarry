@@ -19,11 +19,12 @@ use axum::body::Bytes;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use futures::future::BoxFuture;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 /// One release as the fake stores it — GitHub's release JSON shape, kept
 /// as a value so fields the sync doesn't read yet still come back exactly
@@ -121,8 +122,12 @@ pub struct FakeGitHub {
     pub token: String,
 }
 
+/// What happens before a request to a path with that ending is answered.
+type Meanwhile = (&'static str, BoxFuture<'static, ()>);
+
 struct FakeState {
     inner: RwLock<FakeGitHubInner>,
+    meanwhile: Mutex<Option<Meanwhile>>,
     git_dir: PathBuf,
     download: RwLock<Option<String>>,
     token: String,
@@ -144,6 +149,7 @@ impl FakeGitHub {
 
         let shared = Arc::new(FakeState {
             inner: RwLock::new(FakeGitHubInner::default()),
+            meanwhile: Mutex::default(),
             git_dir: git_dir.clone(),
             download: RwLock::new(None),
             token: format!("fake-token-{repo}"),
@@ -179,6 +185,12 @@ impl FakeGitHub {
 
     pub fn api_url(&self, owner: &str, repo: &str) -> String {
         format!("{}/api/v3/repos/{owner}/{repo}", self.base)
+    }
+
+    /// Has `action` happen while the forge answers the next request to a path
+    /// that ends in `end`.
+    pub fn meanwhile(&self, end: &'static str, action: impl Future<Output = ()> + Send + 'static) {
+        *self.shared.meanwhile.lock().unwrap() = Some((end, Box::pin(action)));
     }
 
     /// Stages the next served GET to come back `429 Too Many Requests`
@@ -335,9 +347,19 @@ impl FakeGitHub {
 
 type Shared = Arc<FakeState>;
 
+impl FakeState {
+    async fn before_answering(&self, path: &str) {
+        let now = self.meanwhile.lock().unwrap().take_if(|(end, _)| path.ends_with(*end));
+        if let Some((_, action)) = now {
+            action.await;
+        }
+    }
+}
+
 async fn handle(State(state): State<Shared>, headers: HeaderMap, req: Request) -> Response {
     let method = req.method().clone();
     let path = req.uri().path().to_string();
+    state.before_answering(&path).await;
     let query = req.uri().query().unwrap_or("").to_string();
     let body = axum::body::to_bytes(req.into_body(), usize::MAX)
         .await

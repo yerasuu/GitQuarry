@@ -495,7 +495,7 @@ pub async fn sync_mirror_once(
     // A pull is a write too, and the patterns that chose it may be others by now.
     if !report.waits()
         && !pulls.is_empty()
-        && let Err(refused) = writes.same_mirror().await
+        && let Err(refused) = writes.allowed().await
         && !report.wait_for(&refused)
     {
         for pull in pulls.drain(..) {

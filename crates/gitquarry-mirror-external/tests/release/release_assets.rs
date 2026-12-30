@@ -5,7 +5,7 @@
 
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::config::{AssetTrust, MirrorsSection};
-use gitquarry_core::domain::release;
+use gitquarry_core::domain::{release, repo as core_repo};
 use gitquarry_core::storage::entities::OwnerRef;
 use gitquarry_core::storage::remote::TrashKind;
 use gitquarry_core::storage::settings;
@@ -855,4 +855,91 @@ async fn an_asset_replacement_cut_by_archiving_is_finished_after_unarchiving() {
     w.sweep().await;
     assert_eq!(w.forge_assets("app.bin")[0].0, b"v2 bytes");
     assert_eq!(w.local_asset("app.bin").await.as_deref(), Some(&b"v2 bytes"[..]));
+}
+
+impl World {
+    /// Has another process delete the repo while the forge answers the next
+    /// request to a path that ends in `end`, and sweeps.
+    async fn swept_while_deleted(&self, end: &'static str) {
+        let elsewhere = AppContext {
+            backend: self.ctx.backend(),
+            cipher: std::sync::Arc::clone(&self.ctx.cipher),
+            ..ctx(&self._dir.path().join("elsewhere"))
+        };
+        self.fake.meanwhile(end, async move {
+            let repo = elsewhere.resolve_repo("team/proj").await.unwrap().unwrap();
+            core_repo::delete(&elsewhere, &repo, "team/proj").await.unwrap();
+        });
+        self.sweep().await;
+        let config = self.repo.remote.get_repo_config().await.unwrap().0;
+        assert!(config.deleted_at.is_some(), "nothing was asked of {end}");
+    }
+
+    async fn restore(&self) {
+        core_repo::restore(&self.ctx, &self.repo).await.unwrap();
+        self.sweep().await;
+    }
+
+    async fn local_title(&self) -> Option<String> {
+        let (release, etag) = self.repo.remote.get_release("v1").await.unwrap();
+        etag.map(|_| release.title)
+    }
+}
+
+#[tokio::test]
+async fn a_repo_deleted_during_the_sweep_imports_no_release_nor_its_edits() {
+    let w = world(RefDeletionMode::Off).await;
+    w.sweep().await;
+    let id = w.forge_release().await;
+
+    w.swept_while_deleted("/releases").await;
+
+    assert_eq!(w.local_title().await, None);
+    assert_eq!(w.stored().await.release_status.get("v1"), None);
+    w.restore().await;
+    assert_eq!(w.local_title().await.as_deref(), Some("One"));
+
+    w.forge().update_release(id, &fields("Two")).await.unwrap();
+    w.swept_while_deleted("/releases").await;
+
+    assert_eq!(w.local_title().await.as_deref(), Some("One"));
+    w.restore().await;
+    assert_eq!(w.local_title().await.as_deref(), Some("Two"));
+}
+
+#[tokio::test]
+async fn a_repo_deleted_while_an_asset_downloads_keeps_the_one_it_had() {
+    let w = world(RefDeletionMode::Off).await;
+    w.sweep().await;
+    let id = w.forge_release().await;
+    let first = w.upload_forge_asset(id, "tool.tgz", b"old").await;
+    w.sweep().await;
+    w.forge().delete_asset(first).await.unwrap();
+    let second = w.upload_forge_asset(id, "tool.tgz", b"new").await;
+    let end: &'static str = format!("/releases/assets/{second}").leak();
+
+    w.swept_while_deleted(end).await;
+
+    assert_eq!(w.local_asset("tool.tgz").await.as_deref(), Some(&b"old"[..]));
+    assert!(w.repo.remote.list_release_trash(Some("v1")).await.unwrap().is_empty());
+    assert_eq!(w.asset_state("tool.tgz").await, None);
+
+    w.restore().await;
+    assert_eq!(w.local_asset("tool.tgz").await.as_deref(), Some(&b"new"[..]));
+}
+
+#[tokio::test]
+async fn a_repo_deleted_during_the_sweep_trashes_nothing_the_forge_deleted() {
+    let w = world(RefDeletionMode::Auto).await;
+    w.local_release().await;
+    w.add_local_asset("app.bin", b"local bytes").await;
+    w.sweep().await;
+    let id = w.forge_assets("app.bin")[0].1;
+    w.forge().delete_asset(id).await.unwrap();
+
+    w.swept_while_deleted("/releases").await;
+
+    assert!(w.local_asset("app.bin").await.is_some());
+    w.restore().await;
+    assert_eq!(w.local_asset("app.bin").await, None);
 }

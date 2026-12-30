@@ -202,6 +202,8 @@ pub(super) async fn download(
         }
         Err(e) => return Err(e),
     };
+    // Once for both writes: cut between them, a replacement would leave neither.
+    target.allow_local_write().await?;
     let actor = format!("mirror:{}", target.mirror.id);
     if let Some(replaced) = replaced {
         let current = release::find_asset(target.resolved, target.tag, name, gitquarry_i18n::Locale::DEFAULT).await?;

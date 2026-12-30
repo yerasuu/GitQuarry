@@ -1017,7 +1017,7 @@ Nothing else is written to a remote either:
 | Deletion preview | says that nothing is deleted, without asking the forge |
 | Publish mirrors | [publish-mirror-concept.md](publish-mirror-concept.md) §4 |
 
-A repo archived while a sync runs is noticed before each write to the forge,
+A repo archived while a sync runs is noticed before each write, there or here,
 past the read cache: the run stops there, what it had already written stands,
 and what is left is no failure. Only a write already on its way still lands. A
 config that can't be read stops the writes too. The first sync after
@@ -1026,7 +1026,10 @@ unarchiving carries on from there.
 **Deleted repos.** `archived::allow_writes` and the checks of forces and
 restores refuse a soft-deleted repo the same way, by uid and past the read
 cache, before each write to the forge: refs, moved tags, deletions, merge
-requests, comments, releases and assets. A sweep skips it and records nothing;
+requests, comments, releases and assets. Each write to this repo asks the same
+first (`MirrorWrites`, `Target::allow_local_write`): a sync already running when
+the repo is deleted imports no further merge request, comment, release or asset,
+pulls no ref, and purges nothing that expired. A sweep skips it and records nothing;
 a sync already under way stops, and a "sync now", "publish now", force or
 restore that was waiting for its turn is refused. Approved deletions stay
 approved. Restoring the repo resumes its mirrors with the next sync; a purge
@@ -1035,7 +1038,7 @@ deletes them, and a new repo that takes the name has none of them.
 **Mirrors changed meanwhile.** Whatever waits for its turn goes by the mirror as
 it is stored when that turn comes, not as it was when it was asked for, and what
 runs long compares the two again before each write to the forge, past the read
-cache (`archived::MirrorWrites`). It stops when the mirror was deleted or
+cache (`archived::MirrorWrites`), and before each one to this repo. It stops when the mirror was deleted or
 disabled, or when its URL, token, provider, direction, patterns, deletions, tag
 moves, conflict level or what it syncs changed (`still_ordered_by`); a label, a
 priority or a retention stops nothing. What is left is no failure and the next

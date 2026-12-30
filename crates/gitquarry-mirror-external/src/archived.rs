@@ -1,11 +1,12 @@
-//! Nothing is written to a remote while the repo is archived or deleted, nor by
-//! a mirror that was changed, disabled or deleted since the run read it: no
-//! push, no deletion, no release and no merge request, whoever asks and however
-//! long ago the run started. A run that starts on such a repo waits for it to
-//! be unarchived or restored; one under way asks again, past the read cache,
-//! right before each write, and stops at the first one refused. Nothing it left
-//! undone is recorded as a failure of a ref, a release or a merge request, so
-//! the first run afterwards carries on from there.
+//! A mirror writes nothing while the repo is archived or deleted, nor once it was
+//! changed, disabled or deleted itself since the run read it: no push and no
+//! pull, no deletion, no release, no merge request and no comment, on the forge or
+//! in this repo, whoever asks and however long ago the run started. A run that
+//! starts on such a repo waits for it to be unarchived or restored; one under
+//! way asks again, past the read cache, right before each write, and stops at
+//! the first one refused. Nothing it left undone is recorded as a failure of a
+//! ref, a release or a merge request, so the first run afterwards carries on
+//! from there.
 //!
 //! The question is asked by uid, so another repo that took the name of a purged
 //! one answers nothing for it.

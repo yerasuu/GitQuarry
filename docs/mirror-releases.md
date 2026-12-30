@@ -25,11 +25,11 @@ first, 24 hours at most); "sync now" retries at once.
 
 While the repo is archived no release is synced in either direction, and no
 queued deletion can be approved. A repo archived during a sync gets nothing
-further written to the forge. The first sync after unarchiving carries on, an
-asset whose replacement was cut halfway included.
+further written to the forge, nor imports anything more. The first sync after
+unarchiving carries on, an asset whose replacement was cut halfway included.
 
 A deleted repo syncs no release either, and one deleted during a sync gets
-nothing further written to the forge. Restoring it carries on the same way.
+nothing further written on either side. Restoring it carries on the same way.
 
 Nor does a sync go on writing to the forge once its mirror is changed, disabled
 or deleted, or its release sync turned off: the next sync goes by the new

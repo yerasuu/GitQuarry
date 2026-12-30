@@ -546,6 +546,7 @@ impl Target<'_> {
                     reason: &reason,
                     origin: &self.trash_origin(),
                 };
+                self.allow_local_write().await?;
                 // At the etag the deletion was judged on, so a local edit
                 // since the plan is never what goes to the trash.
                 let id = match self.resolved.remote.trash_release_at(tag, etag, cause).await {
@@ -627,6 +628,7 @@ impl Target<'_> {
                     reason: &reason,
                     origin: &self.trash_origin(),
                 };
+                self.allow_local_write().await?;
                 let id = self.resolved.remote.trash_asset_at(tag, name, sha256, cause).await?;
                 format!(
                     "{}: release {tag} asset {name} on local, to the trash as {id}",

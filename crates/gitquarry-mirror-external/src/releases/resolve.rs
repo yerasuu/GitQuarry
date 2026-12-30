@@ -148,6 +148,7 @@ impl Target<'_> {
                 .await?;
             }
             ReleaseSide::Local => {
+                self.allow_local_write().await?;
                 self.keep_overwritten(snapshot(&local_fields(&meta), overwritten_at, policy))
                     .await?;
                 let fields = &remote.fields;

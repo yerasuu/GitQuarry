@@ -18,14 +18,24 @@ use tracing::warn;
 /// The mirror is read again, past the cache: a retention turned off or extended
 /// while the run was under way is obeyed, also when another process did it.
 ///
-/// Never on a backup's replica, which outlives what its source deletes, nor
-/// when its mark can't be read: the next run can still purge.
+/// Never of a deleted repo, which keeps everything for its restore, or for the
+/// purge that takes all of it at once. Never on a backup's replica, which
+/// outlives what its source deletes, nor when its mark can't be read: the next
+/// run can still purge.
 pub(super) async fn purge_expired(ctx: &AppContext, resolved: &ResolvedRepo, mirror_id: &str) {
     match replica_mark::is_replica(ctx.backend().as_ref()).await {
         Ok(false) => {}
         Ok(true) => return,
         Err(e) => {
             warn!(repo = %resolved.uid, mirror = mirror_id, error = %without_contents(&e), "couldn't tell whether this is a replica, nothing expired is purged");
+            return;
+        }
+    }
+    match resolved.remote.get_repo_config_uncached().await {
+        Ok(config) if config.deleted_at.is_none() => {}
+        Ok(_deleted) => return,
+        Err(e) => {
+            warn!(repo = %resolved.uid, mirror = mirror_id, error = %without_contents(&e), "couldn't tell whether the repo is deleted, nothing expired is purged");
             return;
         }
     }
