@@ -287,6 +287,20 @@ msg!(creates_in_some(places: usize) {
     Locale::Es => "sitios donde crea: {places}",
     Locale::En => "places it creates in: {places}",
 });
+msg!(packages_in_label() { Locale::Es => "paquetes", Locale::En => "packages" });
+msg!(packages_in_unsaid() { Locale::Es => "elige dónde", Locale::En => "choose where" });
+msg!(packages_in_own() {
+    Locale::Es => "en mi espacio personal y en todos mis grupos, también los que vengan",
+    Locale::En => "in my personal namespace and all my groups, those to come included",
+});
+msg!(package_namespaces_hint() {
+    Locale::Es => "Tu nombre de usuario o grupos de los que eres miembro, separados por comas. Un grupo incluye sus subgrupos. Si escribes algo aquí, el token no llega a los paquetes de ningún otro sitio.",
+    Locale::En => "Your username or groups you are a member of, separated by commas. A group includes its subgroups. With anything written here, the token reaches no packages anywhere else.",
+});
+msg!(packages_in_some(places: usize) {
+    Locale::Es => "sitios con paquetes: {places}",
+    Locale::En => "places with packages: {places}",
+});
 msg!(scope_repo_admin() {
     Locale::Es => "Todo lo del repositorio: leer, escribir, fusionar y cambiar sus ajustes. Mientras administres la instancia, también crea repositorios en cualquier sitio. Para los ajustes, da al repositorio maintainer u owner escribiéndolo a mano.",
     Locale::En => "Everything in the repo: reading, writing, merging and changing its settings. While you are an instance admin, it creates repos anywhere too. For settings, give the repo maintainer or owner by writing it by hand.",
@@ -300,12 +314,12 @@ msg!(scope_tracker_write() {
     Locale::En => "All of that, and also creates, edits, comments on and moves tasks.",
 });
 msg!(scope_packages_read() {
-    Locale::Es => "Descarga paquetes de tu namespace y de tus grupos. No necesita repositorio.",
-    Locale::En => "Downloads packages of your namespace and your groups. Needs no repo.",
+    Locale::Es => "Descarga paquetes de los espacios que elijas, entre los que puedas leer. No necesita repositorio.",
+    Locale::En => "Downloads packages of the namespaces you choose, among those you may read. Needs no repo.",
 });
 msg!(scope_packages_write() {
-    Locale::Es => "Descarga y publica paquetes donde tengas permiso para escribir. No necesita repositorio.",
-    Locale::En => "Downloads and publishes packages wherever you may write. Needs no repo.",
+    Locale::Es => "Lo anterior, y además publica paquetes y los borra, hasta donde llegue tu permiso en cada espacio. No necesita repositorio.",
+    Locale::En => "All of that, and also publishes packages and deletes them, as far as your permission in each namespace goes. Needs no repo.",
 });
 msg!(scope_account_read() {
     Locale::Es => "Lee tu perfil, la lista de tus tokens (nunca su secreto) y tus grupos. No necesita repositorio.",
@@ -456,6 +470,11 @@ msg!(summary_leaves_created() {
     Locale::Es => "No llega a los que crea, salvo que se los des tú.",
     Locale::En => "It doesn't reach those it creates, unless you give them to it.",
 });
+msg!(summary_packages_own() {
+    Locale::Es => "Llega a los paquetes de tu espacio personal y de todos tus grupos, también los que vengan.",
+    Locale::En => "It reaches the packages of your personal namespace and all your groups, those to come included.",
+});
+msg!(summary_packages_only_in() { Locale::Es => "Llega a los paquetes solo en", Locale::En => "It reaches packages only in" });
 msg!(summary_repos() { Locale::Es => "Solo en estos repositorios:", Locale::En => "Only in these repos:" });
 msg!(summary_no_repos() { Locale::Es => "No llega a ningún repositorio.", Locale::En => "It reaches no repo." });
 msg!(summary_level_none() {
@@ -592,6 +611,14 @@ msg!(create_namespace_not_owned(name: &str) {
 msg!(no_place_to_create() {
     Locale::Es => "crear repositorios: has elegido «solo en estos» sin escribir ninguno.",
     Locale::En => "creating repos: \"only in these\" is chosen and none is written.",
+});
+msg!(no_place_for_packages() {
+    Locale::Es => "paquetes: elige dónde valen, en todos tus espacios o solo en los que escribas.",
+    Locale::En => "packages: choose where they are held, in all your namespaces or only in those you write.",
+});
+msg!(package_namespace_not_found(name: &str) {
+    Locale::Es => "paquetes: no eres miembro de ningún espacio llamado «{name}».",
+    Locale::En => "packages: you are in no namespace called \"{name}\".",
 });
 msg!(no_place_held() {
     Locale::Es => "un permiso sobre grupos o paquetes necesita al menos un sitio donde valer.",

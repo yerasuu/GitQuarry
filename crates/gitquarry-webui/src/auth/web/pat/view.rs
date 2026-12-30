@@ -5,7 +5,8 @@
 use super::Shown;
 use super::editing::Editing;
 use super::form::{
-    Access, FILE, LISTED, OFFERED_SCOPES, PATH, PATH_KIND, PATH_REPO, PatForm, PathRow, Preset, REPO_ACCESS,
+    Access, FILE, LISTED, OFFERED_SCOPES, OWN, PATH, PATH_KIND, PATH_REPO, PackagePlaces, PatForm, PathRow, Preset,
+    REPO_ACCESS,
 };
 use super::repos::{RepoChoice, RepoChoices};
 use crate::auth::web::passkey;
@@ -15,7 +16,7 @@ use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::pat::{DEFAULT_LIFETIME_DAYS, MAX_LIFETIME_DAYS, RISK_DEFAULT_LIFETIME_DAYS};
 use gitquarry_core::auth::entities::{ApiScope, PersonalAccessToken};
-use gitquarry_core::auth::token_permissions::{CreateIn, Risk};
+use gitquarry_core::auth::token_permissions::{CreateIn, Risk, Within};
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::auth::{pat as t, security as reauth};
@@ -201,6 +202,9 @@ impl Page<'_> {
                                         @if let Some(CreateIn::Listed(places)) = &grant.create_in {
                                             " (" (t::creates_in_some(locale, places.len())) ")"
                                         }
+                                        @if let Some(Within::Listed(places)) = &grant.packages_in {
+                                            " (" (t::packages_in_some(locale, places.len())) ")"
+                                        }
                                     }
                                 }
                             }
@@ -256,6 +260,7 @@ impl Page<'_> {
                 (self.kinds())
                 (self.scopes())
                 (self.creation())
+                (self.package_places())
                 (self.repos())
                 (self.paths())
                 (self.admin_warning())
@@ -294,6 +299,7 @@ impl Page<'_> {
                 @if editing.is_api() {
                     (self.scopes())
                     (self.creation())
+                    (self.package_places())
                 }
                 (self.repos())
                 @if unseen > 0 {
@@ -435,6 +441,29 @@ impl Page<'_> {
                     input type="checkbox" name="adds_created" value="1" checked[form.adds_created()];
                     " " (t::adds_created_label(locale))
                 }
+            }
+        }
+    }
+
+    /// Where a permission on packages is held. Nothing is chosen to begin with.
+    fn package_places(&self) -> Html {
+        let (locale, form) = (self.locale, self.form);
+        let chosen = form.packages_in();
+        let own = matches!(chosen, Some(PackagePlaces::Own));
+        let listed = matches!(chosen, Some(PackagePlaces::Listed(_)));
+        html! {
+            fieldset class="wide api-only pat-packages" {
+                legend { (t::packages_in_label(locale)) }
+                (field(Some("pat-packages-in"), &t::create_in_where(locale), None, html! {
+                    select name="packages_in" id="pat-packages-in" {
+                        option value="" { (t::packages_in_unsaid(locale)) }
+                        option value=(LISTED) selected[listed] { (t::create_in_listed(locale)) }
+                        option value=(OWN) selected[own] { (t::packages_in_own(locale)) }
+                    }
+                }))
+                (field(Some("pat-package-namespaces"), &t::create_namespaces_label(locale), Some(&t::package_namespaces_hint(locale)), html! {
+                    input name="package_namespaces" size="60" value=[shown(&form.package_namespaces)] placeholder=(t::create_namespaces_placeholder(locale)) id="pat-package-namespaces";
+                }))
             }
         }
     }

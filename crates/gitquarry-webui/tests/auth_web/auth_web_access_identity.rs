@@ -989,6 +989,7 @@ async fn a_code_counts_again_only_when_its_token_is_certain_to_be_as_it_was() {
         ("uid", token.uid.as_str()),
         ("label", "agent"),
         ("packages:write", "1"),
+        ("packages_in", "own"),
     ];
     let wider = [&edit[..], &[("scopes", "acme/site:reporter"), ("repo:read", "1")]].concat();
     assert!(code_left(&env, &secret, Undeletable::contested, &wider).await);

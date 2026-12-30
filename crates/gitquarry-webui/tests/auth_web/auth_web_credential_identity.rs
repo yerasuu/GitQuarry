@@ -183,6 +183,7 @@ async fn a_code_sent_to_two_processes_at_once_confirms_one_of_them() {
         ("label", "ci"),
         ("kind", "api"),
         ("packages:read", "1"),
+        ("packages_in", "own"),
         ("reauth", &code),
     ];
 

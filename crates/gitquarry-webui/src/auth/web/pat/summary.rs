@@ -1,7 +1,7 @@
 //! What a token will be able to do, in words, before it is made or edited.
 
 use super::editing::{Editing, edit_refusal};
-use super::form::PatForm;
+use super::form::{PackagePlaces, PatForm};
 use super::plan::{Grant, plan, refusal};
 use super::{failed, view};
 use axum::http::HeaderMap;
@@ -28,6 +28,8 @@ pub(super) struct Reach {
     scopes: Option<Vec<ApiScope>>,
     /// `None` without `repo:create`.
     creates: Option<Creates>,
+    /// `None` without a permission on packages.
+    packages: Option<PackagesReach>,
     repos: Vec<RepoReach>,
     expires_at: Option<String>,
     /// Saving it takes confirming who its owner is.
@@ -40,6 +42,12 @@ struct Creates {
     only_in: Option<Vec<String>>,
     /// Whether the token may go on to use what it creates.
     adds: bool,
+}
+
+/// Whose packages it reaches.
+enum PackagesReach {
+    Everywhere,
+    OnlyIn(Vec<String>),
 }
 
 struct RepoReach {
@@ -180,6 +188,9 @@ impl Reach {
             }
             repos.sort_by(|a, b| a.name.cmp(&b.name));
         }
+        let packages = form
+            .packages_in()
+            .filter(|_| grant.api.is_some() && form.holds_packages());
         let creates = grant.api.as_ref().filter(|_| form.has_scope(ApiScope::RepoCreate));
         Ok(Reach {
             creates: creates.map(|grant| Creates {
@@ -187,6 +198,10 @@ impl Reach {
                     .creates_only_in()
                     .map(|names| names.into_iter().map(str::to_string).collect()),
                 adds: grant.adds_created,
+            }),
+            packages: packages.map(|places| match places {
+                PackagePlaces::Own => PackagesReach::Everywhere,
+                PackagePlaces::Listed(names) => PackagesReach::OnlyIn(names.into_iter().map(str::to_string).collect()),
             }),
             scopes: grant.api.map(|grant| grant.names().into_iter().collect()),
             repos,
@@ -221,6 +236,15 @@ impl Reach {
                     " "
                     (if creates.adds { t::summary_adds_created(locale) } else { t::summary_leaves_created(locale) })
                 }
+            }
+            @match &self.packages {
+                None => {}
+                Some(PackagesReach::Everywhere) => p { (t::summary_packages_own(locale)) },
+                Some(PackagesReach::OnlyIn(names)) => p {
+                    (t::summary_packages_only_in(locale))
+                    @for name in names { " " code { (name) } }
+                    "."
+                },
             }
             @if self.repos.is_empty() {
                 p { (t::summary_no_repos(locale)) }

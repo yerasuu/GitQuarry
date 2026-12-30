@@ -99,6 +99,7 @@
    :has() drops the rule and always warns. */
 .pat-form:not(:has(input[name^="admin:"]:checked)) > .admin-scopes-warning { display: none; }
 .pat-form:not(:has(input[name="repo:create"]:checked)) > .pat-create { display: none; }
+.pat-form:not(:has(input[name^="packages:"]:checked)) > .pat-packages { display: none; }
 .mr-top.no-side { grid-template-columns: minmax(0, 1fr); }
 .mr-edit { margin: var(--gap) 0; }
 .mr-edit > form { padding: var(--gap); border: 1px solid var(--border); border-radius: calc(var(--radius) * 2); background: var(--surface, transparent); }

@@ -4,10 +4,10 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use gitquarry_core::auth::access;
-use gitquarry_core::auth::token_permissions::CreateIn;
+use gitquarry_core::auth::token_permissions::{CreateIn, Within};
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::{audit, settings};
-use gitquarry_test_support::namespaces::group_of;
+use gitquarry_test_support::namespaces::{group_of, set_role};
 use gitquarry_test_support::{PASSWORD, Page, Session, ctx, send, set_admin, user};
 use std::sync::Arc;
 
@@ -321,6 +321,7 @@ async fn a_refused_token_is_shown_as_an_error_and_a_created_one_as_a_success() {
         ("label", "pkgs"),
         ("kind", "api"),
         ("packages:read", "1"),
+        ("packages_in", "own"),
     ];
     let html = post_pat(&app, &session, &created).await.body;
     assert!(html.contains("flash-ok"), "{html}");
@@ -468,6 +469,7 @@ async fn a_packages_token_is_created_without_a_repo() {
         ("kind", "api"),
         ("scopes", ""),
         ("packages:write", "1"),
+        ("packages_in", "own"),
     ];
     let html = post_pat(&app, &session, &packages).await.body;
     revealed_secret(&html);
@@ -1318,6 +1320,55 @@ async fn a_token_that_only_creates_repos_is_made_without_any() {
     assert!(listed.contains("It may add those it creates"), "{listed}");
 }
 
+/// A token for packages reaches every namespace only when its owner says so.
+#[tokio::test]
+async fn a_packages_token_says_whose_packages_it_reaches() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, session, ctx) = app_with_bobs_repos(dir.path()).await;
+    let uid = async |name: &str| {
+        let user = access::get_user(ctx.backend().as_ref(), &ctx.cipher, name).await;
+        user.unwrap().0.unwrap().uid
+    };
+    let (alice, bob) = (uid("alice").await, uid("bob").await);
+    let team = group_of(&ctx, &bob, "team", None).await;
+    set_role(&ctx, &team, "alice", Some("developer")).await;
+    group_of(&ctx, &bob, "hidden", None).await;
+    let create = async |extra: &[(&str, &str)]| {
+        let mut fields = vec![("label", "npm"), ("pat_action", "create"), ("kind", "api")];
+        fields.push(("packages:write", "1"));
+        fields.extend_from_slice(extra);
+        post_pat(&app, &session, &fields).await.body
+    };
+
+    for (nowhere, why) in [
+        (&[][..], "choose where they are held"),
+        (&[("packages_in", "everywhere")], "choose where they are held"),
+        (&[("packages_in", "listed")], "choose where they are held"),
+        (
+            &[("packages_in", "listed"), ("package_namespaces", " , ")],
+            "choose where they are held",
+        ),
+        (&[("package_namespaces", "hidden")], "you are in no namespace called"),
+        (&[("package_namespaces", "nobody")], "you are in no namespace called"),
+        (&[("package_namespaces", "bob")], "you are in no namespace called"),
+    ] {
+        let html = create(nowhere).await;
+        assert!(html.contains(why), "{nowhere:?}: {html}");
+    }
+    assert!(expiries(&ctx).await.is_empty());
+
+    // Names typed count, whatever was chosen.
+    let some = create(&[("packages_in", "own"), ("package_namespaces", " alice , team")]).await;
+    assert!(some.contains("places with packages: 2"), "{some}");
+    let held = async |html: &str| {
+        let token = access::resolve_by_secret(ctx.backend().as_ref(), &ctx.cipher, revealed_secret(html)).await;
+        token.unwrap().unwrap().api.unwrap().packages_in
+    };
+    assert_eq!(held(&some).await, Some(Within::Listed([alice, team.uid].into())));
+    let all = create(&[("packages_in", "own")]).await;
+    assert_eq!(held(&all).await, Some(Within::Own));
+}
+
 #[tokio::test]
 async fn the_summary_says_what_the_token_would_do_and_creates_nothing() {
     let dir = tempfile::tempdir().unwrap();
@@ -1359,8 +1410,21 @@ async fn the_summary_says_what_the_token_would_do_and_creates_nothing() {
     let foreign = summary(&[("scopes", "bob/open:owner")]).await;
     assert!(foreign.contains("<code>bob/open</code>: nothing"), "{foreign}");
 
-    let packages = summary(&[("kind", "api"), ("packages:write", "1")]).await;
+    let packages = summary(&[("kind", "api"), ("packages:write", "1"), ("packages_in", "own")]).await;
     assert!(packages.contains("It reaches no repo."), "{packages}");
+    assert!(
+        packages.contains("all your groups, those to come included."),
+        "{packages}"
+    );
+    let some = summary(&[
+        ("kind", "api"),
+        ("packages:write", "1"),
+        ("package_namespaces", "alice"),
+    ])
+    .await;
+    assert!(some.contains("packages only in <code>alice</code>."), "{some}");
+    let unsaid = summary(&[("kind", "api"), ("packages:write", "1")]).await;
+    assert!(unsaid.contains("choose where they are held"), "{unsaid}");
     let admin = summary(&[("kind", "api"), ("admin:read", "1")]).await;
     assert!(admin.contains(&day_in(30)), "{admin}");
 

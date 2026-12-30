@@ -2,13 +2,13 @@
 //! written: what both saving a token and showing it beforehand start from.
 
 use super::failed;
-use super::form::{Access, FILE, PatForm};
+use super::form::{Access, FILE, PackagePlaces, PatForm};
 use crate::webui::repo::can_view_repo;
 use axum::http::HeaderMap;
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::domain::pat::{self, GrantError, Lifetime, LifetimeError, Selection};
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, User};
-use gitquarry_core::auth::token_permissions::{CreateIn, Permissions};
+use gitquarry_core::auth::token_permissions::{CreateIn, Permissions, Within};
 use gitquarry_core::domain;
 use gitquarry_core::storage::entities::OwnerRef;
 use gitquarry_core::storage::settings;
@@ -90,6 +90,9 @@ pub(super) async fn grant(
             permissions.create_in = Some(creation_places(ctx, me, form, locale).await?);
             permissions.adds_created |= form.adds_created();
         }
+        if form.holds_packages() {
+            permissions.packages_in = Some(package_places(ctx, me, form, locale).await?);
+        }
         Some(ApiGrant {
             paths: resolve_paths(ctx, headers, form, locale).await?,
             ..ApiGrant::from(permissions)
@@ -118,6 +121,25 @@ async fn creation_places(ctx: &AppContext, me: &User, form: &PatForm, locale: Lo
         places.insert(uid);
     }
     Ok(CreateIn::Listed(places))
+}
+
+/// Where `form` holds the packages of a token of `me`. A namespace `me` is not in
+/// gets the answer of one that doesn't exist.
+async fn package_places(ctx: &AppContext, me: &User, form: &PatForm, locale: Locale) -> Result<Within, String> {
+    let names = match form.packages_in() {
+        Some(PackagePlaces::Own) => return Ok(Within::Own),
+        Some(PackagePlaces::Listed(names)) if !names.is_empty() => names,
+        Some(PackagePlaces::Listed(_)) | None => return Err(t::no_place_for_packages(locale)),
+    };
+    let mut places = BTreeSet::new();
+    for name in names {
+        let uid = pat::place_named(ctx, me, name)
+            .await
+            .map_err(|e| failed(&e, locale))?
+            .ok_or_else(|| t::package_namespace_not_found(locale, name))?;
+        places.insert(uid);
+    }
+    Ok(Within::Listed(places))
 }
 
 fn access_ceiling(access: &str, locale: Locale) -> Result<Permission, String> {

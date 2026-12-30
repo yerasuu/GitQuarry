@@ -8,9 +8,9 @@ use crate::webui::repo::can_list_repo;
 use axum::http::HeaderMap;
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
-use gitquarry_core::auth::domain::pat::{Edit, EditError, RenewalError};
+use gitquarry_core::auth::domain::pat::{Edit, EditError, RenewalError, place_name};
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, PersonalAccessToken, User};
-use gitquarry_core::auth::token_permissions::{CreateIn, Permissions, Subject};
+use gitquarry_core::auth::token_permissions::{CreateIn, Permissions, Subject, Within};
 use gitquarry_core::domain;
 use gitquarry_core::storage::settings;
 use gitquarry_core::storage::uid::Uid;
@@ -26,6 +26,9 @@ pub(super) struct Editing {
     /// Those of the namespaces it creates repos in that its owner still owns, if
     /// it is held to some. Saving the form drops the others.
     creates_in: Option<Vec<String>>,
+    /// Those of the namespaces its packages are held to that its owner is still
+    /// in, if they are held to some. Saving the form drops the others.
+    packages_in: Option<Vec<String>>,
     owner_is_admin: bool,
 }
 
@@ -71,11 +74,13 @@ impl Editing {
             }
         }
         let creates_in = creates_in(ctx, me, &token).await.map_err(|e| failed(&e, locale))?;
+        let packages_in = packages_in(ctx, &token).await.map_err(|e| failed(&e, locale))?;
         Ok(Editing {
             owner_is_admin: me.is_admin,
             token,
             names,
             creates_in,
+            packages_in,
         })
     }
 
@@ -123,6 +128,9 @@ impl Editing {
             let adds_created = self.token.api.as_ref().is_some_and(|grant| grant.adds_created);
             form.create_repos(self.creates_in.as_deref(), adds_created);
         }
+        if form.holds_packages() {
+            form.hold_packages(self.packages_in.as_deref());
+        }
         form
     }
 
@@ -160,7 +168,13 @@ impl Editing {
                     groups: api.groups,
                     adds_created: api.adds_created,
                 };
-                (Some(permissions.keeping_lists(&held)), paths)
+                // The form says itself where packages are held, unlike groups.
+                let packages_in = permissions.packages_in.clone();
+                let permissions = Permissions {
+                    packages_in,
+                    ..permissions.keeping_lists(&held)
+                };
+                (Some(permissions), paths)
             }
             None => (None, BTreeMap::new()),
         };
@@ -230,6 +244,20 @@ async fn creates_in(ctx: &AppContext, me: &User, token: &PersonalAccessToken) ->
         {
             names.push(name);
         }
+    }
+    names.sort();
+    Ok(Some(names))
+}
+
+/// [`Editing::packages_in`] of `token`.
+async fn packages_in(ctx: &AppContext, token: &PersonalAccessToken) -> anyhow::Result<Option<Vec<String>>> {
+    let grant = token.api.as_ref().map(ApiGrant::translated);
+    let Some(Within::Listed(places)) = grant.and_then(|grant| grant.packages_in.clone()) else {
+        return Ok(None);
+    };
+    let mut names = Vec::with_capacity(places.len());
+    for uid in &places {
+        names.extend(place_name(ctx, token, uid).await?);
     }
     names.sort();
     Ok(Some(names))

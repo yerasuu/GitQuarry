@@ -6,7 +6,7 @@ use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::pat::{self, Lifetime};
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, PersonalAccessToken};
-use gitquarry_core::auth::token_permissions::{CreateIn, Permissions};
+use gitquarry_core::auth::token_permissions::{CreateIn, Permissions, Within};
 use gitquarry_core::storage::audit;
 use gitquarry_core::storage::entities::{OwnerRef, Visibility};
 use gitquarry_core::storage::uid::Uid;
@@ -220,6 +220,69 @@ async fn where_a_token_creates_repos_survives_an_edit() {
     let html = save(&[("create_in", "own"), ("reauth", PASSWORD)]).await;
     assert!(html.contains("flash-ok"), "{html}");
     assert_eq!(held().await, Some(CreateIn::Own));
+}
+
+/// The form says where packages are held, so what it shows is what it saves.
+#[tokio::test]
+async fn where_a_token_reaches_packages_survives_an_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path()).await;
+    let alice = env.uid_of("alice").await;
+    let team = group_of(&env.ctx, &alice, "team", None).await;
+    let make = async |places: Option<Within>| {
+        let mut grant = ApiGrant {
+            scopes: BTreeSet::from([ApiScope::PackagesWrite]),
+            ..ApiGrant::default()
+        };
+        if places.is_some() {
+            grant = ApiGrant::from(Permissions {
+                packages_in: places,
+                ..Permissions::from(grant.scopes)
+            });
+        }
+        let made = pat::create_api(&env.ctx, &alice, "npm", BTreeMap::new(), grant, Lifetime::Default).await;
+        made.unwrap().unwrap().0
+    };
+    let base = [("label", "npm"), ("packages:write", "1")];
+
+    let place = Within::Listed(BTreeSet::from([team.uid.clone()]));
+    let token = make(Some(place.clone())).await;
+    let html = env.form(&token).await;
+    for filled in [
+        r#"name="packages:write" value="1" checked"#,
+        r#"<option value="listed" selected>"#,
+        r#"name="package_namespaces" size="60" value="team""#,
+    ] {
+        assert!(html.contains(filled), "no {filled} in {html}");
+    }
+    let save =
+        async |token: &PersonalAccessToken, extra: &[(&str, &str)]| env.post(token, &[&base, extra].concat()).await;
+    let html = save(&token, &[("packages_in", "listed"), ("package_namespaces", "team")]).await;
+    assert!(html.contains("flash-ok"), "{html}");
+    assert!(env.edits().await.is_empty());
+
+    for refused in [
+        &[("packages_in", "own")][..],
+        &[("package_namespaces", "team, alice")],
+        &[],
+    ] {
+        let html = save(&token, refused).await;
+        assert!(html.contains("flash-err"), "{html}");
+    }
+    let held =
+        async |token: &PersonalAccessToken| env.stored(token).await.api.unwrap().translated().packages_in.clone();
+    assert_eq!(held(&token).await, Some(place.clone()));
+    let html = save(&token, &[("packages_in", "own"), ("reauth", PASSWORD)]).await;
+    assert!(html.contains("flash-ok"), "{html}");
+    assert_eq!(held(&token).await, Some(Within::Own));
+
+    // One from before this could be said, held to a group with no password.
+    let inherited = make(None).await;
+    let html = env.form(&inherited).await;
+    assert!(html.contains(r#"<option value="own" selected>"#), "{html}");
+    let html = save(&inherited, &[("package_namespaces", "team")]).await;
+    assert!(html.contains("flash-ok"), "{html}");
+    assert_eq!(held(&inherited).await, Some(place));
 }
 
 #[tokio::test]

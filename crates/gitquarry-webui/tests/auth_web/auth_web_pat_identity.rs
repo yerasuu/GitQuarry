@@ -23,11 +23,12 @@ use std::sync::Arc;
 const PAT: &str = "/_account/pat";
 const PUBLIC_URL: &str = "https://git.example.com";
 /// The label and lifetime are there to be found again.
-const CREATE: [(&str, &str); 5] = [
+const CREATE: [(&str, &str); 6] = [
     ("pat_action", "create"),
     ("label", "packages for ci"),
     ("kind", "api"),
     ("packages:read", "1"),
+    ("packages_in", "own"),
     ("expires_days", "17"),
 ];
 
@@ -274,6 +275,7 @@ async fn no_kind_of_account_makes_or_widens_a_token_unconfirmed() {
             ("uid", token.uid.as_str()),
             ("label", "agent"),
             ("packages:read", "1"),
+            ("packages_in", "own"),
             ("packages:write", "1"),
         ];
         let page = session.post(&env.app, PAT, &wider).await;
@@ -281,7 +283,7 @@ async fn no_kind_of_account_makes_or_widens_a_token_unconfirmed() {
         assert_eq!(env.tokens(name).await[0].api, token.api, "{name}");
 
         // Nothing to confirm in giving it less.
-        let shorter = [&wider[..4], &[("expires_days", "2")]].concat();
+        let shorter = [&wider[..5], &[("expires_days", "2")]].concat();
         let page = session.post(&env.app, PAT, &shorter).await;
         assert!(page.body.contains("flash-ok"), "{name}: {}", page.body);
     }
@@ -427,6 +429,7 @@ async fn the_audit_says_what_an_edit_was_confirmed_with() {
             ("uid", token.uid.as_str()),
             ("label", "agent"),
             ("packages:write", "1"),
+            ("packages_in", "own"),
             ("reauth", reauth.as_str()),
         ];
 

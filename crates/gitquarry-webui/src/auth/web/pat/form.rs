@@ -18,8 +18,18 @@ const MAX_FILLED_ROWS: usize = 8;
 /// The [`PATH_KIND`] of a single file; any other value is a directory.
 pub(super) const FILE: &str = "file";
 
-/// The `create_in` of a token that creates repos in some namespaces only.
+/// The `create_in` or `packages_in` of a token held to some namespaces only.
 pub(super) const LISTED: &str = "listed";
+/// The `packages_in` of a token that reaches the packages of every namespace its
+/// owner does.
+pub(super) const OWN: &str = "own";
+
+/// The namespaces a form holds a token's packages to.
+pub(super) enum PackagePlaces<'a> {
+    Own,
+    /// By name; none of them when some were asked for and none written.
+    Listed(Vec<&'a str>),
+}
 
 /// Serialized only to be kept in the browser ([`super::draft`]), so a field
 /// that must not outlive its request is `skip_serializing`.
@@ -64,6 +74,12 @@ pub(crate) struct PatForm {
     /// Ticked for a token that may name the repos it creates.
     #[serde(default)]
     adds_created: String,
+    /// Where a permission on packages is held: [`OWN`], or [`LISTED`] for
+    /// `package_namespaces`. Anything else is no answer.
+    #[serde(default)]
+    packages_in: String,
+    #[serde(default)]
+    pub(super) package_namespaces: String,
     /// What its owner confirms who they are with, see
     /// [`crate::auth::web::reauth::confirm_identity`]; never sent back in an
     /// answer.
@@ -203,13 +219,34 @@ impl PatForm {
     /// owner's. Names typed count whatever was chosen, and choosing them without
     /// typing any is an empty list: neither may end up as everywhere.
     pub(super) fn creates_only_in(&self) -> Option<Vec<&str>> {
-        let names: Vec<_> = self
-            .create_namespaces
-            .split(',')
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-            .collect();
+        let names = typed_names(&self.create_namespaces);
         (self.create_in == LISTED || !names.is_empty()).then_some(names)
+    }
+
+    pub(super) fn holds_packages(&self) -> bool {
+        self.has_scope(ApiScope::PackagesRead) || self.has_scope(ApiScope::PackagesWrite)
+    }
+
+    /// Where the token's packages are held, `None` until that is said: a token
+    /// must not reach every namespace because nobody answered. Names typed count
+    /// whatever was chosen, as in [`Self::creates_only_in`].
+    pub(super) fn packages_in(&self) -> Option<PackagePlaces<'_>> {
+        let names = typed_names(&self.package_namespaces);
+        if self.packages_in == LISTED || !names.is_empty() {
+            return Some(PackagePlaces::Listed(names));
+        }
+        (self.packages_in == OWN).then_some(PackagePlaces::Own)
+    }
+
+    /// Fills in where packages are held, `None` being everywhere.
+    pub(super) fn hold_packages(&mut self, only_in: Option<&[String]>) {
+        match only_in {
+            Some(names) => {
+                self.packages_in = LISTED.to_string();
+                self.package_namespaces = names.join(", ");
+            }
+            None => self.packages_in = OWN.to_string(),
+        }
     }
 
     pub(super) fn adds_created(&self) -> bool {
@@ -279,6 +316,15 @@ impl PatForm {
     pub(super) fn names_paths(&self) -> bool {
         !self.paths.trim().is_empty() || self.path_rows().next().is_some()
     }
+}
+
+/// The names in a field that takes several, separated by commas.
+fn typed_names(field: &str) -> Vec<&str> {
+    field
+        .split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .collect()
 }
 
 /// A use the page can start the form filled in for, as `?use=` in its URL.
