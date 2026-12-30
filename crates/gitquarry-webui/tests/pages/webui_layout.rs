@@ -26,3 +26,13 @@ async fn a_title_without_spaces_wraps_instead_of_widening_the_page() {
     let css = stylesheet().await;
     assert!(css.contains("#content :is(h1, h2, h3, h4), .repo-card-title { overflow-wrap: anywhere; }"));
 }
+
+#[tokio::test]
+async fn the_issue_title_is_not_held_to_the_width_of_an_ordinary_field() {
+    // The cap is more specific than any `.issue-new` rule, so it has to leave the title out.
+    assert!(
+        stylesheet()
+            .await
+            .contains(r#":not([type="file"]):not(.issue-title-input),"#)
+    );
+}

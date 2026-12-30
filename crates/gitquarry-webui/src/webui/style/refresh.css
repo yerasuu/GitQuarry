@@ -110,7 +110,7 @@ table.tabs a { display: inline-flex; align-items: center; min-height: calc(var(-
    above a branch selector 900px wide read as two different forms). Search
    rows keep stretching to their row. */
 #content form select,
-#content form input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]):not([type="file"]),
+#content form input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]):not([type="file"]):not(.issue-title-input),
 #content form textarea { max-width: 34rem; }
 .controls-row input, .controls-row select, table form input, table form select { max-width: none; }
 #content label > input[type="checkbox"], #content label > input[type="radio"] { margin-right: 0.45em; vertical-align: middle; }
