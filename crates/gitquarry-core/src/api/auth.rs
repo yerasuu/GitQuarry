@@ -189,6 +189,26 @@ impl ApiPrincipal {
         Ok(repo.map(|repo| tier.min(repo)))
     }
 
+    /// [`Self::ceiling`] on a uid the request sent, which may be of no repo or of
+    /// one the token has nothing to do with: refusing either takes the same reads
+    /// ([`access::token_ceiling_on_sent`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::ceiling`].
+    pub(super) async fn ceiling_on_sent(
+        &self,
+        ctx: &AppContext,
+        area: Area,
+        repo_uid: &Uid,
+    ) -> Result<Option<Permission>> {
+        let Some(tier) = tier(&self.reach, area) else {
+            return Ok(None);
+        };
+        let repo = access::token_ceiling_on_sent(ctx, &self.token, repo_uid).await?;
+        Ok(repo.map(|repo| tier.min(repo)))
+    }
+
     /// The most this token's permissions allow in `area` on any repo, before
     /// its ceiling on one applies; `None` without one in `area`. Never enough
     /// by itself to act on a repo.
