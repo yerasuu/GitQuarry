@@ -90,7 +90,7 @@ details.dropdown.issue-more summary::after { content: none; }
 .issue-new .issue-title-input, .issue-new .issue-sidebar select, .issue-new .issue-sidebar input:not([type="checkbox"]),
 #content .issue-new textarea { width: 100%; max-width: none; box-sizing: border-box; }
 .issue-check { display: flex; align-items: center; gap: 0.4rem; font-weight: normal; }
-#content .issue-new .issue-title-input { margin-top: 0; }
+#content .issue-new .issue-title-input { margin-top: 0; width: 100%; max-width: none; }
 
 @media (max-width: 900px) {
   /* Title and text first: the fields are optional here. */
