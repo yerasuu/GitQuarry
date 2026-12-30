@@ -43,6 +43,7 @@ use axum::http::{Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 pub(crate) use credential::Credential;
+use gitquarry_wire::without_contents;
 use pack::{
     MAX_PACK_BODY_BYTES, MAX_UPLOAD_PACK_BODY_BYTES, PackBody, info_refs_response, receive_push, spool_body,
     upload_pack_response,
@@ -78,7 +79,7 @@ pub async fn middleware(
     let (mut lookup, named) = match RepoLookup::find(&ctx, &name).await {
         Ok(found) => found,
         Err(e) => {
-            error!(error = %e, "git-http repo lookup failed");
+            error!(error = %without_contents(&e), "git-http repo lookup failed");
             return (StatusCode::INTERNAL_SERVER_ERROR, "internal error").into_response();
         }
     };
@@ -95,7 +96,7 @@ pub async fn middleware(
         return match lookup.refuse(Asker::Anonymous).await {
             Ok(()) => next.run(req).await,
             Err(e) => {
-                error!(error = %e, "git-http repo lookup failed");
+                error!(error = %without_contents(&e), "git-http repo lookup failed");
                 (StatusCode::INTERNAL_SERVER_ERROR, "internal error").into_response()
             }
         };
@@ -112,7 +113,7 @@ pub async fn middleware(
         Err(e) => match e.downcast_ref::<ClientError>() {
             Some(client_error) => client_error.response(kind),
             None => {
-                error!(error = %e, "git-http request failed");
+                error!(error = %without_contents(&e), "git-http request failed");
                 (StatusCode::INTERNAL_SERVER_ERROR, "internal error").into_response()
             }
         },
