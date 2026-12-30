@@ -21,7 +21,7 @@ name: release
 # Every build is offline, from the dependency sources the `vendor` job writes
 # once; the release publishes them, so a tag can be rebuilt when crates.io
 # is not reachable. `reproducible` builds the
-# binaries a second time on another runner and fails on a different sha256.
+# Linux binaries a second time on another runner and fails on a different sha256.
 #
 # Order on a tag: verify -> vendor -> preflight -> image (per arch, pushed by digest) ->
 # merge (`X.Y.Z` only, provenance attested) -> smoke (per arch, anonymous pull
@@ -500,6 +500,84 @@ jobs:
           if-no-files-found: error
           retention-days: ${{ needs.verify.outputs.publish == 'true' && 1 || 7 }}
 
+  # `gq` alone for the systems the server doesn't run on. The artifacts are
+  # named like the Linux ones, so `release` adds them to SHA256SUMS and to the
+  # provenance attestation with the rest.
+  gq:
+    needs: [verify, vendor]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            tar: gtar
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            tar: gtar
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc
+            tar: tar
+            exe: .exe
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    permissions:
+      contents: read
+    env:
+      TARGET: ${{ matrix.target }}
+      EXE: ${{ matrix.exe }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the toolchain
+        run: |
+          set -eu
+          RUST_VERSION=$(scripts/check-toolchain.sh --version)
+          rustup toolchain install "$RUST_VERSION" --profile minimal --target "$TARGET"
+          rustup default "$RUST_VERSION"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: vendor
+          path: target
+      - name: Unpack the vendored dependencies
+        run: mkdir target/vendor-bundle && tar -xzf target/gitquarry-*-vendor.tar.gz -C target/vendor-bundle
+      # No build cache, as in `binaries`.
+      - name: Build
+        env:
+          SOURCE_DATE_EPOCH: ${{ needs.verify.outputs.epoch }}
+          # aws-lc's assembly without installing NASM on the Windows runner.
+          AWS_LC_SYS_PREBUILT_NASM: "1"
+        run: scripts/release-build.sh --vendor target/vendor-bundle -p gitquarry-cli --target "$TARGET"
+      - name: Check that it runs
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -eu
+          said=$("target/$TARGET/release/gq$EXE" --version)
+          [ "$said" = "gq $VERSION" ] || { echo "gq says '$said', expected 'gq $VERSION'" >&2; exit 1; }
+      - name: Package
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          EPOCH: ${{ needs.verify.outputs.epoch }}
+          TAR: ${{ matrix.tar }}
+        run: |
+          set -eu
+          name="gq-$VERSION-$TARGET"
+          mkdir -p "dist/$name"
+          cp "target/$TARGET/release/gq$EXE" LICENSE README.md "dist/$name/"
+          "$TAR" --sort=name --mtime="@$EPOCH" --owner=0 --group=0 --numeric-owner \
+            -C dist -czf "dist/$name.tar.gz" "$name"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: binaries-${{ matrix.target }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: ${{ needs.verify.outputs.publish == 'true' && 1 || 7 }}
+
   # In `release`'s needs: what cannot be built twice to the same bytes is not
   # published as a release.
   reproducible:
@@ -544,7 +622,7 @@ jobs:
 
   release:
     if: needs.verify.outputs.publish == 'true'
-    needs: [verify, vendor, merge, smoke, sbom, binaries, reproducible]
+    needs: [verify, vendor, merge, smoke, sbom, binaries, gq, reproducible]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
