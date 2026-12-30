@@ -480,3 +480,30 @@ pub async fn stored_as_guest(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, 
     let stored = token.put(backend, cipher, etag.as_deref()).await.unwrap();
     assert_eq!(stored, Cas::Ok);
 }
+
+/// `count` git tokens of `owner` that read `repo`.
+pub async fn git_tokens(ctx: &AppContext, owner: &Uid, repo: &Uid, count: usize) -> Vec<PersonalAccessToken> {
+    use gitquarry_core::auth::domain::pat::{self, Lifetime};
+    let reporter = gitquarry_core::auth::entities::Permission::Reporter;
+    let mut tokens = Vec::with_capacity(count);
+    for n in 0..count {
+        let scopes = std::collections::BTreeMap::from([(repo.clone(), reporter)]);
+        let made = pat::create(ctx, owner, &format!("t{n}"), scopes, Lifetime::Default).await;
+        let (token, _secret) = made.expect("making a token").expect("a fresh uid");
+        tokens.push(token);
+    }
+    tokens
+}
+
+/// Leaves the token `uid` as if it had expired `days` ago.
+pub async fn expired_days_ago(ctx: &AppContext, uid: &Uid, days: u32) {
+    use gitquarry_wire::time::{format_unix_secs, unix_secs};
+    let backend = ctx.backend();
+    let (token, etag) = PersonalAccessToken::get(backend.as_ref(), &ctx.cipher, uid.as_str())
+        .await
+        .unwrap();
+    let mut token = token.unwrap();
+    token.expires_at = Some(format_unix_secs(unix_secs() - u64::from(days) * 86400));
+    let stored = token.put(backend.as_ref(), &ctx.cipher, etag.as_deref()).await.unwrap();
+    assert_eq!(stored, Cas::Ok);
+}

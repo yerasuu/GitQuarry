@@ -47,6 +47,9 @@ fn audit_collection(month: &str) -> Collection {
     Collection::new_owned(format!("{AUDIT_ROOT}/{month}")).without_history()
 }
 
+/// The `actor` of an entry for what the server did by itself.
+pub(crate) const SYSTEM_ACTOR: &str = "system";
+
 /// How many entries `/_audit` shows — a recent-activity feed, not a
 /// paginated log viewer.
 pub const LIST_LIMIT: usize = 200;

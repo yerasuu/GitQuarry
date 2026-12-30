@@ -737,8 +737,9 @@ async fn a_group_out_of_the_places_costs_the_bucket_what_a_missing_one_does() {
         let made = pat::create_over(ctx, &env.bob, "agent", selection, Some(grant), Lifetime::Default).await;
         made.unwrap().unwrap()
     };
-    let (_, secret) = make(&[ApiScope::RepoRead, ApiScope::AccountWrite], &env.team.uid).await;
+    // First, so that it never outlives the one that edits it.
     let (agent, _) = make(&[ApiScope::RepoRead, ApiScope::AccountRead], &env.web.uid).await;
+    let (_, secret) = make(&[ApiScope::RepoRead, ApiScope::AccountWrite], &env.team.uid).await;
 
     let counted = CountedEnv::over(&env, &dir.path().join("counted")).await;
     let uri = format!("/tokens/{}?dry_run=true", agent.uid);

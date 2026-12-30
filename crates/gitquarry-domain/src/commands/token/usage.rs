@@ -92,6 +92,9 @@ allows: max_token_lifetime_days (365), max_sensitive_token_lifetime_days (90)
 with the first three, and max_admin_token_lifetime_days (30) with admin_*.
 --no-expiry needs the first set to 0, and none of those permissions.
 
+An account has at most 100 tokens: `create` is refused until one is revoked. An
+expired one counts too, until the server deletes it 90 days after it expired.
+
 `edit` changes what is given and leaves the rest. Any --repo, --group or
 --permission takes the place of all the token has of that kind; --add-group
 adds one, and --remove-permission takes a resource off, both levels of it. A

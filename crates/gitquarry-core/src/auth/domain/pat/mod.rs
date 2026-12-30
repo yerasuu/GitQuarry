@@ -9,8 +9,10 @@
 //! same convention federation's own `domain::token::create` follows.
 
 mod edit;
+mod expired;
 mod owner;
 mod places;
+mod room;
 mod trail;
 
 pub(crate) use edit::path_covers;
@@ -19,7 +21,9 @@ pub use edit::{
     edit_confirmed, preview_edit,
 };
 use edit::{hold_to, lasts_longer};
+pub use expired::{EXPIRED_KEPT_DAYS, run_periodic_sweep, sweep_expired};
 pub use places::{MAX_PLACES_PER_TOKEN, Selection, candidate_repos, place_name, place_named};
+pub use room::{MAX_TOKENS_PER_ACCOUNT, TooManyTokens};
 pub use trail::{record_created, record_edited, record_renewed, record_revoked};
 
 use crate::app::AppContext;
@@ -328,15 +332,17 @@ fn expiry_after(days: u32) -> String {
 /// lives `lifetime`. Returns the stored record and the one-time plaintext
 /// secret — the only moment it's ever available; only
 /// `PersonalAccessToken::token_hash` survives past this call. `Ok(None)`
-/// only on a fresh-uid collision (`Cas::Conflict`, vanishingly rare with 160
-/// bits of randomness). The entity write and its `token_hash` index claim
+/// when nothing was made and trying again may work: a fresh-uid collision
+/// (`Cas::Conflict`, vanishingly rare with 160 bits of randomness), or other
+/// instances that kept taking the last room the account had. The entity write,
+/// its `token_hash` index claim and its entry in the owner's index
 /// land in one create-only [`txn::run`] batch. The token is refused by
 /// `/_api/v1`; see [`create_api`].
 ///
 /// # Errors
 ///
-/// A [`GrantError`] for no repo scope, an invalid label or a
-/// [`LifetimeError`] (downcast to tell); storage failures.
+/// A [`GrantError`] for no repo scope, an invalid label, a
+/// [`LifetimeError`] or [`TooManyTokens`] (downcast to tell); storage failures.
 pub async fn create(
     ctx: &AppContext,
     owner_uid: &Uid,
@@ -464,8 +470,8 @@ fn names_what_it_makes(grant: &ApiGrant) -> bool {
 ///
 /// # Errors
 ///
-/// An invalid label or path, a [`GrantError`] or a [`LifetimeError`];
-/// storage failures.
+/// An invalid label or path, a [`GrantError`], a [`LifetimeError`] or
+/// [`TooManyTokens`]; storage failures.
 pub async fn create_api(
     ctx: &AppContext,
     owner_uid: &Uid,
@@ -486,6 +492,9 @@ pub async fn create_api(
 /// namespace, and what the token has there follows both what the place holds and
 /// what its owner can do in it.
 ///
+/// Every token there is is made here, which is what holds an account to
+/// [`MAX_TOKENS_PER_ACCOUNT`].
+///
 /// # Errors
 ///
 /// As those two.
@@ -501,13 +510,12 @@ pub async fn create_over(
     access::validate_pat_label(label).map_err(Unwritten::from_check)?;
     let expires_at = lifetime.expires_at(ctx, api.as_ref())?;
 
-    let secret = access::generate_secret();
     let now = unix_secs();
     let mut token = PersonalAccessToken {
         uid: Uid::new(),
         owner_uid: owner_uid.clone(),
         label: label.to_string(),
-        token_hash: access::hash_token(&secret),
+        token_hash: String::new(),
         scopes: selection.repos,
         created_at: format_unix_secs(now),
         updated_at: None,
@@ -524,20 +532,23 @@ pub async fn create_over(
     if let Some(refused) = places::refusal(ctx, None, &token).await? {
         return Err(refused.into());
     }
-    access::admit_form(ctx.backend().as_ref(), &ctx.cipher, &token).await?;
+    room::store_within(ctx, token).await
+}
 
+/// Stores `token` under a new uid and secret, or `None` if they were taken.
+async fn store_new(ctx: &AppContext, token: &mut PersonalAccessToken) -> Result<Option<String>> {
+    let secret = access::generate_secret();
+    token.uid = Uid::new();
+    token.token_hash = access::hash_token(&secret);
     let ops = vec![
         token.create_op()?,
         token
             .token_hash_claim_op()?
-            .expect("token_hash is never empty, always claims"),
+            .context("a new token has a hash to be found by")?,
+        access::owner_index_op(&token.owner_uid, &token.uid)?,
     ];
     let cas = txn::run(ctx.backend().as_ref(), &ctx.cipher, ops).await?;
-    if cas == Cas::Conflict {
-        return Ok(None);
-    }
-    access::add_owner_index(ctx.backend().as_ref(), &ctx.cipher, owner_uid, &token.uid).await;
-    Ok(Some((token, secret)))
+    Ok((cas == Cas::Ok).then_some(secret))
 }
 
 /// Whether [`create`], [`create_api`] or [`create_over`], ended in `result`, is
@@ -547,7 +558,7 @@ pub async fn create_over(
 pub fn created_nothing(result: &Result<Option<(PersonalAccessToken, String)>>) -> bool {
     match result {
         Ok(created) => created.is_none(),
-        Err(e) => e.is::<Unwritten>() || e.is::<GrantError>() || e.is::<LifetimeError>(),
+        Err(e) => e.is::<Unwritten>() || e.is::<GrantError>() || e.is::<LifetimeError>() || e.is::<TooManyTokens>(),
     }
 }
 
@@ -1011,25 +1022,41 @@ pub(in crate::auth) async fn revoke_administering(
         if !owner::reaches_instance(&token, promoting) {
             continue;
         }
-        match delete(ctx, &token).await {
+        match delete_confirmed(ctx, &token).await {
             Ok(()) => revoked.push(token),
-            Err(e) => {
-                // A bucket can delete it and lose the answer: no retry would find it to audit.
-                let left = access::get_pat(ctx.latest_backend().as_ref(), &ctx.cipher, token.uid.as_str()).await;
-                if matches!(left, Ok(None)) {
-                    revoked.push(token);
-                } else {
-                    kept = Some(e.context(format!("token {}", token.uid)));
-                }
-            }
+            Err(e) => kept = Some(e.context(format!("token {}", token.uid))),
         }
     }
-    if revoked.len() > before
-        && let Err(e) = forget_revoked(ctx.backend().as_ref(), &ctx.cipher).await
-    {
-        tracing::warn!(target: "gitquarry_core::pat", error = %without_contents(&e), "archived copies of revoked tokens not purged");
+    if revoked.len() > before {
+        try_forget_revoked(ctx).await;
     }
     kept.map_or(Ok(()), Err)
+}
+
+/// [`forget_revoked`] for whoever has nobody to tell that it failed: the copies
+/// open nothing, and the next one retries.
+async fn try_forget_revoked(ctx: &AppContext) {
+    if let Err(e) = forget_revoked(ctx.backend().as_ref(), &ctx.cipher).await {
+        tracing::warn!(target: "gitquarry_core::pat", error = %without_contents(&e), "archived copies of deleted tokens not purged");
+    }
+}
+
+/// [`delete`], also telling a token that is gone from one that is still there when
+/// the bucket deleted it and its answer was lost: no retry would find it to audit.
+///
+/// # Errors
+///
+/// It may still be stored.
+async fn delete_confirmed(ctx: &AppContext, token: &PersonalAccessToken) -> Result<()> {
+    let Err(e) = delete(ctx, token).await else {
+        return Ok(());
+    };
+    let left = access::get_pat(ctx.latest_backend().as_ref(), &ctx.cipher, token.uid.as_str()).await;
+    if !matches!(left, Ok(None)) {
+        return Err(e);
+    }
+    forget_traces(ctx, token).await;
+    Ok(())
 }
 
 /// Deletes `token`, which stops opening anything with that, and what is kept about
@@ -1043,12 +1070,17 @@ async fn delete(ctx: &AppContext, token: &PersonalAccessToken) -> Result<()> {
         .delete(ctx.backend().as_ref(), &ctx.cipher, token.uid.as_str())
         .await
         .context("couldn't delete the token, it is still active")?;
+    forget_traces(ctx, token).await;
+    Ok(())
+}
+
+/// Best-effort: what is left about a deleted `token` opens nothing.
+async fn forget_traces(ctx: &AppContext, token: &PersonalAccessToken) {
     // Found again by the archived copy.
     let _ = token.release_token_hash(ctx.backend().as_ref(), &ctx.cipher).await;
     access::remove_owner_index(ctx.backend().as_ref(), &ctx.cipher, &token.owner_uid, &token.uid).await;
     access::clear_created_repos(ctx.backend().as_ref(), &ctx.cipher, &token.uid).await;
     token_audit::clear(ctx.backend().as_ref(), &ctx.cipher, &token.uid).await;
-    Ok(())
 }
 
 impl HashedToken for PersonalAccessToken {
