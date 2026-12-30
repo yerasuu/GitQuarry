@@ -10,9 +10,9 @@ use crate::storage::{Cas, settings};
 use anyhow::{Result, bail};
 use gitquarry_wire::without_contents;
 
-/// Runs `upload` (whatever of the repo's contents `manifest` needs), then
-/// stores `config` and `manifest`, and adds the repo to the owner and
-/// visibility indexes. `false` if another create took `config.full_name`
+/// Runs `upload`, which stores the repo's contents and answers with the manifest
+/// they are complete for, then stores `config` and that manifest, and adds the
+/// repo to the owner and visibility indexes. `false` if another create took `config.full_name`
 /// over first; then, as on an error before the repo exists, what was written
 /// of `dest` is removed.
 ///
@@ -27,13 +27,12 @@ pub(super) async fn store(
     ctx: &AppContext,
     dest: &ResolvedRepo,
     config: &RepoConfig,
-    manifest: &Manifest,
     locale: gitquarry_i18n::Locale,
-    upload: impl Future<Output = Result<()>>,
+    upload: impl Future<Output = Result<Manifest>>,
 ) -> Result<bool> {
     let stored = async {
-        upload.await?;
-        store_identity(ctx, dest, config, manifest, locale).await
+        let manifest = upload.await?;
+        store_identity(ctx, dest, config, &manifest, locale).await
     }
     .await;
     if let Err(e) = stored {

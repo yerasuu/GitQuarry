@@ -23,6 +23,8 @@
 //! - **A pack belongs to the manifest version it was built against.** It leaves out what that version's refs
 //!   reach, and only a CAS on that version's etag may rely on it. A writer whose CAS conflicts packs again
 //!   against the fresh manifest and uploads again: a repack may have deleted the pack, or what it left out.
+//! - **A copy pairs refs and packs of the same moment**, which no manifest read next to a listing are by
+//!   themselves: see [`RepoStore::settled_packs`].
 //! - **Deletion.** A pack is deleted only once every object it holds is in another listed pack (the repack
 //!   confirms its new packs in a fresh listing first), or once no ref can come to need it: the repack lists
 //!   the packs, then [`RepoStore::fence_writers`], then reads the refs. There is no retired prefix yet: the grace period
@@ -51,7 +53,7 @@ use tracing::warn;
 /// Name of the object that acts as a repo's source of truth: refs + HEAD.
 /// Always updated via compare-and-swap on its etag.
 pub const MANIFEST_SUFFIX: &str = "refs.json";
-const PACK_PREFIX: &str = "objects/pack";
+pub(super) const PACK_PREFIX: &str = "objects/pack";
 /// How many packs [`RepoStore::download_missing_packs`] downloads at once.
 /// Bounded, not all-at-once: a repo with hundreds of small packs
 /// (pre-`repack`) shouldn't open hundreds of simultaneous connections to the
@@ -60,6 +62,9 @@ const DOWNLOAD_CONCURRENCY: usize = 8;
 /// Each one past the first follows a repack that ended during the one before.
 const DOWNLOAD_MAX_ATTEMPTS: u32 = 4;
 const FENCE_MAX_ATTEMPTS: u32 = 8;
+/// Over a minute: a repack deletes the packs it replaced one after the other, and
+/// the listing doesn't stand still until it is done.
+const SETTLE_MAX_ATTEMPTS: u32 = 200;
 
 #[derive(Debug, Default, Serialize, Deserialize, Clone, PartialEq)]
 pub struct Manifest {
@@ -113,11 +118,16 @@ impl<'a> RepoStore<'a> {
 
     async fn get_uncached<T: DeserializeOwned>(&self, suffix: &str) -> Result<T> {
         let key = self.remote.key(suffix);
-        let (sealed, etag) = Uncached(Arc::clone(&self.remote.backend)).get(&key).await?;
+        let sealed = self.get_sealed_uncached(&key).await?;
+        self.open(&key, &sealed)
+    }
+
+    async fn get_sealed_uncached(&self, key: &str) -> Result<Vec<u8>> {
+        let (sealed, etag) = Uncached(Arc::clone(&self.remote.backend)).get(key).await?;
         if etag.is_none() {
             bail!("{key} doesn't exist");
         }
-        self.open(&key, &sealed)
+        Ok(sealed)
     }
 
     fn open<T: DeserializeOwned>(&self, key: &str, sealed: &[u8]) -> Result<T> {
@@ -244,6 +254,62 @@ impl<'a> RepoStore<'a> {
             })
             .collect();
         Ok(names.into_iter().collect())
+    }
+
+    /// The manifest as the bucket holds it now, and the files of packs that hold
+    /// all it names, as suffixes under the repo's prefix. A repack may delete
+    /// them from then on.
+    ///
+    /// Neither a listing nor a manifest read beside it is a moment of the repo: a
+    /// listing in pages can miss both a pack that is replaced and the one that
+    /// replaces it, and a repack drops what a manifest just read no longer
+    /// names. So the manifest has to be the same object before and after two
+    /// listings, and the second has to have every pack of the first. Whichever
+    /// repack deletes a pack meanwhile has then fenced the writers before the
+    /// first read, so that pack was there already. Either the first listing has
+    /// it, and the second tells that it went, or it went before the first was
+    /// done, and the second has the packs that replaced it.
+    ///
+    /// # Errors
+    ///
+    /// The repo has no manifest, the bucket can't be read, or the repo never
+    /// stood still.
+    pub(super) async fn settled_packs(&self) -> Result<(Manifest, BTreeSet<String>)> {
+        let key = self.remote.key(MANIFEST_SUFFIX);
+        for attempt in 1..=SETTLE_MAX_ATTEMPTS {
+            // Every write seals the manifest anew, one that leaves it as it was too.
+            let sealed = self.get_sealed_uncached(&key).await?;
+            let earlier = self.list_pack_files().await?;
+            let files = self.list_pack_files().await?;
+            let is_pack = |file: &&String| file.ends_with(".pack");
+            if earlier.iter().filter(is_pack).all(|pack| files.contains(pack))
+                && self.get_sealed_uncached(&key).await? == sealed
+            {
+                return Ok((self.open(&key, &sealed)?, files));
+            }
+            cas_retry_backoff(attempt).await;
+        }
+        bail!("the repo's refs and packs kept changing, retry when it is quieter")
+    }
+
+    /// The `.pack` files stored, and the `.idx` of those that have one.
+    async fn list_pack_files(&self) -> Result<BTreeSet<String>> {
+        let root = self.remote.key("");
+        let prefix = self.remote.key(&format!("{PACK_PREFIX}/"));
+        let mut files: BTreeSet<String> = list_all_keys(self.remote.backend.as_ref(), &prefix)
+            .await?
+            .into_iter()
+            .filter_map(|key| key.strip_prefix(&root).map(str::to_string))
+            .collect();
+        let packs: HashSet<String> = files
+            .iter()
+            .filter_map(|file| file.strip_suffix(".pack").map(str::to_string))
+            .collect();
+        files.retain(|file| {
+            file.rsplit_once('.')
+                .is_some_and(|(base, ext)| matches!(ext, "pack" | "idx") && packs.contains(base))
+        });
+        Ok(files)
     }
 
     /// The keys of the `.idx` listed without their `.pack`.
