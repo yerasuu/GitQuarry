@@ -100,7 +100,8 @@ async fn create(ctx: &AppContext, user: &User, args: Args, destination: Destinat
         }),
     };
     let created = pat::create_over(ctx, &user.uid, &label, selection, api, lifetime).await?;
-    let (token, secret) = created.context("the new token's id was already in use; run the command again")?;
+    let (token, secret) =
+        created.context("other tokens were being made for this account at once; run the command again")?;
     pat::record_created(ctx, &operator::actor(), &token, EditedBy::Operator).await;
     let expires = token.expires_at.as_deref().unwrap_or("never");
     // stderr, not tracing: part of the CLI's answer, kept apart from the secret.

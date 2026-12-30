@@ -573,6 +573,10 @@ msg!(unknown_place() {
     Locale::Es => "un token solo llega a grupos de los que eres miembro y a tu espacio personal.",
     Locale::En => "a token only reaches groups you are a member of and your personal namespace.",
 });
+msg!(too_many_tokens(max: usize, days: u32) {
+    Locale::Es => "la cuenta ya tiene {max} tokens, el máximo. Para hacer sitio, revoca alguno que ya no uses en la página de tokens de tu cuenta (/_account/pat). Los caducados también cuentan, hasta que se borran solos a los {days} días de caducar.",
+    Locale::En => "this account already has {max} tokens, the most it may have. To make room, revoke one you no longer use on your account's token page (/_account/pat). Expired ones count too, until they are deleted {days} days after they expire.",
+});
 msg!(place_count(max: usize) {
     Locale::Es => "un token nombra como mucho {max} grupos y espacios personales.",
     Locale::En => "a token names at most {max} groups and personal namespaces.",

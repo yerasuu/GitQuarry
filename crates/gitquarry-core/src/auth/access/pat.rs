@@ -18,6 +18,7 @@ use anyhow::{Context, Result, bail};
 use gitquarry_wire::hex;
 use gitquarry_wire::time::unix_secs;
 use gitquarry_wire::without_contents;
+use s3db::txn::TxnOp;
 use s3db::{Backend, Cipher, Collection, Entity, ErrorKind};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -59,15 +60,19 @@ fn owner_index(owner_uid: &Uid) -> Collection {
     Collection::new_owned(format!("{INDEX_PREFIX}/pat-owner/{owner_uid}")).without_history()
 }
 
-/// Best-effort: a missed write just hides a token from its owner's "my
-/// tokens" listing until the next write touches this index again — never a
-/// correctness problem, since [`resolve_by_secret`] never consults it.
-pub(crate) async fn add_owner_index(backend: &dyn Backend, cipher: &Cipher, owner_uid: &Uid, token_uid: &Uid) {
-    let _ = owner_index(owner_uid)
-        .put(backend, cipher, token_uid.as_str(), &(), None)
-        .await;
+/// The entry of `token_uid` in its owner's index, for the batch that stores the
+/// token: one stored without it would be hidden from its owner and not count
+/// towards how many they may have.
+///
+/// # Errors
+///
+/// The uids make no storage key.
+pub(crate) fn owner_index_op(owner_uid: &Uid, token_uid: &Uid) -> Result<TxnOp> {
+    TxnOp::create(owner_index(owner_uid).key(token_uid.as_str())?, &())
 }
 
+/// Best-effort: an entry left behind names a token that no longer exists, which
+/// whoever reads the index passes over.
 pub(crate) async fn remove_owner_index(backend: &dyn Backend, cipher: &Cipher, owner_uid: &Uid, token_uid: &Uid) {
     let _ = owner_index(owner_uid).delete(backend, cipher, token_uid.as_str()).await;
 }
@@ -204,6 +209,15 @@ pub(crate) async fn read_every_token_of(
 pub(crate) async fn read_every_token(backend: &dyn Backend, cipher: &Cipher) -> Result<Vec<PersonalAccessToken>> {
     let names = PersonalAccessToken::COLLECTION.list_names(backend).await?;
     read_tokens(backend, cipher, names).await
+}
+
+/// The uids in the index of `owner_uid`, which may name tokens that are gone.
+///
+/// # Errors
+///
+/// The index can't be listed.
+pub(crate) async fn indexed_token_uids(backend: &dyn Backend, owner_uid: &Uid) -> Result<Vec<String>> {
+    owner_index(owner_uid).list_names(backend).await
 }
 
 /// Those of the tokens `uids` that exist and aren't damaged.

@@ -374,3 +374,19 @@ async fn a_server_deletes_at_its_start_what_expired_long_ago() {
     assert!(!list.contains(old.uid.as_str()), "{list}");
     assert!(list.contains(recent.uid.as_str()), "{list}");
 }
+
+#[tokio::test]
+async fn create_is_refused_to_an_account_with_a_hundred_tokens() {
+    let env = Env::new().await;
+    let (bob, _) = access::get_user(env.ctx.backend().as_ref(), &env.ctx.cipher, "bob")
+        .await
+        .unwrap();
+    let web = env.ctx.resolve_repo("team/web").await.unwrap().unwrap().uid;
+    git_tokens(&env.ctx, &bob.unwrap().uid, &web, 99).await;
+    env.create("bob", "--repo team/web:reporter").await;
+
+    let refused = env.refused("token create --user bob --label t --show --repo team/web:reporter");
+    assert!(refused.contains("already has 100 tokens"), "{refused}");
+    let how = "gitquarry token revoke UID --user NAME";
+    assert!(refused.contains(how), "{refused}");
+}

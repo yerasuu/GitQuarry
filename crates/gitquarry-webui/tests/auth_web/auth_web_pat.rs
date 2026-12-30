@@ -1552,3 +1552,55 @@ async fn the_custom_number_of_days_has_an_accessible_name() {
     let input = input.split('>').next().unwrap();
     assert!(input.contains(r#"aria-label="custom lifetime in days""#), "{input}");
 }
+
+#[tokio::test]
+async fn a_full_account_is_told_how_to_make_room() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(ctx(dir.path()));
+    user(&ctx, "root", true).await;
+    let repo = gitquarry_test_support::namespaces::owned_repo(&ctx, "root/proj")
+        .await
+        .uid;
+    let root = access::get_user(ctx.backend().as_ref(), &ctx.cipher, "root")
+        .await
+        .unwrap()
+        .0
+        .unwrap()
+        .uid;
+    let tokens = gitquarry_test_support::git_tokens(&ctx, &root, &repo, 100).await;
+    let app = gitquarry_webui::webui::router(Arc::clone(&ctx));
+    let session = Session::login(&app, "root").await;
+    let spanish = Session {
+        cookie: format!("{}; locale=es", session.cookie),
+        csrf: session.csrf.clone(),
+    };
+    let create = [
+        ("pat_action", "create"),
+        ("label", "one more"),
+        ("scopes", "root/proj:reporter"),
+    ];
+
+    for (viewer, says) in [
+        (
+            &session,
+            ["already has 100 tokens", "revoke one you no longer use", "90 days"],
+        ),
+        (
+            &spanish,
+            ["ya tiene 100 tokens", "revoca alguno que ya no uses", "90 días"],
+        ),
+    ] {
+        let html = post_pat(&app, viewer, &create).await.body;
+        for part in says {
+            assert!(html.contains(part), "{part}: {html}");
+        }
+        assert!(!html.contains("<pre>gqpat_"), "{html}");
+        // What was typed is still there to send again.
+        assert!(html.contains(r#"value="one more""#), "{html}");
+    }
+
+    let revoke = [("pat_action", "revoke"), ("uid", tokens[0].uid.as_str())];
+    post_pat(&app, &session, &revoke).await;
+    let html = post_pat(&app, &session, &create).await.body;
+    assert!(revealed_secret(&html).starts_with("gqpat_"), "{html}");
+}

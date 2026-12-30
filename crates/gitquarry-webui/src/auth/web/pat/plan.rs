@@ -8,7 +8,7 @@ use crate::webui::repo::viewable_repo;
 use axum::http::HeaderMap;
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
-use gitquarry_core::auth::domain::pat::{self, GrantError, Lifetime, LifetimeError, Selection};
+use gitquarry_core::auth::domain::pat::{self, GrantError, Lifetime, LifetimeError, Selection, TooManyTokens};
 use gitquarry_core::auth::entities::{ApiGrant, Permission, User};
 use gitquarry_core::auth::token_permissions::{CATALOGUE, CreateIn, Level, Permissions, Subject, Within};
 use gitquarry_core::domain;
@@ -399,6 +399,9 @@ pub(super) fn refusal(error: &anyhow::Error, locale: Locale) -> String {
             LifetimeError::ExpiryRequired { max } => t::expiry_required(locale, max),
             LifetimeError::AboveRiskMax { max } => t::above_risk_max(locale, max),
         };
+    }
+    if let Some(&TooManyTokens { max }) = error.downcast_ref::<TooManyTokens>() {
+        return t::too_many_tokens(locale, max, pat::EXPIRED_KEPT_DAYS);
     }
     match error.downcast_ref::<GrantError>() {
         Some(GrantError::NoRepoScope) => t::no_repo_scope(locale),

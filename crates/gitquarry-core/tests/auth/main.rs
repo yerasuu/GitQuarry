@@ -32,4 +32,5 @@ mod auth_token_form;
 mod auth_token_owner;
 mod auth_token_permissions;
 mod auth_token_places;
+mod auth_token_room;
 mod auth_token_widening;
