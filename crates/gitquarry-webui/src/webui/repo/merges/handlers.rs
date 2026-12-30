@@ -6,7 +6,7 @@ use crate::auth::web::login;
 use crate::validate::{require_comment, require_merge_branches};
 use crate::webui::guards::{Tier, guarded};
 use crate::webui::repo::bulk::BulkForm;
-use crate::webui::repo::{require_unarchived, require_writable_repo};
+use crate::webui::repo::{Purpose, require_unarchived, writable_repo};
 use crate::webui::{
     ASYNC_HEADER, AppError, State_, csrf_field, effective_locale, layout_for_viewer, repo_link, require_csrf,
     require_login, url_encode,
@@ -46,18 +46,8 @@ async fn resolve_repo_by_name(
     locale: Locale,
 ) -> Result<(ResolvedRepo, String, RepoConfig), AppError> {
     let name = validate::sanitize_path(repo).map_err(AppError::bad_request)?;
-    let not_found = || {
-        AppError::not_found(anyhow::anyhow!(
-            "{}",
-            gitquarry_i18n::shared::repo::repo_not_found(locale, &name)
-        ))
-    };
-    let Some(resolved) = ctx.resolve_repo(&name).await? else {
-        return Err(not_found());
-    };
-    let (config, _etag) = resolved.remote.get_repo_config().await?;
-    require_writable_repo(ctx, headers, &name, &config, locale).await?;
-    Ok((resolved, name, config))
+    let repo = writable_repo(ctx, headers, &name, Purpose::View, locale).await?;
+    Ok((repo.resolved, name, repo.config))
 }
 
 /// [`resolve_repo_by_name`] plus a check that the name still names the same

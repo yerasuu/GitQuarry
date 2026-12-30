@@ -12,12 +12,23 @@
 //! exists (a real repo, then a real ref) rather than guessing a depth.
 
 use super::AppError;
-use super::repo::can_view_repo;
+use super::repo::{Opened, Purpose, open_repo};
 use axum::http::HeaderMap;
 use gitquarry_core::app::{AppContext, Mirror, ResolvedRepo};
+use gitquarry_core::domain::repo_lookup::NamedRepo;
 use gitquarry_core::storage::entities::RepoConfig;
 use gitquarry_core::{git, validate};
 use std::path::Path;
+
+pub(crate) enum Compound<'a> {
+    Path(Box<CompoundPath>),
+    /// The repo part is a name the repo had before a move: what it is called now, and
+    /// the segments after it.
+    Moved(String, Vec<&'a str>),
+    /// This path doesn't use the compound form at all, or the repo part isn't one
+    /// the request may see.
+    No,
+}
 
 pub(crate) struct CompoundPath {
     pub name: String,
@@ -30,59 +41,51 @@ pub(crate) struct CompoundPath {
 
 /// `marker` is the literal segment sequence separating the repo part from
 /// the branch+path part — `&["blob"]` for the HTML view, `&["refs",
-/// "heads"]` for the raw-content route. `Ok(None)` means "this path doesn't
-/// use the compound form at all, or the repo part isn't real" — the caller
-/// treats that as "try the plain interpretation instead", not necessarily
+/// "heads"]` for the raw-content route. The caller
+/// treats [`Compound::No`] as "try the plain interpretation instead", not necessarily
 /// a 404, since the same wildcard capture also serves plain repo names.
-pub(crate) async fn resolve_compound_path(
+pub(crate) async fn resolve_compound_path<'a>(
     ctx: &AppContext,
     headers: &HeaderMap,
-    full: &str,
+    full: &'a str,
     marker: &[&str],
-) -> Result<Option<CompoundPath>, AppError> {
+) -> Result<Compound<'a>, AppError> {
     let segments: Vec<&str> = full.split('/').filter(|s| !s.is_empty()).collect();
-    let Some(marker_at) = find_marker(&segments, marker) else {
-        return Ok(None);
+    let Some(marker_at) = find_marker(&segments, marker).filter(|at| *at > 0) else {
+        return Ok(Compound::No);
     };
-    if marker_at == 0 {
-        return Ok(None);
-    }
     let Ok(name) = validate::sanitize_path(&segments[..marker_at].join("/")) else {
-        return Ok(None);
+        return Ok(Compound::No);
     };
-    let Some(resolved) = ctx.resolve_repo(&name).await? else {
-        return Ok(None);
-    };
-    let Some((config, _etag)) = resolved.remote.find_repo_config().await? else {
-        return Ok(None);
-    };
-    if !can_view_repo(ctx, headers, &name, &config).await? {
-        return Ok(None);
-    }
     let rest = &segments[marker_at + marker.len()..];
     if rest.is_empty() {
         // The marker is the last segment, nothing after it — most likely a
         // plain repo whose name happens to end in "blob"/"heads", not a
         // compound URL missing its branch. Let the plain-repo-name
         // interpretation handle it instead of erroring here.
-        return Ok(None);
+        return Ok(Compound::No);
     }
+    let NamedRepo { resolved, config, .. } = match open_repo(ctx, headers, &name, Purpose::View).await? {
+        Opened::Repo(repo) => *repo,
+        Opened::Moved(now) => return Ok(Compound::Moved(now, segments[marker_at..].to_vec())),
+        Opened::Hidden => return Ok(Compound::No),
+    };
 
     let mirror = ctx.open_mirror_read(&resolved).await?;
     let (branch, path) = split_branch_and_path(&mirror.path, rest).await?;
     validate::validate_rev(&branch).map_err(AppError::bad_request)?;
     validate::validate_tree_path(&path).map_err(AppError::bad_request)?;
-    Ok(Some(CompoundPath {
+    Ok(Compound::Path(Box::new(CompoundPath {
         name,
         resolved,
         config,
         mirror,
         branch,
         path,
-    }))
+    })))
 }
 
-pub(super) fn find_marker(segments: &[&str], marker: &[&str]) -> Option<usize> {
+fn find_marker(segments: &[&str], marker: &[&str]) -> Option<usize> {
     if marker.is_empty() || segments.len() <= marker.len() {
         return None;
     }

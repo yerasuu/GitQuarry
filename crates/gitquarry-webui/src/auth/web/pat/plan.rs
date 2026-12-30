@@ -4,7 +4,7 @@
 use super::failed;
 use super::form::{AUTO, FILE, PACKAGES_AT, PLACE_ACCESS, PatForm, REPO_ACCESS, TIERS, Where};
 use super::form::{CREATE_AT, GROUPS_AT};
-use crate::webui::repo::can_view_repo;
+use crate::webui::repo::viewable_repo;
 use axum::http::HeaderMap;
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
@@ -13,7 +13,6 @@ use gitquarry_core::auth::entities::{ApiGrant, Permission, User};
 use gitquarry_core::auth::token_permissions::{CATALOGUE, CreateIn, Level, Permissions, Subject, Within};
 use gitquarry_core::domain;
 use gitquarry_core::storage::entities::OwnerRef;
-use gitquarry_core::storage::settings;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::validate::validate_tree_path;
 use gitquarry_i18n::Locale;
@@ -344,22 +343,11 @@ async fn resolve_repo(
     not_found: fn(Locale, &str) -> String,
     locale: Locale,
 ) -> Result<(Uid, String), String> {
-    let backend = ctx.backend();
-    if let Some(uid) = settings::resolve_repo_name(backend.as_ref(), &ctx.cipher, name)
+    viewable_repo(ctx, headers, name)
         .await
-        .map_err(|e| failed(&e, locale))?
-        && let Some((config, _etag)) = settings::find_repo_config(backend.as_ref(), uid.as_str(), &ctx.cipher)
-            .await
-            .map_err(|e| failed(&e, locale))?
-    {
-        let viewable = can_view_repo(ctx, headers, name, &config)
-            .await
-            .map_err(|error| failed(error.cause(), locale))?;
-        if viewable {
-            return Ok((uid, config.full_name));
-        }
-    }
-    Err(not_found(locale, name))
+        .map_err(|error| failed(error.cause(), locale))?
+        .map(|repo| (repo.resolved.uid, repo.config.full_name))
+        .ok_or_else(|| not_found(locale, name))
 }
 
 /// The path rows and then the by-hand list, one `repo:path` per line, into

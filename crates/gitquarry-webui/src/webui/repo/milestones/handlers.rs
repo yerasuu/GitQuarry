@@ -4,7 +4,7 @@
 //! explains why).
 
 use crate::webui::repo::bulk::BulkForm;
-use crate::webui::repo::require_writable_repo;
+use crate::webui::repo::{Purpose, writable_repo};
 use crate::webui::{
     AppError, State_, effective_locale, repo_link, require_csrf, require_login, tracker_client, url_encode,
 };
@@ -35,18 +35,8 @@ async fn resolve_target(
     locale: Locale,
 ) -> Result<(gitquarry_core::app::ResolvedRepo, String), AppError> {
     let name = validate::sanitize_path(repo).map_err(AppError::bad_request)?;
-    let not_found = || {
-        AppError::not_found(anyhow::anyhow!(
-            "{}",
-            gitquarry_i18n::shared::repo::repo_not_found(locale, &name)
-        ))
-    };
-    let Some(resolved) = ctx.resolve_repo(&name).await? else {
-        return Err(not_found());
-    };
-    let (config, _etag) = resolved.remote.get_repo_config().await?;
-    require_writable_repo(ctx, headers, &name, &config, locale).await?;
-    Ok((resolved, name))
+    let repo = writable_repo(ctx, headers, &name, Purpose::View, locale).await?;
+    Ok((repo.resolved, name))
 }
 
 /// `Err` if `me` isn't at least `Developer` on `repo_name` — same bar

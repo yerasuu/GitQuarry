@@ -8,6 +8,7 @@
 //! a second mutation action set needs its own literal route, taking the
 //! repo's full name as a hidden form field instead of a path segment).
 
+use super::Purpose;
 use crate::auth::web::login;
 use crate::webui::PreEscaped;
 use crate::webui::guards::{Tier, by_what_is_stored_now, guarded};
@@ -22,6 +23,7 @@ use axum::response::{IntoResponse, Redirect, Response};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::auth::entities::{Permission, User};
 use gitquarry_core::domain::release;
+use gitquarry_core::domain::repo_lookup::NamedRepo;
 use gitquarry_core::git;
 use gitquarry_core::storage::Cas;
 use gitquarry_core::validate;
@@ -366,19 +368,9 @@ async fn require_write_target(
     locale: gitquarry_i18n::Locale,
 ) -> Result<(ResolvedRepo, String), AppError> {
     let name = validate::sanitize_path(repo).map_err(AppError::bad_request)?;
-    let not_found = || {
-        AppError::not_found(anyhow::anyhow!(
-            "{}",
-            gitquarry_i18n::shared::repo::repo_not_found(locale, &name)
-        ))
-    };
-    let Some(resolved) = ctx.resolve_repo(&name).await? else {
-        return Err(not_found());
-    };
     // Before the permission: a soft-deleted repo keeps its grants for a
     // restore.
-    let (config, _etag) = resolved.remote.get_repo_config().await?;
-    super::require_writable_repo(ctx, headers, &name, &config, locale).await?;
+    let NamedRepo { resolved, config, .. } = super::writable_repo(ctx, headers, &name, Purpose::View, locale).await?;
     let perm =
         gitquarry_core::auth::access::effective_permission_for_user(ctx.backend().as_ref(), &ctx.cipher, me, &name)
             .await?;

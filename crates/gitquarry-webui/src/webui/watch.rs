@@ -46,20 +46,14 @@ pub(crate) async fn handler_watch_post(
     let locale = effective_locale(&ctx, &headers).await;
 
     let repo = validate::sanitize_path(&repo).map_err(AppError::bad_request)?;
-    let Some(resolved) = ctx.resolve_repo(&repo).await? else {
-        return Err(AppError::not_found(anyhow::anyhow!(
-            "{}",
-            gitquarry_i18n::shared::repo::repo_not_found(locale, &repo)
-        )));
-    };
     // Same leak-guard `auth::web::favorites`' star toggle applies: only gates
     // starting to watch, not un-watching an entry the caller already has
     // (that's not a new disclosure, and losing a grant shouldn't leave them
     // unable to stop watching something they can no longer see).
-    if !me.watched.contains(&resolved.uid) {
-        let (config, _etag) = resolved.remote.get_repo_config().await?;
-        super::repo::require_writable_repo(&ctx, &headers, &repo, &config, locale).await?;
-    }
+    let purpose = super::repo::Purpose::Listed(&me.watched);
+    let resolved = super::repo::writable_repo(&ctx, &headers, &repo, purpose, locale)
+        .await?
+        .resolved;
 
     // A lost CAS race here just means the toggle silently didn't take —
     // acceptable for a display counter with no security consequence,

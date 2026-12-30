@@ -332,7 +332,7 @@ msg!(
 );
 
 msg!(
-    /// `webui::repo::require_writable_repo`: a write, or a copy, of a
+    /// `webui::repo::writable_repo`: a write, or a copy, of a
     /// soft-deleted repo. Only for someone who may know it exists (an admin);
     /// everyone else gets [`repo_not_found`].
     repo_is_deleted(repo: &str) {

@@ -21,6 +21,7 @@ use axum::http::HeaderMap;
 use axum::response::{Html, IntoResponse, Response};
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
+use gitquarry_core::auth::domain::group_lookup;
 use gitquarry_core::auth::entities::{Group, Permission, User};
 use gitquarry_core::storage::entities::{OwnerRef, RepoConfig};
 use gitquarry_core::storage::uid::Uid;
@@ -28,7 +29,7 @@ use maud::{Html as Markup, html};
 use std::collections::HashMap;
 
 /// The ancestor chain of the group `path`, itself last, if `viewer` may see
-/// it. `None` covers an unknown group and a hidden one alike, and callers
+/// it. `None` covers an unknown group and a hidden one alike, after the same reads, and callers
 /// must answer it one way.
 ///
 /// # Errors
@@ -39,9 +40,11 @@ pub(super) async fn visible_chain(
     viewer: Option<&User>,
     path: &str,
 ) -> anyhow::Result<Option<Vec<Group>>> {
-    let chain = access::ancestor_group_chain(ctx.backend().as_ref(), &ctx.cipher, path).await?;
-    let exists = chain.last().is_some_and(|g| g.name == path);
-    Ok((exists && access::can_see_group(viewer, &chain)).then_some(chain))
+    let sees_all = viewer.is_some_and(|viewer| viewer.is_admin);
+    group_lookup::chain_at(ctx, path, sees_all, |chain| {
+        chain.last().is_some_and(|group| group.name == path) && access::can_see_group(viewer, chain)
+    })
+    .await
 }
 
 pub(crate) async fn handler_group_get(

@@ -6,7 +6,9 @@ use super::required_reviewers::fetch_reviewers_without_grant;
 use super::section::{OpenSections, mirrors_on_replica, render_settings_section, section_for_action};
 use super::{FlashOutcome, FormChrome, Namespaces, PageChrome, RepoConfForm, RepoState, section_url};
 use crate::auth::web::{login, reauth};
+use crate::webui::bootstrap;
 use crate::webui::guards::{Tier, guarded};
+use crate::webui::repo::{Opened, Purpose, open_repo};
 use crate::webui::repo_link;
 use crate::webui::{
     AppError, Flash, State_, csrf_field, effective_density, effective_locale, effective_theme, layout,
@@ -17,6 +19,7 @@ use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Redirect, Response};
 use gitquarry_core::auth::access;
 use gitquarry_core::domain::issue_fields::IssueField;
+use gitquarry_core::domain::repo_lookup::NamedRepo;
 use gitquarry_core::validate;
 
 /// Who may still send `form` when its action writes refs or a release for
@@ -50,7 +53,13 @@ pub(crate) async fn handler_repo_conf_post(
     // before any login exists (see `require_repo_authority`). Read before that
     // gate: a session that ends after it would pass for the operator.
     let me = login::current_user(&ctx, &headers).await;
-    if let Some(resp) = require_repo_authority(&ctx, &headers, &name, Authority::needed_by(&form)).await? {
+    let is_operator = me.is_none() && bootstrap::holds_grant(&ctx, &headers);
+    let needed = Authority::needed_by(&form);
+    // Told by the session alone, whatever the repo is.
+    if me.is_none()
+        && !is_operator
+        && let Some(resp) = require_repo_authority(&ctx, &headers, &name, needed).await?
+    {
         return Ok(resp);
     }
     let not_found = || {
@@ -59,14 +68,18 @@ pub(crate) async fn handler_repo_conf_post(
             gitquarry_i18n::shared::repo::repo_not_found_in_bucket(locale, &name)
         ))
     };
-    let Some(resolved) = ctx.resolve_repo(&name).await? else {
+    // Before the authority, whose refusal would take longer for a repo that exists.
+    let Opened::Repo(repo) = open_repo(&ctx, &headers, &name, Purpose::Settings).await? else {
         return Err(not_found());
     };
+    if let Some(resp) = require_repo_authority(&ctx, &headers, &name, needed).await? {
+        return Ok(resp);
+    }
+    let NamedRepo { resolved, config, .. } = *repo;
     let resolved = match (&me, publishing_tier(&form)) {
         (Some(me), Some(tier)) => guarded(&ctx, &headers, me, resolved, tier),
         _ => resolved,
     };
-    let (config, _etag) = resolved.remote.get_repo_config().await?;
     let refused_by_deletion =
         config.deleted_at.is_some() && !matches!(form.action.as_str(), "restore_repo" | "purge_repo");
     if refused_by_deletion && hidden_by_deletion(&config, me.as_ref()) {
