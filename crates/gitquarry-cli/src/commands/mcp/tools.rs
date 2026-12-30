@@ -45,7 +45,7 @@ struct WhoamiArgs {
     /// Repos per page (default 20)
     #[schemars(range(min = 1, max = 100))]
     limit: Option<u32>,
-    /// `scopes.next_cursor` of the previous page
+    /// `repos.next_cursor` of the previous page
     cursor: Option<String>,
 }
 
@@ -324,11 +324,13 @@ struct ListIssueKindsArgs {
     repo: String,
 }
 
-/// The areas a token's scopes let it read, or write.
+/// What a token's permissions let it read, or write.
 #[derive(Debug, Clone, Copy)]
 pub struct Areas {
-    pub repos: bool,
-    pub tracker: bool,
+    pub contents: bool,
+    /// Never without reading `contents`, which finding a repo by name takes.
+    pub merge_requests: bool,
+    pub issues: bool,
 }
 
 impl Tool {
@@ -375,11 +377,11 @@ impl Tool {
     }
 
     /// Whether a token that reads `reads` can use the tool. The API keeps the
-    /// two areas apart: `repo:*` doesn't reach issues, nor `tracker:*` code.
+    /// areas apart: `contents` doesn't reach issues, nor `issues` code.
     pub fn is_usable(self, reads: Areas) -> bool {
         match self {
             Tool::Whoami => true,
-            Tool::ListIssues | Tool::GetIssue | Tool::ListIssueComments | Tool::ListIssueKinds => reads.tracker,
+            Tool::ListIssues | Tool::GetIssue | Tool::ListIssueComments | Tool::ListIssueKinds => reads.issues,
             Tool::ListRepos
             | Tool::GetRepo
             | Tool::GetTree
@@ -387,10 +389,8 @@ impl Tool {
             | Tool::SearchCode
             | Tool::Search
             | Tool::ListCommits
-            | Tool::GetDiff
-            | Tool::ListMergeRequests
-            | Tool::GetMergeRequest
-            | Tool::GetMergeRequestDiff => reads.repos,
+            | Tool::GetDiff => reads.contents,
+            Tool::ListMergeRequests | Tool::GetMergeRequest | Tool::GetMergeRequestDiff => reads.merge_requests,
         }
     }
 
@@ -398,7 +398,7 @@ impl Tool {
         let tool = |description: &'static str| model::Tool::new(self.name(), description, JsonObject::new());
         let tool = match self {
             Tool::Whoami => tool(
-                "Show whose token this is, its scopes and expiry, and the repos it names with the permission and paths it has on each.",
+                "Show whose token this is, what it may do and its expiry, and the repos it names with the permission and paths it has on each.",
             )
             .with_input_schema::<WhoamiArgs>(),
             Tool::ListRepos => tool("List the repos this token can read.").with_input_schema::<ListReposArgs>(),

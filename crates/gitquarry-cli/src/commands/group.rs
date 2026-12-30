@@ -27,7 +27,7 @@ impl Role {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// List the groups you belong to (account:read), or every group for an admin (admin:read)
+    /// List the groups you belong to (groups:read), or every group for an admin (admin_groups:read)
     #[command(after_help = "\
 A member of a group sees it and its subgroups. --name looks one group up
 by its path.
@@ -48,7 +48,7 @@ Examples:
         /// The group's path
         group: String,
     },
-    /// Create a subgroup of a group you own (groups:write), or a top-level group as an admin (admin:write)
+    /// Create a subgroup of a group you own (groups:write), or a top-level group as an admin (admin_groups:write)
     #[command(after_help = "\
 You become the new group's first owner. No token deletes a group: an admin
 does it on /_groups.
@@ -67,7 +67,7 @@ Examples:
         #[command(flatten)]
         write: WriteArgs,
     },
-    /// Change a group's description (its owners, groups:write) or storage quota (admins, admin:write)
+    /// Change a group's description (its owners, groups:write) or storage quota (admins, admin_groups:write)
     #[command(
         after_help = "Examples:\n  gq group edit team --description \"The team\"\n  gq group edit team --storage-quota none --dry-run --json"
     )]
@@ -93,7 +93,7 @@ pub enum MemberCommand {
     /// Add a user at a role, or set the role of one already a member
     #[command(after_help = "\
 No token gives a role above developer: an owner of the group gives
-maintainer or owner on /_groups. admin:write doesn't change members.
+maintainer or owner on /_groups. admin_groups:write doesn't change members.
 
 Examples:
   gq group member add team bob --role developer")]

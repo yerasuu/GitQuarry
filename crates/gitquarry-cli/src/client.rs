@@ -6,7 +6,7 @@ use crate::cli::WriteArgs;
 use crate::config::{Credentials, Token, is_loopback};
 use crate::error::{Error, Result};
 use crate::output::Output;
-use reqwest::header::{AUTHORIZATION, CONTENT_LENGTH, ETAG, HeaderValue, IF_MATCH, RETRY_AFTER};
+use reqwest::header::{AUTHORIZATION, CONTENT_LENGTH, ETAG, HeaderValue, IF_MATCH, RETRY_AFTER, WARNING};
 use reqwest::{Method, Response, StatusCode, Url, redirect};
 use serde_json::Value;
 use std::fmt;
@@ -229,7 +229,13 @@ impl Client {
         if let Some(body) = body {
             request = request.json(body);
         }
-        json(checked(self.send(request).await?).await?).await
+        let answer = checked(self.send(request).await?).await?;
+        for warning in answer.headers().get_all(WARNING) {
+            if let Ok(warning) = warning.to_str() {
+                self.out.note(&format!("warning from the server: {warning}"));
+            }
+        }
+        json(answer).await
     }
 
     /// [`Self::write`], repeated a few times when its answer is lost or a 429

@@ -42,15 +42,15 @@ struct Proxy {
     keys: Mutex<Vec<String>>,
     /// How many times a repo was looked up by name.
     lookups: AtomicUsize,
-    /// Added to the scopes `whoami` answers.
-    extra_scope: Option<&'static str>,
+    /// Added to what `whoami` answers the token may do.
+    extra: Option<(&'static str, Value)>,
 }
 
 impl Proxy {
     async fn start(
         server: &Server,
         faults: Vec<Option<Fault>>,
-        extra_scope: Option<&'static str>,
+        extra: Option<(&'static str, Value)>,
     ) -> (Arc<Proxy>, String) {
         let proxy = Arc::new(Proxy {
             upstream: server.url.clone(),
@@ -58,7 +58,7 @@ impl Proxy {
             faults: Mutex::new(faults.into()),
             keys: Mutex::default(),
             lookups: AtomicUsize::new(0),
-            extra_scope,
+            extra,
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -95,9 +95,9 @@ async fn forward(State(proxy): State<Arc<Proxy>>, request: Request) -> Response 
         .unwrap();
     let status = answer.status();
     let mut body = answer.bytes().await.unwrap();
-    if let (Some(scope), "/_api/v1/whoami") = (proxy.extra_scope, parts.uri.path()) {
+    if let (Some((resource, level)), "/_api/v1/whoami") = (&proxy.extra, parts.uri.path()) {
         let mut whoami: Value = serde_json::from_slice(&body).unwrap();
-        whoami["token"]["scopes"].as_array_mut().unwrap().push(json!(scope));
+        whoami["token"]["permissions"][resource] = level.clone();
         body = whoami.to_string().into();
     }
     let fault = is_write
@@ -151,7 +151,7 @@ fn is_refused_in_tools(error: &Value) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_writing_tools_need_the_flag_and_the_scope() {
+async fn the_writing_tools_need_the_flag_and_the_permission() {
     let server = Server::start().await;
     let all = [ApiScope::RepoWrite, ApiScope::TrackerWrite];
     let read = [ApiScope::RepoRead, ApiScope::TrackerRead];
@@ -205,33 +205,45 @@ async fn the_writing_tools_need_the_flag_and_the_scope() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_token_that_can_administer_or_merge_is_refused_with_the_flag_too() {
     let server = Server::start().await;
-    for scope in [ApiScope::RepoAdmin, ApiScope::AccountWrite, ApiScope::AdminRead] {
+    for (scope, refused) in [
+        (ApiScope::RepoAdmin, "settings:write"),
+        (ApiScope::AccountWrite, "tokens:write"),
+        (ApiScope::AdminRead, "admin_users:read"),
+    ] {
         let token = server.token_with(&[REPO], &[ApiScope::RepoWrite, scope], &[]).await;
         let run = server.gq_as(&token, &["mcp", "--allow-write"]).await;
         run.exits(1);
         assert_eq!(run.stdout, "");
-        assert!(run.stderr.contains(scope.as_str()), "{}", run.stderr);
+        assert!(run.stderr.contains(refused), "{}", run.stderr);
     }
     let token = server.token_with(&[REPO], &[ApiScope::RepoWrite], &[]).await;
-    let (_, url) = Proxy::start(&server, Vec::new(), Some("repo:merge")).await;
+    let (_, url) = Proxy::start(&server, Vec::new(), Some(("merge", json!("write")))).await;
     for args in [&["mcp"][..], &["mcp", "--allow-write"]] {
         let run = mcp_with(&server, args, &[("GQ_HOST", &url), ("GQ_TOKEN", &token)]).await;
         run.exits(1);
         assert_eq!(run.stdout, "");
-        assert!(run.stderr.contains("repo:merge"), "{}", run.stderr);
+        assert!(run.stderr.contains("merge:write"), "{}", run.stderr);
     }
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_scope_this_version_does_not_know_is_refused() {
+async fn a_permission_this_version_does_not_know_is_refused() {
     let server = Server::start().await;
     let token = server.token_with(&[REPO], &[ApiScope::RepoRead], &[]).await;
-    for scope in ["repo:force", "federation:write", "everything"] {
-        let (_, url) = Proxy::start(&server, Vec::new(), Some(scope)).await;
+    for (resource, level, said) in [
+        ("contents", json!("force"), "contents:force"),
+        ("federation", json!("write"), "federation:write"),
+        ("fork", json!("read"), "fork:read"),
+        ("everything", json!(""), "everything:"),
+        // Nothing this version can read is taken for less than it says.
+        ("contents", json!(["write"]), "whoami did not say"),
+        ("merge", Value::Null, "whoami did not say"),
+    ] {
+        let (_, url) = Proxy::start(&server, Vec::new(), Some((resource, level))).await;
         let run = mcp_with(&server, &["mcp"], &[("GQ_HOST", &url), ("GQ_TOKEN", &token)]).await;
-        run.exits(1);
+        assert_ne!(run.code, 0, "{}", run.stderr);
         assert_eq!(run.stdout, "");
-        assert!(run.stderr.contains(scope), "{}", run.stderr);
+        assert!(run.stderr.contains(said), "{}", run.stderr);
     }
 }
 

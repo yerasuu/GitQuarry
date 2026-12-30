@@ -160,15 +160,15 @@ async fn status(ctx: &Ctx) -> Result<()> {
                 output::field(body, "token_source"),
                 output::field(token, "expires_at")
             ),
-            format!("Scopes:  {}", output::list(token, "scopes")),
+            format!("May:     {}", output::permissions(token)),
         ];
-        let repos: Vec<String> = output::items(&whoami["scopes"])
+        let repos: Vec<String> = output::items(&whoami["repos"])
             .iter()
-            .map(|scope| {
+            .map(|repo| {
                 format!(
                     "  {}  {}",
-                    output::field(scope, "repo"),
-                    output::field(scope, "permission")
+                    output::field(repo, "repo"),
+                    output::field(repo, "permission")
                 )
             })
             .collect();

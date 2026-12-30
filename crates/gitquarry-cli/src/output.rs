@@ -215,6 +215,26 @@ pub fn list(body: &Value, key: &str) -> String {
     if joined.is_empty() { "-".to_string() } else { joined }
 }
 
+/// What `token` may do, as in `contents:write, issues:read`; `-` for a git token.
+pub fn permissions(token: &Value) -> String {
+    let named = token["permissions"].as_object().into_iter().flatten();
+    let named: Vec<String> = named
+        .filter_map(|(resource, level)| Some(format!("{resource}:{}", level.as_str()?)))
+        .collect();
+    if named.is_empty() {
+        return "-".to_string();
+    }
+    defang(&named.join(", ")).into_owned()
+}
+
+/// Where `token[key]` says a permission is held: `own`, or the uids it lists.
+pub fn places(token: &Value, key: &str) -> String {
+    match token[key].get("listed") {
+        Some(_) => list(&token[key], "listed"),
+        None => field(token, key),
+    }
+}
+
 /// The `items` array of a listing, empty when absent.
 pub fn items(body: &Value) -> &[Value] {
     body.get("items").and_then(Value::as_array).map_or(&[], Vec::as_slice)

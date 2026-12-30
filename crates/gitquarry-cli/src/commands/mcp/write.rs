@@ -185,8 +185,9 @@ impl WriteTool {
     /// Whether a token that writes `writes` can use the tool.
     pub fn is_usable(self, writes: Areas) -> bool {
         match self {
-            WriteTool::CreateCommit | WriteTool::CreateMergeRequest | WriteTool::CommentMergeRequest => writes.repos,
-            WriteTool::CreateIssue | WriteTool::CommentIssue | WriteTool::SetIssueParent => writes.tracker,
+            WriteTool::CreateCommit => writes.contents,
+            WriteTool::CreateMergeRequest | WriteTool::CommentMergeRequest => writes.merge_requests,
+            WriteTool::CreateIssue | WriteTool::CommentIssue | WriteTool::SetIssueParent => writes.issues,
         }
     }
 

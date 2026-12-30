@@ -79,8 +79,8 @@ it with this token, name it with `gq token add-repo`, if the token may add what
 it creates, or grant it on /_account/pat.
 
 A token can be held to some of your namespaces; `gq api whoami` shows them
-in create_in. With repo:admin and no repo:create, an instance admin creates in
-any namespace, and nobody else in any.
+in create_in. With `instance` there, an instance admin creates in any
+namespace, and nobody else in any.
 
 Examples:
   gq repo create api --namespace team --description \"The API\"
@@ -99,7 +99,7 @@ Examples:
         #[command(flatten)]
         write: WriteArgs,
     },
-    /// Fork a repo into your namespace or a group you own (token with repo:write)
+    /// Fork a repo into your namespace or a group you own (token with fork:write)
     #[command(
         after_help = "Examples:\n  gq repo fork team/api\n  gq repo fork team/api --namespace alice --name api-experiments"
     )]
@@ -115,7 +115,7 @@ Examples:
         #[command(flatten)]
         write: WriteArgs,
     },
-    /// Change a repo's description, make it private or archive it (token with repo:admin)
+    /// Change a repo's description, make it private or archive it (token with settings:write)
     ///
     /// No token opens a repo: another visibility, or taking it out of the
     /// archive, is done in its settings on the web, confirming who you are.

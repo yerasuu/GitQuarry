@@ -37,11 +37,11 @@ pub enum Language {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Every user, for an instance admin (token with admin:read); --username looks one up
+    /// Every user, for an instance admin (token with admin_users:read); --username looks one up
     #[command(after_help = "\
-A username is public: any token with account:read may look one up with
+A username is public: any token with profile:read may look one up with
 --username, though naming many that don't exist gets rate_limited for up
-to a minute. The full list is for instance admins, with admin:read.
+to a minute. The full list is for instance admins, with admin_users:read.
 
 Examples:
   gq user list --username bob --json
@@ -56,8 +56,8 @@ Examples:
     /// Show a user: the username, and the account when it is yours or you are an admin
     #[command(after_help = "\
 Without a username, the token's own owner. The account (email, admin
-flag, quota, preferences) is shown for your own user with account:read and
-for anyone to an instance admin with admin:read; anyone else sees the
+flag, quota, preferences) is shown for your own user with profile:read and
+for anyone to an instance admin with admin_users:read; anyone else sees the
 username only.
 
 Examples:
@@ -67,7 +67,7 @@ Examples:
         /// The username (default: the token's owner)
         username: Option<String>,
     },
-    /// Create a user, with no way to sign in yet (instance admins, token with admin:write)
+    /// Create a user, with no way to sign in yet (instance admins, token with admin_users:write)
     #[command(after_help = "\
 Nobody can sign in to the account until an admin gives it a password, a key
 or an email on /_users. Making it an instance admin and deleting it are done
@@ -81,7 +81,7 @@ Examples:
         #[command(flatten)]
         write: WriteArgs,
     },
-    /// Change your preferences (account:write) or, as an admin, a user's quota (admin:write)
+    /// Change your preferences (profile:write) or, as an admin, a user's quota (admin_users:write)
     #[command(after_help = "\
 Preferences are changed only on your own account. --storage-quota is for
 instance admins. Who is an instance admin is changed on /_users, not here.

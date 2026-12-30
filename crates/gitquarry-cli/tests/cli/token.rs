@@ -281,7 +281,21 @@ async fn edit_narrows_a_token_and_never_widens_it() {
     let edited = edit(&["--label", "ci", "--scope", "repo:read", "--path", &path]).await;
     let body = edited.ok().json();
     assert_eq!(body["label"], "ci");
-    assert_eq!(body["scopes"], serde_json::json!(["repo:read"]));
+    let held = serde_json::json!({"contents": "read", "merge_requests": "read", "releases": "read"});
+    assert_eq!(body["permissions"], held);
+    let warned = server
+        .gq_as(&writer, &["token", "edit", uid, "--scope", "repo:read"])
+        .await;
+    assert!(warned.ok().stderr.contains("`permissions`"), "{}", warned.stderr);
+    let edited = edit(&["--permission", "contents:read"]).await;
+    let held = serde_json::json!({"contents": "read"});
+    assert_eq!(edited.ok().json()["permissions"], held);
+    let viewed = server.gq_as(&writer, &["token", "view", uid]).await;
+    assert!(
+        viewed.ok().stdout.contains("May:        contents:read\n"),
+        "{}",
+        viewed.stdout
+    );
     assert_eq!(body["repos"][0]["ceiling"], other["repos"][0]["ceiling"]);
     assert_eq!(body["repos"][0]["paths"], serde_json::json!(["docs"]));
 
@@ -290,7 +304,14 @@ async fn edit_narrows_a_token_and_never_widens_it() {
     let edited = edit(&["--repo", &tier]).await;
     assert_eq!(edited.ok().json()["repos"][0]["paths"], serde_json::json!(["docs"]));
 
-    let wider = edit(&["--scope", "packages:read"]).await;
+    edit(&["--permission", "contents"]).await.exits(2);
+    edit(&["--permission", "contents:read", "--permission", "contents:write"])
+        .await
+        .exits(2);
+    edit(&["--permission", "contents:read", "--scope", "repo:read"])
+        .await
+        .exits(2);
+    let wider = edit(&["--permission", "packages:read", "--packages-in", "own"]).await;
     wider.exits(3);
     let hint = wider.json()["error"]["hint"].as_str().unwrap().to_string();
     assert!(hint.contains("/_account/pat"), "{hint}");

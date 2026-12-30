@@ -76,7 +76,7 @@ impl Repos {
     }
 
     /// `<repo>/issues/<segments>`. `GET /repos` lists nothing to a token without
-    /// a `repo:*` scope, so the repo is then looked for among those `whoami`
+    /// `contents:read`, so the repo is then looked for among those `whoami`
     /// says the token names.
     pub async fn issues_url(&self, client: &Client, repo: &str, segments: &[&str]) -> Result<Url> {
         let uid = match self.uid(client, repo).await {
@@ -118,7 +118,7 @@ async fn named_uid(client: &Client, repo: &RepoName) -> Result<Option<String>> {
     let mut cursor = None;
     loop {
         let mut body = whole_page(client, client.url(&["whoami"])?, Some(MAX_ITEMS), cursor).await?;
-        let named = &mut body["scopes"];
+        let named = &mut body["repos"];
         let items = named["items"].as_array().map(Vec::as_slice).unwrap_or_default();
         if let Some(uid) = items
             .iter()

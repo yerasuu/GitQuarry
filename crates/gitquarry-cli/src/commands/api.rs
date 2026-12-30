@@ -20,7 +20,7 @@ such as in the tag v1/rc1, is written %2F.
 
 What there is to call: `gq api GET /` lists every resource with its URL template and
 methods, and `gq api spec` prints the OpenAPI 3.1 document that describes each endpoint's
-parameters, bodies, answers, scopes and error codes. `gq api batch` runs up to 20 GETs in
+parameters, bodies, answers, permissions and error codes. `gq api batch` runs up to 20 GETs in
 one request.
 
 Examples:

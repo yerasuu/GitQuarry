@@ -22,24 +22,24 @@ gq auth status
 | Command | What it does |
 | --- | --- |
 | `gq auth login --with-token` / `status` / `logout` | Store (from stdin, checked against `/whoami`; in the system keyring if there is one), show, forget a token |
-| `gq repo list` / `view` / `create` / `fork` / `edit` | Repos the token names; create needs `repo:create`, in your namespace or a group you own (or `repo:admin` and an instance admin, in any). `edit` makes a repo private or archives it; another visibility, or unarchiving, is done in its settings on the web |
+| `gq repo list` / `view` / `create` / `fork` / `edit` | Repos the token names; create needs `repo:create`, in your namespace or a group you own (or, with `create_in` at `instance`, an instance admin in any). `edit` makes a repo private or archives it; another visibility, or unarchiving, is done in its settings on the web |
 | `gq code tree` / `cat` / `log` / `diff` / `search` | Read a repo at any revision; `cat --lines A:B`, `search` is a fixed string |
 | `gq search QUERY [--type repos\|merges\|commits\|code] [--repo NAME] [--namespace NS] [--status S]` | Search across the token's repos (`GET /_api/v1/search`); `--type code` needs `--repo` |
 | `gq code commit --branch B -m MSG --put PATH=FILE --delete PATH --move FROM=TO [--base SHA] [--create-branch]` | Commit local files to a branch that is neither the default nor protected; without `--base`, the branch's head now |
-| `gq token add-repo UID... [--ceiling TIER]` | Name repos this token created or forked in its own scope, by the uid `gq repo create` or `fork` printed (`repo:admin`, or `repo:create` made to [add what it creates](api.md#creating-repos); 32 per call, 256 per token; a repeat changes nothing) |
+| `gq token add-repo UID... [--ceiling TIER]` | Name repos this token created or forked for itself, by the uid `gq repo create` or `fork` printed (a token made to [add what it creates](api.md#creating-repos); 32 per call, 256 per token; a repeat changes nothing) |
 | `gq token audit [--since TIME] [--action ACTION]` | What this token did (`GET /_api/v1/tokens/self/audit`), newest first |
-| `gq token edit UID [--label TEXT] [--scope SCOPE]... [--repo REPO:TIER]... [--path REPO:PATH]... [--expires-days N]` | Change a token of yours, keeping its secret (`account:write`, or no scope to take from this token itself). This token must have every scope, repo, tier and path the other has, even to take from it or rename it, so it can't edit a git token. The other gets more only if this one also has all it ends up with and lasts as long, and can't be renewed past this one's expiry afterwards. The rest is done on `/_account/pat`; revoking needs only `account:write`. An admin's `admin:write` takes access or time from anyone's that this token covers |
-| `gq token renew [UID] [--days N]` / `revoke [UID] [--yes]` | Push a token's expiry to N days from now (default 90, or 30 with `repo:admin`, `repo:create` or `admin:*`), within [the maximum of what it can do](api.md#lifetime), or revoke it (asks first); this token unless a uid is given. Another token is never renewed past this one's expiry, nor can it renew itself past that date afterwards |
-| `gq token list [--user NAME]` / `view UID` | Your tokens (`account:read`), or a user's for an admin (`admin:read`) |
+| `gq token edit UID [--label TEXT] [--permission RESOURCE:LEVEL]... [--create-in PLACE]... [--groups PLACE]... [--packages-in own] [--repo REPO:TIER]... [--path REPO:PATH]... [--expires-days N]` | Change a token of yours, keeping its secret (`tokens:write`, or nothing to take from this token itself). This token must have every permission, repo, tier and path the other has, even to take from it or rename it, so it can't edit a git token. The other gets more only if this one also has all it ends up with and lasts as long, and can't be renewed past this one's expiry afterwards. The rest is done on `/_account/pat`; revoking needs only `tokens:write`. An admin's `admin_tokens:write` takes access or time from anyone's that this token covers. `PLACE` is `own` or a uid. `--scope` still takes the [older names](api.md#what-a-token-may-do) instead of `--permission`, with a warning |
+| `gq token renew [UID] [--days N]` / `revoke [UID] [--yes]` | Push a token's expiry to N days from now (default 90, or 30 for a `sensitive` or `administration` one), within [the maximum of what it can do](api.md#lifetime), or revoke it (asks first); this token unless a uid is given. Another token is never renewed past this one's expiry, nor can it renew itself past that date afterwards |
+| `gq token list [--user NAME]` / `view UID` | Your tokens (`tokens:read`), or a user's for an admin (`admin_tokens:read`) |
 | `gq user list [--username NAME]` / `view [NAME]` / `edit [NAME]` | Look users up; your own preferences (`--theme`, `--text-size`, `--density`, `--locale`); an admin's `--storage-quota BYTES\|none`. Who is an instance admin is changed on `/_users` |
-| `gq user create NAME` | Create a user (admin, `admin:write`). Nobody can sign in to a new one until an admin adds a password, a key or an email on `/_users`, where they may make it an instance admin too, and where they delete one |
-| `gq group list` / `view` / `create [--parent PATH]` / `edit` | Groups, by path; `account:read` to read them, `groups:write` to create a subgroup or edit one of yours (see [Managing groups](api.md#managing-groups)), `admin:write` for the rest. An admin deletes one on `/_groups` |
-| `gq group member add` / `edit` / `remove GROUP USER [--role ROLE]` | A group's members (its owners, with `groups:write`; neither `account:write` nor `admin:write` does it), up to `developer`: a maintainer or an owner is given, changed or removed on `/_groups` |
-| `gq mr list` / `view` / `diff` / `create` / `comment` / `review` / `edit` / `close` / `reopen` / `ready` / `draft` / `merge` | Merge requests, by number; `merge` needs a token with `repo:merge` or `repo:admin`, not just `repo:write` |
-| `gq mr issue list` / `add` / `remove MR ISSUE...` | The issues linked to a merge request; `add` takes `--close` or `--no-close`, which stands above a `closes #N` in the text (needs `tracker:write` and `repo:write`) |
+| `gq user create NAME` | Create a user (admin, `admin_users:write`). Nobody can sign in to a new one until an admin adds a password, a key or an email on `/_users`, where they may make it an instance admin too, and where they delete one |
+| `gq group list` / `view` / `create [--parent PATH]` / `edit` | Groups, by path; `groups:read` to read them, `groups:write` to create a subgroup or edit one of yours (see [Managing groups](api.md#managing-groups)), `admin_groups:write` for the rest. An admin deletes one on `/_groups` |
+| `gq group member add` / `edit` / `remove GROUP USER [--role ROLE]` | A group's members (its owners, with `groups:write`; `admin_groups:write` doesn't do it), up to `developer`: a maintainer or an owner is given, changed or removed on `/_groups` |
+| `gq mr list` / `view` / `diff` / `create` / `comment` / `review` / `edit` / `close` / `reopen` / `ready` / `draft` / `merge` | Merge requests, by number; `merge` needs a token with `merge:write`, not just `merge_requests:write` |
+| `gq mr issue list` / `add` / `remove MR ISSUE...` | The issues linked to a merge request; `add` takes `--close` or `--no-close`, which stands above a `closes #N` in the text (needs `issues:write` and `merge_requests:write`) |
 | `gq release list` / `view` / `create` / `edit` / `delete` | Releases, by tag |
-| `gq issue list` / `view` / `create` / `edit` / `close` / `reopen` | Issues, by number (`tracker:read` to read, `tracker:write` to change). `list --q QUERY --status S` takes the tracker's search syntax; `view --timeline` adds comments and events; `create` takes `--title`, `--body`, `--priority`, `--kind` and `--parent NUMBER`, which files it under that issue in the same write; `edit` takes `--title`, `--body`, `--label`, `--assignee`, `--milestone`, `--priority`, `--kind`, `--parent NUMBER\|none` (these two refused if the levels of the issue and its parent or children don't fit) and `--if-match VERSION` |
-| `gq issue kinds` | The kinds the repo's issues may have, with their levels: a child's level number must be higher than its parent's (`tracker:read`) |
+| `gq issue list` / `view` / `create` / `edit` / `close` / `reopen` | Issues, by number (`issues:read` to read, `issues:write` to change). `list --q QUERY --status S` takes the tracker's search syntax; `view --timeline` adds comments and events; `create` takes `--title`, `--body`, `--priority`, `--kind` and `--parent NUMBER`, which files it under that issue in the same write; `edit` takes `--title`, `--body`, `--label`, `--assignee`, `--milestone`, `--priority`, `--kind`, `--parent NUMBER\|none` (these two refused if the levels of the issue and its parent or children don't fit) and `--if-match VERSION` |
+| `gq issue kinds` | The kinds the repo's issues may have, with their levels: a child's level number must be higher than its parent's (`issues:read`) |
 | `gq issue comment list` / `add` / `edit` / `delete` | An issue's comments; `edit` takes `--if-match` with the comment's `etag`, `delete` asks first |
 | `gq issue related list` / `add` / `remove ISSUE OTHER...` | The issues related to one: a link both show, with no other effect |
 | `gq issue merges ISSUE` | The merge requests linked to an issue, and whether each closes it |
@@ -148,10 +148,10 @@ the item again and redo the edit. Board writes have no version; one that lost
 a race with another writer is the same exit 5. Every tracker write takes
 `--dry-run` and `--idempotency-key` like the others. A server without
 `[tracker]`, or whose tracker does not answer, exits 8 with code
-`tracker_unavailable`; a token without `tracker:read` or `tracker:write` exits
+`tracker_unavailable`; a token without `issues:read` or `issues:write` exits
 3 with code `forbidden`.
 
-**Audit.** `GET /_api/v1/tokens/self/audit` (any API token, no scope needed,
+**Audit.** `GET /_api/v1/tokens/self/audit` (any API token, no permission needed,
 rate-limited like every read) lists the writes the token itself made through
 the API, newest first: `{items: [{at, action, repo, request_id, outcome}],
 next_cursor}`. `repo` is the repo's current name (`null` for an event about
@@ -162,7 +162,7 @@ and `cursor`. Another token's events never show, nor the client address,
 user agent or details the instance-wide audit page keeps. An event about a
 repo shows only while the token may read that repo: one it names at the
 lower of its ceiling and your permission, one it created or forked but has
-not added at your permission capped by its repo scopes; a token confined to
+not added at your permission capped by its permissions; a token confined to
 paths sees only the repos it names. Revoking the token deletes its trail.
 
 **Exit codes.**
@@ -184,7 +184,7 @@ branch on the exit code and `error.code`:
 
 ```sh
 export GQ_HOST=https://git.example.com GQ_TOKEN=... GQ_REPO=team/api
-gq api spec                                    # every endpoint, its parameters and scopes
+gq api spec                                    # every endpoint, its parameters and permissions
 gq code tree src --json                        # what is there
 gq code cat src/auth.rs --lines 1:120 --json   # read a file without cloning
 gq code search "fn login" --json               # find where something lives
@@ -194,7 +194,7 @@ gq mr create --source fix-login --target main --title "Fix login redirect" --jso
 gq mr view 12 --json                           # reviews, head_sha, mergeability
 gq mr diff 12                                  # from the merge base, as a patch
 gq mr review 12 --approve --head <head_sha> --json
-gq mr merge 12 --strategy squash --dry-run --json && gq mr merge 12 --strategy squash --yes --json   # needs repo:merge
+gq mr merge 12 --strategy squash --dry-run --json && gq mr merge 12 --strategy squash --yes --json   # needs merge:write
 ```
 
 A large file comes back cut on a line boundary with `"truncated": true` and
@@ -222,13 +222,14 @@ own:
 | Expiry | Short; `gq token renew` extends it |
 
 At startup `gq mcp` asks the server what the token holds and refuses one with any
-scope but `repo:read`, `repo:write`, `tracker:read`, `tracker:write`,
-`packages:read` and `packages:write` (exit 1), with or without `--allow-write`:
-so `repo:admin`, `repo:create`, `repo:merge`, `account:*`, `admin:*` and a scope newer than
-this `gq` are refused. `repo:write` and `tracker:write` are accepted without that
-flag but no tool writes with them, and no tool uses `packages:*` at all. An agent
-that also has a shell could use any of them: leave them out. Only the tools the token can use are offered: the issue ones need a
-`tracker:*` scope, and all the others but `whoami` a `repo:*` one.
+[permission](api.md#what-a-token-may-do) but `contents`, `merge_requests`, `issues`, `releases` and
+`packages`, `read` or `write`, and `fork:write` (exit 1), with or without `--allow-write`:
+so the scopes `repo:admin`, `repo:create`, `repo:merge`, `account:*` and `admin:*`, and a permission newer than
+this `gq`, are refused. The ones that write are accepted without that
+flag but no tool writes with them, and no tool uses `releases`, `fork` or `packages` at all. The
+server has to be of the same version as `gq` or newer. An agent
+that also has a shell could use any of them: leave them out. Only the tools the token can use are offered: the issue ones need
+`issues`, the merge request ones `merge_requests` and `contents`, and all the others but `whoami` `contents`.
 
 **Client configuration.** The common form:
 
@@ -260,7 +261,7 @@ A failure to start is one line on stderr and the usual exit code; `gq mcp
 
 | Tool | Arguments (optional in brackets) | Reads |
 | --- | --- | --- |
-| `whoami` | `[limit, cursor]` | The token, its scopes and the repos it names |
+| `whoami` | `[limit, cursor]` | The token, what it may do and the repos it names |
 | `list_repos` | `[namespace, limit, cursor]` | Repos the token can read |
 | `get_repo` | `repo` | One repo |
 | `get_tree` | `repo, [path, rev, limit, cursor]` | One directory |
@@ -308,17 +309,17 @@ Answers are kept small, and say so when something is missing:
 ### Writing (--allow-write)
 
 With `"args": ["mcp", "--allow-write"]` the server also offers these tools, as
-far as the token's scopes go. Without the flag they are neither listed nor
+far as the token's permissions go. Without the flag they are neither listed nor
 callable, whatever the token holds.
 
-| Tool | Arguments (optional in brackets) | Scope | Writes |
+| Tool | Arguments (optional in brackets) | Permission | Writes |
 | --- | --- | --- | --- |
-| `create_commit` | `repo, branch, base_sha, message, changes, [create_branch, dry_run]` | `repo:write` | One commit on a branch |
-| `create_merge_request` | `repo, source_branch, target_branch, [source_repo, title, description, dry_run]` | `repo:write` | A merge request; `source_repo` is the fork the source branch is in |
-| `comment_merge_request` | `repo, number, body, [dry_run]` | `repo:write` | A comment on its thread |
-| `create_issue` | `repo, title, [body, kind, parent, dry_run]` | `tracker:write` | An issue, filed under `parent` when given |
-| `comment_issue` | `repo, number, body, [dry_run]` | `tracker:write` | A comment |
-| `set_issue_parent` | `repo, number, parent, [dry_run]` | `tracker:write` | The issue's parent, in place of the one it has; `parent` 0 clears it |
+| `create_commit` | `repo, branch, base_sha, message, changes, [create_branch, dry_run]` | `contents:write` | One commit on a branch |
+| `create_merge_request` | `repo, source_branch, target_branch, [source_repo, title, description, dry_run]` | `merge_requests:write` | A merge request; `source_repo` is the fork the source branch is in |
+| `comment_merge_request` | `repo, number, body, [dry_run]` | `merge_requests:write` | A comment on its thread |
+| `create_issue` | `repo, title, [body, kind, parent, dry_run]` | `issues:write` | An issue, filed under `parent` when given |
+| `comment_issue` | `repo, number, body, [dry_run]` | `issues:write` | A comment |
+| `set_issue_parent` | `repo, number, parent, [dry_run]` | `issues:write` | The issue's parent, in place of the one it has; `parent` 0 clears it |
 
 There is no tool to merge, review, close, edit a text or delete, nor for
 releases, settings or tokens. They act as the token's owner, and each write is audited
@@ -350,10 +351,6 @@ The tools are marked with MCP annotations (`readOnlyHint` false, and
 branch, and on `set_issue_parent`, which replaces the parent), which clients use to decide what to confirm. They are hints, not a
 barrier: keep the confirmation of these tools on, and read what is about to be
 published.
-
-On a server where `repo:write` alone can merge (one with no `repo:merge` scope),
-an agent with a shell could take the token from its environment and merge through
-the API, though no tool here does.
 
 **What to watch for.** Files, commit messages, descriptions, issues and
 comments are written by other people (whoever can open an issue on a repo can

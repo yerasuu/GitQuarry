@@ -221,7 +221,8 @@ async fn a_client_of_the_current_revision_needs_no_handshake() {
 
     let whoami = session.ok("whoami", json!({})).await;
     assert_eq!(whoami["user"]["username"], "alice");
-    assert_eq!(whoami["token"]["scopes"], json!(["repo:read"]));
+    let held = json!({"contents": "read", "merge_requests": "read", "releases": "read"});
+    assert_eq!(whoami["token"]["permissions"], held);
 
     session
         .write(&json!({
@@ -496,7 +497,7 @@ async fn a_token_confined_to_paths_reads_only_those() {
     let mut session = Session::spawn(&server, &token, &[]);
 
     let whoami = session.ok("whoami", json!({})).await;
-    assert_eq!(whoami["scopes"]["items"][0]["paths"], json!(["src"]));
+    assert_eq!(whoami["repos"]["items"][0]["paths"], json!(["src"]));
     session.ok("get_tree", json!({"repo": REPO, "path": "src"})).await;
     session
         .ok("get_blob", json!({"repo": REPO, "path": "src/lib.rs"}))
@@ -670,25 +671,33 @@ async fn only_what_the_token_can_use_is_offered() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_token_with_a_scope_no_tool_needs_is_refused_at_startup() {
+async fn a_token_with_a_permission_no_tool_needs_is_refused_at_startup() {
     let server = Server::start().await;
-    for scope in [
-        ApiScope::RepoAdmin,
-        ApiScope::AccountRead,
-        ApiScope::AccountWrite,
-        ApiScope::AdminRead,
-        ApiScope::AdminWrite,
+    for (scope, refused) in [
+        (ApiScope::RepoAdmin, "merge:write, repo:create, settings:write"),
+        (ApiScope::RepoMerge, "merge:write"),
+        (ApiScope::RepoCreate, "repo:create"),
+        (ApiScope::AccountRead, "groups:read, profile:read, tokens:read"),
+        (ApiScope::AccountWrite, "groups:read, profile:write, tokens:write"),
+        (
+            ApiScope::AdminRead,
+            "admin_groups:read, admin_tokens:read, admin_users:read",
+        ),
+        (
+            ApiScope::AdminWrite,
+            "admin_groups:write, admin_tokens:write, admin_users:write",
+        ),
     ] {
         let token = server.token_with(&[REPO], &[ApiScope::RepoRead, scope], &[]).await;
         let run = server.gq_as(&token, &["mcp"]).await;
         run.exits(1);
         assert_eq!(run.stdout, "");
-        assert!(run.stderr.contains(scope.as_str()), "{}", run.stderr);
+        assert!(run.stderr.contains(refused), "{}", run.stderr);
     }
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn package_scopes_are_accepted_and_add_no_tool() {
+async fn package_permissions_are_accepted_and_add_no_tool() {
     let server = Server::start().await;
     let token = server
         .token_with(

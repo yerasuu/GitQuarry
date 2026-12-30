@@ -29,11 +29,11 @@ impl Tier {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Your tokens (account:read), or a user's as an admin (admin:read); never a secret
+    /// Your tokens (tokens:read), or a user's as an admin (admin_tokens:read); never a secret
     #[command(after_help = "\
 Lists every token of yours, this one marked current: git and API tokens,
-their scopes, repos and expiry. --user lists another user's, for an
-instance admin with admin:read.
+what they may do and until when. --user lists another user's, for an
+instance admin with admin_tokens:read.
 
 Examples:
   gq token list
@@ -45,13 +45,13 @@ Examples:
         #[command(flatten)]
         page: PageArgs,
     },
-    /// Show one token by uid: label, kind, scopes, repos, expiry, last use
+    /// Show one token by uid: label, kind, permissions, repos, expiry, last use
     #[command(after_help = "Examples:\n  gq token view <uid> --json")]
     View {
         /// The token's uid, as `gq token list` shows it
         uid: String,
     },
-    /// Name repos this token created or forked in its own scope (repo:admin, or a repo:create that adds them)
+    /// Name repos this token created or forked for itself (a token whose adds_created is true)
     #[command(after_help = "\
 Only repos this very token created or forked can be added; any other repo
 answers not found. A repo is given by the uid `gq repo create` or `gq repo
@@ -92,23 +92,26 @@ Examples:
         #[command(flatten)]
         page: PageArgs,
     },
-    /// Change a token of yours that has no more than this one, keeping its secret (account:write)
+    /// Change a token of yours that has no more than this one, keeping its secret (tokens:write)
     #[command(after_help = "\
-Changes what is given and leaves the rest. Any --repo, or any --scope, takes
-the place of all the token has; --path takes the place of one repo's paths.
-This token must have every scope, repo, tier and path the other has, even to
-take from it or rename it, so it never edits a git token. A new scope or repo,
-a higher tier, another path or a later expiry is refused unless this token
+Changes what is given and leaves the rest. Any --repo, or any --permission,
+takes the place of all the token has; --path takes the place of one repo's paths.
+This token must have every permission, repo, tier and path the other has, even to
+take from it or rename it, so it never edits a git token. A new permission or
+repo, a higher tier, another path or a later expiry is refused unless this token
 also has all that the other ends up with and expires no sooner, and no token
 renews the other past this one's expiry afterwards. No token gives itself
-more, though it takes from itself with no scope. For the rest open
+more, though it takes from itself with none. For the rest open
 /_account/pat, or revoke the other. An expired token can't be edited.
-`gq token view UID` shows what one has. An instance admin with admin:write
-takes access or time from anyone's token this one covers, and leaves its label.
+`gq token view UID` shows what one has. An instance admin with
+admin_tokens:write takes access or time from anyone's token this one covers, and leaves its label.
+
+repo:create, groups and packages are held somewhere: --create-in, --groups and
+--packages-in say where, and are needed when the token gets the permission.
 
 Examples:
   gq token edit <uid> --label ci
-  gq token edit <uid> --scope repo:read --expires-days 7 --dry-run
+  gq token edit <uid> --permission contents:read --expires-days 7 --dry-run
   gq token edit <uid> --repo team/web:developer --repo team/api:reporter
   gq token edit <uid> --repo team/web:reporter --path team/web:docs")]
     Edit {
@@ -117,8 +120,20 @@ Examples:
         /// Its new label
         #[arg(long, value_name = "TEXT")]
         label: Option<String>,
-        /// A scope it is to have, such as repo:read; repeat for each one
-        #[arg(long = "scope", value_name = "SCOPE")]
+        /// A permission it is to have, such as contents:read; repeat for each one
+        #[arg(long = "permission", value_name = "RESOURCE:LEVEL", value_parser = parse_permission)]
+        permissions: Vec<(String, String)>,
+        /// Where it creates repos: `own`, or the uid of a group or of its owner; repeat for each uid
+        #[arg(long, value_name = "PLACE")]
+        create_in: Vec<String>,
+        /// Which groups it reaches: `own`, or a group's uid; repeat for each uid
+        #[arg(long, value_name = "PLACE")]
+        groups: Vec<String>,
+        /// Which packages it reaches: `own`
+        #[arg(long, value_name = "PLACE")]
+        packages_in: Vec<String>,
+        /// The older name of what --permission gives, such as repo:read; repeat for each one
+        #[arg(long = "scope", value_name = "SCOPE", conflicts_with_all = ["permissions", "create_in", "groups", "packages_in"])]
         scopes: Vec<String>,
         /// A repo it is to have, by uid or namespace/name, and the most it may do there; repeat for each one
         #[arg(long = "repo", value_name = "REPO:TIER", value_parser = parse_repo_tier)]
@@ -132,19 +147,19 @@ Examples:
         #[command(flatten)]
         write: WriteArgs,
     },
-    /// Push a token's expiry to N days from now (default 90, or 30 with repo:admin, repo:create or admin:*)
+    /// Push a token's expiry to N days from now (default 90, or 30 for a sensitive or an administration one)
     #[command(after_help = "\
 Sets the expiry, it doesn't add to it: fewer days than the token has left
 shorten it. The server refuses more days than its maximum for what the token
-can do (30 with admin:read or admin:write, 90 with repo:admin or repo:create, 365 for the
-rest, unless the operator set others), and never renews past the token's
+can do, the `class` of `gq token view` (30 for administration, 90 for sensitive,
+365 for normal, unless the operator set others), and never renews past the token's
 creation plus that maximum, nor past the expiry an edit cut it to. The default
-stops at both. Scopes, repos and paths never change. An expired token can't
+stops at both. Permissions, repos and paths never change. An expired token can't
 renew itself: mint a new one on /_account/pat, or with `gitquarry token create`
 on the server.
 
-With a uid, another token of yours (account:write), and only one that
-reaches no further than this one: no scope, repo, ceiling or path it lacks.
+With a uid, another token of yours (tokens:write), and only one that
+reaches no further than this one: no permission, repo, ceiling or path it lacks.
 Never past this one's own expiry: more days are refused, and the default stops
 there. From then on no token, itself included, renews the other past that date.
 
@@ -167,8 +182,8 @@ Every later request with the token fails as an unknown token would, this
 command included. The token stays in gq's config until `gq auth logout`.
 --dry-run checks the token and revokes nothing, and needs no --yes.
 
-With a uid, another token of yours (account:write), or anyone's for an
-instance admin (admin:write).
+With a uid, another token of yours (tokens:write), or anyone's for an
+instance admin (admin_tokens:write).
 
 Examples:
   gq token revoke --dry-run
@@ -182,6 +197,12 @@ Examples:
         #[command(flatten)]
         write: WriteArgs,
     },
+}
+
+fn parse_permission(raw: &str) -> std::result::Result<(String, String), String> {
+    raw.split_once(':')
+        .map(|(resource, level)| (resource.to_string(), level.to_string()))
+        .ok_or_else(|| format!("`{raw}` is not RESOURCE:LEVEL"))
 }
 
 fn parse_repo_tier(raw: &str) -> std::result::Result<(String, Tier), String> {
@@ -260,12 +281,12 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
                             output::field(token, "uid"),
                             label,
                             output::field(token, "kind"),
-                            output::list(token, "scopes"),
+                            output::permissions(token),
                             output::field(token, "expires_at"),
                         ]
                     })
                     .collect();
-                output::table(&["UID", "LABEL", "KIND", "SCOPES", "EXPIRES"], &rows)
+                output::table(&["UID", "LABEL", "KIND", "MAY", "EXPIRES"], &rows)
             });
             ctx.out.more(&body);
         }
@@ -312,6 +333,10 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
         Command::Edit {
             uid,
             label,
+            permissions,
+            create_in,
+            groups,
+            packages_in,
             scopes,
             repos,
             paths,
@@ -321,6 +346,31 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
             let mut fields = Map::new();
             if let Some(label) = label {
                 fields.insert("label".into(), json!(label));
+            }
+            if !permissions.is_empty() {
+                let given = permissions.len();
+                let permissions: BTreeMap<_, _> = permissions.into_iter().collect();
+                if permissions.len() != given {
+                    return Err(Error::usage(
+                        "--permission names a resource twice: give it one level, and `write` includes `read`",
+                    ));
+                }
+                fields.insert("permissions".into(), json!(permissions));
+            }
+            for (key, given) in [
+                ("create_in", create_in),
+                ("groups", groups),
+                ("packages_in", packages_in),
+            ] {
+                match given.as_slice() {
+                    [] => {}
+                    [all] if matches!(all.as_str(), "own" | "instance") => {
+                        fields.insert(key.into(), json!(all));
+                    }
+                    uids => {
+                        fields.insert(key.into(), json!({ "listed": uids }));
+                    }
+                }
             }
             if !scopes.is_empty() {
                 fields.insert("scopes".into(), json!(scopes));
@@ -334,7 +384,7 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
             }
             if fields.is_empty() {
                 return Err(Error::usage(
-                    "nothing to change: give --label, --scope, --repo, --path or --expires-days",
+                    "nothing to change: give --label, --permission, --repo, --path or --expires-days",
                 ));
             }
             let url = client.url(&["tokens", &uid])?;
@@ -472,7 +522,11 @@ fn describe(token: &Value) -> String {
         format!("Uid:        {}", output::field(token, "uid")),
         format!("Owner:      {}", output::field(token, "owner_uid")),
         format!("Kind:       {}", output::field(token, "kind")),
-        format!("Scopes:     {}", output::list(token, "scopes")),
+        format!("May:        {}", output::permissions(token)),
+        format!("Class:      {}", output::field(token, "class")),
+        format!("Creates in: {}", output::places(token, "create_in")),
+        format!("Groups:     {}", output::places(token, "groups")),
+        format!("Packages:   {}", output::places(token, "packages_in")),
         format!("Expires:    {}", output::field(token, "expires_at")),
         format!("Last used:  {}", output::field(token, "last_used_at")),
         String::new(),
