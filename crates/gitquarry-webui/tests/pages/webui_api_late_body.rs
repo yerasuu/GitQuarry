@@ -12,7 +12,7 @@ use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission};
 use gitquarry_core::domain::{release, repo};
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_i18n::Locale;
-use gitquarry_test_support::{Page, Work, account, ctx, git, send, user};
+use gitquarry_test_support::{Page, Work, account, ctx, git, send, set_admin, user};
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -183,7 +183,8 @@ async fn an_admin_demoted_before_the_body_is_in_creates_no_account() {
     let (_, secret) = w.token("root", ApiScope::AdminWrite).await;
     let elsewhere = Arc::clone(&w.elsewhere);
     let demote = async move {
-        let _ = accounts::toggle_admin(&elsewhere, "root", Locale::En).await.unwrap();
+        // The token too is revoked when the role is taken off, but maybe not yet.
+        set_admin(&elsewhere, "root", false).await;
     };
     let request = Request::post("/_api/v1/users")
         .header(header::AUTHORIZATION, format!("Bearer {secret}"))

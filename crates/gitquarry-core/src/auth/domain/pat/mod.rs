@@ -35,6 +35,7 @@ use crate::unwritten::Unwritten;
 use crate::validate;
 use anyhow::{Context, Result};
 use gitquarry_wire::time::unix_secs;
+use gitquarry_wire::without_contents;
 use s3db::{Backend, Cipher, Entity, txn};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -942,8 +943,65 @@ pub async fn revoke(ctx: &AppContext, owner_uid: &Uid, uid: &str, caller_is_admi
     if &token.owner_uid != owner_uid && !caller_is_admin {
         return Ok(());
     }
+    delete(ctx, &token).await?;
+    forget_revoked(ctx.backend().as_ref(), &ctx.cipher)
+        .await
+        .context(ArchivedTokenKept)
+}
+
+/// Revokes, whole, every token of `owner_uid` with a permission over the instance,
+/// for when they aren't an instance admin: it would do all it says again the day
+/// they were made one. Adds each to `revoked` as it goes, also when it fails.
+/// Whoever asked has to audit them ([`record_revoked`]).
+///
+/// The archived copies of revoked tokens open nothing, so not purging them now is
+/// only logged: the next revocation retries it.
+///
+/// # Errors
+///
+/// One of them may still be stored. The rest are revoked all the same.
+pub(in crate::auth) async fn revoke_administering(
+    ctx: &AppContext,
+    owner_uid: &Uid,
+    revoked: &mut Vec<PersonalAccessToken>,
+) -> Result<()> {
+    let tokens = access::read_every_token_of(ctx.latest_backend().as_ref(), &ctx.cipher, owner_uid).await?;
+    let mut kept = None;
+    let before = revoked.len();
+    for token in tokens {
+        if !token.api.as_ref().is_some_and(ApiGrant::administers_instance) {
+            continue;
+        }
+        match delete(ctx, &token).await {
+            Ok(()) => revoked.push(token),
+            Err(e) => {
+                // A bucket can delete it and lose the answer: no retry would find it to audit.
+                let left = access::get_pat(ctx.latest_backend().as_ref(), &ctx.cipher, token.uid.as_str()).await;
+                if matches!(left, Ok(None)) {
+                    revoked.push(token);
+                } else {
+                    kept = Some(e.context(format!("token {}", token.uid)));
+                }
+            }
+        }
+    }
+    if revoked.len() > before
+        && let Err(e) = forget_revoked(ctx.backend().as_ref(), &ctx.cipher).await
+    {
+        tracing::warn!(target: "gitquarry_core::pat", error = %without_contents(&e), "archived copies of revoked tokens not purged");
+    }
+    kept.map_or(Ok(()), Err)
+}
+
+/// Deletes `token`, which stops opening anything with that, and what is kept about
+/// it but the copy s3db archives, which [`forget_revoked`] purges.
+///
+/// # Errors
+///
+/// It is still stored.
+async fn delete(ctx: &AppContext, token: &PersonalAccessToken) -> Result<()> {
     PersonalAccessToken::COLLECTION
-        .delete(ctx.backend().as_ref(), &ctx.cipher, uid)
+        .delete(ctx.backend().as_ref(), &ctx.cipher, token.uid.as_str())
         .await
         .context("couldn't delete the token, it is still active")?;
     // Found again by the archived copy.
@@ -951,9 +1009,7 @@ pub async fn revoke(ctx: &AppContext, owner_uid: &Uid, uid: &str, caller_is_admi
     access::remove_owner_index(ctx.backend().as_ref(), &ctx.cipher, &token.owner_uid, &token.uid).await;
     access::clear_created_repos(ctx.backend().as_ref(), &ctx.cipher, &token.uid).await;
     token_audit::clear(ctx.backend().as_ref(), &ctx.cipher, &token.uid).await;
-    forget_revoked(ctx.backend().as_ref(), &ctx.cipher)
-        .await
-        .context(ArchivedTokenKept)
+    Ok(())
 }
 
 impl HashedToken for PersonalAccessToken {

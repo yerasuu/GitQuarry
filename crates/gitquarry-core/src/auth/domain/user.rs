@@ -6,9 +6,10 @@
 //! agnostic, `anyhow::Result`, no CSRF/session/audit concerns.
 
 use super::claims::mark_attempt;
+use super::pat;
 use crate::app::AppContext;
 use crate::auth::access;
-use crate::auth::entities::{Permission, SavedFilter, User, UserIndexes};
+use crate::auth::entities::{Permission, PersonalAccessToken, SavedFilter, User, UserIndexes};
 use crate::auth::federation_token::{self, ArchivedCopies};
 use crate::auth::username_lookups::Lookup;
 use crate::crypto::Cipher;
@@ -721,10 +722,67 @@ pub async fn set_storage_quota(
     access::put_user(ctx.backend().as_ref(), &ctx.cipher, &user, etag.as_deref()).await
 }
 
-pub async fn toggle_admin(ctx: &AppContext, username: &str, locale: gitquarry_i18n::Locale) -> Result<Cas> {
-    let (mut user, etag) = require_user(ctx, username, locale).await?;
-    user.is_admin = !user.is_admin;
-    access::put_user(ctx.backend().as_ref(), &ctx.cipher, &user, etag.as_deref()).await
+/// Context of the error of [`set_admin`] that left tokens with permissions over the
+/// instance to somebody who isn't an instance admin. They do nothing meanwhile, and
+/// [`set_admin`] makes nobody an admin before they are gone.
+#[derive(Debug, Clone, Copy)]
+pub struct AdminTokensKept;
+
+impl std::fmt::Display for AdminTokensKept {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "the account is no instance admin, but some of its tokens with admin permissions couldn't be revoked: they \
+             do nothing meanwhile, and taking the role off again retries",
+        )
+    }
+}
+
+/// Makes `username` an instance admin or, with `on` unset, no longer one. Either
+/// can be repeated.
+///
+/// Whoever stops being one loses their tokens with permissions over the instance
+/// ([`pat::revoke_administering`]), whole, once the role is gone and no other can be
+/// made. Those left by a failure, or by a request that was making one meanwhile, go
+/// before the account is an admin again, or it doesn't become one: otherwise they
+/// would work again, forgotten. Adds them all to `revoked`, also when it fails:
+/// whoever asked has to audit them ([`pat::record_revoked`]).
+///
+/// # Errors
+///
+/// `username` doesn't exist, the bucket failed, or the record keeps changing under
+/// every attempt. [`AdminTokensKept`], with the account no admin whichever was asked.
+pub async fn set_admin(
+    ctx: &AppContext,
+    username: &str,
+    on: bool,
+    revoked: &mut Vec<PersonalAccessToken>,
+    locale: gitquarry_i18n::Locale,
+) -> Result<()> {
+    const MAX_ATTEMPTS: u32 = 5;
+    for attempt in 1..=MAX_ATTEMPTS {
+        // A cached record could say that the role is already as asked.
+        let (user, etag) = access::get_user(ctx.latest_backend().as_ref(), &ctx.cipher, username).await?;
+        let mut user = user.with_context(|| gitquarry_i18n::shared::auth::user_not_found(locale, username))?;
+        if user.is_admin != on {
+            if on {
+                pat::revoke_administering(ctx, &user.uid, revoked)
+                    .await
+                    .context(AdminTokensKept)?;
+            }
+            user.is_admin = on;
+            if access::put_user(ctx.backend().as_ref(), &ctx.cipher, &user, etag.as_deref()).await? == Cas::Conflict {
+                crate::storage::cas_retry_backoff(attempt).await;
+                continue;
+            }
+        }
+        if !on {
+            pat::revoke_administering(ctx, &user.uid, revoked)
+                .await
+                .context(AdminTokensKept)?;
+        }
+        return Ok(());
+    }
+    bail!("{}", gitquarry_i18n::shared::cas_conflict(locale))
 }
 
 /// One account-level display default, as `/_account/appearance` sets it.
@@ -759,7 +817,7 @@ pub fn set_preference(user: &mut User, preference: Preference<'_>, locale: gitqu
     Ok(())
 }
 
-/// Same shape as [`toggle_admin`] — a separate, narrower delegation (peer
+/// Beside [`set_admin`], a separate, narrower delegation (peer
 /// link/unlink/ban/access-level management, `/_peers`) rather than full
 /// `is_admin` (`docs/federation-binary-split-concept.md` section 6).
 pub async fn toggle_federation_moderator(

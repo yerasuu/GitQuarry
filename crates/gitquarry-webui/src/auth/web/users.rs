@@ -23,9 +23,10 @@ use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain;
+use gitquarry_core::auth::domain::pat::EditedBy;
 use gitquarry_core::auth::domain::token_revocations;
-use gitquarry_core::auth::domain::user::{AlreadyClaimed, ArchivedCredentialsKept, AvatarImageKept};
-use gitquarry_core::auth::entities::{Permission, User};
+use gitquarry_core::auth::domain::user::{AdminTokensKept, AlreadyClaimed, ArchivedCredentialsKept, AvatarImageKept};
+use gitquarry_core::auth::entities::{Permission, PersonalAccessToken, User};
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::settings;
 use gitquarry_core::storage::uid::Uid;
@@ -179,9 +180,9 @@ pub struct UsersForm {
     #[serde(default)]
     pub password: String,
     /// Checkbox (`"1"` when checked, absent/empty otherwise) — only read by
-    /// `add_user`; toggling an existing user's admin flag is its own action
-    /// (`toggle_admin`) so it can't be flipped by accident on an unrelated
-    /// edit either.
+    /// `add_user` and by `toggle_admin`, its own action so an existing user's admin
+    /// flag can't be flipped by accident on an unrelated edit. That one takes it as
+    /// what the user is to be, whatever they are by now: the card may be old.
     #[serde(default)]
     pub is_admin: String,
     /// `mirror::gc::parse_size` syntax (e.g. `"5G"`) — only read by
@@ -227,14 +228,16 @@ async fn is_account_of(ctx: &gitquarry_core::app::AppContext, me: Option<&User>,
     matches!(named, Ok((Some(named), _etag)) if named.uid == me.uid)
 }
 
-/// What to tell of a delete that left something behind in the bucket, `None` if
-/// the user wasn't deleted.
-fn kept_after_delete(e: &AppError, form: &UsersForm, locale: gitquarry_i18n::Locale) -> Option<String> {
+/// What to tell of a delete, or a change of the admin role, that left something
+/// behind in the bucket; `None` for any other failure.
+fn kept_after_change(e: &AppError, form: &UsersForm, locale: gitquarry_i18n::Locale) -> Option<String> {
     use gitquarry_i18n::web::auth::users as t;
     if e.is::<AvatarImageKept>() {
         Some(t::avatar_image_kept(locale, &form.username))
     } else if e.is::<ArchivedCredentialsKept>() {
         Some(t::archived_credentials_kept(locale, &form.username))
+    } else if e.is::<AdminTokensKept>() {
+        Some(t::admin_tokens_kept(locale, &form.username))
     } else {
         None
     }
@@ -257,10 +260,13 @@ pub(crate) async fn handler_users_post(
         // A new user may come without a key, which has no fingerprint to record.
         "add_pubkey" | "add_user" => access::key_fingerprint(form.pubkey.trim()).ok(),
         "remove_pubkey" => Some(form.fingerprint.clone()),
+        "toggle_admin" => Some(format!("is_admin={}", form.is_admin == "1")),
         _ => None,
     };
 
     let mut revocations = Vec::new();
+    let mut revoked = Vec::new();
+    let mut by = EditedBy::Session;
     let confirmed = if form.action == "delete_user" && is_account_of(&ctx, me.as_ref(), &form.username).await {
         Err(gitquarry_i18n::web::auth::users::cannot_delete_own_account(locale))
     } else if needs_confirmation(&form.action) {
@@ -271,8 +277,9 @@ pub(crate) async fn handler_users_post(
     let applied = match confirmed {
         Err(message) => Ok(Err(message)),
         Ok(confirmed) => {
+            by = confirmed.by();
             let mut unwritten = false;
-            let applied = apply_users_action(&ctx, &form, locale, &mut unwritten, &mut revocations).await;
+            let applied = apply_users_action(&ctx, &form, locale, &mut unwritten, &mut revocations, &mut revoked).await;
             let unwritten = unwritten || matches!(applied, Ok(Ok(Cas::Conflict)));
             confirmed.give_back_if(&ctx, unwritten).await;
             applied
@@ -289,21 +296,27 @@ pub(crate) async fn handler_users_post(
         )
         .await;
     }
+    for token in &revoked {
+        domain::pat::record_revoked(&ctx, &actor, token, by).await;
+    }
     let action_result = match applied {
         Err(e) => {
-            let Some(kept) = kept_after_delete(&e, &form, locale) else {
+            let Some(kept) = kept_after_change(&e, &form, locale) else {
                 return Err(e);
             };
-            // The user is gone all the same, and the audit log has to say so.
-            gitquarry_core::storage::audit::record(
-                ctx.backend().as_ref(),
-                &ctx.cipher,
-                &actor,
-                "user.delete_user",
-                &form.username,
-                None,
-            )
-            .await;
+            // The user is gone, or no admin, all the same, and the audit log has to say
+            // so. One who was to be made an admin is what they were.
+            if !(form.action == "toggle_admin" && form.is_admin == "1") {
+                gitquarry_core::storage::audit::record(
+                    ctx.backend().as_ref(),
+                    &ctx.cipher,
+                    &actor,
+                    &format!("user.{}", form.action),
+                    &form.username,
+                    audit_detail.clone(),
+                )
+                .await;
+            }
             Err(kept)
         }
         Ok(applied) => applied,
@@ -484,13 +497,15 @@ async fn taken_refusal(
 /// which a name that is taken doesn't say: the account may have been created and
 /// removed again to find out. Adds to `revocations` what a user creation or deletion did to federation
 /// tokens, also when it fails, for the caller to audit: a rejected creation
-/// comes back as its message alone.
+/// comes back as its message alone. So does it to `revoked` the access tokens that a
+/// change of the admin role revoked.
 pub(crate) async fn apply_users_action(
     ctx: &gitquarry_core::app::AppContext,
     form: &UsersForm,
     locale: gitquarry_i18n::Locale,
     unwritten: &mut bool,
     revocations: &mut Vec<token_revocations::Entry>,
+    revoked: &mut Vec<PersonalAccessToken>,
 ) -> Result<Result<Cas, String>, AppError> {
     Ok(match form.action.as_str() {
         "add_user" => {
@@ -555,9 +570,13 @@ pub(crate) async fn apply_users_action(
                 .await
                 .map_err(|e| e.to_string())
         }
-        "toggle_admin" => domain::user::toggle_admin(ctx, &form.username, locale)
-            .await
-            .map_err(|e| e.to_string()),
+        "toggle_admin" => {
+            match domain::user::set_admin(ctx, &form.username, form.is_admin == "1", revoked, locale).await {
+                Ok(()) => Ok(Cas::Ok),
+                Err(e) if e.is::<AdminTokensKept>() => return Err(e.into()),
+                Err(e) => Err(e.to_string()),
+            }
+        }
         "toggle_federation_moderator" => domain::user::toggle_federation_moderator(ctx, &form.username, locale)
             .await
             .map_err(|e| e.to_string()),
@@ -720,6 +739,7 @@ fn render_user(user: &User, repo_names: &HashMap<Uid, (String, String)>, forms: 
                     form method="post" action="/_users" class="inline-form" data-async data-async-target=(card_target) data-confirm=(if user.is_admin { t::remove_admin_confirm(locale, &user.username) } else { t::make_admin_confirm(locale, &user.username) }) {
                         (PreEscaped(csrf))
                         input type="hidden" name="user_action" value="toggle_admin";
+                        input type="hidden" name="is_admin" value=(if user.is_admin { "0" } else { "1" });
                         input type="hidden" name="username" value=(user.username);
                         (confirm.inline(locale))
                         button type="submit" { (if user.is_admin { t::remove_admin_button(locale) } else { t::make_admin_button(locale) }) }

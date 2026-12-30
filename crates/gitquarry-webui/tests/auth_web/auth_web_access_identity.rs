@@ -15,7 +15,7 @@ use gitquarry_i18n::Locale::En;
 use gitquarry_test_support::authenticator::live_code;
 use gitquarry_test_support::interrupted::{Before, Interrupted};
 use gitquarry_test_support::undeletable::Undeletable;
-use gitquarry_test_support::{PASSWORD, Session, ctx, send};
+use gitquarry_test_support::{PASSWORD, Session, ctx, send, set_admin};
 use gitquarry_wire::time::unix_secs;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -32,7 +32,7 @@ const OTHERS_KEY: &str =
 async fn admins() -> Env {
     let env = Env::new().await;
     for name in ["pass", "code", "key", "oidc", "nothing"] {
-        let _ = domain::user::toggle_admin(&env.ctx, name, En).await.unwrap();
+        set_admin(&env.ctx, name, true).await;
     }
     env.set_totp("other", true).await;
     let _ = domain::user::add_pubkey(&env.ctx, "other", OTHERS_KEY, En)
@@ -81,7 +81,7 @@ async fn no_kind_of_admin_changes_an_account_unconfirmed() {
                 ("disable_totp", "other", "", ""),
                 ("add_pubkey", "other", "pubkey", PUBKEY),
                 ("remove_pubkey", "other", "fingerprint", fingerprint.as_str()),
-                ("toggle_admin", "other", "", ""),
+                ("toggle_admin", "other", "is_admin", "1"),
                 ("toggle_federation_moderator", "other", "", ""),
                 ("remove_repo_perm", "other", "repo", "*"),
                 ("delete_user", "other", "", ""),
@@ -276,7 +276,7 @@ async fn a_group_role_is_given_and_taken_only_once_confirmed() {
         .await
         .unwrap()
         .unwrap();
-    let _ = domain::user::toggle_admin(&env.ctx, "pass", En).await.unwrap();
+    set_admin(&env.ctx, "pass", false).await;
     let roles = async || {
         let (group, _etag) = access::get_group(env.ctx.backend().as_ref(), &env.ctx.cipher, "acme")
             .await

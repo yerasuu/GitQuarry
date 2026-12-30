@@ -11,6 +11,8 @@ use super::{operator, public_key, secret_input};
 use anyhow::{Context, Result, bail, ensure};
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
+use gitquarry_core::auth::domain::pat::{self, EditedBy};
+use gitquarry_core::auth::domain::user::AdminTokensKept;
 use gitquarry_core::auth::domain::{passkey, user};
 use gitquarry_core::auth::entities::User;
 use gitquarry_core::mirror::gc::parse_size;
@@ -72,6 +74,9 @@ it away. 'email add' and 'email remove' are for the other addresses.
 
 'permission set' grants a repo to the account, or with '*' every repo. The
 tiers are guest, reporter, developer, maintainer and owner.
+
+'admin set NAME off' also revokes their access tokens with any admin_*
+permission, whole. If it can't revoke them all, run it again.
 
 'moderator' may manage the linked instances without being an admin.";
 
@@ -265,11 +270,10 @@ pub async fn run(rest: &[String]) -> Result<()> {
         }
         "admin set" => {
             let on = args::on_off(&args.value()?)?;
-            if on == account.is_admin {
-                return already(&username, "admin", on);
+            match set_admin(&ctx, &account, on).await? {
+                Some(done) => done,
+                None => return already(&username, "admin", on),
             }
-            saved(user::toggle_admin(&ctx, &username, Locale::En).await?)?;
-            Done::new("user.toggle_admin", format!("admin: {}", shown_on_off(on)))
         }
         "moderator set" => {
             let on = args::on_off(&args.value()?)?;
@@ -345,6 +349,42 @@ fn already(username: &str, what: &str, on: bool) -> Result<()> {
     // stderr, not tracing: for the person at the terminal, like every outcome here.
     eprintln!("'{username}': {what} is already {}", shown_on_off(on));
     Ok(())
+}
+
+/// `None` if there was nothing to change. Not said before trying: taking the role
+/// off somebody without it revokes the tokens an earlier try couldn't.
+async fn set_admin(ctx: &AppContext, account: &User, on: bool) -> Result<Option<Done>> {
+    let mut revoked = Vec::new();
+    let set = user::set_admin(ctx, &account.username, on, &mut revoked, Locale::En).await;
+    for token in &revoked {
+        pat::record_revoked(ctx, &operator::actor(), token, EditedBy::Operator).await;
+    }
+    let detail = format!("is_admin={on}");
+    if let Err(e) = set {
+        if account.is_admin && !on && e.is::<AdminTokensKept>() {
+            audit::record(
+                ctx.backend().as_ref(),
+                &ctx.cipher,
+                &operator::actor(),
+                "user.toggle_admin",
+                &account.username,
+                Some(detail),
+            )
+            .await;
+        }
+        return Err(e);
+    }
+    if account.is_admin == on && revoked.is_empty() {
+        return Ok(None);
+    }
+    let said = match revoked.len() {
+        0 => format!("admin: {}", shown_on_off(on)),
+        tokens => format!(
+            "admin: {}, {tokens} token(s) with admin permissions revoked",
+            shown_on_off(on)
+        ),
+    };
+    Ok(Some(Done::new("user.toggle_admin", said).detail(detail)))
 }
 
 async fn add_ssh_key(ctx: &AppContext, account: &User, args: &mut Args) -> Result<Done> {

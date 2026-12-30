@@ -7,6 +7,7 @@ mod auth_access_pubkey;
 mod auth_access_quota;
 mod auth_access_repo_index;
 mod auth_access_users;
+mod auth_admin_role;
 mod auth_domain_claim_races;
 mod auth_domain_claims;
 mod auth_domain_delete_refused;

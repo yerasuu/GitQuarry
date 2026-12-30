@@ -13,10 +13,12 @@ use crate::migrations;
 use crate::storage::INDEX_PREFIX;
 use crate::storage::audit::format_unix_secs;
 use crate::storage::uid::Uid;
+use crate::storage::undecodable::Undecodable;
 use anyhow::{Context, Result, bail};
 use gitquarry_wire::hex;
 use gitquarry_wire::time::unix_secs;
-use s3db::{Backend, Cipher, Collection, Entity};
+use gitquarry_wire::without_contents;
+use s3db::{Backend, Cipher, Collection, Entity, ErrorKind};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -173,6 +175,35 @@ pub async fn list_tokens_for_owner(
         }
     }
     tokens.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+    Ok(tokens)
+}
+
+/// Every [`PersonalAccessToken`] `owner_uid` owns, for a caller that would leave
+/// one working if it were missing: read from all there are, since the index
+/// [`list_tokens_for_owner`] goes by can lack one. A damaged record opens nothing,
+/// whoever's it was, and is left out.
+///
+/// # Errors
+///
+/// The tokens can't be listed, or one can't be fetched.
+pub(crate) async fn read_every_token_of(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    owner_uid: &Uid,
+) -> Result<Vec<PersonalAccessToken>> {
+    let names = PersonalAccessToken::COLLECTION.list_names(backend).await?;
+    let mut tokens = super::read_records("token", names, Undecodable::Skip, |uid| async move {
+        match get_pat(backend, cipher, &uid).await {
+            Err(e) if ErrorKind::of(&e) == ErrorKind::Corrupt => {
+                tracing::warn!(token = uid, error = %without_contents(&e), "a damaged token is left out");
+                Ok(None)
+            }
+            read => read,
+        }
+    })
+    .await?
+    .items;
+    tokens.retain(|token| token.owner_uid == *owner_uid);
     Ok(tokens)
 }
 

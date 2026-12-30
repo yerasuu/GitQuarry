@@ -4,10 +4,12 @@
 use crate::instance::{Instance, ssh_key};
 use gitquarry_auth_crypto::{password, webauthn};
 use gitquarry_core::auth::access;
-use gitquarry_core::auth::entities::{Permission, User};
+use gitquarry_core::auth::domain::pat::{self, Lifetime};
+use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, User};
 use gitquarry_core::storage::audit;
 use gitquarry_test_support::authenticator::{Authenticator, Key, UP, UV, live_code};
 use gitquarry_test_support::{GpgHome, PASSWORD};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// An initialised instance with the account `bob`.
 async fn with_bob(dir: &std::path::Path) -> Instance {
@@ -295,4 +297,38 @@ async fn addresses_roles_quota_and_permissions() {
         .into_iter()
         .filter(|(a, _)| a == "user.toggle_admin");
     assert_eq!(toggles.count(), 2);
+}
+
+#[tokio::test]
+async fn taking_the_admin_role_off_revokes_the_tokens_over_the_instance() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = with_bob(dir.path()).await;
+    instance.ok(&["user", "admin", "set", "bob", "on"], "");
+    let ctx = instance.ctx().await;
+    let grant = ApiGrant {
+        scopes: BTreeSet::from([ApiScope::AdminWrite]),
+        ..ApiGrant::default()
+    };
+    let owner = bob(&instance).await.uid;
+    let made = pat::create_api(&ctx, &owner, "agent", BTreeMap::new(), grant, Lifetime::Default).await;
+    let token = made.unwrap().unwrap().0.uid;
+
+    instance.ok(&["user", "admin", "set", "bob", "off"], "");
+    instance.ok(&["user", "admin", "set", "bob", "off"], "");
+
+    let ctx = instance.ctx().await;
+    let left = access::get_pat(ctx.backend().as_ref(), &ctx.cipher, token.as_str()).await;
+    assert!(left.unwrap().is_none());
+    let revoked = audit::list_recent_for(&ctx.backend(), &ctx.cipher, token.as_str())
+        .await
+        .unwrap();
+    assert_eq!(revoked.len(), 1, "{revoked:?}");
+    let detail = revoked[0].detail.as_deref().unwrap();
+    assert_eq!(
+        (revoked[0].action.as_str(), revoked[0].actor.as_str()),
+        ("pat.revoke", "operator")
+    );
+    assert!(detail.contains(" by=operator"), "{detail}");
+    let told = |on| ("user.toggle_admin".to_string(), Some(format!("is_admin={on}")));
+    assert_eq!(audited(&instance).await, [told(true), told(false)]);
 }

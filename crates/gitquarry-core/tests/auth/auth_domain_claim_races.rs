@@ -177,8 +177,8 @@ async fn an_add_that_lost_to_another_edit_leaves_no_claim() {
     let lab = Lab::new(&["alice"]).await;
     let admins = Arc::clone(&lab.calm);
     let (busy, bucket) = lab.interrupted(Before::Put, ALICE, async move {
-        let edited = user::toggle_admin(&admins, "alice", Locale::En).await;
-        assert_eq!(edited.unwrap(), Cas::Ok);
+        let edited = user::set_admin(&admins, "alice", true, &mut Vec::new(), Locale::En).await;
+        edited.unwrap();
     });
 
     assert_eq!(add_key(&busy, "alice").await.unwrap(), Cas::Conflict);

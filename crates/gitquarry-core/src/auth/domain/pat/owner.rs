@@ -1,6 +1,7 @@
 //! What an edit or a renewal doesn't give back to the token of somebody who
-//! isn't an instance admin. Nothing here runs on demotion: the stored token stays
-//! as it is until somebody writes it.
+//! isn't an instance admin. Nothing here runs on demotion, which revokes the ones
+//! with permissions over the instance ([`super::revoke_administering`]): any other
+//! stays as it is stored until somebody writes it.
 
 use crate::app::AppContext;
 use crate::auth::access;

@@ -30,7 +30,11 @@ use std::borrow::Cow;
 /// second change.
 #[derive(Default)]
 #[must_use = "the code stays spent unless it is given back"]
-pub(crate) struct Confirmed(Option<SpentCode>);
+pub(crate) struct Confirmed {
+    spent: Option<SpentCode>,
+    /// `None` when nobody was asked.
+    by: Option<EditedBy<'static>>,
+}
 
 struct SpentCode {
     username: String,
@@ -38,10 +42,15 @@ struct SpentCode {
 }
 
 impl Confirmed {
+    /// What they confirmed it with, for the audit trail of a token.
+    pub(crate) fn by(&self) -> EditedBy<'static> {
+        self.by.unwrap_or(EditedBy::Session)
+    }
+
     /// Lets the code be used again, as far as the bucket lets it: one that can't
     /// be given back stays spent.
     pub(crate) async fn give_back(self, ctx: &AppContext) {
-        let Some(SpentCode { username, step }) = self.0 else {
+        let Some(SpentCode { username, step }) = self.spent else {
             return;
         };
         if let Err(e) = domain::user::return_totp_step(ctx, &username, step).await {
@@ -85,7 +94,11 @@ async fn require_reauth(
     match domain::user::record_totp_step(ctx, &me.username, step).await {
         Ok(true) => {
             let username = me.username.clone();
-            Ok((EditedBy::SecondFactor, Confirmed(Some(SpentCode { username, step }))))
+            let confirmed = Confirmed {
+                spent: Some(SpentCode { username, step }),
+                ..Confirmed::default()
+            };
+            Ok((EditedBy::SecondFactor, confirmed))
         }
         Ok(false) => Err(gitquarry_i18n::shared::auth::code_already_used(locale)),
         Err(e) => {
@@ -142,7 +155,10 @@ pub(crate) async fn confirm_credential_change(
     let means = Means::of(ctx, me).await;
     confirm_identity(ctx, headers, me, means, attempt.trim(), locale)
         .await
-        .map(|(_by, confirmed)| confirmed)
+        .map(|(by, confirmed)| Confirmed {
+            by: Some(by),
+            ..confirmed
+        })
         .map_err(|why| why.message(means, security::reauth_asks, locale))
 }
 

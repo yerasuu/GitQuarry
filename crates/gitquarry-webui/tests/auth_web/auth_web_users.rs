@@ -6,12 +6,16 @@ use axum::http::{Request, StatusCode, header};
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain;
-use gitquarry_core::auth::entities::{Permission, User, UserIndexes};
+use gitquarry_core::auth::domain::pat::{self, Lifetime};
+use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, User, UserIndexes};
 use gitquarry_core::crypto::CompressionStrategy;
+use gitquarry_core::storage::audit;
+use gitquarry_core::storage::uid::Uid;
 use gitquarry_test_support::interrupted::{Before, Interrupted};
 use gitquarry_test_support::undeletable::{Undeletable, refusing_deletes};
 use gitquarry_test_support::{PASSWORD, Session, avatar, avatar_owners, ctx, post_form, send};
 use s3db::Entity;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -50,7 +54,11 @@ async fn only_an_admin_reaches_the_page_or_its_actions() {
     let alice = Session::login(&app, "alice").await;
     assert_eq!(alice.get(&app, "/_users").await.status, StatusCode::FORBIDDEN);
     // Alice's own session and its token, pointed at the admin action.
-    let fields = [("user_action", "toggle_admin"), ("username", "alice")];
+    let fields = [
+        ("user_action", "toggle_admin"),
+        ("username", "alice"),
+        ("is_admin", "1"),
+    ];
     let page = alice.post(&app, "/_users", &fields).await;
     assert_eq!(page.status, StatusCode::FORBIDDEN);
     assert!(!user(&ctx, "alice").await.is_admin);
@@ -65,6 +73,7 @@ async fn a_users_post_without_the_session_csrf_token_is_refused() {
         ("csrf", "forged"),
         ("user_action", "toggle_admin"),
         ("username", "alice"),
+        ("is_admin", "1"),
     ];
     assert_eq!(
         post_form(&app, "/_users", Some(&carol.cookie), &fields).await.status,
@@ -700,4 +709,93 @@ async fn a_name_whose_deleted_account_left_repos_is_refused_saying_so() {
     let (account, _etag) = access::get_user(backend.as_ref(), &ctx.cipher, "alice").await.unwrap();
     let (group, _etag) = access::get_group(backend.as_ref(), &ctx.cipher, "alice").await.unwrap();
     assert!(account.is_none() && group.is_none());
+}
+
+/// The uid of a token of `username` that lists the users.
+async fn admin_token(ctx: &AppContext, username: &str) -> Uid {
+    let grant = ApiGrant {
+        scopes: BTreeSet::from([ApiScope::AdminRead]),
+        ..ApiGrant::default()
+    };
+    let owner = user(ctx, username).await.uid;
+    let made = pat::create_api(ctx, &owner, "agent", BTreeMap::new(), grant, Lifetime::Default).await;
+    made.unwrap().unwrap().0.uid
+}
+
+/// Of `action`, the target and what is told of it.
+async fn audited(ctx: &AppContext, action: &str) -> Vec<(String, String)> {
+    let entries = audit::list_recent(&ctx.backend(), &ctx.cipher).await.unwrap();
+    let entries = entries
+        .into_iter()
+        .filter(|entry| entry.action == action && entry.actor == "carol");
+    entries
+        .map(|entry| (entry.target, entry.detail.unwrap_or_default()))
+        .collect()
+}
+
+fn role<'a>(username: &'a str, is_admin: &'a str) -> [(&'a str, &'a str); 4] {
+    [
+        ("user_action", "toggle_admin"),
+        ("username", username),
+        ("is_admin", is_admin),
+        ("reauth", PASSWORD),
+    ]
+}
+
+#[tokio::test]
+async fn taking_the_admin_role_off_revokes_the_tokens_over_the_instance() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, app, carol) = setup(dir.path()).await;
+    carol.post(&app, "/_users", &role("alice", "1")).await;
+    assert!(user(&ctx, "alice").await.is_admin);
+    let token = admin_token(&ctx, "alice").await;
+
+    let page = users_page(&app, &carol, "/_users").await;
+    assert!(
+        page.contains("their tokens with any admin_* permission are revoked"),
+        "{page}"
+    );
+    let page = carol.post(&app, "/_users", &role("alice", "0")).await;
+    assert!(page.body.contains("flash-ok"), "{}", page.body);
+
+    assert!(!user(&ctx, "alice").await.is_admin);
+    let left = access::get_pat(ctx.backend().as_ref(), &ctx.cipher, token.as_str()).await;
+    assert!(left.unwrap().is_none());
+    let revoked = audited(&ctx, "pat.revoke").await;
+    assert_eq!(revoked.len(), 1, "{revoked:?}");
+    let (target, detail) = &revoked[0];
+    assert_eq!(target, token.as_str());
+    assert!(
+        detail.contains(" by=password") && detail.contains("admin_users:read"),
+        "{detail}"
+    );
+
+    // From a page drawn before: it says what alice is to be, not to change it.
+    carol.post(&app, "/_users", &role("alice", "0")).await;
+    assert!(!user(&ctx, "alice").await.is_admin);
+    let toggles = audited(&ctx, "user.toggle_admin").await;
+    let told: Vec<_> = toggles.iter().rev().map(|(_, detail)| detail.as_str()).collect();
+    assert_eq!(told, ["is_admin=true", "is_admin=false", "is_admin=false"]);
+}
+
+#[tokio::test]
+async fn an_admin_token_the_bucket_keeps_is_told_and_keeps_its_owner_from_the_role() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(refusing_deletes(ctx(dir.path()), ".conf/pat/"));
+    gitquarry_test_support::user(&ctx, "carol", true).await;
+    gitquarry_test_support::user(&ctx, "alice", true).await;
+    admin_token(&ctx, "alice").await;
+    let app = gitquarry_webui::webui::router(Arc::clone(&ctx));
+    let carol = Session::login(&app, "carol").await;
+
+    for is_admin in ["0", "1"] {
+        let page = carol.post(&app, "/_users", &role("alice", is_admin)).await;
+        assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+        let told = page.body.contains("flash-err") && page.body.contains("could be revoked");
+        assert!(told, "{is_admin}: {}", page.body);
+        assert!(!user(&ctx, "alice").await.is_admin, "{is_admin}");
+    }
+    let toggles = audited(&ctx, "user.toggle_admin").await;
+    assert_eq!(toggles, [("alice".to_string(), "is_admin=false".to_string())]);
+    assert!(audited(&ctx, "pat.revoke").await.is_empty());
 }
