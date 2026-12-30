@@ -358,6 +358,7 @@ async fn no_push_is_lost_to_the_commands_run_beside_the_server() {
                         &["fsck", "--apply"],
                         &["fsck", "--git"],
                         &["fsck", "--archived-credentials", "--apply"],
+                        &["fsck", "--revoked-token-copies", "--apply"],
                         &["fsck", "--unfinished-repos", "--apply"],
                         &["repack", REPO, "--apply"],
                         &["migrate", "--contract", "--apply", "--previous-release-retired"],
