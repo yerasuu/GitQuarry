@@ -253,13 +253,7 @@ pub(crate) async fn objects_present(resolved: &ResolvedRepo, served: &Path, sha:
     if gitquarry_core::git::objects_complete(served, sha).await? {
         return Ok(true);
     }
-    let local = gitquarry_core::git::local_pack_names(served).await?;
-    let dest = gitquarry_core::git::objects_pack_dir(served);
-    for base_name in resolved.remote.list_pack_names().await? {
-        if !local.contains(&base_name) {
-            resolved.remote.download_pack(&base_name, &dest).await?;
-        }
-    }
+    resolved.remote.download_missing_packs(served).await?;
     gitquarry_core::git::objects_complete(served, sha).await
 }
 

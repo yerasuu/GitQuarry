@@ -75,7 +75,7 @@ pub(super) struct World {
 }
 
 /// `alice/proj`, with the branches `trunk` and `side`, that `bob` develops.
-async fn world() -> World {
+pub(super) async fn world() -> World {
     let dir = tempfile::tempdir().unwrap();
     let server = server_ctx(dir.path()).await;
     world_on(dir, server).await
@@ -207,7 +207,7 @@ impl World {
 
     /// What `git push` sends to move `side` to a new commit, whose objects are
     /// on the server already, and that commit.
-    async fn push_to_side(&self) -> (Vec<u8>, String) {
+    pub(super) async fn push_to_side(&self) -> (Vec<u8>, String) {
         let old = git(self.work.path(), &["rev-parse", "side"]).await;
         git(self.work.path(), &["switch", "-q", "side"]).await;
         let new = self.work.commit(&[("a.txt", "two\n")], "second").await;

@@ -665,6 +665,13 @@ impl Remote {
         self.store().download_pack(base_name, dest_dir).await
     }
 
+    /// Downloads into `bare_repo` every pack of the bucket it lacks, also if a
+    /// repack by another process replaces them meanwhile. The mirror's refs
+    /// stay as they are.
+    pub async fn download_missing_packs(&self, bare_repo: &Path) -> Result<()> {
+        self.store().download_missing_packs(bare_repo).await.map(|_listed| ())
+    }
+
     /// Downloads, decrypts (streaming, see
     /// [`crate::crypto::Cipher::open_stream`] — bounded memory regardless of
     /// `suffix`'s size), and writes to a temp file it renames at the end: a

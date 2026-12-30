@@ -57,6 +57,8 @@ const PACK_PREFIX: &str = "objects/pack";
 /// (pre-`repack`) shouldn't open hundreds of simultaneous connections to the
 /// storage backend.
 const DOWNLOAD_CONCURRENCY: usize = 8;
+/// Each one past the first follows a repack that ended during the one before.
+const DOWNLOAD_MAX_ATTEMPTS: u32 = 4;
 const FENCE_MAX_ATTEMPTS: u32 = 8;
 
 #[derive(Debug, Default, Serialize, Deserialize, Clone, PartialEq)]
@@ -353,17 +355,40 @@ impl<'a> RepoStore<'a> {
         Ok(())
     }
 
-    /// Lists the bucket's packs and downloads into `dest_dir` (which must
-    /// exist) every one `have` doesn't name. Returns that listing, so the
-    /// caller can prune against exactly the set it synced to.
-    pub(crate) async fn download_missing_packs(&self, dest_dir: &Path, have: &HashSet<String>) -> Result<Vec<String>> {
-        let listed = self.list_pack_names().await?;
-        stream::iter(listed.iter().filter(|b| !have.contains(*b)).map(Ok::<_, anyhow::Error>))
-            .try_for_each_concurrent(Some(DOWNLOAD_CONCURRENCY), |base_name| async move {
-                self.download_pack(base_name, dest_dir).await
-            })
-            .await?;
-        Ok(listed)
+    /// Lists the bucket's packs and downloads into `bare_repo` every one it
+    /// lacks. Returns that listing, so the caller can prune against exactly the
+    /// set it synced to.
+    ///
+    /// A repack by another process may delete a listed pack before it is
+    /// downloaded. What it held is in the packs of a new listing by then,
+    /// except for objects that no ref of the manifest reaches any more.
+    pub(crate) async fn download_missing_packs(&self, bare_repo: &Path) -> Result<Vec<String>> {
+        let dest_dir = &git::objects_pack_dir(bare_repo);
+        tokio::fs::create_dir_all(dest_dir)
+            .await
+            .with_context(|| format!("creating {}", dest_dir.display()))?;
+        let mut have = git::local_pack_names(bare_repo).await?;
+        let mut listed = self.list_pack_names().await?;
+        let mut attempt = 1;
+        loop {
+            let missing = listed.iter().filter(|name| !have.contains(*name));
+            let downloaded = stream::iter(missing.map(Ok::<_, anyhow::Error>))
+                .try_for_each_concurrent(Some(DOWNLOAD_CONCURRENCY), |base_name| async move {
+                    self.download_pack(base_name, dest_dir).await
+                })
+                .await;
+            let Err(e) = downloaded else {
+                return Ok(listed);
+            };
+            have = git::local_pack_names(bare_repo).await?;
+            let now = self.list_pack_names().await?;
+            let was_deleted = |name: &String| !have.contains(name) && !now.contains(name);
+            if attempt == DOWNLOAD_MAX_ATTEMPTS || !listed.iter().any(was_deleted) {
+                return Err(e);
+            }
+            attempt += 1;
+            listed = now;
+        }
     }
 
     /// Whether a purge has wiped this repo, or claimed it to, while a write to it was under way.

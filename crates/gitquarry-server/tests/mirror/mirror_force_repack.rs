@@ -9,12 +9,14 @@
 
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::crypto::bootstrap;
+use gitquarry_core::storage::Backend;
 use gitquarry_mirror_external::access::ExternalMirror;
 use gitquarry_mirror_external::divergence::{DiffLimits, Pins, Side};
 use gitquarry_mirror_external::domain::{self, DeleteConfirmation};
 use gitquarry_mirror_external::force::{
     ForceConfirmation, ForceDirection, ForceRequest, ForceRestoreRequest, apply_force, restore_overwritten,
 };
+use gitquarry_test_support::interrupted::{Before, Interrupted};
 use gitquarry_test_support::{Work, ctx, git};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -172,14 +174,7 @@ impl Fixture {
     }
 
     fn repack(&self) -> String {
-        let out = Command::new(env!("CARGO_BIN_EXE_gitquarry"))
-            .args(["repack", REPO, "--apply"])
-            .env("GITQUARRY_CONFIG", &self.config)
-            .output()
-            .unwrap();
-        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-        assert!(out.status.success(), "{stderr}");
-        stderr
+        repack(&self.config)
     }
 
     /// Whether `sha` and its history can be read from the bucket's packs.
@@ -192,9 +187,13 @@ impl Fixture {
 
     async fn restore(&self, side: Side, overwritten: &str) {
         let ctx = instance(self.dir.path(), "mirrors-restore").await;
-        let repo = resolve(&ctx).await;
+        self.restore_in(&ctx, side, overwritten).await;
+    }
+
+    async fn restore_in(&self, ctx: &AppContext, side: Side, overwritten: &str) {
+        let repo = resolve(ctx).await;
         restore_overwritten(
-            &ctx,
+            ctx,
             &repo,
             &self.mirror,
             ForceRestoreRequest {
@@ -207,6 +206,17 @@ impl Fixture {
         .await
         .unwrap();
     }
+}
+
+fn repack(config: &Path) -> String {
+    let out = Command::new(env!("CARGO_BIN_EXE_gitquarry"))
+        .args(["repack", REPO, "--apply"])
+        .env("GITQUARRY_CONFIG", config)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(out.status.success(), "{stderr}");
+    stderr
 }
 
 #[tokio::test]
@@ -251,4 +261,37 @@ async fn repack_drops_an_overwritten_sha_once_its_mirror_is_deleted() {
 
     assert!(!stderr.contains("keeping the objects"), "{stderr}");
     assert!(!f.readable(&f.local, "mirrors-after").await);
+}
+
+/// The mirror is in line with the refs, but lacks the packs: only the restore
+/// itself looks for them.
+#[tokio::test]
+async fn an_overwritten_sha_is_restored_although_its_pack_is_replaced_meanwhile() {
+    let f = Fixture::forced(ForceDirection::RemoteWins).await;
+    let ctx = instance(f.dir.path(), "mirrors-restore").await;
+    let repo = resolve(&ctx).await;
+    let served = ctx.open_mirror(&repo).await.unwrap().path.clone();
+    let packs = gitquarry_core::git::objects_pack_dir(&served);
+    std::fs::remove_dir_all(&packs).unwrap();
+    std::fs::create_dir(&packs).unwrap();
+    let first = repo.remote.list_pack_names().await.unwrap().swap_remove(0);
+    let config = f.config.clone();
+    let bucket = Arc::new(Interrupted::new(
+        ctx.backend(),
+        Before::Download,
+        format!("repos/{}/objects/pack/{first}.idx", repo.uid),
+        async move {
+            tokio::task::spawn_blocking(move || repack(&config)).await.unwrap();
+        },
+    ));
+    let ctx = AppContext {
+        backend: Arc::clone(&bucket) as Arc<dyn Backend>,
+        ..ctx
+    };
+
+    f.restore_in(&ctx, Side::Local, &f.local).await;
+
+    assert!(bucket.happened().await);
+    let (manifest, _etag) = repo.remote.get_latest_manifest().await.unwrap();
+    assert_eq!(manifest.refs.get(MAIN), Some(&f.local));
 }
