@@ -1,7 +1,7 @@
 //! `Authorization: Bearer` for `/_api/v1`.
 //!
 //! The credential is a local personal access token (`gqpat_…`,
-//! [`PersonalAccessToken`]) minted for the API, with `ApiGrant` scopes and
+//! [`PersonalAccessToken`]) minted for the API, with `ApiGrant` permissions and
 //! optional per-repo path lists (decision #144); a git-smart-HTTP token is
 //! refused here as git refuses an API one. Federation's own tokens are
 //! federation's API, and a session cookie is never accepted, so a browser
@@ -244,7 +244,7 @@ impl ApiPrincipal {
                 ErrorCode::Forbidden,
                 "this token does not allow that on this repo",
             )
-            .with_hint("the token's scopes, its ceiling on the repo, or its owner's permission are too low")),
+            .with_hint("the token's permissions, its ceiling on the repo, or its owner's permission are too low")),
             _ => Err(super::repos::no_such_repo()),
         }
     }

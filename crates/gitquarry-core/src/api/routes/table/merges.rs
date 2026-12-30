@@ -3,7 +3,6 @@ use crate::api::merges;
 use crate::api::routes::Access::{Repo, Tracker};
 use crate::api::routes::Kind::{OneOf, Text, TreePath};
 use crate::api::routes::{Answer, Body, Op, Param, Route};
-use crate::auth::entities::ApiScope::{RepoMerge, RepoRead, RepoWrite, TrackerRead, TrackerWrite};
 use crate::auth::entities::Permission::{Developer, Reporter};
 
 const MERGES_QUERY: &[Param] = &[
@@ -23,13 +22,13 @@ const MERGES_QUERY: &[Param] = &[
 
 const DIFF_QUERY: &[Param] = &[Param::optional("path", TreePath, "Only the changes under this path.")];
 
-const MERGE_REQUEST_WRITE: &str = "Needs `repo:write` with a ceiling of developer or more on the repo. Editing, \
+const MERGE_REQUEST_WRITE: &str = "Needs `merge_requests:write` with a ceiling of developer or more on the repo. Editing, \
 closing, reopening and flipping the draft flag of someone else's merge request also need developer from the \
 token's owner; the author only needs to read the repo. The view's `can_manage` says which applies.";
 
 pub(super) fn merge_routes() -> Vec<Route> {
-    let read = Repo(RepoRead, Reporter);
-    let write = Repo(RepoWrite, Reporter);
+    let read = Repo("merge_requests:read", Reporter);
+    let write = Repo("merge_requests:write", Reporter);
     vec![
         Route::new(
             "/repos/{uid}/merges",
@@ -50,7 +49,7 @@ pub(super) fn merge_routes() -> Vec<Route> {
                 .doc(
                     "Open a merge request",
                     "From `source_branch` of this repo, or of a fork of it named by `source_repo`, into \
-                         `target_branch`. Needs `repo:write` on the repo and read for the token's owner.",
+                         `target_branch`. Needs `merge_requests:write` on the repo and read for the token's owner.",
                 )
                 .needs(write)
                 .body(Body::Json("MergeRequestCreate")),
@@ -103,7 +102,7 @@ pub(super) fn merge_routes() -> Vec<Route> {
                 )
                 .doc(
                     "Comment on a merge request",
-                    "On the thread, or on one diff line with `anchor`. Needs `repo:write` on the repo and \
+                    "On the thread, or on one diff line with `anchor`. Needs `merge_requests:write` on the repo and \
                          read for the token's owner.",
                 )
                 .needs(write)
@@ -122,9 +121,9 @@ pub(super) fn merge_routes() -> Vec<Route> {
                 .doc(
                     "List a merge request's issues",
                     "Those linked to it by hand and those its title or description closes with `closes #N`, \
-                         lowest number first and whole, with which ones merging it closes. Needs `repo:read` too.",
+                         lowest number first and whole, with which ones merging it closes. Needs `merge_requests:read` too.",
                 )
-                .needs(Tracker(TrackerRead, Reporter)),
+                .needs(Tracker("issues:read", Reporter)),
                 Op::post(
                     "edit_merge_request_issues",
                     merges::edit_issues,
@@ -134,10 +133,10 @@ pub(super) fn merge_routes() -> Vec<Route> {
                     "Link a merge request to issues",
                     "Links it to the issues in `add`, each with whether merging closes it, and takes away the \
                          links to those in `remove`; the rest stay. What a link says stands above `closes #N`. \
-                         Answers its issues afterwards. `invalid_state` once merged. Needs `repo:write` too, and \
+                         Answers its issues afterwards. `invalid_state` once merged. Needs `merge_requests:write` too, and \
                          to be its author or have developer from the token's owner.",
                 )
-                .needs(Tracker(TrackerWrite, Reporter))
+                .needs(Tracker("issues:write", Reporter))
                 .body(Body::Json("MergeRequestIssuesUpdate")),
             ],
         ),
@@ -177,7 +176,7 @@ pub(super) fn merge_routes() -> Vec<Route> {
                     .doc(
                         "Review a merge request",
                         "Bound to `head_sha`, the source head the view answered: a review of any other head \
-                         is `stale_head`. Needs `repo:write` on the repo and read for the token's owner.",
+                         is `stale_head`. Needs `merge_requests:write` on the repo and read for the token's owner.",
                     )
                     .needs(write)
                     .body(Body::Json("ReviewCreate")),
@@ -191,12 +190,12 @@ pub(super) fn merge_routes() -> Vec<Route> {
                     .doc(
                         "Merge a merge request",
                         "Lands it on its target branch through the web UI's gates. Needs developer from the \
-                         token and its owner both, the author included; `repo:write` alone does not merge, \
-                         `repo:admin` does. A conflict is `merge_conflict` with \
+                         token and its owner both, the author included; `merge_requests:write` does not merge, and \
+                         `merge_requests:read` is needed too. A conflict is `merge_conflict` with \
                          nothing written; a dry run runs every gate and the conflict probe. With `If-Match`, \
                          only while the source head is the one read.",
                     )
-                    .needs(Repo(RepoMerge, Developer))
+                    .needs(Repo("merge:write", Developer))
                     .body(Body::Json("MergeOptions"))
                     .if_match(),
             ],
@@ -239,6 +238,6 @@ pub(super) fn merge_routes() -> Vec<Route> {
 /// A change to one merge request that its author, or a developer, may make.
 fn manage(op: Op, summary: &'static str) -> Op {
     op.doc(summary, MERGE_REQUEST_WRITE)
-        .needs(Repo(RepoWrite, Reporter))
+        .needs(Repo("merge_requests:write", Reporter))
         .if_match()
 }

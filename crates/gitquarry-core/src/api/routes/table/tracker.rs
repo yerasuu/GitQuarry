@@ -3,7 +3,6 @@ use crate::api::routes::Access::Tracker;
 use crate::api::routes::Kind::{OneOf, Text};
 use crate::api::routes::{Answer, Body, Op, Param, Route};
 use crate::api::tracker;
-use crate::auth::entities::ApiScope::{TrackerRead, TrackerWrite};
 use crate::auth::entities::Permission::{Developer, Reporter};
 
 const ISSUES_QUERY: &[Param] = &[
@@ -34,8 +33,8 @@ const ISSUE_WRITE: &str = "Acts as the token's owner, who the tracker records as
 request field names another one.";
 
 pub(super) fn tracker_routes() -> Vec<Route> {
-    let read = Tracker(TrackerRead, Reporter);
-    let write = Tracker(TrackerWrite, Developer);
+    let read = Tracker("issues:read", Reporter);
+    let write = Tracker("issues:write", Developer);
     vec![
         Route::new(
             "/repos/{uid}/tracker",
@@ -45,8 +44,8 @@ pub(super) fn tracker_routes() -> Vec<Route> {
                     .doc(
                         "The repo's issue tracker",
                         "That the instance's issue tracker answers, and what this token may do on the repo's \
-                         issues, milestones and board. `tracker:*` scopes cap the tracker on their own: \
-                         `repo:*` ones don't reach it, and it doesn't need them.",
+                         issues, milestones and board. The `issues` permission is all the tracker \
+                         asks for: no other reaches it, and it doesn't need them.",
                     )
                     .needs(read),
             ],
@@ -238,7 +237,7 @@ pub(super) fn tracker_routes() -> Vec<Route> {
                 .doc(
                     "List the merge requests linked to an issue",
                     "Newest first, whole: an issue has at most 50. One that only names the issue in its text is \
-                     not listed. Needs `repo:read` on the whole repo too. The links are edited on the merge \
+                     not listed. Needs `merge_requests:read` on the whole repo too. The links are edited on the merge \
                      request.",
                 )
                 .needs(read),

@@ -171,10 +171,11 @@ async fn the_owner_lists_and_views_their_own_tokens_and_never_a_secret() {
     assert_eq!(items.len(), 2);
     let current = items.iter().find(|t| t["current"] == true).unwrap();
     assert_eq!(current["uid"], reader.uid.as_str());
-    assert_eq!(current["scopes"], serde_json::json!(["account:read"]));
+    let held = serde_json::json!({ "groups": "read", "profile": "read", "tokens": "read" });
+    assert_eq!(current["permissions"], held);
     let laptop = items.iter().find(|t| t["uid"] == git.uid.as_str()).unwrap();
     assert_eq!(laptop["kind"], "git");
-    assert_eq!(laptop["scopes"], Value::Null);
+    assert_eq!(laptop["permissions"], Value::Null);
     assert_eq!(laptop["repos"][0]["repo_uid"], proj.as_str());
     assert_eq!(laptop["repos"][0]["ceiling"], "developer");
 
@@ -617,7 +618,8 @@ async fn an_edit_narrows_each_field_at_once_and_is_audited() {
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     let answer = json(&page);
     assert_eq!(answer["label"], "reader");
-    assert_eq!(answer["scopes"], serde_json::json!(["repo:read"]));
+    let held = serde_json::json!({ "contents": "read", "merge_requests": "read", "releases": "read" });
+    assert_eq!(answer["permissions"], held);
     assert_eq!(
         answer["repos"],
         serde_json::json!([{ "repo_uid": one, "ceiling": "reporter", "paths": ["docs"] }])

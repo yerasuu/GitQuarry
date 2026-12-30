@@ -402,12 +402,9 @@ async fn the_document_says_what_it_answers_and_needs() {
     assert_eq!(keys(&schema["items"]["items"]["properties"]), keys(&read["items"][0]));
     let operation = spec["paths"]["/_api/v1/audit"]["get"].to_string();
     assert!(
-        operation.contains("Needs the `admin_audit:read` permission, which no scope includes."),
+        operation.contains("Needs the `admin_audit:read` permission."),
         "{operation}"
     );
     let users = spec["paths"]["/_api/v1/users"]["post"].to_string();
-    assert!(
-        users.contains("Needs the `admin_users:write` permission, which `admin:write` includes."),
-        "{users}"
-    );
+    assert!(users.contains("Needs the `admin_users:write` permission."), "{users}");
 }

@@ -6,8 +6,6 @@ use super::{Access, Body, Content, Kind, Op, Param, Route, schemas};
 use crate::api::PREFIX;
 use crate::api::error::ErrorCode;
 use crate::api::idempotency::{KEY_TTL, MAX_KEY_LEN};
-use crate::auth::entities::{ApiGrant, ApiScope};
-use crate::auth::token_permissions::{CATALOGUE, Reach};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
@@ -18,18 +16,21 @@ and scripts.
 
 Every request carries `Authorization: Bearer <token>`, an API access token minted on `/_account/pat` or, on the \
 server, with `gitquarry token create`. \
-A token holds scopes (`repo:read`, `repo:write`, `repo:merge`, `repo:admin`, `repo:create`, ...) and names the repos it reaches, each \
+A token holds permissions, each on one resource at one level (`contents:read`, `merge_requests:write`, `merge:write`, \
+`issues:write`, `repo:create`, ...), and names the repos it reaches, or whole namespaces of them, each \
 with a ceiling. On a repo a request acts with the lower of that ceiling and the token owner's own \
-permission, and each operation says the scope and the permission it needs. A repo the token can't read \
+permission, and each operation says the permission it needs of the token and of its owner. A repo the token can't read \
 answers `not_found`, never `forbidden`, so a token can't probe which repos exist. `GET /_api/v1/whoami` \
-lists the token's repos and what it may do on each.
+says what the token holds, and lists its repos and what it may do on each.
 
-`account:read` and `account:write` reach the token owner's own account and tokens, and read their groups. Changing \
-a group or its members takes `groups:write`, which `account:write` doesn't include. `admin_users`, \
+`profile` and `tokens` are about the owner's own account and tokens, `groups:read` about the groups they are in, and \
+`groups:write` changes one or its members. `admin_users`, \
 `admin_groups` and `admin_tokens`, each with `:read` and `:write`, reach every user, group or token, each one \
-nothing of the other two, and only while the owner is an instance admin; `admin:read` and `admin:write` are the \
-three together. Reading the instance's audit log takes `admin_audit:read`, which neither includes. A user, group or \
-token the token can't see answers `not_found`.
+nothing of the other two, and `admin_audit:read` reads the instance's audit log, only while the owner is an instance \
+admin: no token of anybody else is given one. A user, group or token the token can't see answers `not_found`.
+
+Up to 0.8.0 a token had `scopes` instead (`repo:read`, `repo:write`, ...). Those tokens keep working and answer the \
+permissions their scopes stand for; `PATCH /_api/v1/tokens/{token_uid}` still takes the old names, with a `Warning` header.
 
 No token gives power: not who is an instance admin, nor a role above `developer` in a group, nor members of a \
 group its owner doesn't own. Nor does one open a repo: it may make it private or archive it, never the other way \
@@ -117,35 +118,30 @@ fn wire<T: Serialize>(value: T) -> Value {
 }
 
 fn operation(route: &Route, op: &Op, schemas: &Map<String, Value>) -> Value {
-    let (scope, permission) = match op.access {
+    let (held, permission) = match op.access {
         Access::Token | Access::AddsCreated | Access::WebOnly => (Value::Null, Value::Null),
-        Access::Scope(scope) | Access::Packages(scope) => (wire(scope), Value::Null),
-        Access::Held(name) => (wire(name), Value::Null),
-        Access::Repo(scope, permission) | Access::Tracker(scope, permission) => (wire(scope), wire(permission)),
+        Access::Held(name) | Access::Packages(name) => (json!(name), Value::Null),
+        Access::Repo(name, permission) | Access::Tracker(name, permission) => (json!(name), wire(permission)),
     };
-    let needs = match (&scope, &permission) {
-        (Value::String(scope), _) if matches!(op.access, Access::Packages(_)) => format!(
-            "Needs the `{scope}` scope, and a token owner who is at least a maintainer of the namespace. A \
+    let needs = match (&held, &permission) {
+        (Value::String(held), _) if matches!(op.access, Access::Packages(_)) => format!(
+            "Needs the `{held}` permission, and a token owner who is at least a maintainer of the namespace. A \
              namespace the owner can't read answers `not_found`, as a package that doesn't exist does."
         ),
-        (Value::String(scope), Value::String(permission)) => format!(
-            "Needs the `{scope}` scope and `{permission}` on the repo: the lower of the token's ceiling there \
+        (Value::String(held), Value::String(permission)) => format!(
+            "Needs the `{held}` permission and `{permission}` on the repo: the lower of the token's ceiling there \
              and its owner's permission. A repo the token can't read is `not_found`; one it reads but can't do \
              this on, `forbidden`."
         ),
-        (Value::String(held), _) if matches!(op.access, Access::Held(_)) => match scopes_with(held).as_slice() {
-            [] => format!("Needs the `{held}` permission, which no scope includes."),
-            scopes => format!("Needs the `{held}` permission, which {} includes.", scopes.join(" or ")),
-        },
-        (Value::String(scope), _) => format!("Needs the `{scope}` scope."),
+        (Value::String(held), _) => format!("Needs the `{held}` permission."),
         _ if matches!(op.access, Access::WebOnly) => {
-            "No token may do this, whatever its scopes: it always answers `forbidden`.".to_string()
+            "No token may do this, whatever it holds: it always answers `forbidden`.".to_string()
         }
         _ if matches!(op.access, Access::AddsCreated) => {
-            "Needs a token whose `adds_created` is true: one with `repo:admin`, or with `repo:create` and that option."
+            "Needs a token whose `adds_created` is true, an option of one with `repo:create` or `fork:write`."
                 .to_string()
         }
-        _ => "Any API token, whatever its scopes.".to_string(),
+        _ => "Any API token, whatever its permissions.".to_string(),
     };
     let mut parameters: Vec<Value> = route
         .path
@@ -161,14 +157,14 @@ fn operation(route: &Route, op: &Op, schemas: &Map<String, Value>) -> Value {
     if op.if_match {
         parameters.push(parameter_ref("IfMatch"));
     }
-    let security: Vec<&Value> = std::iter::once(&scope).filter(|s| s.is_string()).collect();
+    let security: Vec<&Value> = std::iter::once(&held).filter(|s| s.is_string()).collect();
     let mut operation = Map::new();
     operation.insert("operationId".into(), json!(op.id));
     operation.insert("summary".into(), json!(op.summary));
     operation.insert("description".into(), json!(format!("{}\n\n{needs}", op.description)));
     operation.insert("tags".into(), json!([tag(route)]));
     operation.insert("security".into(), json!([{ "bearer": security }]));
-    operation.insert("x-gitquarry-scope".into(), scope);
+    operation.insert("x-gitquarry-scope".into(), held);
     operation.insert("x-gitquarry-permission".into(), permission);
     operation.insert("parameters".into(), Value::Array(parameters));
     if let Some(body) = request_body(op.body, schemas) {
@@ -176,22 +172,6 @@ fn operation(route: &Route, op: &Op, schemas: &Map<String, Value>) -> Value {
     }
     operation.insert("responses".into(), responses(op));
     Value::Object(operation)
-}
-
-/// The scopes that stand for the permission `name`, each in backquotes.
-fn scopes_with(name: &str) -> Vec<String> {
-    let Some(entry) = CATALOGUE.iter().find(|entry| entry.name == name) else {
-        return Vec::new();
-    };
-    let includes = |scope: &ApiScope| {
-        let grant = ApiGrant {
-            scopes: BTreeSet::from([*scope]),
-            ..ApiGrant::default()
-        };
-        Reach::from(&grant).holds(entry.subject, entry.level)
-    };
-    let scopes = ApiScope::ALL.into_iter().filter(includes);
-    scopes.map(|scope| format!("`{}`", scope.as_str())).collect()
 }
 
 fn parameter_ref(name: &str) -> Value {
@@ -289,6 +269,9 @@ fn responses(op: &Op) -> Value {
     if op.answer.etag {
         headers.insert("ETag".into(), header_ref("ETag"));
     }
+    if op.warns {
+        headers.insert("Warning".into(), header_ref("Warning"));
+    }
     if op.writes() {
         headers.insert("Idempotent-Replayed".into(), header_ref("Idempotent-Replayed"));
     }
@@ -369,7 +352,7 @@ fn components(schemas: Map<String, Value>) -> Value {
                 "bearerFormat": "gqpat_ followed by 40 lowercase hex digits",
                 "description": "An API access token from `/_account/pat` or `gitquarry token create`. \
                     A git token, a session cookie or a federation token is refused. Each operation's \
-                    security lists the scope it needs, and `x-gitquarry-permission` the permission on the repo.",
+                    security lists the permission the token needs, and `x-gitquarry-permission` the one its owner and its ceiling need on the repo.",
             },
         },
         "parameters": {
@@ -519,6 +502,7 @@ fn components(schemas: Map<String, Value>) -> Value {
             "Retry-After": { "description": "On a `429`: seconds to wait.", "schema": { "type": "integer" } },
             "WWW-Authenticate": { "description": "On a `401`: the Bearer challenge.", "schema": { "type": "string" } },
             "ETag": { "description": "The resource's strong entity tag, for `If-Match`.", "schema": { "type": "string" } },
+            "Warning": { "description": "`299`: the request used names that go away in a later release. Not on a replayed answer.", "schema": { "type": "string" } },
             "Location": { "description": "The path of the new resource, or of the request to send instead.", "schema": { "type": "string" } },
             "Idempotent-Replayed": {
                 "description": "`true` on an answer replayed from the first request with this `Idempotency-Key`.",

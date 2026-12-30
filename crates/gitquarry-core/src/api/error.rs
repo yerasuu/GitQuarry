@@ -174,7 +174,7 @@ impl ErrorCode {
         match self {
             ErrorCode::Unauthenticated => "No bearer credential was sent.",
             ErrorCode::InvalidToken => "The bearer token is malformed, unknown, revoked, expired or its owner is gone.",
-            ErrorCode::Forbidden => "The token's scopes, ceiling, paths or owner's permission don't allow this.",
+            ErrorCode::Forbidden => "The token's permissions, ceiling, paths or owner's permission don't allow this.",
             ErrorCode::NotFound => {
                 "No such endpoint, repo, revision, path, merge request, release, package, user, group or token for this token."
             }
@@ -211,7 +211,7 @@ impl ErrorCode {
         match self {
             ErrorCode::Unauthenticated => "send `Authorization: Bearer <token>` with an API access token",
             ErrorCode::InvalidToken => "create an API token with `gq login` or in the web UI and send it whole",
-            ErrorCode::Forbidden => "use a token whose scopes and ceiling allow this, see `GET /_api/v1/whoami`",
+            ErrorCode::Forbidden => "use a token whose permissions and ceiling allow this, see `GET /_api/v1/whoami`",
             ErrorCode::NotFound => {
                 "check the path, repo name and `rev`; `GET /_api/v1/whoami` lists what the token names"
             }

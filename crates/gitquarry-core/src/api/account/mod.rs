@@ -1,18 +1,17 @@
 //! `/_api/v1/users…`, `/_api/v1/groups…` and `/_api/v1/tokens…` (kb #439):
-//! the owner's own account through `account:*` scopes, running their groups
+//! the owner's own account through `profile:*` and `tokens:*`, running their groups
 //! through `groups:write`, which is apart from those, and instance
 //! administration through `admin_users:*`, `admin_groups:*` and
 //! `admin_tokens:*`, each over its own area and all of them only while an
-//! instance admin holds them (`ApiPrincipal::may`); `admin:*` stands for the
-//! three. Every rule about who may do what is the
+//! instance admin holds them (`ApiPrincipal::may`). Every rule about who may do what is the
 //! web UI's own (`auth::domain`, `auth::access`); this module only maps a
-//! token's scopes onto it, short of what the web asks to confirm: a role above
+//! token's permissions onto it, short of what the web asks to confirm: a role above
 //! developer, who is an instance admin, deleting a user or a group.
 //!
 //! A user, group or token the request may not see answers the same
 //! `not_found` as one that doesn't exist, and a malformed uid the same as a
 //! missing one. Users are the exception for reading only: a username is
-//! public (`/_profile/<name>`), so any `account:read` token may look one up,
+//! public (`/_profile/<name>`), so any `profile:read` token may look one up,
 //! and sees nothing else of it.
 
 mod groups;
@@ -30,7 +29,7 @@ use super::error::{ApiError, ErrorCode};
 use super::repos::parse_uid;
 use crate::app::AppContext;
 use crate::auth::access;
-use crate::auth::token_permissions::{Level, Subject};
+use crate::auth::token_permissions::{Level, Subject, permission_name};
 use crate::storage::settings;
 use crate::storage::uid::Uid;
 use axum::extract::{FromRequestParts, RawPathParams};
@@ -72,27 +71,33 @@ fn nullable<'de, D: Deserializer<'de>, T: Deserialize<'de>>(deserializer: D) -> 
     Option::<T>::deserialize(deserializer).map(Some)
 }
 
+/// A field that is left out or has a value: a `null`, which whoever sends it may
+/// mean as "none of it", is refused rather than taken for a field left out.
+fn given<'de, T: Deserialize<'de>, D: Deserializer<'de>>(deserializer: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
+}
+
 /// Refuses a request whose token holds neither `own`, over the owner's own,
 /// nor `everyones`, over anybody's, at `level`, before anything is looked up.
 fn require_any(principal: &ApiPrincipal, own: Subject, everyones: Subject, level: Level) -> Result<(), ApiError> {
     if principal.may(own, level) || principal.may(everyones, level) {
         return Ok(());
     }
-    let scope = match (own, level) {
+    let needed = match (own, level) {
         (Subject::Groups, Level::Write) => return Err(needs_groups_write()),
-        (_, Level::Read) => "account:read",
-        (_, Level::Write) => "account:write",
+        (_, Level::Read | Level::Write) => permission_name(own, level),
     };
-    Err(
-        ApiError::new(ErrorCode::Forbidden, format!("this endpoint needs the `{scope}` scope"))
-            .with_hint(format!("use a token with `{scope}`, see `GET /_api/v1/whoami`")),
+    Err(ApiError::new(
+        ErrorCode::Forbidden,
+        format!("this endpoint needs the `{needed}` permission"),
     )
+    .with_hint(format!("use a token with `{needed}`, see `GET /_api/v1/whoami`")))
 }
 
 fn needs_groups_write() -> ApiError {
     forbidden(
         "managing a group needs the `groups:write` permission",
-        "`account:write` only reads groups: use a token with `groups:write`, or an owner of the group does it on /_groups",
+        "use a token with `groups:write`, or an owner of the group does it on /_groups",
     )
 }
 

@@ -197,7 +197,7 @@ impl Page<'_> {
                                     None => { (t::kind_git(locale)) }
                                     Some(grant) => {
                                         (t::kind_api(locale))
-                                        @for scope in grant.names() { " " code { (scope.as_str()) } }
+                                        @for label in grant.labels() { " " code { (label) } }
                                         @if let Some(CreateIn::Listed(places)) = &grant.create_in {
                                             " (" (t::creates_in_some(locale, places.len())) ")"
                                         }

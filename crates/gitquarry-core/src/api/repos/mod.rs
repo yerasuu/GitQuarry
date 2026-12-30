@@ -6,7 +6,7 @@
 //! A token only ever reaches the repos it names, so the list pages through
 //! those and never through the whole instance. A repo a create or fork
 //! makes is not added to the token, but recorded as the token's own, which
-//! the token may then add to its scope itself (`api::tokens`).
+//! the token may then name itself (`api::tokens`).
 //! Every repo answer is a [`Resource`] around [`RepoBody`], whichever
 //! endpoint gave it.
 

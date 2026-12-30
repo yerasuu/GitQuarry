@@ -1,15 +1,16 @@
 //! `/_api/v1/tokens` and `/_api/v1/tokens/{token_uid}…`: the owner's own
-//! tokens (`account:*`), and for an instance admin anyone's (`admin_tokens:*`).
+//! tokens (`tokens:*`), and for an instance admin anyone's (`admin_tokens:*`).
 //! A token's secret is shown once, when `/_account/pat` mints it, and its
 //! hash never: nothing here answers either.
 
-use super::{PathUids, edit_conflict, forbidden, invalid, nullable, require_any};
+use super::{PathUids, edit_conflict, forbidden, given, invalid, nullable, require_any};
 use crate::api::audit;
 use crate::api::auth::ApiPrincipal;
 use crate::api::cursor::{self, Page, PageRequest};
 use crate::api::error::{ApiError, ErrorCode};
 use crate::api::repos::parse_uid;
 use crate::api::resource::{Id, IfMatch, Resource, Stamps};
+use crate::api::token_grant::{GrantBody, GrantChange, Places, place_uids};
 use crate::api::token_lifetime::kept_after_revoke;
 use crate::api::write::{Mode, WriteRequest, parse};
 use crate::app::AppContext;
@@ -18,26 +19,24 @@ use crate::auth::domain::pat::{
     self, Edit, EditError, EditOutcome, Edited, Lifetime, Renewal, RenewalError, TokenRefusal, Widening,
 };
 use crate::auth::entities::{ApiGrant, ApiScope, Permission, PersonalAccessToken};
-use crate::auth::token_permissions::{CreateIn, Level, Permissions, Reach, Subject};
+use crate::auth::token_permissions::{Level, Subject};
 use crate::storage::uid::Uid;
 use axum::Json;
 use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-/// A token's own fields, after the [`Resource`] envelope. `scopes` is
-/// `null` for a git token.
+/// A token's own fields, after the [`Resource`] envelope.
 #[derive(Serialize)]
 pub(in crate::api) struct TokenBody {
     owner_uid: Uid,
     label: String,
     kind: &'static str,
-    scopes: Option<BTreeSet<ApiScope>>,
-    create_in: Option<CreateIn>,
-    adds_created: bool,
+    #[serde(flatten)]
+    grant: GrantBody,
     repos: Vec<TokenRepo>,
     namespaces: Vec<TokenPlace>,
     expires_at: Option<String>,
@@ -63,14 +62,11 @@ struct TokenPlace {
 
 fn token_resource(headers: &HeaderMap, principal: &ApiPrincipal, token: &PersonalAccessToken) -> Resource<TokenBody> {
     let grant = token.api.as_ref();
-    let reach = grant.map(Reach::from).unwrap_or_default();
     let body = TokenBody {
         owner_uid: token.owner_uid.clone(),
         label: token.label.clone(),
         kind: if grant.is_some() { "api" } else { "git" },
-        scopes: grant.map(ApiGrant::names),
-        create_in: reach.create_in().cloned(),
-        adds_created: reach.adds_created(),
+        grant: GrantBody::from(token),
         repos: token
             .scopes
             .iter()
@@ -107,7 +103,7 @@ fn no_such_token() -> ApiError {
 }
 
 /// Whether the request may act on `token` at `level`: its own owner's with
-/// `account:<level>`, anyone's as an instance admin with `admin_tokens:<level>`.
+/// `tokens:<level>`, anyone's as an instance admin with `admin_tokens:<level>`.
 fn may(principal: &ApiPrincipal, token: &PersonalAccessToken, level: Level) -> bool {
     (token.owner_uid == principal.user().uid && principal.may(Subject::Tokens, level))
         || principal.may(Subject::AdminTokens, level)
@@ -169,7 +165,7 @@ async fn token_page(
 }
 
 /// `GET /_api/v1/tokens`: one page of the owner's own tokens, git and API
-/// alike, in uid order. Needs `account:read`.
+/// alike, in uid order. Needs `tokens:read`.
 pub(in crate::api) async fn list_tokens(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
@@ -178,8 +174,8 @@ pub(in crate::api) async fn list_tokens(
 ) -> Result<Response, ApiError> {
     if !principal.may(Subject::Tokens, Level::Read) {
         return Err(forbidden(
-            "listing your tokens needs the `account:read` scope",
-            "use a token with `account:read`",
+            "listing your tokens needs the `tokens:read` permission",
+            "use a token with `tokens:read`",
         ));
     }
     let scope = format!("tokens.list:{}", principal.token().uid);
@@ -188,7 +184,7 @@ pub(in crate::api) async fn list_tokens(
 }
 
 /// `GET /_api/v1/users/{user_uid}/tokens`: one page of that user's tokens:
-/// the owner's own with `account:read`, anyone's for an instance admin with
+/// the owner's own with `tokens:read`, anyone's for an instance admin with
 /// `admin_tokens:read`. An unknown user is `not_found`; another user's tokens
 /// without `admin_tokens:read` are `forbidden`, since a user is no secret.
 pub(in crate::api) async fn list_user_tokens(
@@ -204,7 +200,7 @@ pub(in crate::api) async fn list_user_tokens(
     if !own && !principal.may(Subject::AdminTokens, Level::Read) {
         return Err(forbidden(
             "another user's tokens are for instance admins",
-            "use an admin's token with `admin_tokens:read`, which `admin:read` includes",
+            "use an admin's token with `admin_tokens:read`",
         ));
     }
     let scope = format!("users.tokens:{}:{}", principal.token().uid, user.uid);
@@ -228,7 +224,7 @@ pub(in crate::api) async fn view_token(
 struct NoFields {}
 
 /// `DELETE /_api/v1/tokens/{token_uid}`: revokes it, as `/_account/pat`
-/// does, and answers it as it was. The owner's own with `account:write`,
+/// does, and answers it as it was. The owner's own with `tokens:write`,
 /// anyone's for an instance admin with `admin_tokens:write`. Revoking the calling
 /// token is allowed, as `DELETE /tokens/self` is.
 pub(in crate::api) async fn revoke_token(
@@ -243,8 +239,8 @@ pub(in crate::api) async fn revoke_token(
     let token = visible_token(&ctx, &principal, &uids).await?;
     if !may(&principal, &token, Level::Write) {
         return Err(forbidden(
-            "revoking this token needs `account:write`, or `admin_tokens:write` for another user's",
-            "use a token with the write scope",
+            "revoking this token needs `tokens:write`, or `admin_tokens:write` for another user's",
+            "use a token with that permission",
         ));
     }
     let (ctx, principal, headers) = (&ctx, &principal, &headers);
@@ -301,8 +297,8 @@ fn renewal_refused(refused: RenewalError) -> ApiError {
 
 /// `POST /_api/v1/tokens/{token_uid}/renew` (`{days?}`): as
 /// `POST /tokens/self/renew`, for another of the owner's own tokens, with
-/// `account:write`. Only a token this one covers: an API token whose
-/// scopes, repos, ceilings and paths are all within this one's, so a token
+/// `tokens:write`. Only a token this one covers: an API token whose
+/// permissions, repos, ceilings and paths are all within this one's, so a token
 /// can't keep a wider one alive, and never past its own expiry, then or by
 /// itself later ([`pat::renew_by_token`]). An admin renews nobody else's.
 pub(in crate::api) async fn renew_token(
@@ -315,7 +311,7 @@ pub(in crate::api) async fn renew_token(
     let token = visible_token(&ctx, &principal, &uids).await?;
     if token.owner_uid != principal.user().uid || !principal.may(Subject::Tokens, Level::Write) {
         return Err(forbidden(
-            "renewing a token needs `account:write`, and only reaches your own",
+            "renewing a token needs `tokens:write`, and only reaches your own",
             "the token's owner renews it",
         ));
     }
@@ -365,14 +361,27 @@ pub(in crate::api) async fn renew_token(
     Ok(response)
 }
 
-/// `repos` takes the place of every repo the token names; a repo there with
-/// no `paths` keeps the path list it has, and `null` opens the whole repo.
+/// `repos` and `namespaces` take the place of every one the token names; a repo
+/// there with no `paths` keeps the path list it has, and `null` opens the whole
+/// repo. The rest is a [`GrantChange`].
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EditBody {
     label: Option<String>,
     scopes: Option<BTreeSet<ApiScope>>,
+    #[serde(default, deserialize_with = "given")]
+    permissions: Option<BTreeMap<String, String>>,
+    #[serde(default, deserialize_with = "given")]
+    create_in: Option<Places>,
+    #[serde(default, deserialize_with = "given")]
+    packages_in: Option<Places>,
+    #[serde(default, deserialize_with = "given")]
+    groups: Option<Places>,
+    #[serde(default, deserialize_with = "given")]
+    adds_created: Option<bool>,
     repos: Option<Vec<EditRepo>>,
+    #[serde(default, deserialize_with = "given")]
+    namespaces: Option<Vec<EditPlace>>,
     expires_days: Option<u32>,
 }
 
@@ -385,38 +394,75 @@ struct EditRepo {
     paths: Option<Option<BTreeSet<String>>>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EditPlace {
+    uid: String,
+    ceiling: Permission,
+}
+
+/// `items` by uid, or `invalid_parameter` for a uid given twice.
+fn ceilings(items: impl IntoIterator<Item = (Uid, Permission)>, twice: &'static str) -> Result<Ceilings, ApiError> {
+    let mut ceilings = BTreeMap::new();
+    for (uid, ceiling) in items {
+        if ceilings.insert(uid, ceiling).is_some() {
+            return Err(invalid(twice));
+        }
+    }
+    Ok(ceilings)
+}
+
+type Ceilings = BTreeMap<Uid, Permission>;
+
 impl EditBody {
+    /// `owner_is_admin` is whether the token's owner is an instance admin.
+    ///
     /// # Errors
     ///
-    /// `forbidden` for a repo uid that isn't one, as for any repo the calling
-    /// token doesn't name, and `invalid_parameter` for one given twice.
-    fn into_edit(self, token: &PersonalAccessToken) -> Result<Edit, ApiError> {
-        let permissions = self.scopes.map(Permissions::from);
+    /// `forbidden` for the uid of a repo or a place that isn't one, as for any
+    /// the calling token doesn't name, and `invalid_parameter` for one given
+    /// twice and for what [`GrantChange::permissions`] refuses.
+    fn into_edit(self, token: &PersonalAccessToken, owner_is_admin: bool) -> Result<Edit, ApiError> {
+        let unknown = || denied(&TokenRefusal::Reach);
+        let change = GrantChange {
+            scopes: self.scopes,
+            permissions: self.permissions,
+            create_in: self.create_in,
+            packages_in: self.packages_in,
+            groups: self.groups,
+            adds_created: self.adds_created,
+        };
+        let git = ApiGrant::default();
         let mut edit = Edit {
             label: self.label.map(|label| label.trim().to_string()),
-            permissions: match &token.api {
-                Some(grant) => permissions.map(|permissions| permissions.keeping_creation(grant)),
-                None => permissions,
-            },
+            permissions: change.permissions(token.api.as_ref().unwrap_or(&git), owner_is_admin, unknown)?,
             lifetime: self.expires_days.map(Lifetime::Days),
             ..Edit::default()
         };
         if let Some(repos) = self.repos {
-            let mut ceilings = BTreeMap::new();
+            let mut named = Vec::with_capacity(repos.len());
             for repo in repos {
-                let uid = parse_uid(&repo.repo_uid).ok_or_else(|| denied(&TokenRefusal::Reach))?;
+                let uid = parse_uid(&repo.repo_uid).ok_or_else(unknown)?;
                 if let Some(paths) = repo.paths {
                     edit.paths.insert(uid.clone(), paths.unwrap_or_default());
                 }
-                if ceilings.insert(uid, repo.ceiling).is_some() {
-                    return Err(invalid("`repos` names a repo twice"));
-                }
+                named.push((uid, repo.ceiling));
             }
-            edit.repos = Some(ceilings);
+            edit.repos = Some(ceilings(named, "`repos` names a repo twice")?);
+        }
+        if let Some(places) = self.namespaces {
+            let uids = place_uids(places.iter().map(|place| place.uid.as_str()), unknown)?;
+            let named = uids.into_iter().zip(places.iter().map(|place| place.ceiling));
+            edit.namespaces = Some(ceilings(named, "`namespaces` names one twice")?);
         }
         Ok(edit)
     }
 }
+
+/// The header an answer to a request with `scopes` carries, so that whoever still
+/// sends them learns of it while they work (`Warning`, RFC 7234 section 5.5).
+const OLDER_NAMES: &str = "299 gitquarry \"`scopes` and its names are read as `permissions` and go away in 0.10.0; \
+                           send `permissions`\"";
 
 /// A bearer token says nothing about who sends it, so what it can't do by
 /// itself takes the token's owner, who confirms who they are to give more.
@@ -430,13 +476,13 @@ fn denied(refused: &TokenRefusal) -> ApiError {
              revoke it"
         }
         TokenRefusal::Uncovered => {
-            "use a token that has every scope, repo, ceiling and path the other has, or its owner edits it on \
+            "use a token that has every permission, repo, ceiling and path the other has, or its owner edits it on \
              /_account/pat; this token may still revoke it"
         }
         TokenRefusal::OtherOwner => "an instance admin only gives it less access or less time; its owner gives it more",
-        TokenRefusal::NoPermission => "use a token with `account:write`, or /_account/pat, confirming who you are",
+        TokenRefusal::NoPermission => "use a token with `tokens:write`, or /_account/pat, confirming who you are",
         TokenRefusal::Reach => {
-            "use a token that has every scope, repo, ceiling and path the other is to have, or /_account/pat, \
+            "use a token that has every permission, repo, ceiling and path the other is to have, or /_account/pat, \
              confirming who you are"
         }
         TokenRefusal::Outlives { .. } => {
@@ -483,7 +529,7 @@ fn landed(outcome: EditOutcome) -> Result<Edited, ApiError> {
 }
 
 /// The token to edit, if the request may edit it at all: the calling one, any
-/// of its owner's with `account:write`, and anyone's with an instance admin's
+/// of its owner's with `tokens:write`, and anyone's with an instance admin's
 /// `admin_tokens:write`.
 async fn editable_token(
     ctx: &AppContext,
@@ -499,17 +545,17 @@ async fn editable_token(
         Ok(token)
     } else {
         Err(forbidden(
-            "editing a token needs `account:write`, and another user's an instance admin's `admin_tokens:write`",
+            "editing a token needs `tokens:write`, and another user's an instance admin's `admin_tokens:write`",
             "the token's owner edits it on /_account/pat",
         ))
     }
 }
 
 /// `PATCH /_api/v1/tokens/{token_uid}`: changes one of the owner's own tokens
-/// with `account:write`, keeping its secret; answers it as it is then. The
+/// with `tokens:write`, keeping its secret; answers it as it is then. The
 /// calling token has to reach all that the other does, even to take from it or
 /// rename it, and to give it more, all it is left with, and last as long
-/// ([`TokenRefusal`]). It takes from itself with no particular scope, as it may
+/// ([`TokenRefusal`]). It takes from itself with no particular permission, as it may
 /// revoke itself. An instance admin takes reach and time with `admin_tokens:write` from
 /// anyone's that the calling token covers, and leaves its label to its owner.
 pub(in crate::api) async fn edit_token(
@@ -525,7 +571,9 @@ pub(in crate::api) async fn edit_token(
     let (ctx, principal, headers) = (&ctx, &principal, &headers);
     let response = write
         .run(ctx, principal, |mode, body| async move {
-            let change = parse::<EditBody>(&body)?.into_edit(&token)?;
+            let body = parse::<EditBody>(&body)?;
+            let by_older_names = body.scopes.is_some();
+            let change = body.into_edit(&token, own && principal.user().is_admin)?;
             if !own && change.label.is_some() {
                 return Err(forbidden(
                     "another user's token keeps its label",
@@ -551,7 +599,12 @@ pub(in crate::api) async fn edit_token(
                     edited
                 }
             };
-            token_resource(headers, principal, &edited.after).tagged(StatusCode::OK)
+            let mut response = token_resource(headers, principal, &edited.after).tagged(StatusCode::OK)?;
+            if by_older_names {
+                let warning = HeaderValue::from_static(OLDER_NAMES);
+                response.headers_mut().insert(header::WARNING, warning);
+            }
+            Ok(response)
         })
         .await;
     Ok(response)

@@ -25,7 +25,7 @@ use crate::app::AppContext;
 use crate::auth::access;
 use crate::auth::entities::{ApiGrant, Permission, PersonalAccessToken, PersonalAccessTokenIndexes};
 use crate::auth::revoked_tokens::{self, HashedToken};
-use crate::auth::token_permissions::{CreateIn, Risk, Subject};
+use crate::auth::token_permissions::{CreateIn, Risk, Subject, Within};
 use crate::storage::Cas;
 use crate::storage::audit::format_unix_secs;
 use crate::storage::token_audit;
@@ -114,6 +114,8 @@ pub enum GrantError {
     PathRepoInPlace,
     /// Making repos, and nowhere to make them.
     NoPlaceToCreate,
+    /// A permission on groups or packages, and none it is held over.
+    NoPlaceHeld,
     /// A place to make repos in that is no group its owner owns, nor their
     /// personal namespace.
     UnknownPlaceToCreate,
@@ -145,6 +147,10 @@ impl fmt::Display for GrantError {
             GrantError::NoPlaceToCreate => {
                 write!(f, "a token that makes repos needs at least one place to make them in")
             }
+            GrantError::NoPlaceHeld => write!(
+                f,
+                "a permission on groups or packages needs at least one place it is held over"
+            ),
             GrantError::UnknownPlaceToCreate => write!(
                 f,
                 "a token only makes repos in groups its owner owns and in their own personal namespace"
@@ -153,10 +159,10 @@ impl fmt::Display for GrantError {
                 f,
                 "only the token of an instance admin may have permissions over the instance"
             ),
-            GrantError::NoApiScope => write!(f, "an API token needs at least one scope"),
+            GrantError::NoApiScope => write!(f, "an API token needs at least one permission"),
             GrantError::NoRepoForScope => write!(
                 f,
-                "a token with repo or tracker scopes needs at least one repo, group or personal namespace"
+                "a token with permissions on repos needs at least one repo, group or personal namespace"
             ),
             GrantError::PathRepoNotNamed => write!(f, "a path list names a repo the token does not"),
             GrantError::PathCount { max } => write!(f, "a repo's path list needs 1 to {max} paths"),
@@ -357,7 +363,8 @@ pub fn check_grant(selection: &Selection, api: Option<&ApiGrant>) -> Result<()> 
     if grant.translated().permissions.is_empty() {
         return Err(GrantError::NoApiScope.into());
     }
-    if let Some(refused) = refused_creation(&grant.translated()) {
+    let refused = refused_creation(&grant.translated()).or_else(|| refused_places(&grant.translated()));
+    if let Some(refused) = refused {
         return Err(refused.into());
     }
     if nowhere && grant.is_repo_bound() && !names_what_it_makes(&grant.translated()) {
@@ -395,6 +402,24 @@ fn refused_creation(grant: &ApiGrant) -> Option<GrantError> {
         }),
         Some(CreateIn::Instance | CreateIn::Own | CreateIn::Listed(_)) => None,
     }
+}
+
+fn refused_places(grant: &ApiGrant) -> Option<GrantError> {
+    let held = [
+        (Subject::Groups, &grant.groups),
+        (Subject::Packages, &grant.packages_in),
+    ];
+    let mut held = held
+        .into_iter()
+        .filter(|(subject, _)| grant.permissions.contains_key(subject));
+    held.find_map(|(_, places)| match places {
+        None => Some(GrantError::NoPlaceHeld),
+        Some(Within::Listed(places)) if places.is_empty() => Some(GrantError::NoPlaceHeld),
+        Some(Within::Listed(places)) if places.len() > MAX_PLACES_PER_TOKEN => Some(GrantError::PlaceCount {
+            max: MAX_PLACES_PER_TOKEN,
+        }),
+        Some(Within::Own | Within::Listed(_)) => None,
+    })
 }
 
 /// Whether a token that names no repo gets some by itself, so that what it may

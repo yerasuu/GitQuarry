@@ -113,9 +113,8 @@ struct CreateBody {
 }
 
 /// `POST /_api/v1/repos`: an empty repo, as `/_new` makes one, where the token
-/// makes them ([`domain::repo::token_repo_owner`]): with `repo:create` in the
-/// namespaces its owner owns, with `repo:admin` alone in any, only while they are
-/// an instance admin. It gives the token nothing on the repo it makes.
+/// makes them ([`domain::repo::token_repo_owner`]), its `create_in`: some or all of
+/// the namespaces its owner owns, or any, only while they are an instance admin. It gives the token nothing on the repo it makes.
 pub(in crate::api) async fn create(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
@@ -124,17 +123,18 @@ pub(in crate::api) async fn create(
 ) -> Result<Response, ApiError> {
     match principal.create_in() {
         None => {
-            return Err(
-                ApiError::new(ErrorCode::Forbidden, "creating a repo needs the `repo:create` scope")
-                    .with_hint("use a token with `repo:create`, or fork an existing repo with `repo:write`"),
-            );
+            return Err(ApiError::new(
+                ErrorCode::Forbidden,
+                "creating a repo needs the `repo:create` permission",
+            )
+            .with_hint("use a token with `repo:create`, or fork an existing repo with `fork:write`"));
         }
         Some(CreateIn::Instance) if !principal.user().is_admin => {
             return Err(ApiError::new(
                 ErrorCode::Forbidden,
-                "creating a repo with `repo:admin` is for instance admins",
+                "this token creates repos in any namespace, which is for instance admins",
             )
-            .with_hint("use a token with `repo:create`, which makes repos in your own namespace and groups"));
+            .with_hint("use a token whose `create_in` is `own`, which makes repos in your own namespace and groups"));
         }
         Some(CreateIn::Instance | CreateIn::Own | CreateIn::Listed(_)) => {}
     }
@@ -231,7 +231,7 @@ struct ForkBody {
 
 /// `POST /_api/v1/repos/{uid}/forks`: a copy of the repo into the owner's
 /// namespace or a group they own, as `/_fork` makes one. Needs read on the
-/// source, no path list for it, and the `repo:write` scope.
+/// source, no path list for it, and `fork:write`.
 pub(in crate::api) async fn fork(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
@@ -246,8 +246,8 @@ pub(in crate::api) async fn fork(
         .await?;
     if !principal.may(Subject::Fork, Level::Write) {
         return Err(
-            ApiError::new(ErrorCode::Forbidden, "forking a repo needs the `repo:write` scope")
-                .with_hint("use a token with `repo:write` or `repo:admin`"),
+            ApiError::new(ErrorCode::Forbidden, "forking a repo needs the `fork:write` permission")
+                .with_hint("use a token with `fork:write`"),
         );
     }
     // As in `create`; a copy of a large repo outlasts most clients' timeouts.
@@ -421,7 +421,7 @@ fn only_closes(body: &UpdateBody, current: &RepoConfig) -> Result<(), ApiError> 
 
 /// `PATCH /_api/v1/repos/{uid}`: the fields given, the rest left as they
 /// are. The settings tier (`Maintainer`), as the web UI's general settings
-/// need, which only `repo:admin` reaches, and no path list for the repo:
+/// need, which only `settings:write` reaches, and no path list for the repo:
 /// every field here acts on the whole repo. It closes a repo and never opens
 /// one ([`only_closes`]). Without `If-Match` it applies to
 /// the settings as this request read them; with one, only if the repo still

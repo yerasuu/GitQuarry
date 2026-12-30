@@ -141,7 +141,7 @@ impl Gate<'_> {
             ErrorCode::Forbidden,
             "this token can't read this repo's merge requests, so it can't put one on the board",
         )
-        .with_hint("use a token that also has `repo:read` on this repo, without a path list for it"))
+        .with_hint("use a token that also has `merge_requests:read` on this repo, without a path list for it"))
     }
 
     async fn stored_board(&self) -> Result<BoardStateDto, ApiError> {

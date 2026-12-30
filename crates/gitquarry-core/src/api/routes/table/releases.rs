@@ -3,7 +3,6 @@ use crate::api::releases;
 use crate::api::routes::Access::Repo;
 use crate::api::routes::Kind::{Bytes, Text};
 use crate::api::routes::{Answer, Body, Op, Param, Route};
-use crate::auth::entities::ApiScope::{RepoRead, RepoWrite};
 use crate::auth::entities::Permission::{Developer, Reporter};
 
 const UPLOAD_QUERY: &[Param] = &[
@@ -20,8 +19,8 @@ const RELEASE_WRITE: &str = "Needs developer from the token and its owner both. 
 repo can't, since a release spans the tree.";
 
 pub(super) fn release_routes() -> Vec<Route> {
-    let read = Repo(RepoRead, Reporter);
-    let write = Repo(RepoWrite, Developer);
+    let read = Repo("releases:read", Reporter);
+    let write = Repo("releases:write", Developer);
     vec![
         Route::new(
             "/repos/{uid}/releases",

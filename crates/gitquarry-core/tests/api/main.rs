@@ -25,6 +25,7 @@ mod api_scopes;
 mod api_search;
 mod api_token_audit;
 mod api_token_create;
+mod api_token_grants;
 mod api_token_lifetime;
 mod api_token_matrix;
 mod api_token_places;

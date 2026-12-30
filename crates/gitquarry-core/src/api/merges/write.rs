@@ -321,7 +321,7 @@ pub(super) async fn manageable(
             ErrorCode::Forbidden,
             "only the merge request's author or a developer of the repo may do that",
         )
-        .with_hint("the token's scopes, its ceiling on the repo, or its owner's permission are too low"))
+        .with_hint("the token's permissions, its ceiling on the repo, or its owner's permission are too low"))
     }
 }
 

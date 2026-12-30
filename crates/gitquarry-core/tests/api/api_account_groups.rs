@@ -17,6 +17,7 @@ use gitquarry_core::crypto::CompressionStrategy;
 use gitquarry_core::storage::audit;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_i18n::Locale;
+use gitquarry_test_support::namespaces::set_role;
 use gitquarry_test_support::{Page, account, send};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -527,8 +528,10 @@ async fn a_token_over_some_groups_reaches_those_and_the_ones_inside_them() {
     for group in [&team, &web, &api, &website, &other] {
         env.add(group, &bob, "reporter").await;
     }
-    let listed = Within::Listed([web.uid.clone(), theirs.uid.clone(), Uid::new()].into());
+    env.add(&theirs, &alice, "developer").await;
+    let listed = Within::Listed([web.uid.clone(), theirs.uid.clone()].into());
     let secret = env.manager_of(&alice, listed).await;
+    set_role(&env.ctx, &theirs, "alice", None).await;
 
     let page = ok(&env.call(Method::GET, "/_api/v1/groups", &secret, None).await);
     let names: Vec<_> = page["items"].as_array().unwrap().iter().map(|g| &g["name"]).collect();

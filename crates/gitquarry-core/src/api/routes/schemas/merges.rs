@@ -42,7 +42,7 @@ pub(super) fn merges() -> Vec<(&'static str, Value)> {
             "reviews_total": { "type": "integer", "minimum": 0, "description": "Reviews there are. More than `reviews.items` holds: list them all at `/repos/{uid}/merges/{number}/reviews`." },
             "unreadable": { "type": "integer", "minimum": 0, "description": "Reviews and comments left out because the stored record is damaged; the server's log names them. Above 0, `reviews` and `comments` are incomplete." },
             "can_manage": { "type": "boolean", "description": "Whether this token may edit, close, reopen or flip the draft flag; never in an archived repo." },
-            "can_merge": { "type": "boolean", "description": "Whether this token (`repo:merge` or `repo:admin`) and its owner may merge here; never in an archived repo." },
+            "can_merge": { "type": "boolean", "description": "Whether this token (`merge:write`) and its owner may merge here; never in an archived repo." },
         });
         if let Value::Object(details) = details {
             fields.extend(details);

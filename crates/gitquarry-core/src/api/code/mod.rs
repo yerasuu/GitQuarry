@@ -4,7 +4,7 @@
 //! path is a query parameter, never a path segment, so it can't be mistaken
 //! for another endpoint.
 //!
-//! Every read needs `repo:read` on the repo, stays inside the token's path
+//! Every read needs `contents:read` on the repo, stays inside the token's path
 //! list for it ([`ApiPrincipal::require_path`]), answers at one resolved
 //! [`Revision`], and is bounded by the caps in [`crate::api::limits`]: what
 //! is over a cap comes back cut and flagged `truncated`, or as a page with a

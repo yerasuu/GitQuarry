@@ -149,7 +149,8 @@ async fn a_token_gives_another_what_it_covers_and_the_audit_names_it() {
     let page = env.patch(&giver, &agent, &body).await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     let answer: Value = serde_json::from_str(&page.body).unwrap();
-    assert_eq!(answer["scopes"], json!(["repo:write"]));
+    let write = json!({ "contents": "write", "merge_requests": "write", "releases": "write", "fork": "write" });
+    assert_eq!(answer["permissions"], write);
     assert_eq!(answer["repos"].as_array().unwrap().len(), 2);
     let stored = env.stored(&agent).await;
     assert!(
@@ -256,7 +257,7 @@ async fn a_token_that_may_not_edit_tokens_gives_none_more() {
 
     let reads = [ApiScope::AccountRead, ApiScope::RepoAdmin];
     let reads = env.token(&env.alice, &reads, &[(one, owner)], 40).await;
-    env.assert_denied(&reads, &agent, &raise, "`account:write`").await;
+    env.assert_denied(&reads, &agent, &raise, "`tokens:write`").await;
 
     // Somebody else's says nothing of whether the token is there.
     let bobs = env.token(&bob, GIVER, &[(one, owner)], 40).await;

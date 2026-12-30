@@ -394,7 +394,7 @@ async fn list(ctx: &AppContext, user: &User) -> Result<()> {
             repos.push(format!("{name}:{}", format!("{permission:?}").to_lowercase()));
         }
         let scopes = token.api.as_ref().map(|grant| {
-            let names: Vec<_> = grant.names().into_iter().map(|scope| scope.as_str()).collect();
+            let names = grant.labels();
             names.join(",")
         });
         let stamp = |at: &Option<String>| at.clone().unwrap_or_else(|| "never".to_string());

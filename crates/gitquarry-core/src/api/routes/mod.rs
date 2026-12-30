@@ -3,8 +3,8 @@
 //! and `GET /_api/v1/openapi.json` ([`openapi::document`]) describe, so the
 //! description can't list a route that doesn't answer or miss one that does.
 //!
-//! An entry holds the handler and what a client needs to call it: the scope
-//! and repo permission it asks for, its query parameters, its body and what
+//! An entry holds the handler and what a client needs to call it: the token
+//! permission and the one on the repo it asks for, its query parameters, its body and what
 //! it answers. Parameters every endpoint of a kind shares are not listed per
 //! entry but follow from the entry itself: the path's `{…}` captures, and on
 //! every method but `GET` the `dry_run` and `Idempotency-Key` of
@@ -17,7 +17,7 @@ mod table;
 
 use super::write::after_body;
 use crate::app::AppContext;
-use crate::auth::entities::{ApiScope, Permission};
+use crate::auth::entities::Permission;
 use axum::extract::DefaultBodyLimit;
 use axum::handler::Handler;
 use axum::middleware::from_fn_with_state;
@@ -96,25 +96,23 @@ impl Route {
 /// What a request must hold to be let through, beyond a live API token.
 #[derive(Debug, Clone, Copy)]
 enum Access {
-    /// Any API token, whatever its scopes.
+    /// Any API token, whatever its permissions.
     Token,
-    /// `scope` on the token; no repo in the path caps it.
-    Scope(ApiScope),
-    /// The permission of this name in `token_permissions::CATALOGUE`, alone or
-    /// within a scope that includes it.
+    /// The permission of this name in `token_permissions::CATALOGUE`, as the name
+    /// in every other variant; no repo in the path caps it.
     Held(&'static str),
     /// A token that may name the repos it makes (`adds_created`).
     AddsCreated,
-    /// `scope` on the token, and `permission` on the repo in the path: the
+    /// That permission on the token, and the other on the repo in the path: the
     /// lower of the token's ceiling there and its owner's own permission.
-    Repo(ApiScope, Permission),
-    /// [`Self::Repo`] with a `tracker:*` scope, answered through
+    Repo(&'static str, Permission),
+    /// [`Self::Repo`] with one on `issues`, answered through
     /// `gitquarry-tracker`, so it may also be `tracker_unavailable`.
-    Tracker(ApiScope, Permission),
-    /// `scope` on the token, and maintainer of the package's namespace on
+    Tracker(&'static str, Permission),
+    /// That permission on the token, and maintainer of the package's namespace on
     /// its owner. Answered through `gitquarry-artifacts`, so it may also be
     /// `artifacts_unavailable` or `artifacts_unreachable`.
-    Packages(ApiScope),
+    Packages(&'static str),
     /// Nothing a token holds is enough: the operation answers `forbidden` with
     /// the web page that does it, where a missing route would leave a client
     /// guessing.
@@ -265,6 +263,8 @@ struct Op {
     /// A `POST` that only reads, and so takes no `dry_run` or
     /// `Idempotency-Key`.
     reads: bool,
+    /// Its answer may carry a `Warning`.
+    warns: bool,
     /// A body cap in bytes other than axum's default one.
     body_limit: Option<usize>,
 }
@@ -287,6 +287,7 @@ impl Op {
             answer,
             if_match: false,
             reads: false,
+            warns: false,
             body_limit: None,
         }
     }
@@ -334,6 +335,10 @@ impl Op {
 
     fn if_match(self) -> Op {
         Op { if_match: true, ..self }
+    }
+
+    fn warns(self) -> Op {
+        Op { warns: true, ..self }
     }
 
     fn body_limit(self, bytes: usize) -> Op {

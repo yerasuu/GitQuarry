@@ -132,7 +132,7 @@ async fn delete(
 ) -> Result<Response, ApiError> {
     if principal.packages_ceiling() < Some(Permission::Developer) {
         return Err(
-            ApiError::new(ErrorCode::Forbidden, "this needs the `packages:write` scope")
+            ApiError::new(ErrorCode::Forbidden, "this needs the `packages:write` permission")
                 .with_hint("use a token with `packages:write`"),
         );
     }

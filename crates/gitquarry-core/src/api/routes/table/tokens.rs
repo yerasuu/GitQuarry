@@ -29,7 +29,7 @@ pub(super) fn token_routes() -> Vec<Route> {
             vec![
                 Op::post("add_token_repos", tokens::add_repos, Answer::json("TokenRepos"))
                     .doc(
-                        "Add repos this token made to its scope",
+                        "Add repos this token made to those it names",
                         "Repos this token created or forked, by uid, each at `ceiling` capped by the owner's \
                          permission there; 32 per request, 256 per token. A repo already named is left as it \
                          is. All or nothing: one refused repo refuses the request.",
@@ -59,9 +59,9 @@ pub(super) fn token_routes() -> Vec<Route> {
                     .doc(
                         "Renew this token",
                         "Sets its expiry to `days` from now, within the maximum of what it can do and never \
-                         past its creation plus that maximum: `[api] max_admin_token_lifetime_days` with \
-                         `admin:*`, `max_sensitive_token_lifetime_days` with `repo:admin`, `repo:create` or `groups:write`, \
-                         `max_token_lifetime_days` otherwise. An expired token can't renew itself.",
+                         past its creation plus that maximum: `[api] max_admin_token_lifetime_days` for \
+                         one whose `class` is `administration`, `max_sensitive_token_lifetime_days` for `sensitive`, \
+                         `max_token_lifetime_days` for `normal`. An expired token can't renew itself.",
                     )
                     .body(Body::Json("TokenRenew")),
             ],

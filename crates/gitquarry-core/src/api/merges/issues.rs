@@ -1,7 +1,7 @@
 //! `/_api/v1/repos/{uid}/merges/{number}/issues`: the issues a merge request
 //! is linked to and those its text closes. The tracker holds them, and core
 //! decides who may edit the links and whether the target branch closes any,
-//! so a request needs its `repo:*` scope and its `tracker:*` one both.
+//! so a request needs its `merge_requests` permission and its `issues` one both.
 
 use super::write::{existing, manageable, record};
 use super::{Access, Gate, MrNumber, Status, domain_error};

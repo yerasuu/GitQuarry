@@ -135,6 +135,7 @@ impl Editing {
         let label = form.label.trim();
         access::validate_pat_label(label).map_err(|_| t::invalid_label(locale, access::MAX_PAT_LABEL_LEN))?;
         let Grant { mut repos, names, api } = grant(ctx, headers, me, form, self.is_api(), locale).await?;
+        let held = self.token.api.clone().unwrap_or_default();
         let (permissions, paths) = match api {
             Some(mut api) => {
                 // The form shows every path of these repos, so one it leaves
@@ -152,7 +153,7 @@ impl Editing {
                     groups: api.groups,
                     adds_created: api.adds_created,
                 };
-                (Some(permissions), paths)
+                (Some(permissions.keeping_lists(&held)), paths)
             }
             None => (None, BTreeMap::new()),
         };

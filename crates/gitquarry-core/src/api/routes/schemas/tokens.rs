@@ -22,7 +22,7 @@ pub(super) fn tokens() -> Vec<(&'static str, Value)> {
                 json!({ "days": {
                     "type": "integer",
                     "minimum": 1,
-                    "description": format!("When absent, {DEFAULT_LIFETIME_DAYS}, or {RISK_DEFAULT_LIFETIME_DAYS} for a token with `repo:admin`, `repo:create`, `groups:write` or `admin:*`; the token's maximum when lower."),
+                    "description": format!("When absent, {DEFAULT_LIFETIME_DAYS}, or {RISK_DEFAULT_LIFETIME_DAYS} for a token whose `class` isn't `normal`; the token's maximum when lower."),
                 } }),
             ),
         ),

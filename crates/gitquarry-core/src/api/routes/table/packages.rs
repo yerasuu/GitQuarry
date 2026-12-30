@@ -1,7 +1,6 @@
 use crate::api::packages;
 use crate::api::routes::Access::Packages;
 use crate::api::routes::{Answer, Op, Route};
-use crate::auth::entities::ApiScope::PackagesWrite;
 
 pub(super) fn package_routes() -> Vec<Route> {
     vec![
@@ -20,7 +19,7 @@ pub(super) fn package_routes() -> Vec<Route> {
                          quota, and frees the name: any namespace may publish it next. One that fails \
                          part-way leaves the package closed to publishes; send it again to finish.",
                 )
-                .needs(Packages(PackagesWrite)),
+                .needs(Packages("packages:write")),
             ],
         ),
         Route::new(
@@ -38,7 +37,7 @@ pub(super) fn package_routes() -> Vec<Route> {
                          version of it uses. Dist-tags that pointed at it go; `latest` moves to the highest \
                          version left. The package keeps its name even without versions.",
                 )
-                .needs(Packages(PackagesWrite)),
+                .needs(Packages("packages:write")),
             ],
         ),
     ]

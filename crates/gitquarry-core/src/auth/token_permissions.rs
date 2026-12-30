@@ -112,7 +112,8 @@ impl Subject {
 
 /// How much a leaked token with a permission is worth. A token's is the
 /// highest of its permissions'.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Risk {
     Normal,
     Sensitive,
@@ -284,6 +285,22 @@ impl Permissions {
             self.create_in.clone_from(&before.create_in);
             self.adds_created |= before.adds_created;
         }
+        self
+    }
+
+    /// These, with the permissions on groups and on packages held over what
+    /// `before` listed for them, where it did: [`ApiScope`] names only say all of
+    /// them, so saving those a token has would open the rest to it.
+    #[must_use]
+    pub fn keeping_lists(mut self, before: &ApiGrant) -> Self {
+        let before = before.translated();
+        let kept = |now: &mut Option<Within>, before: &Option<Within>| {
+            if *now == Some(Within::Own) && matches!(before, Some(Within::Listed(_))) {
+                now.clone_from(before);
+            }
+        };
+        kept(&mut self.groups, &before.groups);
+        kept(&mut self.packages_in, &before.packages_in);
         self
     }
 }
@@ -541,21 +558,33 @@ impl ApiGrant {
             .collect()
     }
 
-    /// All it holds and where, for the audit trail: [`Self::names`], and then
-    /// whatever they leave out, by its name in [`CATALOGUE`].
-    pub(crate) fn described(&self) -> String {
-        let held = self.translated();
-        let names = self.names();
+    /// [`Self::names`] as one grant.
+    fn named(&self) -> ApiGrant {
         let mut named = ApiGrant::default();
-        for &scope in &names {
+        for scope in self.names() {
             named.give(scope);
         }
-        let mut parts: Vec<_> = names.iter().map(|scope| scope.as_str().to_string()).collect();
-        for (&subject, &level) in &held.permissions {
-            if named.permissions.get(&subject) < Some(&level) {
-                parts.push(permission_name(subject, level));
-            }
-        }
+        named
+    }
+
+    /// Every permission it holds, for a person: [`Self::names`], and then whatever
+    /// they leave out, by its name in [`CATALOGUE`], so none goes unseen.
+    pub fn labels(&self) -> Vec<String> {
+        let named = self.named();
+        let names = self.names().into_iter().map(|scope| scope.as_str().to_string());
+        let held = self.translated();
+        let rest = held.permissions.iter();
+        let rest = rest.filter(|(subject, level)| named.permissions.get(subject) < Some(level));
+        names
+            .chain(rest.map(|(&subject, &level)| permission_name(subject, level)))
+            .collect()
+    }
+
+    /// All it holds and where, for the audit trail.
+    pub(crate) fn described(&self) -> String {
+        let held = self.translated();
+        let named = self.named();
+        let mut parts = self.labels();
         if held.create_in != named.create_in {
             parts.push(format!("create_in={:?}", held.create_in));
         }

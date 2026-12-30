@@ -12,12 +12,12 @@
 //! `StateChange` or merge gate answers with. A merge request has no uid:
 //! its envelope's `uid` is its number.
 //!
-//! Reads need `repo:read`. Opening, commenting and reviewing need
-//! `repo:write` on the token and read on the repo for its owner, as the
+//! Reads need `merge_requests:read`. Opening, commenting and reviewing need
+//! `merge_requests:write` on the token and read on the repo for its owner, as the
 //! web UI asks a signed-in reader. Editing, closing, reopening and the
 //! draft flag of someone else's merge request need `Developer` from the
-//! owner and the token both. So does merging any, under `repo:merge`
-//! ([`Area::Merge`]) rather than `repo:write`. A token confined to paths in
+//! owner and the token both. So does merging any, under `merge:write`
+//! ([`Area::Merge`]) rather than `merge_requests:write`. A token confined to paths in
 //! the repo gets none of these: a merge request spans the tree.
 
 mod diff;
@@ -170,7 +170,7 @@ enum Access {
     /// Open, comment, review, or manage one's own: the token must allow
     /// writing, its owner only reading.
     Write,
-    /// Merge: `repo:write` is not enough, see [`Area::Merge`].
+    /// Merge: `merge_requests:write` is not enough, see [`Area::Merge`].
     Merge,
 }
 
@@ -233,13 +233,13 @@ impl Gate {
             Access::Read => return Ok(Gate { target, permission }),
             Access::Write => (
                 Area::MergeRequests,
-                "this needs the `repo:write` scope on this repo",
-                "use a token with `repo:write` whose ceiling on the repo is developer or higher",
+                "this needs the `merge_requests:write` permission on this repo",
+                "use a token with `merge_requests:write` whose ceiling on the repo is developer or higher",
             ),
             Access::Merge => (
                 Area::Merge,
-                "merging needs the `repo:merge` scope on this repo",
-                "`repo:write` does not merge: use a token with `repo:merge` whose ceiling on the repo is developer \
+                "merging needs the `merge:write` permission on this repo",
+                "`merge_requests:write` does not merge: use a token with `merge:write` whose ceiling on the repo is developer \
                  or higher, or leave the merge to someone who may",
             ),
         };

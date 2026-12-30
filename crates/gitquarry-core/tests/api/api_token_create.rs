@@ -261,7 +261,7 @@ async fn a_token_held_to_some_places_creates_in_those_and_inside_them() {
             );
         }
         let whoami = parsed(&env.get("/whoami", &secret).await);
-        assert_eq!(whoami["token"]["scopes"], json!(["repo:create"]));
+        assert_eq!(whoami["token"]["permissions"], json!({ "repo": "create" }));
         assert_eq!(whoami["token"]["create_in"], json!({ "listed": [place] }));
         assert_eq!(whoami["token"]["adds_created"], json!(false));
     }
@@ -488,7 +488,7 @@ async fn an_edit_through_the_api_keeps_where_a_token_creates() {
         .await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     let edited = parsed(&page);
-    assert_eq!(edited["scopes"], json!(["repo:create"]));
+    assert_eq!(edited["permissions"], json!({ "repo": "create" }));
     assert_eq!(edited["create_in"], json!(place));
     assert_eq!(edited["adds_created"], json!(false));
 }

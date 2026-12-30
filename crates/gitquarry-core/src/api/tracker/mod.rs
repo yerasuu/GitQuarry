@@ -3,14 +3,14 @@
 //! loopback API through [`crate::tracker_client`].
 //!
 //! Every endpoint here opens a [`Gate`] first. It checks the token's
-//! `tracker:*` scope, then the repo under [`Area::Tracker`], whose ceiling
-//! is independent of `repo:*`, so a `tracker:write` token files issues on a
+//! `issues` permission, then the repo under [`Area::Tracker`], whose ceiling
+//! is independent of the others, so an `issues:write` token files issues on a
 //! repo it can't push to; then that `[tracker]` is configured at all. A
 //! repo the token can't read is `not_found` before the tracker is asked
 //! anything, as everywhere else in the API. A token confined to paths in
 //! the repo is not refused: issues aren't tree paths.
 //!
-//! Neither such a token nor one with `tracker:*` alone can read the repo's
+//! Neither such a token nor one with `issues` alone can read the repo's
 //! merge requests, so nothing here gives it the number of one (see
 //! [`Gate::reads_merge_requests`]): the number is left out of a close, a
 //! close reason or a board card, and so is the whole of an event that says
@@ -100,12 +100,12 @@ fn require_scope(principal: &ApiPrincipal, op: Operation) -> Result<(), ApiError
     if principal.scope_ceiling(Area::Tracker) >= Some(op.needs()) {
         return Ok(());
     }
-    let scope = match op {
-        Operation::Read => "tracker:read",
-        Operation::Write | Operation::Admin => "tracker:write",
+    let needed = match op {
+        Operation::Read => "issues:read",
+        Operation::Write | Operation::Admin => "issues:write",
     };
-    let hint = format!("use a token with `{scope}`; `repo:*` scopes don't reach the tracker");
-    Err(ApiError::new(ErrorCode::Forbidden, format!("this needs the `{scope}` scope")).with_hint(hint))
+    let hint = format!("use a token with `{needed}`; no other permission reaches the tracker");
+    Err(ApiError::new(ErrorCode::Forbidden, format!("this needs the `{needed}` permission")).with_hint(hint))
 }
 
 /// The tracker, for an endpoint of another area that already checked what the
@@ -114,7 +114,7 @@ fn require_scope(principal: &ApiPrincipal, op: Operation) -> Result<(), ApiError
 ///
 /// # Errors
 ///
-/// `forbidden` for a token whose scopes or ceiling fall short,
+/// `forbidden` for a token whose permissions or ceiling fall short,
 /// `tracker_unavailable` without `[tracker]`, `internal` on storage failures.
 pub(in crate::api) async fn link_for<'a>(
     ctx: &'a AppContext,
@@ -145,14 +145,14 @@ struct Gate<'a> {
 }
 
 impl<'a> Gate<'a> {
-    /// Checks, in order, that the token holds a `tracker:*` scope reaching
+    /// Checks, in order, that the token holds an `issues` permission reaching
     /// `op`, that it may do `op` on the repo in the tracker area, and that
     /// the instance has a tracker, so a caller learns of a missing tracker
     /// only about a repo it could use one on.
     ///
     /// # Errors
     ///
-    /// `forbidden` for a token whose scopes or ceiling fall short,
+    /// `forbidden` for a token whose permissions or ceiling fall short,
     /// `not_found` for a repo it can't read, `tracker_unavailable` without
     /// `[tracker]`, `internal` on storage failures.
     async fn open(

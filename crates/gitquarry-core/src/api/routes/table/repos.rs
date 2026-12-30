@@ -1,10 +1,9 @@
 use super::{CURSOR, LIMIT, REV};
 use crate::api::limits::MAX_COMMIT_BODY_BYTES;
-use crate::api::routes::Access::{Repo, Scope};
+use crate::api::routes::Access::{Held, Repo};
 use crate::api::routes::Kind::{Count, Flag, Rev, Text, TreePath};
 use crate::api::routes::{Answer, Body, Op, Param, Route};
 use crate::api::{code, repos};
-use crate::auth::entities::ApiScope::{RepoAdmin, RepoCreate, RepoRead, RepoWrite};
 use crate::auth::entities::Permission::{Developer, Maintainer, Reporter};
 
 const REPOS_QUERY: &[Param] = &[
@@ -80,19 +79,19 @@ pub(super) fn repo_routes() -> Vec<Route> {
                      have a `next_cursor`. A `full_name` the repo had before a move redirects a token that may \
                      read the repo to its present name; for any other token it matches nothing.",
                 )
-                .needs(Scope(RepoRead))
+                .needs(Held("contents:read"))
                 .query(REPOS_QUERY),
                 Op::post("create_repo", repos::create, Answer::json("Repo").created())
                     .doc(
                         "Create an empty repo",
                         "In the token owner's own namespace or a group they own, where the token's `create_in` \
-                         reaches. A token with `repo:admin` and without `repo:create` creates in any namespace, \
+                         reaches. A token whose `create_in` is `instance` creates in any namespace, \
                          and only while its owner is an instance admin. The token gets nothing on the repo, not \
                          even to read it, unless it is in a group or namespace the token already reaches: one \
                          whose `adds_created` is true adds it with `POST /_api/v1/tokens/self/repos`, by the uid \
                          this answers.",
                     )
-                    .needs(Scope(RepoCreate))
+                    .needs(Held("repo:create"))
                     .body(Body::Json("RepoCreate")),
             ],
         ),
@@ -105,7 +104,7 @@ pub(super) fn repo_routes() -> Vec<Route> {
                         "View a repo",
                         "The repo, with an `ETag` that `If-Match` on its `PATCH` takes back.",
                     )
-                    .needs(Repo(RepoRead, Reporter)),
+                    .needs(Repo("contents:read", Reporter)),
                 Op::patch("update_repo", repos::update, Answer::json("Repo").etag())
                     .doc(
                         "Edit a repo's settings",
@@ -114,7 +113,7 @@ pub(super) fn repo_routes() -> Vec<Route> {
                          `forbidden` and done in its settings on the web. A change landing between this request's \
                          read and its write is `edit_conflict`, never overwritten.",
                     )
-                    .needs(Repo(RepoAdmin, Maintainer))
+                    .needs(Repo("settings:write", Maintainer))
                     .body(Body::Json("RepoUpdate"))
                     .if_match(),
             ],
@@ -127,9 +126,9 @@ pub(super) fn repo_routes() -> Vec<Route> {
                     .doc(
                         "Fork a repo",
                         "Into the owner's namespace or a group they own. Needs read on the source and the \
-                         `repo:write` scope; the fork is added to the token as a create's repo is.",
+                         `contents:read` permission too; the fork is added to the token as a create's repo is.",
                     )
-                    .needs(Repo(RepoWrite, Reporter))
+                    .needs(Repo("fork:write", Reporter))
                     .body(Body::Json("RepoFork")),
             ],
         ),
@@ -146,7 +145,7 @@ changes, 1 MiB per file and 8 MiB per request; every path must be inside the tok
 checks the changes against the tree and answers the tree it would commit, with `sha` `null`.";
 
 pub(super) fn code_routes() -> Vec<Route> {
-    let read = Repo(RepoRead, Reporter);
+    let read = Repo("contents:read", Reporter);
     vec![
         Route::new(
             "/repos/{uid}/tree",
@@ -190,7 +189,7 @@ pub(super) fn code_routes() -> Vec<Route> {
                     .query(COMMITS_QUERY),
                 Op::post("create_commit", code::commit, Answer::json("Commit").created())
                     .doc("Commit file changes to a branch", COMMIT_DOC)
-                    .needs(Repo(RepoWrite, Developer))
+                    .needs(Repo("contents:write", Developer))
                     .body(Body::Json("CommitCreate"))
                     .body_limit(MAX_COMMIT_BODY_BYTES),
             ],

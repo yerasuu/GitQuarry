@@ -1,7 +1,7 @@
 //! `/_api/v1/tokens/self/renew` and `DELETE /_api/v1/tokens/self`: how long
 //! the calling token lives (kb #434). Both act on the token that
-//! authenticated the request and nothing else, need no particular scope,
-//! and never touch its scopes, repos or paths.
+//! authenticated the request and nothing else, need no particular permission,
+//! and never touch its permissions, repos or paths.
 
 use super::audit;
 use super::auth::ApiPrincipal;

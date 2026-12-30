@@ -8,7 +8,7 @@ use crate::app::AppContext;
 use crate::auth::access;
 use crate::auth::domain::group;
 use crate::auth::entities::{Group, Permission, PersonalAccessToken};
-use crate::auth::token_permissions::{CreateIn, Place};
+use crate::auth::token_permissions::{CreateIn, Place, Within};
 use crate::storage::entities::OwnerRef;
 use crate::storage::settings;
 use crate::storage::uid::Uid;
@@ -84,6 +84,9 @@ pub(super) async fn refusal(
     if creates_elsewhere(ctx, before, after).await? {
         return Ok(Some(GrantError::UnknownPlaceToCreate));
     }
+    if runs_elsewhere(ctx, before, after).await? {
+        return Ok(Some(GrantError::UnknownPlace));
+    }
     if before.is_none_or(|before| before.namespaces != after.namespaces) && lowers_inside(ctx, after).await? {
         return Ok(Some(GrantError::LowerInside));
     }
@@ -138,6 +141,26 @@ async fn creates_elsewhere(
     let had = before.map(listed).unwrap_or_default();
     for place in listed(after).difference(&had) {
         if *place != after.owner_uid && !access::owns_group(&after.owner_uid, &enclosing(ctx, place).await?) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether `after` holds its permission on groups over one, which `before` didn't,
+/// that its owner isn't in.
+async fn runs_elsewhere(
+    ctx: &AppContext,
+    before: Option<&PersonalAccessToken>,
+    after: &PersonalAccessToken,
+) -> Result<bool> {
+    let listed = |token: &PersonalAccessToken| match token.api.as_ref().map(|grant| grant.translated().groups.clone()) {
+        Some(Some(Within::Listed(groups))) => groups,
+        Some(None | Some(Within::Own)) | None => BTreeSet::new(),
+    };
+    let had = before.map(listed).unwrap_or_default();
+    for group in listed(after).difference(&had) {
+        if group_in_reach(ctx, after, group).await?.is_none() {
             return Ok(true);
         }
     }

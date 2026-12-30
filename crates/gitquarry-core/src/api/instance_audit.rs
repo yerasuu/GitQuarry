@@ -3,7 +3,7 @@
 //! only reads: no route changes or deletes an entry.
 //!
 //! An entry names users, groups, tokens and repos of the whole instance, private
-//! ones included, which is why no older token reads it: none of their scopes
+//! ones included, which is why no token of a release up to 0.8.0 reads it: none of their scopes
 //! stands for this permission.
 
 use super::audit::filters;
@@ -111,7 +111,7 @@ pub(super) async fn list(
             "reading the instance's audit log needs the `admin_audit:read` permission of an instance admin's token",
         )
         .with_hint(
-            "`admin:read` doesn't include it; an instance admin reads the log on /_audit, and any token its own \
+            "an instance admin reads the log on /_audit, and any token its own \
              writes with `GET /_api/v1/tokens/self/audit`",
         ));
     }

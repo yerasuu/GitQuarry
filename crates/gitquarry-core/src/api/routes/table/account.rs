@@ -1,15 +1,14 @@
 use super::{CURSOR, LIMIT, PAGE_QUERY};
 use crate::api::account;
-use crate::api::routes::Access::{Held, Scope};
+use crate::api::routes::Access::Held;
 use crate::api::routes::Kind::Text;
 use crate::api::routes::{Answer, Body, Op, Param, Route};
-use crate::auth::entities::ApiScope::{AccountRead, AccountWrite};
 
 const USERS_QUERY: &[Param] = &[
     Param::optional(
         "username",
         Text,
-        "Only the user of this username: how a client finds a user's uid. Any `account:read` token may ask.",
+        "Only the user of this username: how a client finds a user's uid. Any `profile:read` token may ask.",
     ),
     LIMIT,
     CURSOR,
@@ -33,11 +32,11 @@ pub(super) fn user_routes() -> Vec<Route> {
                 Op::get("list_users", account::list_users, Answer::json("UserPage"))
                     .doc(
                         "List users, or find one by username",
-                        "With `username`, a page holding that user or none, for any `account:read` token: a \
+                        "With `username`, a page holding that user or none, for any `profile:read` token: a \
                          username is public. Without it, every user in username order, for an instance admin \
                          with `admin_users:read`.",
                     )
-                    .needs(Scope(AccountRead))
+                    .needs(Held("profile:read"))
                     .query(USERS_QUERY),
                 Op::post("create_user", account::create_user, Answer::json("User").created())
                     .doc(
@@ -61,15 +60,15 @@ pub(super) fn user_routes() -> Vec<Route> {
                         "`account` (email, roles, preferences; never a secret) is filled for the token \
                          owner's own account and for an instance admin with `admin_users:read`, `null` otherwise.",
                     )
-                    .needs(Scope(AccountRead)),
+                    .needs(Held("profile:read")),
                 Op::patch("update_user", account::update_user, Answer::json("User").etag())
                     .doc(
                         "Edit a user",
-                        "The owner's own preferences with `account:write`; `storage_quota_bytes` for an \
+                        "The owner's own preferences with `profile:write`; `storage_quota_bytes` for an \
                          instance admin with `admin_users:write`. No token changes who is an instance admin: \
                          `is_admin` is `forbidden`, and an admin changes it on `/_users`.",
                     )
-                    .needs(Scope(AccountWrite))
+                    .needs(Held("profile:write"))
                     .body(Body::Json("UserUpdate"))
                     .if_match(),
                 Op::refused_delete("delete_user", account::delete_user).doc(
@@ -85,10 +84,10 @@ pub(super) fn user_routes() -> Vec<Route> {
                 Op::get("list_user_tokens", account::list_user_tokens, Answer::json("TokenPage"))
                     .doc(
                         "List a user's tokens",
-                        "The owner's own with `account:read`, anyone's for an instance admin with \
+                        "The owner's own with `tokens:read`, anyone's for an instance admin with \
                          `admin_tokens:read`. Never a secret or a hash.",
                     )
-                    .needs(Scope(AccountRead))
+                    .needs(Held("tokens:read"))
                     .query(PAGE_QUERY),
             ],
         ),
@@ -107,7 +106,7 @@ pub(super) fn group_routes() -> Vec<Route> {
                         "The groups the owner belongs to and their subgroups, by path; every group for an \
                          instance admin with `admin_groups:read`.",
                     )
-                    .needs(Scope(AccountRead))
+                    .needs(Held("groups:read"))
                     .query(GROUPS_QUERY),
                 Op::post("create_group", account::create_group, Answer::json("Group").created())
                     .doc(
@@ -129,7 +128,7 @@ pub(super) fn group_routes() -> Vec<Route> {
                         "The group, its own members and the owner's role in it. A group the token can't see \
                          is `not_found`.",
                     )
-                    .needs(Scope(AccountRead)),
+                    .needs(Held("groups:read")),
                 Op::patch("update_group", account::update_group, Answer::json("Group").etag())
                     .doc(
                         "Edit a group",
@@ -198,7 +197,7 @@ pub(super) fn token_uid_routes() -> Vec<Route> {
                         "List the owner's tokens",
                         "Git and API tokens alike, in uid order. Never a secret or a hash.",
                     )
-                    .needs(Scope(AccountRead))
+                    .needs(Held("tokens:read"))
                     .query(PAGE_QUERY),
             ],
         ),
@@ -212,28 +211,29 @@ pub(super) fn token_uid_routes() -> Vec<Route> {
                         "One of the owner's tokens; another user's is `not_found` but for an instance admin \
                          with `admin_tokens:read`.",
                     )
-                    .needs(Scope(AccountRead)),
+                    .needs(Held("tokens:read")),
                 Op::patch("update_token", account::edit_token, Answer::json("Token").etag())
                     .doc(
                         "Edit a token, keeping its secret",
-                        "One of the owner's own, with `account:write`, and only if this token has every scope, repo, \
-                         ceiling and path the other has, so never a git token. It gets more scopes, repos, paths, \
+                        "One of the owner's own, with `tokens:write`, and only if this token has every permission, repo, \
+                         ceiling and path the other has, so never a git token. It gets more permissions, repos, paths, \
                          time or a higher ceiling only if this token also has all that it ends up with and expires \
-                         no sooner, and then no token renews it past this one's expiry; no token gives itself more, and this one takes from itself with no scope. An \
+                         no sooner, and then no token renews it past this one's expiry; no token gives itself more, and this one takes from itself with none. An \
                          instance admin with `admin_tokens:write` takes access or time from anyone's that this \
                          token covers. Anything else is `forbidden`, as is an expired token: the owner edits the rest on \
-                         `/_account/pat`.",
+                         `/_account/pat`. What isn't sent stays as it is.",
                     )
-                    .needs(Scope(AccountWrite))
+                    .needs(Held("tokens:write"))
                     .body(Body::Json("TokenUpdate"))
+                    .warns()
                     .if_match(),
                 Op::delete("revoke_token_by_uid", account::revoke_token, Answer::json("Token"))
                     .doc(
                         "Revoke a token",
-                        "One of the owner's own with `account:write`, anyone's for an instance admin with \
+                        "One of the owner's own with `tokens:write`, anyone's for an instance admin with \
                          `admin_tokens:write`; answers it as it was.",
                     )
-                    .needs(Scope(AccountWrite))
+                    .needs(Held("tokens:write"))
                     .if_match(),
             ],
         ),
@@ -244,12 +244,12 @@ pub(super) fn token_uid_routes() -> Vec<Route> {
                 Op::post("renew_token_by_uid", account::renew_token, Answer::json("TokenRenewed"))
                     .doc(
                         "Renew another of the owner's tokens",
-                        "As `POST /tokens/self/renew`, with `account:write`, for a token whose scopes, repos, \
+                        "As `POST /tokens/self/renew`, with `tokens:write`, for a token whose permissions, repos, \
                          ceilings and paths are all within this one's; a wider one is `forbidden`. Never past this \
                          one's expiry: more `days` than that is `forbidden`, the default stops there, and from \
                          then on no token renews the other past it either, itself included.",
                     )
-                    .needs(Scope(AccountWrite))
+                    .needs(Held("tokens:write"))
                     .body(Body::Json("TokenRenew")),
             ],
         ),

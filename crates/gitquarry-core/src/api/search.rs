@@ -264,8 +264,14 @@ pub(super) async fn search(
 ) -> Result<Response, ApiError> {
     let query = query(&uri)?;
     if principal.scope_ceiling(query.kind.area()).is_none() {
-        return Err(ApiError::new(ErrorCode::Forbidden, "this needs the `repo:read` scope")
-            .with_hint("use a token with `repo:read` over the repos to search"));
+        let needed = match query.kind.area() {
+            Area::MergeRequests => "merge_requests:read",
+            Area::Repo | Area::Contents | Area::Merge | Area::Releases | Area::Tracker => "contents:read",
+        };
+        return Err(
+            ApiError::new(ErrorCode::Forbidden, format!("this needs the `{needed}` permission"))
+                .with_hint(format!("use a token with `{needed}` over the repos to search")),
+        );
     }
     let scan = match query.kind {
         Type::Scan(scan) => scan,

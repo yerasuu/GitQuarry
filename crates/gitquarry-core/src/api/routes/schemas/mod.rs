@@ -15,8 +15,11 @@ mod tracker;
 
 use crate::api::cursor::{DEFAULT_LIMIT, MAX_LIMIT};
 use crate::api::error::ErrorCode;
+use crate::auth::domain::pat::MAX_PLACES_PER_TOKEN;
 use crate::auth::entities::{ApiScope, Permission};
+use crate::auth::token_permissions::CATALOGUE;
 use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
 
 /// A `$ref` to the component schema `name`.
 pub(super) fn reference(name: &str) -> Value {
@@ -134,6 +137,59 @@ pub(super) fn all() -> Map<String, Value> {
     schemas
 }
 
+/// The uids of a token's places.
+fn places() -> Value {
+    json!({ "type": "array", "items": uid(), "minItems": 1, "maxItems": MAX_PLACES_PER_TOKEN })
+}
+
+/// Every resource a token has a permission on, with the levels there are.
+fn token_permissions() -> Value {
+    let mut resources: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
+    for entry in CATALOGUE {
+        if let Some((resource, level)) = entry.name.split_once(':') {
+            resources.entry(resource).or_default().push(json!({
+                "const": level,
+                "x-gitquarry-class": entry.risk,
+                "x-gitquarry-role": entry.role,
+            }));
+        }
+    }
+    let properties: Map<String, Value> = resources
+        .into_iter()
+        .map(|(resource, levels)| (resource.to_string(), json!({ "oneOf": levels })))
+        .collect();
+    json!({
+        "type": "object",
+        "properties": properties,
+        "additionalProperties": false,
+        "description": "What a token may do: a level for each resource it has one on. `{\"contents\": \"write\"}` is the permission `contents:write`, the name every operation's `security` uses; `write` includes `read`. `x-gitquarry-role` is the least its owner has to be where it is used.",
+    })
+}
+
+/// What a token may do and where, as `whoami` and `/tokens` answer it.
+fn grant() -> Map<String, Value> {
+    let fields = json!({
+        "permissions": or_null(reference("TokenPermissions")),
+        "class": reference("TokenClass"),
+        "create_in": reference("CreateIn"),
+        "packages_in": reference("Within"),
+        "groups": reference("Within"),
+        "adds_created": { "type": "boolean", "description": "Whether the token may add to itself, with `POST /tokens/self/repos`, the repos it creates or forks." },
+    });
+    match fields {
+        Value::Object(fields) => fields,
+        _ => Map::new(),
+    }
+}
+
+/// [`object`] with [`grant`]'s fields besides its own.
+fn granted(mut own: Value) -> Value {
+    if let Some(own) = own.as_object_mut() {
+        own.extend(grant());
+    }
+    own
+}
+
 fn shared() -> Vec<(&'static str, Value)> {
     let permissions = [
         Permission::Guest,
@@ -174,14 +230,33 @@ fn shared() -> Vec<(&'static str, Value)> {
                 "description": "`read` needs reporter, `write` (push, merge requests, releases) developer, `admin` (settings) maintainer.",
             }),
         ),
-        ("Scope", json!({ "type": "string", "enum": ApiScope::ALL })),
+        (
+            "OlderScope",
+            json!({ "type": "string", "enum": ApiScope::ALL, "deprecated": true, "description": "The names of releases up to 0.8.0, still taken where `TokenUpdate` has `scopes`; no answer has them." }),
+        ),
+        ("TokenPermissions", token_permissions()),
+        (
+            "TokenClass",
+            json!({ "type": "string", "enum": ["normal", "sensitive", "administration"], "description": "How much a leak of the token would give away: the highest of its permissions' `x-gitquarry-class`. The most time it may be given follows from it." }),
+        ),
+        (
+            "Within",
+            json!({
+                "oneOf": [
+                    { "type": "null" },
+                    { "type": "string", "enum": ["own"] },
+                    object(json!({ "listed": places() })),
+                ],
+                "description": "Where the token holds a permission that isn't about repos, always as far as its owner reaches: nowhere (`null`), everywhere (`own`), or in the groups and namespaces with these uids and the groups inside (`listed`).",
+            }),
+        ),
         (
             "CreateIn",
             json!({
                 "oneOf": [
                     { "type": "null" },
                     { "type": "string", "enum": ["instance", "own"] },
-                    object(json!({ "listed": { "type": "array", "items": uid() } })),
+                    object(json!({ "listed": places() })),
                 ],
                 "description": "Where the token creates repos, always as far as its owner may: nowhere (`null`); in any namespace while they are an instance admin (`instance`); in their own and in every group they own (`own`); or in those of them with these uids, and the groups inside (`listed`).",
             }),
@@ -313,15 +388,12 @@ fn discovery() -> Vec<(&'static str, Value)> {
             "Whoami",
             object(json!({
                 "user": object(json!({ "uid": uid(), "username": text(), "is_admin": flag() })),
-                "token": object(json!({
+                "token": object(granted(json!({
                     "uid": uid(),
                     "label": text(),
                     "created_at": time(),
                     "expires_at": time_or_null(),
                     "last_used_at": time_or_null(),
-                    "scopes": or_null(json!({ "type": "array", "items": reference("Scope") })),
-                    "create_in": reference("CreateIn"),
-                    "adds_created": { "type": "boolean", "description": "Whether the token may add to itself, with `POST /tokens/self/repos`, the repos it creates or forks." },
                     "namespaces": {
                         "type": "array",
                         "items": object(json!({
@@ -332,8 +404,8 @@ fn discovery() -> Vec<(&'static str, Value)> {
                         })),
                         "description": "Each group or personal namespace whose repos the token reaches, those to come and those of its subgroups included.",
                     },
-                })),
-                "scopes": page(object(json!({
+                }))),
+                "repos": page(object(json!({
                     "repo_uid": uid(),
                     "repo": { "type": ["string", "null"], "description": "`null` while the repo is soft-deleted, once it is gone, and when the token's owner can't read it." },
                     "ceiling": reference("Permission"),

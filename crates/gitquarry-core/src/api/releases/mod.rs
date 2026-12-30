@@ -10,7 +10,7 @@
 //! a malformed one answers as a missing one. A release has no uid: its
 //! envelope's `uid` is its tag.
 //!
-//! Reads need `repo:read`; a draft, and its assets, exist only for a
+//! Reads need `releases:read`; a draft, and its assets, exist only for a
 //! request that could publish it. Every write needs `Developer` from the
 //! token and its owner both, the permission the web UI's forms need. A
 //! token confined to paths in the repo gets none of these: a release spans

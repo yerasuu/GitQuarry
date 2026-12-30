@@ -73,8 +73,7 @@ pub(in crate::api) async fn create_group(
                 None => {
                     return Err(forbidden(
                         "creating a top-level group is for instance admins",
-                        "name a `parent` group you own, or use an admin's token with `admin_groups:write`, which \
-                         `admin:write` includes",
+                        "name a `parent` group you own, or use an admin's token with `admin_groups:write`",
                     ));
                 }
             };
@@ -206,7 +205,7 @@ pub(in crate::api) async fn update_group(
             if body.storage_quota_bytes.is_some() && !principal.may(Subject::AdminGroups, Level::Write) {
                 return Err(forbidden(
                     "a group's storage quota is set by instance admins",
-                    "use an admin's token with `admin_groups:write`, which `admin:write` includes",
+                    "use an admin's token with `admin_groups:write`",
                 ));
             }
             unchanged(ctx, headers, principal, &found, &if_match).await?;

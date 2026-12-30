@@ -62,7 +62,7 @@ impl fmt::Display for EditError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             EditError::Expired => write!(f, "this token has expired, and an expired token can't be edited"),
-            EditError::GitToken => write!(f, "a git token has no scopes or paths"),
+            EditError::GitToken => write!(f, "a git token has no permissions or paths"),
             EditError::Label(why) | EditError::Path(why) => f.write_str(why),
             EditError::Grant(refused) => refused.fmt(f),
             EditError::Expiry(refused) => refused.fmt(f),

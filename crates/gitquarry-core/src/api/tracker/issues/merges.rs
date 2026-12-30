@@ -32,7 +32,7 @@ pub(in crate::api) async fn list_merges(
     if !gate.reads_merge_requests {
         return Err(
             ApiError::new(ErrorCode::Forbidden, "this token can't read the repo's merge requests")
-                .with_hint("use a token that also has `repo:read` and no path list for this repo"),
+                .with_hint("use a token that also has `merge_requests:read` and no path list for this repo"),
         );
     }
     let links = tracker_client::linked_merge_requests(gate.link, &gate.target.resolved.uid, number.get()?)

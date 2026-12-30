@@ -119,7 +119,7 @@ pub(super) fn tracker() -> Vec<(&'static str, Value)> {
                 "repo_uid": reference("Uid"),
                 "permission": {
                     "allOf": [reference("Permission")],
-                    "description": "The lower of the token owner's permission on the repo and the token's `tracker:*` ceiling there.",
+                    "description": "The lower of the token owner's permission on the repo and the token's `issues` ceiling there.",
                 },
                 "can": {
                     "type": "array",

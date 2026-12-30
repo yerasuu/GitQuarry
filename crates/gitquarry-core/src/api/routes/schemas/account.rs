@@ -1,6 +1,8 @@
 use super::{
-    enveloped, flag, input, object, or_null, page, partial_page, reference, text, text_or_null, time_or_null, uid,
+    enveloped, flag, granted, input, object, or_null, page, partial_page, places, reference, text, text_or_null,
+    time_or_null, uid,
 };
+use crate::auth::domain::pat::MAX_PLACES_PER_TOKEN;
 use serde_json::{Value, json};
 
 fn quota() -> Value {
@@ -124,13 +126,10 @@ pub(super) fn account() -> Vec<(&'static str, Value)> {
         ("GroupMemberUpdate", input(&["role"], json!({ "role": role() }))),
         (
             "Token",
-            enveloped(json!({
+            enveloped(granted(json!({
                 "owner_uid": uid(),
                 "label": text(),
                 "kind": { "type": "string", "enum": ["git", "api"] },
-                "scopes": or_null(json!({ "type": "array", "items": reference("Scope") })),
-                "create_in": reference("CreateIn"),
-                "adds_created": flag(),
                 "repos": {
                     "type": "array",
                     "items": object(json!({
@@ -147,7 +146,7 @@ pub(super) fn account() -> Vec<(&'static str, Value)> {
                 "expires_at": time_or_null(),
                 "last_used_at": time_or_null(),
                 "current": { "type": "boolean", "description": "The token this request authenticated with." },
-            })),
+            }))),
         ),
         ("TokenPage", page(reference("Token"))),
         (
@@ -158,8 +157,35 @@ pub(super) fn account() -> Vec<(&'static str, Value)> {
                     "label": text(),
                     "scopes": {
                         "type": "array",
-                        "items": reference("Scope"),
-                        "description": "Every scope it is to have. Refused for a git token. One held to some places by `create_in` stays held to them while `repo:create` is among the scopes.",
+                        "items": reference("OlderScope"),
+                        "deprecated": true,
+                        "description": "What it is to be able to do, in the names of releases up to 0.8.0: read as `permissions`, with a `Warning` header in the answer, and gone in 0.10.0. Not together with `permissions` or a field that says where one is held; places it is held to stay.",
+                    },
+                    "permissions": {
+                        "allOf": [reference("TokenPermissions")],
+                        "description": "Every permission it is to have. Refused for a git token. One left out takes with it where it was held. `admin_*` is only for the token of an instance admin.",
+                    },
+                    "create_in": {
+                        "oneOf": [
+                            { "type": "string", "enum": ["instance", "own"] },
+                            input(&["listed"], json!({ "listed": places() })),
+                        ],
+                        "description": "Where `repo:create` is held; needed when the token gets it. `instance` only for an instance admin's token.",
+                    },
+                    "packages_in": { "type": "string", "enum": ["own"], "description": "Where `packages` is held; needed when the token gets it." },
+                    "groups": {
+                        "oneOf": [
+                            { "type": "string", "enum": ["own"] },
+                            input(&["listed"], json!({ "listed": places() })),
+                        ],
+                        "description": "Where `groups` is held; needed when the token gets it. Only groups its owner is in.",
+                    },
+                    "adds_created": { "type": "boolean", "description": "Whether it may add to itself the repos it makes; only with `repo:create` or `fork:write`." },
+                    "namespaces": {
+                        "type": "array",
+                        "maxItems": MAX_PLACES_PER_TOKEN,
+                        "items": input(&["uid", "ceiling"], json!({ "uid": uid(), "ceiling": reference("Permission") })),
+                        "description": "Every group, or its owner for their personal namespace, whose repos it is to reach, those to come included.",
                     },
                     "repos": {
                         "type": "array",

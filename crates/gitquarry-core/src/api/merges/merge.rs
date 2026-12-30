@@ -49,7 +49,7 @@ fn conflict(paths: &[String]) -> ApiError {
 /// `POST /_api/v1/repos/{uid}/merges/{number}/merge`: lands the merge
 /// request on its target branch with `strategy` (`merge`, `squash`,
 /// `rebase` or `fast_forward`), through the same gates as the web UI's
-/// merge button. Needs `repo:merge` or `repo:admin`, and `Developer` from
+/// merge button. Needs `merge:write`, and `Developer` from
 /// the owner and the token both, the author included. A conflict is
 /// `merge_conflict` with nothing written; a dry run runs every gate and the
 /// conflict probe and lands nothing. With `If-Match`, only while the merge request still answers that `ETag`, which

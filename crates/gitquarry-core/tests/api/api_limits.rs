@@ -298,8 +298,8 @@ async fn the_page_size_is_capped_by_config() {
     let page = Call::get("/_api/v1/whoami", Some(&bearer)).send(&ctx).await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     let body: Value = serde_json::from_str(&page.body).unwrap();
-    assert_eq!(body["scopes"]["items"].as_array().unwrap().len(), 1);
-    assert!(body["scopes"]["next_cursor"].is_string());
+    assert_eq!(body["repos"]["items"].as_array().unwrap().len(), 1);
+    assert!(body["repos"]["next_cursor"].is_string());
 
     let page = Call::get("/_api/v1/whoami?limit=2", Some(&bearer)).send(&ctx).await;
     assert_eq!(page.status, StatusCode::BAD_REQUEST);

@@ -32,6 +32,7 @@ mod resource;
 pub mod revision;
 mod routes;
 mod search;
+mod token_grant;
 mod token_lifetime;
 mod tokens;
 mod tracker;

@@ -1,8 +1,7 @@
 //! `/_api/v1/groups…`: the groups the owner sees and runs, with the web
 //! UI's rules (`/_groups`, `/_group/<path>`): a member of a group or of one
-//! of its ancestors sees it (`groups:read`, which `account:*` includes), an
-//! `owner` anywhere in its chain runs it (`groups:write`, which no scope but
-//! itself does, `access::owns_group`), and an instance admin sees and runs
+//! of its ancestors sees it (`groups:read`), an
+//! `owner` anywhere in its chain runs it (`groups:write`, `access::owns_group`), and an instance admin sees and runs
 //! every group (`admin_groups:*`) but for its members, see [`members`]. A token
 //! held to some groups reaches those and the ones inside them. Creating a top-level
 //! group and setting a storage quota stay admin-only, as there; a subgroup

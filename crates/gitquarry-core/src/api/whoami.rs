@@ -1,11 +1,12 @@
 use super::auth::{ApiPrincipal, Area};
 use super::cursor::{self, Page, PageRequest};
 use super::error::ApiError;
+use super::token_grant::GrantBody;
 use crate::app::AppContext;
 use crate::auth::access;
 use crate::auth::domain::pat;
-use crate::auth::entities::{ApiGrant, ApiScope, Permission};
-use crate::auth::token_permissions::{CreateIn, Level, Subject};
+use crate::auth::entities::Permission;
+use crate::auth::token_permissions::{Level, Subject};
 use crate::storage::entities::RepoConfig;
 use crate::storage::settings;
 use crate::storage::uid::Uid;
@@ -21,7 +22,7 @@ use std::sync::Arc;
 struct Whoami<'a> {
     user: UserInfo<'a>,
     token: TokenInfo<'a>,
-    scopes: Page<ScopeInfo<'a>>,
+    repos: Page<NamedRepo<'a>>,
 }
 
 #[derive(Serialize)]
@@ -38,9 +39,8 @@ struct TokenInfo<'a> {
     created_at: &'a str,
     expires_at: Option<&'a str>,
     last_used_at: Option<&'a str>,
-    scopes: Option<BTreeSet<ApiScope>>,
-    create_in: Option<&'a CreateIn>,
-    adds_created: bool,
+    #[serde(flatten)]
+    grant: GrantBody,
     namespaces: Vec<PlaceInfo<'a>>,
 }
 
@@ -58,10 +58,10 @@ struct PlaceInfo<'a> {
 /// `repo` and the permissions are `null` while the repo is soft-deleted and
 /// once it is gone; the token keeps naming its uid until revoked. `repo` is
 /// also `null` when [`may_name`] says no. `ceiling` is the token's per-repo
-/// ceiling before its scopes apply; `paths` is `null` when the whole repo is
+/// ceiling before its permissions apply; `paths` is `null` when the whole repo is
 /// open to the token.
 #[derive(Serialize)]
-struct ScopeInfo<'a> {
+struct NamedRepo<'a> {
     repo_uid: Uid,
     repo: Option<String>,
     ceiling: Permission,
@@ -75,8 +75,8 @@ struct ScopeInfo<'a> {
 /// to, and the repo may have been renamed since. An unlisted repo needs a
 /// grant too, because its name is the only thing that keeps it from strangers.
 ///
-/// An instance admin's `admin:read` always showed it. None of the permissions it
-/// stands for is about repos, so it takes all of them.
+/// An instance admin's `admin:read` always showed it, up to 0.8.0. None of the
+/// permissions it is read as is about repos, so it takes all of them.
 async fn may_name(ctx: &AppContext, principal: &ApiPrincipal, config: &RepoConfig) -> anyhow::Result<bool> {
     let administers = [Subject::AdminUsers, Subject::AdminGroups, Subject::AdminTokens]
         .into_iter()
@@ -100,7 +100,7 @@ pub(super) async fn handler(
 ) -> Result<Response, ApiError> {
     let user = principal.user();
     let token = principal.token();
-    // Bound to the token, so one token's cursor never pages another's scopes.
+    // Bound to the token, so one token's cursor never pages another's repos.
     let scope = format!("whoami.scopes:{}", token.uid);
     let after = page.position(&ctx.cipher, &scope)?.map(Uid::from);
     let lower = after.as_ref().map_or(Bound::Unbounded, Bound::Excluded);
@@ -134,7 +134,7 @@ pub(super) async fn handler(
             .confined_to(&ctx, repo_uid)
             .await
             .map_err(|e| ApiError::internal(&e))?;
-        items.push(ScopeInfo {
+        items.push(NamedRepo {
             repo_uid: repo_uid.clone(),
             repo,
             ceiling,
@@ -174,12 +174,10 @@ pub(super) async fn handler(
             created_at: &token.created_at,
             expires_at: token.expires_at.as_deref(),
             last_used_at: token.last_used_at.as_deref(),
-            scopes: token.api.as_ref().map(ApiGrant::names),
-            create_in: principal.create_in(),
-            adds_created: principal.adds_created(),
+            grant: GrantBody::from(token),
             namespaces,
         },
-        scopes: Page { items, next_cursor },
+        repos: Page { items, next_cursor },
     };
     Ok(Json(body).into_response())
 }

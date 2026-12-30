@@ -81,22 +81,32 @@ async fn whoami_names_the_user_the_token_and_its_capped_permission() {
     assert_eq!(body["user"]["username"], "alice");
     assert_eq!(body["user"]["uid"], alice.uid.as_str());
     assert_eq!(body["token"]["label"], "agent");
-    assert_eq!(body["scopes"]["items"][0]["repo_uid"], proj.as_str());
-    assert_eq!(body["scopes"]["items"][0]["repo"], "alice/proj");
-    assert_eq!(body["scopes"]["items"][0]["ceiling"], "reporter");
-    assert_eq!(body["scopes"]["items"][0]["permission"], "reporter");
-    assert_eq!(body["scopes"]["items"][0]["tracker_permission"], "reporter");
-    assert_eq!(body["scopes"]["items"][0]["paths"], Value::Null);
-    let scopes = [
-        "repo:admin",
-        "repo:create",
-        "tracker:write",
-        "packages:write",
-        "account:write",
-        "admin:write",
-    ];
-    assert_eq!(body["token"]["scopes"], serde_json::json!(scopes));
-    assert_eq!(body["scopes"]["next_cursor"], Value::Null);
+    assert_eq!(body["repos"]["items"][0]["repo_uid"], proj.as_str());
+    assert_eq!(body["repos"]["items"][0]["repo"], "alice/proj");
+    assert_eq!(body["repos"]["items"][0]["ceiling"], "reporter");
+    assert_eq!(body["repos"]["items"][0]["permission"], "reporter");
+    assert_eq!(body["repos"]["items"][0]["tracker_permission"], "reporter");
+    assert_eq!(body["repos"]["items"][0]["paths"], Value::Null);
+    let held = serde_json::json!({
+        "contents": "write",
+        "merge_requests": "write",
+        "merge": "write",
+        "releases": "write",
+        "issues": "write",
+        "fork": "write",
+        "settings": "write",
+        "repo": "create",
+        "packages": "write",
+        "profile": "write",
+        "tokens": "write",
+        "groups": "read",
+        "admin_users": "write",
+        "admin_groups": "write",
+        "admin_tokens": "write",
+    });
+    assert_eq!(body["token"]["permissions"], held);
+    assert_eq!(body["token"]["class"], "administration");
+    assert_eq!(body["repos"]["next_cursor"], Value::Null);
     assert!(!page.body.contains(&secret), "the secret must never be echoed");
 }
 
@@ -183,13 +193,13 @@ async fn scopes_page_through_with_the_cursor() {
     let bearer = format!("Bearer {secret}");
 
     let first = json(&get(&ctx, "/_api/v1/whoami?limit=2", Some(&bearer)).await);
-    let cursor = first["scopes"]["next_cursor"].as_str().unwrap().to_string();
+    let cursor = first["repos"]["next_cursor"].as_str().unwrap().to_string();
     let second = json(&get(&ctx, &format!("/_api/v1/whoami?limit=2&cursor={cursor}"), Some(&bearer)).await);
-    assert_eq!(second["scopes"]["next_cursor"], Value::Null);
+    assert_eq!(second["repos"]["next_cursor"], Value::Null);
 
     let seen: Vec<String> = [&first, &second]
         .iter()
-        .flat_map(|page| page["scopes"]["items"].as_array().unwrap().iter())
+        .flat_map(|page| page["repos"]["items"].as_array().unwrap().iter())
         .map(|item| item["repo_uid"].as_str().unwrap().to_string())
         .collect();
     let expected: Vec<String> = scopes.keys().map(|uid| uid.as_str().to_string()).collect();
@@ -225,7 +235,7 @@ async fn one_tokens_cursor_does_not_page_another_tokens_scopes() {
     let second = token(&ctx, &alice.uid, scopes).await;
 
     let page = json(&get(&ctx, "/_api/v1/whoami?limit=1", Some(&format!("Bearer {first}"))).await);
-    let cursor = page["scopes"]["next_cursor"].as_str().unwrap();
+    let cursor = page["repos"]["next_cursor"].as_str().unwrap();
     let replayed = get(
         &ctx,
         &format!("/_api/v1/whoami?limit=1&cursor={cursor}"),

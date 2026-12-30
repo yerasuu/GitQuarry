@@ -593,6 +593,10 @@ msg!(no_place_to_create() {
     Locale::Es => "crear repositorios: has elegido «solo en estos» sin escribir ninguno.",
     Locale::En => "creating repos: \"only in these\" is chosen and none is written.",
 });
+msg!(no_place_held() {
+    Locale::Es => "un permiso sobre grupos o paquetes necesita al menos un sitio donde valer.",
+    Locale::En => "a permission on groups or packages needs at least one place it is held over.",
+});
 msg!(unknown_place_to_create() {
     Locale::Es => "un token solo crea repositorios en tu espacio personal y en grupos de los que eres owner.",
     Locale::En => "a token only creates repos in your personal namespace and in groups you own.",

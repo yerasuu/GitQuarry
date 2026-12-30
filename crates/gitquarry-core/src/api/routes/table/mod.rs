@@ -62,7 +62,7 @@ fn discovery_routes() -> Vec<Route> {
             "api.openapi",
             vec![Op::get("get_openapi", discovery::openapi, Answer::json("OpenApi")).doc(
                 "This OpenAPI document",
-                "Every `/_api/v1` endpoint with its parameters, bodies, answers, scopes and error codes.",
+                "Every `/_api/v1` endpoint with its parameters, bodies, answers, permissions and error codes.",
             )],
         ),
         Route::new(

@@ -257,6 +257,7 @@ pub(super) fn refusal(error: &anyhow::Error, locale: Locale) -> String {
         Some(GrantError::LowerInside) => t::lower_inside(locale),
         Some(GrantError::PathRepoInPlace) => t::path_repo_in_place(locale),
         Some(GrantError::NoPlaceToCreate) => t::no_place_to_create(locale),
+        Some(GrantError::NoPlaceHeld) => t::no_place_held(locale),
         Some(GrantError::UnknownPlaceToCreate) => t::unknown_place_to_create(locale),
         Some(GrantError::OwnerNotAdmin) => t::owner_not_admin(locale),
         None => failed(error, locale),

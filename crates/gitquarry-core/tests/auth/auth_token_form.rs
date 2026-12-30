@@ -14,6 +14,7 @@ use gitquarry_core::migrations::{self, TOKEN_READER_FLOOR};
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{Backend, get_json};
 use gitquarry_test_support::interrupted::{Before, Interrupted};
+use gitquarry_test_support::namespaces::group_of;
 use gitquarry_test_support::{account, stored_by_names, stored_running_groups};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -158,7 +159,7 @@ async fn a_new_token_is_stored_by_permissions_with_the_names_left_empty() {
 async fn groups_are_stored_under_a_name_of_their_own() {
     let dir = tempfile::tempdir().unwrap();
     let env = Env::new(dir.path()).await;
-    let team = Uid::new();
+    let team = group_of(&env.ctx, &env.owner, "team", None).await.uid;
     let grant = ApiGrant {
         permissions: BTreeMap::from([(Subject::Groups, Level::Write)]),
         groups: Some(Within::Listed([team.clone()].into())),

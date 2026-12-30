@@ -340,7 +340,7 @@ async fn a_repo_write_token_opens_a_merge_request_but_cannot_merge_it() {
             let page = fx.post(&uri, bearer, json!({})).await;
             assert_eq!(page.status, StatusCode::FORBIDDEN, "{uri}: {}", page.body);
             assert_eq!(code(&page), "forbidden");
-            assert!(page.body.contains("`repo:merge`"), "{}", page.body);
+            assert!(page.body.contains("`merge:write`"), "{}", page.body);
         }
         let view = fx.view(number, bearer).await;
         assert_eq!(view["can_manage"], true);

@@ -985,7 +985,7 @@ async fn whoami_says_nothing_of_a_deleted_repo_until_it_is_restored() {
     let scope = async || {
         let page = env.get("/_api/v1/whoami", &bearer).await;
         assert_eq!(page.status, StatusCode::OK, "{}", page.body);
-        json(&page)["scopes"]["items"][0].take()
+        json(&page)["repos"]["items"][0].take()
     };
 
     gitquarry_core::domain::repo::delete(&env.ctx, &resolved, "alice/gone")
@@ -1094,7 +1094,7 @@ async fn whoami_names_only_the_repos_the_owner_can_read() {
         let page = env.get("/_api/v1/whoami", &bearer).await;
         assert_eq!(page.status, StatusCode::OK, "{}", page.body);
         let body = json(&page);
-        let items = body["scopes"]["items"].as_array().unwrap();
+        let items = body["repos"]["items"].as_array().unwrap();
         items.iter().find(|item| item["repo_uid"] == uid.as_str()).unwrap()["repo"].clone()
     };
     let grant = async |perm| {

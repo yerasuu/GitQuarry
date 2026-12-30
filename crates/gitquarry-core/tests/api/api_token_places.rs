@@ -322,7 +322,7 @@ async fn a_place_takes_over_from_a_path_list() {
         let uri = format!("/repos/{}/commits?dry_run=true", app.uid);
         env.call(Method::POST, &uri, &secret, body.to_string()).await
     };
-    let paths = async || env.get("/whoami", &secret).await["scopes"]["items"][0]["paths"].take();
+    let paths = async || env.get("/whoami", &secret).await["repos"]["items"][0]["paths"].take();
 
     assert_eq!(read("src/a.txt").await, StatusCode::OK);
     assert_eq!(read("b.txt").await, StatusCode::FORBIDDEN);
@@ -364,7 +364,7 @@ async fn whoami_and_tokens_tell_the_places() {
     let secret = env.token(&[], &places, &[]).await;
 
     let whoami = env.get("/whoami", &secret).await;
-    assert_eq!(whoami["scopes"]["items"], json!([]));
+    assert_eq!(whoami["repos"]["items"], json!([]));
     let told = whoami["token"]["namespaces"].as_array().unwrap();
     let told: BTreeMap<_, _> = told
         .iter()

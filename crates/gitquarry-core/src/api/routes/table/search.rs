@@ -1,9 +1,8 @@
 use super::{CURSOR, LIMIT};
-use crate::api::routes::Access::Scope;
+use crate::api::routes::Access::Held;
 use crate::api::routes::Kind::{OneOf, Text, Uid};
 use crate::api::routes::{Answer, Op, Param, Route};
 use crate::api::search;
-use crate::auth::entities::ApiScope::RepoRead;
 
 const SEARCH_QUERY: &[Param] = &[
     Param::required(
@@ -49,11 +48,12 @@ pub(super) fn search_routes() -> Vec<Route> {
                     "Search across the token's repos",
                     "One page of the hits of `q` in the repos the token names and may read, in repo uid order \
                      and newest first within a repo. A repo the token can't read adds nothing; one where it is \
-                     confined to paths adds no merge requests or commits. One request examines at most 25 \
+                     confined to paths adds no merge requests or commits. `merges` needs \
+                     `merge_requests:read` instead. One request examines at most 25 \
                      repos: past them the page ends with `budget_exhausted` and a `next_cursor`, so a page can \
                      hold fewer than `limit` items and still have one.",
                 )
-                .needs(Scope(RepoRead))
+                .needs(Held("contents:read"))
                 .query(SEARCH_QUERY),
         ],
     )]

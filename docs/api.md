@@ -35,13 +35,54 @@ authentication on can use its tokens this way; its password is refused.
 git clone https://alice@git.example.com/alice/proj.git   # paste the token as the password
 ```
 
+### What a token may do
+
+The API names what a token may do by permissions, each a resource and a level. An
+answer has them as `permissions`, `{"contents": "write", "issues": "read"}` being
+`contents:write` and `issues:read`. `write` includes `read`.
+
+| Permission | What it reaches |
+| --- | --- |
+| `contents:read`, `contents:write` | The repo, its code, history and search; commits |
+| `merge_requests:read`, `merge_requests:write` | Merge requests, comments and reviews; never merging |
+| `merge:write` | [Merging](#merging), with `merge_requests:read` |
+| `releases:read`, `releases:write` | Releases and their assets |
+| `issues:read`, `issues:write` | The issue tracker, board and milestones |
+| `fork:write` | Forking, with `contents:read` |
+| `settings:write` | The repo's description, making it private and archiving it |
+| `repo:create` | [Creating repos](#creating-repos) |
+| `packages:read`, `packages:write` | Packages of the owner's namespaces |
+| `profile:read`, `profile:write` | The owner's own account |
+| `tokens:read`, `tokens:write` | The owner's own tokens |
+| `groups:read`, `groups:write` | The groups the owner is in; [managing them](#managing-groups) |
+| `admin_*` | [Administering the instance](#administering-the-instance) |
+
+`refs:write`, `rules:write`, `tracker_settings:write`, `webhooks:*` and `members:*`
+are names no request asks for yet.
+
+The page and `gitquarry token create` still ask for scopes, the names of releases up
+to 0.8.0, and so do tokens made then. Each stands for these permissions, which is
+what every answer shows; a token made with one works as it did:
+
+| Scope | Permissions |
+| --- | --- |
+| `repo:read` | `contents:read`, `merge_requests:read`, `releases:read` |
+| `repo:write` | `contents:write`, `merge_requests:write`, `releases:write`, `fork:write` |
+| `repo:merge` | Those of `repo:read`, and `merge:write` |
+| `repo:admin` | Those of `repo:write`, and `merge:write`, `settings:write` and `repo:create` in any namespace (for an instance admin) |
+| `repo:create` | `repo:create` in the owner's namespaces |
+| `tracker:read`, `tracker:write` | `issues:read`, `issues:write` |
+| `packages:read`, `packages:write` | The same |
+| `account:read`, `account:write` | `profile` and `tokens` at that level, and `groups:read` |
+| `admin:read`, `admin:write` | `admin_users`, `admin_groups` and `admin_tokens` at that level |
+
 A ceiling on a repo is `reporter` at least: `guest` opened nothing and is refused in a
 new token or an edit. A token that already has one keeps it, and it still opens nothing.
 
 ### Merging
 
-Merging a merge request, a dry run included, needs `repo:merge` or
-`repo:admin`, a ceiling of developer or more on the repo, and developer from
+Merging a merge request, a dry run included, needs `merge:write`
+(`repo:merge` or `repo:admin` among the scopes), a ceiling of developer or more on the repo, and developer from
 the token's owner. `repo:write` does not include it, so a token for an agent
 can commit to a feature branch and open a merge request that somebody else
 merges. `repo:merge` reads the repo and merges, and writes nothing else: a
@@ -49,8 +90,8 @@ token that also commits, comments or reviews needs `repo:write` too.
 
 Before this scope existed `repo:write` could merge. A token created then keeps
 its scopes, so it no longer merges: that is `forbidden`, with a hint naming
-`repo:merge`. Where merging is wanted, [edit the token](#editing-a-token) and
-give it that scope.
+`merge:write`. Where merging is wanted, [edit the token](#editing-a-token) and
+give it `repo:merge`.
 
 What withholding `repo:merge` does not stop:
 
@@ -91,7 +132,7 @@ it creates.
 
 `repo:admin` alone still creates as it always did: in any namespace, and only while
 the token's owner is an instance admin. The owner of a group gets nothing new from
-a token with it. A token with both scopes creates where `repo:create` lets it.
+a token with it. A token with both creates where `repo:create` lets it.
 
 On the web anybody signed in creates repos on `/_new`, in the same places as with
 `repo:create`, and an instance admin in any.
@@ -116,7 +157,7 @@ included: the rest is `forbidden`, with a hint naming `groups:write`.
 
 A token has `groups:write` over all the groups its owner runs, or over chosen
 ones and those inside them; the others are `not_found` to it. No page or command
-gives it yet, so for now a group's owner manages it on `/_groups`.
+gives it yet, and a token gives another only what it has itself, so for now a group's owner manages it on `/_groups`.
 
 ### Administering the instance
 
@@ -135,7 +176,8 @@ instance admin, which every request checks:
 
 `admin:read` stands for the first, third and fifth, and `admin:write` for all but
 the last: no token made with either reads the audit log. No page or command gives
-one of these alone, nor `admin_audit:read`, yet.
+one of these alone, nor `admin_audit:read`, yet; a token with one of the others can
+[give it to another](#editing-a-token) by itself.
 
 Only the token of an instance admin is given any of them, wherever it is made or
 edited. A token that had one before its owner stopped being an admin keeps it, and it
@@ -168,7 +210,7 @@ expire unless revoked. The maximum reaches it the next time it is renewed, or
 edited to last another time or to get more access. A renewal can then bring its
 expiry forward, and is refused once the maximum has passed since it was created.
 
-A token manages its own lifetime through the API, with no particular scope:
+A token manages its own lifetime through the API, with no particular permission:
 
 | Request | What it does |
 | --- | --- |
@@ -187,19 +229,21 @@ through the API too:
 
 | Request | What it does |
 | --- | --- |
-| `GET /_api/v1/tokens` | The owner's tokens, git and API, this one marked `current` (`account:read`) |
-| `GET /_api/v1/users/{user_uid}/tokens` | One user's tokens: your own with `account:read`, anyone's for an admin with `admin_tokens:read` |
-| `PATCH /_api/v1/tokens/{token_uid}` `{"label", "scopes", "repos", "expires_days"}` | Change one of your own tokens (`account:write`) that has no more than the calling token, and give it no more than that; an admin with `admin_tokens:write` gives less access or time to anyone's that the calling token covers (see [Editing a token](#editing-a-token)) |
-| `GET`, `DELETE /_api/v1/tokens/{token_uid}` | One token; revoke it (your own with `account:write`, anyone's for an admin with `admin_tokens:write`) |
-| `POST /_api/v1/tokens/{token_uid}/renew` `{"days": N}` | Renew another token of yours (`account:write`), only one that reaches no further than the calling token: no scope that its own don't include (`repo:write` includes `repo:read`), and no repo, place, higher ceiling or path outside its own. Never past the calling token's expiry: more days than that is `forbidden`, and so is a renewal without `days` of a token that already lasts longer; otherwise the default stops there. After it, no token renews the other past that date, itself included. An expired token is never renewed |
+| `GET /_api/v1/tokens` | The owner's tokens, git and API, this one marked `current` (`tokens:read`) |
+| `GET /_api/v1/users/{user_uid}/tokens` | One user's tokens: your own with `tokens:read`, anyone's for an admin with `admin_tokens:read` |
+| `PATCH /_api/v1/tokens/{token_uid}` `{"label", "permissions", "repos", "namespaces", "expires_days", ...}` | Change one of your own tokens (`tokens:write`) that has no more than the calling token, and give it no more than that; an admin with `admin_tokens:write` gives less access or time to anyone's that the calling token covers (see [Editing a token](#editing-a-token)) |
+| `GET`, `DELETE /_api/v1/tokens/{token_uid}` | One token; revoke it (your own with `tokens:write`, anyone's for an admin with `admin_tokens:write`) |
+| `POST /_api/v1/tokens/{token_uid}/renew` `{"days": N}` | Renew another token of yours (`tokens:write`), only one that reaches no further than the calling token: no permission that its own don't include (`contents:write` includes `contents:read`), and no repo, place, higher ceiling or path outside its own. Never past the calling token's expiry: more days than that is `forbidden`, and so is a renewal without `days` of a token that already lasts longer; otherwise the default stops there. After it, no token renews the other past that date, itself included. An expired token is never renewed |
 
-A token answer has `owner_uid`, `label`, `kind` (`git` or `api`), `scopes`,
-`repos` (`[{repo_uid, ceiling, paths}]`), `namespaces` (`[{uid, ceiling}]`, the
+A token answer has `owner_uid`, `label`, `kind` (`git` or `api`), `permissions`
+([what it may do](#what-a-token-may-do), `null` for a git token), `class` (`normal`,
+`sensitive` or `administration`, which decides its [lifetime](#lifetime)), `repos` (`[{repo_uid, ceiling, paths}]`), `namespaces` (`[{uid, ceiling}]`, the
 [places](#groups-and-personal-namespaces) it covers), `expires_at`, `last_used_at` and
-`current`, `create_in` and `adds_created` ([creating repos](#creating-repos)), and
-never a secret or hash. `scopes`, here and in `whoami`, leaves
-out those that another one in the list includes: a token made with `repo:read`
-and `repo:write` answers `repo:write`. Another user's token is the same
+`current`, `create_in` and `adds_created` ([creating repos](#creating-repos)),
+`groups` and `packages_in` (where those permissions are held: `"own"` for wherever the
+owner reaches, `{"listed": [uid...]}` for some, `null` for nowhere), and
+never a secret or hash. `whoami` has the same in `token`, and the repos the token
+names, a page at a time, in `repos`. Neither has `scopes` any more. Another user's token is the same
 `not_found` as a missing one unless an admin with `admin_tokens:read` asks.
 
 Under a maximum, renewing can't keep a token alive for good: however often
@@ -216,7 +260,8 @@ on every token. The other two maxima hold all the same, counted from creation.
 
 A git or API token can cover places as well as repos: groups its owner is a
 member of, and their own personal namespace, up to 32, each with a ceiling of
-`reporter` or more. No page, command or request selects a place yet; what
+`reporter` or more. No page or command selects a place yet; a `PATCH`
+does, for a token that already covers it. What
 follows is how a token that has one behaves.
 
 - It covers every repo in the place, in its subgroups too, those created there
@@ -236,13 +281,13 @@ follows is how a token that has one behaves.
 
 ### Editing a token
 
-A token's label, repos, paths, scopes and expiry can be changed without making
+A token's label, repos, paths, permissions and expiry can be changed without making
 a new one. The secret stays the same and is never shown again, so whatever uses
 the token goes on working with the new terms, which count from the next
 request, as a revocation does. A git token never becomes an API one, nor the
 reverse, and an expired or revoked token is never brought back.
 
-An edit that gives the token more than it has (a scope, a repo, a higher
+An edit that gives the token more than it has (a permission, a repo, a higher
 ceiling, a path outside its own, a later expiry) gives it to anyone who copied
 the secret too. If it may have leaked, revoke it instead.
 
@@ -250,22 +295,22 @@ the secret too. If it may have leaked, revoke it instead.
 | --- | --- |
 | `/_account/pat` | Everything, on your own tokens. Giving more, like creating a token there, asks you to confirm who you are: with your password or a 2FA code, or, for an account with neither, with a passkey or by signing in through OIDC again if that was more than 5 minutes ago |
 | `gitquarry token edit` on the server | Everything, on any account's. Giving more needs `--yes` |
-| `PATCH /_api/v1/tokens/{token_uid}`, `gq token edit` | Everything, on the owner's own API tokens that have no more than the calling token, with `account:write`. The calling token takes from itself with no scope. Giving more only goes as far as the calling token does (see below) |
+| `PATCH /_api/v1/tokens/{token_uid}`, `gq token edit` | Everything, on the owner's own API tokens that have no more than the calling token, with `tokens:write`. The calling token takes from itself with none. Giving more only goes as far as the calling token does (see below) |
 
 A bearer token doesn't prove who sends it, so through the API a token edits
-another, even to take from it or only to rename it, when it has every scope,
+another, even to take from it or only to rename it, when it has every permission,
 repo, ceiling and path the other has, and is `forbidden` otherwise. An API token
 never covers a git token, so neither the API nor `gq` narrows, shortens or
 renames one: do it on `/_account/pat` or with `gitquarry token edit`. A repo or
 subgroup inside a group the calling token covers counts as its own; a whole group
 never does because its repos are named one by one. Revoking
-doesn't take covering: `account:write` revokes any token of yours, and
+doesn't take covering: `tokens:write` revokes any token of yours, and
 `admin_tokens:write` anyone's.
 
 To give the other more, all of this must hold too:
 
-- It has `account:write`, and both tokens are the same user's.
-- It has every scope, repo, ceiling and path the other ends up with, not just
+- It has `tokens:write`, and both tokens are the same user's.
+- It has every permission, repo, ceiling and path the other ends up with, not just
   the ones added.
 - The other ends up expiring no later than it does. A token given more access
   or more time can't be renewed past that date either, not even by itself.
@@ -276,9 +321,26 @@ To give the other more, all of this must hold too:
 An instance admin gives another user's token less access or less time through
 the API with `admin_tokens:write`, never more, nor another label, and only if the
 calling token covers it as above; one it doesn't, it can revoke. In a
-`PATCH`, `scopes` and `repos` each replace the whole list. A repo there is
-`{"repo_uid", "ceiling", "paths"}`: without `paths` it keeps the list it has,
-and `null` is the whole repo. `scopes` is refused for a git token. It answers
+`PATCH`, what isn't sent stays as it is, and these take the place of all there was:
+
+- `permissions`, as an answer has them. One left out takes with it where it was held.
+  Refused for a git token.
+- `create_in`, `groups` and `packages_in`, as an answer has them: where `repo:create`,
+  `groups` and `packages` are held, needed when the token gets the permission.
+  `packages_in` is only `"own"` for now, and `"instance"` in `create_in` only for the
+  token of an instance admin. `adds_created` is `true` or `false`.
+- `repos`, each `{"repo_uid", "ceiling", "paths"}`: without `paths` it keeps the list it
+  has, and `null` is the whole repo.
+- `namespaces`, each `{"uid", "ceiling"}`: the [places](#groups-and-personal-namespaces)
+  whose repos it covers, at most 32.
+
+`scopes`, with the older names, still works instead of `permissions` and the fields
+that go with it, not together with them. It is read as the permissions in the table
+[above](#what-a-token-may-do), a token held to some groups or namespaces stays held to
+them, and the answer has a `Warning: 299` header: it goes away in 0.10.0. An answer
+replayed for its `Idempotency-Key` doesn't repeat that header.
+
+An edit answers
 the token as `GET` does, and takes `If-Match`, `?dry_run=true` and
 `Idempotency-Key`.
 
@@ -328,32 +390,32 @@ changes, and everything in a repo below it:
 | `GET /_api/v1/repos/{uid}/merges/{number}/diff` | What it changes, from the merge base, for a fork too (`?path=`) |
 | `POST /_api/v1/repos/{uid}/merges/{number}/{comments,reviews}` | Comment, review |
 | `GET`, `POST /_api/v1/repos/{uid}/merges/{number}/issues` | The issues it is linked to and those its text closes; link and unlink them, choosing which ones the merge closes (below) |
-| `POST /_api/v1/repos/{uid}/merges/{number}/merge` | Merge it (`repo:merge`) |
+| `POST /_api/v1/repos/{uid}/merges/{number}/merge` | Merge it (`merge:write`) |
 | `POST /_api/v1/repos/{uid}/merges/{number}/{close,reopen,ready,draft}` | Change its state |
 | `GET`, `POST /_api/v1/repos/{uid}/releases` | List releases (drafts only for a token that could publish them), create one, creating its tag at `target` when missing |
 | `GET`, `PATCH`, `DELETE /_api/v1/repos/{uid}/releases/{tag}` | One release; edit its title, notes, draft and prerelease flags; delete it and its assets (the tag stays) |
 | `POST /_api/v1/repos/{uid}/releases/{tag}/assets?name=` | Upload the request body as an asset, streamed, up to 2 GiB and within the owner's storage quota (`403 forbidden` past it) |
 | `GET`, `DELETE /_api/v1/repos/{uid}/releases/{tag}/assets/{name}` | Download an asset, delete it |
-| `POST /_api/v1/tokens/self/repos` `{"repos": [uid...], "ceiling"}` | Add repos this token created or forked to its own scope (`adds_created`: `repo:admin`, or `repo:create` [with that option](#creating-repos); 32 per request, 256 per token; a repeat changes nothing) |
+| `POST /_api/v1/tokens/self/repos` `{"repos": [uid...], "ceiling"}` | Add repos this token created or forked to those it names (`adds_created`, [an option](#creating-repos) of `repo:create`; 32 per request, 256 per token; a repeat changes nothing) |
 
 Users and groups, by uid, with the web UI's rules (`/_users`, `/_groups`).
-`admin:read` and `admin:write` include the `admin_*` permissions named here
+The `admin_*` permissions are only for an instance admin's token
 (see [Administering the instance](#administering-the-instance)):
 
 | Request | What it does |
 | --- | --- |
-| `GET /_api/v1/users?username=` | Look a user up (`account:read`); without `username`, every user, for an admin with `admin_users:read` |
+| `GET /_api/v1/users?username=` | Look a user up (`profile:read`); without `username`, every user, for an admin with `admin_users:read` |
 | `POST /_api/v1/users` `{username}` | Create a user, whom nobody can sign in as until an admin adds a password, a key or an email on `/_users` (admin, `admin_users:write`). A token can't give any of them, nor make an instance admin: `email`, `pubkey` or `is_admin` here is `403 forbidden` |
-| `GET`, `PATCH`, `DELETE /_api/v1/users/{user_uid}` | One user; your own preferences (`text_size`, `theme`, `density`, `locale`, `favorites_public`; `account:write`); `storage_quota_bytes` (admin, `admin_users:write`); `is_admin` is `403 forbidden`, an admin changes it on `/_users`. No token deletes a user: `DELETE` is `403 forbidden`, and an admin does it on `/_users`, confirming who they are |
-| `GET /_api/v1/groups?name=` | The groups you belong to and their subgroups (`account:read`), every group for an admin (`admin_groups:read`); `name` looks one up by path |
+| `GET`, `PATCH`, `DELETE /_api/v1/users/{user_uid}` | One user; your own preferences (`text_size`, `theme`, `density`, `locale`, `favorites_public`; `profile:write`); `storage_quota_bytes` (admin, `admin_users:write`); `is_admin` is `403 forbidden`, an admin changes it on `/_users`. No token deletes a user: `DELETE` is `403 forbidden`, and an admin does it on `/_users`, confirming who they are |
+| `GET /_api/v1/groups?name=` | The groups you belong to and their subgroups (`groups:read`), every group for an admin (`admin_groups:read`); `name` looks one up by path |
 | `POST /_api/v1/groups` `{name, parent, description}` | A subgroup of a group you own ([`groups:write`](#managing-groups)), or a top-level group (admin, `admin_groups:write`); you become its owner |
-| `GET`, `PATCH`, `DELETE /_api/v1/groups/{group_uid}` | One group (`account:read`); its description (its owners, `groups:write`, or an admin, `admin_groups:write`), `storage_quota_bytes` (admin, `admin_groups:write`). No token deletes a group: `DELETE` is `403 forbidden`, and an admin does it on `/_groups`, confirming who they are |
+| `GET`, `PATCH`, `DELETE /_api/v1/groups/{group_uid}` | One group (`groups:read`); its description (its owners, `groups:write`, or an admin, `admin_groups:write`), `storage_quota_bytes` (admin, `admin_groups:write`). No token deletes a group: `DELETE` is `403 forbidden`, and an admin does it on `/_groups`, confirming who they are |
 | `POST /_api/v1/groups/{group_uid}/members` `{user, role}` | Add a member, or set the role of one, up to `developer` (the group's owners, [`groups:write`](#managing-groups)) |
 | `PATCH`, `DELETE /_api/v1/groups/{group_uid}/members/{user_uid}` | Change the role of a member up to `developer`, or remove them (the group's owners, [`groups:write`](#managing-groups)) |
 
 A user answer always has `username`; its `account` (email, admin flag,
 quota, preferences, whether a password and 2FA are set, never their
-secrets) is `null` unless it is your own with `account:read` or you are an
+secrets) is `null` unless it is your own with `profile:read` or you are an
 admin with `admin_users:read`. A group answer has `name` (its path),
 `parent_uid`, `description`, `storage_quota_bytes`, your own `role` (the
 highest over its chain) and its `members`, by username. A group you can't see is the same
@@ -395,7 +457,7 @@ uid at all, answers the same `not_found` body; so does a merge request
 `{name}` that is missing, a draft the token can't publish, or not a valid
 name. A tag or asset name is one path segment: `v1/rc1` is sent as
 `v1%2Frc1`. A repo a token created or forked outside its
-[places](#groups-and-personal-namespaces) is not in its scope until
+[places](#groups-and-personal-namespaces) is not named by it until
 `POST /tokens/self/repos` adds it, so the token can't look it up by name
 before then: add it by the `uid` the create or fork answered.
 
@@ -431,15 +493,15 @@ It names the users, groups, tokens and private repos of everybody, but gives no
 access to them. It never holds a secret: what looks like a token, or the
 credentials of a URL, in what somebody typed comes as `(hidden)`. Nothing in the
 API changes or deletes an entry. What a token itself did is in its own trail,
-`GET /_api/v1/tokens/self/audit`, which needs no scope.
+`GET /_api/v1/tokens/self/audit`, which needs no permission.
 
 ### The issue tracker
 
 On an instance with `[tracker]`, `/_api/v1/repos/{uid}/tracker` is the
 repo's issue tracker, answered through `gitquarry-tracker`. Its endpoints
-need `tracker:read` to read and `tracker:write` to change anything, and
-`repo:*` scopes don't reach them: the two cap a token independently, so a
-`tracker:write` token can file issues on a repo it can't push to. A
+need `issues:read` to read and `issues:write` to change anything, and no
+other permission reaches them: each caps a token independently, so an
+`issues:write` token can file issues on a repo it can't push to. A
 token's ceiling on the repo and its owner's permission still apply, and a
 repo the owner can't read is the same `not_found` as anywhere else. Each
 write is recorded in the audit log and the token's own trail as the
@@ -448,17 +510,17 @@ request field can name another one.
 
 | Request | What it does |
 | --- | --- |
-| `GET /_api/v1/repos/{uid}/tracker` | Whether the tracker answers, and the token's `permission` and `can` (`read`, `write`) there (`tracker:read`) |
+| `GET /_api/v1/repos/{uid}/tracker` | Whether the tracker answers, and the token's `permission` and `can` (`read`, `write`) there (`issues:read`) |
 | `GET`, `POST /_api/v1/repos/{uid}/issues` | List issues (`?q=`, `?status=`), file one `{title, body, priority, kind, parent}` (below) |
 | `GET`, `PATCH /_api/v1/repos/{uid}/issues/{number}` | One issue; edit its title, body, labels, assignees, milestone, priority, kind and parent (below) |
-| `GET /_api/v1/repos/{uid}/issues/kinds` | The repo's issue kinds, `{"kinds": [{id, name, level}]}` (`tracker:read`) |
+| `GET /_api/v1/repos/{uid}/issues/kinds` | The repo's issue kinds, `{"kinds": [{id, name, level}]}` (`issues:read`) |
 | `POST /_api/v1/repos/{uid}/issues/{number}/{close,reopen}` | Close or reopen it |
 | `GET`, `POST /_api/v1/repos/{uid}/issues/{number}/comments` | List its comments, oldest first, with `unreadable` (see the lists below); comment `{body}` |
 | `PATCH`, `DELETE /_api/v1/repos/{uid}/issues/{number}/comments/{comment_id}` | Edit your own comment `{body}`; delete yours, or anyone's |
 | `POST /_api/v1/repos/{uid}/issues/batch` | Up to 100 creates, edits, closes, reopens and comments in one request, a result each (below) |
 | `GET /_api/v1/repos/{uid}/issues/{number}/timeline` | Its comments and events merged, oldest first; each entry is `{kind: "comment"\|"event", id, created_at, actor}` plus `body`, `etag` or the event's `type` and fields (`unknown` for a type this server can't name; merge requests' as below); `partial` is `true` when the tracker left older events out, and `unreadable` counts the damaged comments and events left out (see the lists below) |
 | `GET`, `POST /_api/v1/repos/{uid}/issues/{number}/related` | The issues related to it, `{items: [{number, title, status, kind}], unreadable}`, at most 50 and never paged; relate it to others and take such links away `{add, remove}` (numbers of the same repo, each once; one already so is left alone), answering the list afterwards |
-| `GET /_api/v1/repos/{uid}/issues/{number}/merges` | The merge requests linked to it, `{items: [{number, title, status, closes}], unreadable}`, newest first, at most 50 and never paged; needs `repo:read` too |
+| `GET /_api/v1/repos/{uid}/issues/{number}/merges` | The merge requests linked to it, `{items: [{number, title, status, closes}], unreadable}`, newest first, at most 50 and never paged; needs `merge_requests:read` too |
 | `GET`, `POST /_api/v1/repos/{uid}/milestones` | List milestones (`?status=open\|closed\|all`, `open` when absent); open one `{title, description, due_date, start_date}` |
 | `GET`, `PATCH /_api/v1/repos/{uid}/milestones/{number}` | One milestone; edit its title, description and dates |
 | `POST /_api/v1/repos/{uid}/milestones/{number}/{close,reopen}` | Close or reopen it |
@@ -467,8 +529,8 @@ request field can name another one.
 | `POST /_api/v1/repos/{uid}/board/cards/{card_id}/move` | Move a card `{column, position}` |
 | `DELETE /_api/v1/repos/{uid}/board/cards/{card_id}` | Take a card off the board |
 
-Reading needs `tracker:read` and reporter on the repo; every write needs
-`tracker:write` and developer (the lower of the token's ceiling and its
+Reading needs `issues:read` and reporter on the repo; every write needs
+`issues:write` and developer (the lower of the token's ceiling and its
 owner's permission), so a reporter who files issues in the web UI can't
 through the API. Editing a comment is its author's alone, a developer's
 included (`forbidden` otherwise, as the tracker answers it); deleting one
@@ -479,7 +541,7 @@ comment, which every API write already needs; `pinned` puts it first on
 the web UI's issue list while open, at most 3 per repo.
 
 A token that can't read the repo's merge requests (one with only
-`tracker:*` scopes, or confined to paths) isn't given their numbers. An
+`issues`, or confined to paths) isn't given their numbers. An
 issue closed by one has `closed_by: null` and a `close_reason` of
 `{type: "merge_request"}` without its `number`; the timeline has
 `closed_by_merge_request` without its `number` and leaves
@@ -491,8 +553,8 @@ whether or not the number exists. It can still move and remove the cards
 that are there, by `card_id`. What people wrote in an issue, a comment or a
 note is answered as it is.
 
-**The issues of a merge request** need a scope of each half: `tracker:read`
-and `repo:read` to read them, `tracker:write` and `repo:write` to edit them,
+**The issues of a merge request** need a permission of each half: `issues:read`
+and `merge_requests:read` to read them, `issues:write` and `merge_requests:write` to edit them,
 which its author (a reporter is enough) or a developer may do until it is
 merged (`invalid_state` afterwards). `POST` takes
 `{"add": [{"number": 15, "closes": false}], "remove": [16]}`: each issue once,
@@ -570,7 +632,7 @@ missing or not a plain number, and a `{comment_id}` that isn't one, are
 Each operation is `op` (`create`, `edit`, `close`, `reopen` or `comment`),
 the issue's `number` (all but `create`), for an `edit` an optional
 `if_match` (the `ETag` its `If-Match` would take, quotes included), and the
-body fields its own endpoint takes. The gates (token, `tracker:write`,
+body fields its own endpoint takes. The gates (token, `issues:write`,
 developer, the repo, the tracker) are checked once for the whole batch.
 **The batch is not a transaction**: operations run one at a time in order,
 each validated, held to its version, written and audited (`issue.create`,
@@ -642,7 +704,7 @@ the issue changed since it was read.
 ### Searching across repos
 
 `GET /_api/v1/search?type=&q=` finds `q` in every repo the token covers and
-may read (`repo:read`), in repo uid order, as one page of
+may read (`contents:read`, or `merge_requests:read` for `merges`), in repo uid order, as one page of
 `{type, query, items, next_cursor, budget_exhausted, unreadable}`:
 
 | `type` | Matches | Each item |
@@ -690,7 +752,7 @@ Commit to a feature branch, then open a merge request into the target.
 }
 ```
 
-- Needs `repo:write` and developer on the repo (the lower of the token's
+- Needs `contents:write` and developer on the repo (the lower of the token's
   ceiling and its owner's permission), and every path, a move's `from`
   included, inside the token's paths.
 - `base_sha` is the branch's head the caller read; once the branch has moved
@@ -735,13 +797,13 @@ or no commit in common, it is `not_found` with a message that says which.
 ### Discovering the API
 
 Two endpoints describe all the others. They need an API token like
-`whoami` does (no scope), and answer an anonymous request with the same
+`whoami` does (no permission), and answer an anonymous request with the same
 `401 unauthenticated`:
 
 | Request | What it answers |
 | --- | --- |
 | `GET /_api/v1` | `{version, openapi, resources: [{name, url_template, methods, operations}]}`: every route, its URL template, its methods and their `operationId`s |
-| `GET /_api/v1/openapi.json` | An OpenAPI 3.1 document of every `/_api/v1` endpoint: path and query parameters with their constraints (`uid` 32 lowercase hex, `{tag}` one percent-encoded segment, `number` from 1, `limit`, `cursor`), `dry_run`, `Idempotency-Key` and `If-Match`, request and answer bodies as JSON Schemas, the error codes and their statuses, the `RateLimit-*`, `ETag` and `Idempotent-Replayed` headers, and per operation the scope it needs (`security`, `x-gitquarry-scope`) and the permission on the repo (`x-gitquarry-permission`) |
+| `GET /_api/v1/openapi.json` | An OpenAPI 3.1 document of every `/_api/v1` endpoint: path and query parameters with their constraints (`uid` 32 lowercase hex, `{tag}` one percent-encoded segment, `number` from 1, `limit`, `cursor`), `dry_run`, `Idempotency-Key` and `If-Match`, request and answer bodies as JSON Schemas, the error codes and their statuses, the `RateLimit-*`, `ETag` and `Idempotent-Replayed` headers, and per operation the permission it needs of the token (`security`, `x-gitquarry-scope`) and the permission on the repo (`x-gitquarry-permission`) |
 
 Both come from the table the server registers its routes from, so neither
 lists a route that doesn't answer or misses one that does. The document is
@@ -756,7 +818,7 @@ gq api GET /                           # the index
 ### Batch reads
 
 `POST /_api/v1/batch` runs up to 20 reads in one request, so an agent gets a
-tree, a few files and a merge request in one round trip. It needs no scope of
+tree, a few files and a merge request in one round trip. It needs no permission of
 its own: each read is checked as the `GET` it stands for.
 
 ```json
@@ -812,7 +874,7 @@ when `gitquarry-artifacts` does.
 |---|---|---|
 | `unauthenticated` | 401 | No bearer credential was sent. |
 | `invalid_token` | 401 | Malformed, unknown, revoked or expired token, or its owner is gone. |
-| `forbidden` | 403 | The token's scopes, ceiling, paths or owner's permission don't allow it, or the repo is archived and the request changes its code, releases or merge requests. |
+| `forbidden` | 403 | The token's permissions, ceiling, paths or owner's permission don't allow it, or the repo is archived and the request changes its code, releases or merge requests. |
 | `not_found` | 404 | No such endpoint, repo, revision, path, merge request, release, package, user, group or token for this token. |
 | `method_not_allowed` | 405 | The endpoint doesn't take that method. |
 | `invalid_cursor` | 400 | A `cursor` this server did not issue for this listing. |
@@ -860,7 +922,7 @@ shared by its tokens and its web session: past 10 such names in a minute,
 `rate_limited` for every name, existing ones included, until the
 `Retry-After` they carry, and the web forms that grant a repo permission or
 add a group member refuse alike. Names that exist never count, and an instance
-admin (over the API, with `admin:read`) is not limited in the user lookup or
+admin (over the API, with `admin_users:read`) is not limited in the user lookup or
 the forms.
 
 A user may have 2 copies of repos running at once (forks, repos from a template

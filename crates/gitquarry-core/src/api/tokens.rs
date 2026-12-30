@@ -154,10 +154,9 @@ async fn plan(
 }
 
 /// `POST /_api/v1/tokens/self/repos`: adds repos this token created or
-/// forked, named by their uids, to its own scope, each at the requested
-/// `ceiling` capped by the owner's permission there. Needs [`ApiPrincipal::adds_created`], which `repo:admin` has
-/// and `repo:create` may be given. A repo the token
-/// already names is left as it is, so a repeat succeeds and changes
+/// forked, named by their uids, to those it names, each at the requested
+/// `ceiling` capped by the owner's permission there. Needs [`ApiPrincipal::adds_created`], an option of a token with
+/// `repo:create` or `fork:write`. A repo the token already names is left as it is, so a repeat succeeds and changes
 /// nothing. All or nothing: one refused repo refuses the request.
 pub(super) async fn add_repos(
     State(ctx): State<Arc<AppContext>>,
@@ -170,7 +169,7 @@ pub(super) async fn add_repos(
             "this token may not add the repos it creates to itself",
         )
         .with_hint(
-            "that takes `repo:admin`, or `repo:create` with adding what it creates; or the token's owner grants \
+            "that takes `adds_created`, an option of `repo:create` and `fork:write`; or the token's owner grants \
              the repo on /_account/pat",
         ));
     }
