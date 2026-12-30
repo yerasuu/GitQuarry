@@ -10,13 +10,13 @@ use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::pat::{Edit, EditError, RenewalError};
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, PersonalAccessToken, User};
-use gitquarry_core::auth::token_permissions::{CreateIn, Permissions};
+use gitquarry_core::auth::token_permissions::{CreateIn, Permissions, Subject};
 use gitquarry_core::domain;
 use gitquarry_core::storage::settings;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::auth::pat as t;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// One of the viewer's own tokens, open in the edit form.
 pub(super) struct Editing {
@@ -26,6 +26,7 @@ pub(super) struct Editing {
     /// Those of the namespaces it creates repos in that its owner still owns, if
     /// it is held to some. Saving the form drops the others.
     creates_in: Option<Vec<String>>,
+    owner_is_admin: bool,
 }
 
 impl Editing {
@@ -71,6 +72,7 @@ impl Editing {
         }
         let creates_in = creates_in(ctx, me, &token).await.map_err(|e| failed(&e, locale))?;
         Ok(Editing {
+            owner_is_admin: me.is_admin,
             token,
             names,
             creates_in,
@@ -112,6 +114,11 @@ impl Editing {
         for scope in self.token.api.iter().flat_map(ApiGrant::names) {
             form.tick(scope);
         }
+        // Shown by its name, or saving the form would take `settings:write`,
+        // which no other name says. For this owner, saving adds no creation.
+        if !self.owner_is_admin && self.token.api.as_ref().is_some_and(lost_creation) {
+            form.tick(ApiScope::RepoAdmin);
+        }
         if form.has_scope(ApiScope::RepoCreate) {
             let adds_created = self.token.api.as_ref().is_some_and(|grant| grant.adds_created);
             form.create_repos(self.creates_in.as_deref(), adds_created);
@@ -144,7 +151,7 @@ impl Editing {
                     .keys()
                     .map(|repo| (repo.clone(), api.paths.remove(repo).unwrap_or_default()))
                     .collect();
-                // Of repos the form gives no access to; `plan_edit` refuses them.
+                // Of repos the form gives no access to; the edit is refused for them.
                 paths.append(&mut api.paths);
                 let permissions = Permissions {
                     levels: api.permissions,
@@ -181,6 +188,23 @@ impl Editing {
         };
         Ok((change, names))
     }
+}
+
+/// Whether `grant` has all that `repo:admin` gives but making repos, as one an
+/// edit or a renewal took that from.
+fn lost_creation(grant: &ApiGrant) -> bool {
+    let repo_admin = ApiGrant {
+        scopes: BTreeSet::from([ApiScope::RepoAdmin]),
+        ..ApiGrant::default()
+    };
+    let held = grant.translated();
+    !held.permissions.contains_key(&Subject::RepoCreate)
+        && repo_admin
+            .translated()
+            .permissions
+            .iter()
+            .filter(|(subject, _)| **subject != Subject::RepoCreate)
+            .all(|(subject, level)| held.permissions.get(subject) >= Some(level))
 }
 
 /// [`Editing::creates_in`] of `token`, whose owner is `me`.
@@ -224,5 +248,6 @@ pub(super) fn edit_refusal(refused: EditError, locale: Locale) -> String {
             t::edit_past_cut(locale, &until)
         }
         EditError::Expiry(RenewalError::NoCreationTime) => t::edit_no_creation_time(locale),
+        EditError::Expiry(RenewalError::OwnerNotAdmin) => t::owner_not_admin(locale),
     }
 }

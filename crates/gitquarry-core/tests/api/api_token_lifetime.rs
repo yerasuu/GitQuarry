@@ -9,13 +9,14 @@ use gitquarry_core::api::limits::ApiLimits;
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain;
-use gitquarry_core::auth::domain::pat::{DEFAULT_MAX_LIFETIME_DAYS, Lifetime};
+use gitquarry_core::auth::domain::pat::{DEFAULT_MAX_LIFETIME_DAYS, Lifetime, Renewal, RenewalError};
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, PersonalAccessToken};
+use gitquarry_core::auth::token_permissions::{CreateIn, Level, Subject};
 use gitquarry_core::config::ApiSection;
 use gitquarry_core::storage::audit::{self, format_unix_secs};
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::uid::Uid;
-use gitquarry_test_support::{Page, account, send};
+use gitquarry_test_support::{Page, account, send, set_admin};
 use s3db::Entity;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -615,6 +616,7 @@ async fn a_token_that_administers_something_renews_within_its_own_maximum() {
     for operator in [None, Some(0)] {
         let dir = tempfile::tempdir().unwrap();
         let env = Env::new(dir.path(), operator).await;
+        set_admin(&env.ctx, "alice", true).await;
         for (scope, max) in [
             (ApiScope::AdminRead, 30),
             (ApiScope::AdminWrite, 30),
@@ -657,6 +659,7 @@ async fn a_token_that_administers_something_renews_within_its_own_maximum() {
 async fn a_token_stored_past_its_maximum_keeps_its_expiry_until_it_is_renewed() {
     let dir = tempfile::tempdir().unwrap();
     let env = Env::new(dir.path(), None).await;
+    set_admin(&env.ctx, "alice", true).await;
     for expires_at in [Some(format_unix_secs(now() + 300 * 86400)), None] {
         let before = now();
         let token = env.token_with(&[ApiScope::AdminRead], Lifetime::Default).await;
@@ -703,4 +706,113 @@ async fn another_token_takes_none_past_its_creation_plus_its_maximum() {
         .call(edit, &uri, &caller.bearer, Some(r#"{"expires_days":9}"#), None)
         .await;
     assert_eq!(within.status, StatusCode::OK, "{}", within.body);
+}
+
+/// A `repo:admin` token made by somebody who never was an instance admin, which
+/// is stored as creating repos in any namespace all the same.
+#[tokio::test]
+async fn an_ordinary_repo_admin_token_renews_and_loses_only_the_creation_it_never_had() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path(), None).await;
+    let grant = ApiGrant {
+        scopes: BTreeSet::from([ApiScope::RepoAdmin]),
+        ..ApiGrant::default()
+    };
+    let repos = BTreeMap::from([(env.proj.clone(), Permission::Owner)]);
+    let (record, secret) = domain::pat::create_api(&env.ctx, &env.owner, "agent", repos, grant, Lifetime::Days(10))
+        .await
+        .unwrap()
+        .unwrap();
+    let token = Token {
+        uid: record.uid,
+        bearer: format!("Bearer {secret}"),
+    };
+    let made = env.stored(&token).await.unwrap();
+    let held = made.api.as_ref().unwrap().translated().into_owned();
+    assert_eq!(held.create_in, Some(CreateIn::Instance));
+
+    let dry = format!("{RENEW}?dry_run=true");
+    let page = env.call(Method::POST, &dry, &token.bearer, Some("{}"), None).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert_eq!(env.stored(&token).await.unwrap().api, made.api);
+
+    let page = env.renew(&token, "{}").await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let renewed = env.stored(&token).await.unwrap().api.unwrap().translated().into_owned();
+    let mut expected = held;
+    expected.create_in = None;
+    expected.permissions.remove(&Subject::RepoCreate);
+    assert_eq!(renewed, expected);
+    assert_eq!(env.renew(&token, "{}").await.status, StatusCode::OK);
+
+    let trail = audit::list_recent(&env.ctx.backend, &env.ctx.cipher).await.unwrap();
+    let dropped = trail
+        .iter()
+        .filter(|entry| entry.action == "pat.renew")
+        .filter_map(|entry| entry.detail.as_deref())
+        .filter(|detail| detail.contains("create_in: instance -> none"))
+        .count();
+    assert_eq!(dropped, 1);
+}
+
+/// Every way a token renews, for one whose owner was an instance admin when it
+/// was made and isn't any more.
+#[tokio::test]
+async fn a_demoted_admin_token_with_admin_permissions_or_instance_creation_is_not_renewed() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path(), None).await;
+    let caller = env.token_with(
+        &[ApiScope::AccountWrite, ApiScope::AdminWrite, ApiScope::RepoRead],
+        Lifetime::Default,
+    );
+    let caller = caller.await;
+    let administers = env.token_with(&[ApiScope::AdminRead], Lifetime::Days(5)).await;
+    let anywhere = env.token_with(&[ApiScope::RepoRead], Lifetime::Days(5)).await;
+    rewrite(&env, &anywhere, |stored| {
+        let mut grant = stored.api.take().unwrap().translated().into_owned();
+        grant.permissions.insert(Subject::RepoCreate, Level::Write);
+        grant.create_in = Some(CreateIn::Instance);
+        stored.api = Some(grant);
+    })
+    .await;
+
+    for token in [&administers, &anywhere] {
+        let before = env.stored(token).await.unwrap();
+        let other = format!("/_api/v1/tokens/{}/renew", token.uid);
+        for (uri, bearer) in [
+            (RENEW.to_string(), &token.bearer),
+            (format!("{RENEW}?dry_run=true"), &token.bearer),
+        ] {
+            let page = env.call(Method::POST, &uri, bearer, Some("{}"), None).await;
+            assert_eq!(page.status, StatusCode::FORBIDDEN, "{uri}: {}", page.body);
+            assert!(page.body.contains("instance admin"), "{}", page.body);
+        }
+        for uri in [other.clone(), format!("{other}?dry_run=true")] {
+            let page = env.call(Method::POST, &uri, &caller.bearer, Some("{}"), None).await;
+            assert_eq!(page.status, StatusCode::FORBIDDEN, "{uri}: {}", page.body);
+        }
+        let renewed = domain::pat::renew(&env.ctx, &token.uid, None).await.unwrap();
+        assert!(
+            matches!(renewed, Renewal::Refused(RenewalError::OwnerNotAdmin)),
+            "{renewed:?}"
+        );
+        let after = env.stored(token).await.unwrap();
+        assert_eq!((after.api, after.expires_at), (before.api, before.expires_at));
+    }
+    // By a token that covers it, so that this refusal is not the coverage one.
+    let page = env
+        .call(
+            Method::POST,
+            &format!("/_api/v1/tokens/{}/renew", administers.uid),
+            &caller.bearer,
+            Some("{}"),
+            None,
+        )
+        .await;
+    assert!(page.body.contains("instance admin"), "{}", page.body);
+
+    let whoami = env.call(Method::GET, WHOAMI, &administers.bearer, None, None).await;
+    assert_eq!(whoami.status, StatusCode::OK, "{}", whoami.body);
+    let revoked = env.call(Method::DELETE, SELF, &anywhere.bearer, None, None).await;
+    assert_eq!(revoked.status, StatusCode::OK, "{}", revoked.body);
 }

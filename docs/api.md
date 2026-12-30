@@ -131,7 +131,8 @@ and `"instance"` for the older way below. `adds_created` says whether it adds wh
 it creates.
 
 `repo:admin` alone still creates as it always did: in any namespace, and only while
-the token's owner is an instance admin. The owner of a group gets nothing new from
+the token's owner is an instance admin. Renewing or editing it while they aren't
+takes that creation off ([Lifetime](#lifetime)). The owner of a group gets nothing new from
 a token with it. A token with both creates where `repo:create` lets it.
 
 On the web anybody signed in creates repos on `/_new`, in the same places as with
@@ -223,6 +224,15 @@ token's own trail). An expired token can't renew itself: mint a new one. Nor
 does a token whose expiry was brought forward renew itself past that date, nor
 one that another token renewed or gave more to, past the expiry that other token
 had then (see [Editing a token](#editing-a-token)).
+
+While its owner isn't an instance admin, a token with any `admin_*` permission,
+or with `create_in` `"instance"`, isn't renewed, by itself or by another token:
+it is `forbidden`. It keeps working for everything else, can be revoked, and can
+be edited to take those off. The exception is `create_in` `"instance"` that comes
+from [`repo:admin`](#creating-repos) (the token also has `settings:write`), which
+every owner's such token says and which does nothing for them: the renewal goes
+through and takes it off, together with `repo:create`, and the audit log says so
+(`create_in: instance -> none`).
 
 The owner's other tokens, and for an instance admin everyone's, are managed
 through the API too:
@@ -339,6 +349,12 @@ that go with it, not together with them. It is read as the permissions in the ta
 [above](#what-a-token-may-do), a token held to some groups or namespaces stays held to
 them, and the answer has a `Warning: 299` header: it goes away in 0.10.0. An answer
 replayed for its `Idempotency-Key` doesn't repeat that header.
+
+While the token's owner isn't an instance admin, an edit gives no more time to
+one with `admin_*` permissions (narrowing it, or taking them off, is allowed).
+One with `create_in` `"instance"` is refused whatever the edit changes unless it
+takes that off, except when it comes from `repo:admin`: then any edit takes it
+off, with `repo:create`, as a renewal does.
 
 An edit answers
 the token as `GET` does, and takes `If-Match`, `?dry_run=true` and

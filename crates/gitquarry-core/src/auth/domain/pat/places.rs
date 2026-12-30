@@ -3,11 +3,12 @@
 //! of another's, and which repos they hold; and the other refusals of a token
 //! that depend on what it had before or on what its owner is now.
 
-use super::GrantError;
+use super::edit::lasts_longer;
+use super::{GrantError, owner};
 use crate::app::AppContext;
 use crate::auth::access;
 use crate::auth::domain::group;
-use crate::auth::entities::{Group, Permission, PersonalAccessToken};
+use crate::auth::entities::{ApiGrant, Group, Permission, PersonalAccessToken};
 use crate::auth::token_permissions::{CreateIn, Place, Within};
 use crate::storage::entities::OwnerRef;
 use crate::storage::settings;
@@ -103,8 +104,11 @@ fn gives_nothing(before: Option<&PersonalAccessToken>, after: &PersonalAccessTok
     repos.any(|(repo, ceiling)| *ceiling < Permission::Reporter && had(repo) != Some(ceiling))
 }
 
-/// Whether `after` has a permission over the instance that `before` didn't, or at a
-/// higher level, and an owner who isn't an instance admin now.
+/// Whether an owner who isn't an instance admin now gets, or keeps where it isn't
+/// theirs to keep, what only an admin's token has: a permission over the instance
+/// that `before` didn't, or at a higher level; more time for those it had, which is
+/// a renewal by another name; or, in an edit, making repos in any namespace. A new
+/// token may say the last, as `repo:admin` does for anybody.
 async fn outranks_owner(
     ctx: &AppContext,
     before: Option<&PersonalAccessToken>,
@@ -118,12 +122,12 @@ async fn outranks_owner(
     let gains = held(after)
         .iter()
         .any(|(subject, level)| subject.place() == Place::Instance && had.get(subject) < Some(level));
-    if !gains {
-        return Ok(false);
-    }
-    // Past the cache, which may still have an admin who has just been demoted.
-    let owner = access::resolve_user_uid(ctx.latest_backend().as_ref(), &ctx.cipher, &after.owner_uid).await?;
-    Ok(!owner.is_some_and(|owner| owner.is_admin))
+    let keeps = before.is_some_and(|before| {
+        let administers = after.api.as_ref().is_some_and(ApiGrant::administers_instance);
+        owner::creates_anywhere(after)
+            || administers && lasts_longer(after.expires_at.as_deref(), before.expires_at.as_deref())
+    });
+    Ok((gains || keeps) && !owner::is_admin(ctx, &after.owner_uid).await?)
 }
 
 /// Whether `after` names a place to make repos in, which `before` didn't, where

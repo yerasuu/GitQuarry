@@ -288,6 +288,10 @@ fn renewal_refused(refused: RenewalError) -> ApiError {
             "ask for `days` that end sooner, renew it with itself (`POST /tokens/self/renew`), or its owner extends \
              it on /_account/pat, confirming who they are",
         ),
+        RenewalError::OwnerNotAdmin => ApiError::new(ErrorCode::Forbidden, refused.to_string()).with_hint(
+            "take the `admin_*` permissions and `create_in` `instance` off the token (`PATCH /tokens/{token_uid}`, \
+             /_account/pat, or `gitquarry token edit` on the server), or create a new token",
+        ),
         RenewalError::PastCap { .. } | RenewalError::NoCreationTime | RenewalError::Expired => {
             ApiError::new(ErrorCode::Forbidden, refused.to_string())
                 .with_hint("create a new token (/_account/pat, or `gitquarry token create` on the server)")
@@ -332,10 +336,14 @@ pub(in crate::api) async fn renew_token(
         .run(ctx, principal, |mode, body| async move {
             let body: RenewBody = parse(&body)?;
             let (previous, expires_at) = match mode {
-                Mode::DryRun => (
-                    token.expires_at.clone(),
-                    pat::renewal_by_token(ctx, principal.token(), &token, body.days).map_err(renewal_refused)?,
-                ),
+                Mode::DryRun => {
+                    let change = pat::preview_renewal(ctx, Some(principal.token()), token.clone(), body.days)
+                        .await
+                        .map_err(|e| ApiError::internal(&e))?
+                        .map_err(renewal_refused)?;
+                    let expires_at = change.after.expires_at.unwrap_or_default();
+                    (change.before.expires_at, expires_at)
+                }
                 Mode::Apply => match pat::renew_by_token(ctx, principal.token(), &token.uid, body.days)
                     .await
                     .map_err(|e| ApiError::internal(&e))?
@@ -504,7 +512,8 @@ fn edit_refused(refused: EditError) -> ApiError {
             | RenewalError::PastCut { .. }
             | RenewalError::PastRenewer { .. }
             | RenewalError::NoCreationTime
-            | RenewalError::Expired,
+            | RenewalError::Expired
+            | RenewalError::OwnerNotAdmin,
         ) => ApiError::new(ErrorCode::Forbidden, refused.to_string())
             .with_hint("send fewer `expires_days`, or create a new token on /_account/pat"),
         EditError::GitToken

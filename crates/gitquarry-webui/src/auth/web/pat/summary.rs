@@ -7,7 +7,7 @@ use super::{failed, view};
 use axum::http::HeaderMap;
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
-use gitquarry_core::auth::domain::pat::plan_edit;
+use gitquarry_core::auth::domain::pat::{EditOutcome, Widening, preview_edit};
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, User};
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::auth::pat as t;
@@ -129,7 +129,15 @@ impl Reach {
         locale: Locale,
     ) -> Result<Self, String> {
         let (change, names) = editing.change(ctx, headers, me, form, locale).await?;
-        let edited = plan_edit(ctx, editing.token.clone(), &change).map_err(|e| edit_refusal(e, locale))?;
+        // As confirmed, so that whether it widens is left for this page to say.
+        let previewed = preview_edit(ctx, editing.token.clone(), &change, Widening::Confirmed)
+            .await
+            .map_err(|e| failed(&e, locale))?;
+        let edited = match previewed {
+            EditOutcome::Edited(edited) | EditOutcome::Widens(edited) => edited,
+            EditOutcome::Refused(refused) => return Err(edit_refusal(refused, locale)),
+            EditOutcome::Denied(_) | EditOutcome::Gone | EditOutcome::Conflict => return Err(t::try_again(locale)),
+        };
         let asks_identity = edited.widens();
         let grant = Grant {
             repos: edited.after.scopes,

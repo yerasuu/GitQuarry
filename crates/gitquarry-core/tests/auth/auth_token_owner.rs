@@ -3,9 +3,9 @@
 
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
-use gitquarry_core::auth::domain::pat::{self, Edit, EditError, EditOutcome, GrantError, Lifetime, Widening};
+use gitquarry_core::auth::domain::pat::{self, Edit, EditError, EditOutcome, GrantError, Lifetime, Renewal, Widening};
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, PersonalAccessToken};
-use gitquarry_core::auth::token_permissions::{CATALOGUE, Level, Permissions, Place, Subject};
+use gitquarry_core::auth::token_permissions::{CATALOGUE, CreateIn, Level, Permissions, Place, Subject};
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_test_support::{account, namespaces::owned_repo, set_admin};
 use std::collections::{BTreeMap, BTreeSet};
@@ -147,4 +147,65 @@ async fn no_token_gets_a_repo_as_guest_and_one_that_has_it_keeps_it() {
     env.edit(&token.uid, to_guest()).await.unwrap();
     let kept = env.stored(&token.uid).await;
     assert_eq!((kept.label.as_str(), kept.scopes), ("renamed", env.named(guest)));
+}
+
+/// Permissions over the instance get no more time, and `instance` creation that
+/// was asked for by itself stays on the token only until it is taken off.
+#[tokio::test]
+async fn an_edit_for_a_demoted_admin_gives_admin_permissions_no_time_and_keeps_no_instance_creation() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path()).await;
+    let owner = Permission::Owner;
+    let anywhere = |create_in| Permissions {
+        create_in: Some(create_in),
+        ..also(Subject::RepoCreate, Level::Write)
+    };
+    set_admin(&env.ctx, "alice", true).await;
+    let made = env.make(also(Subject::AdminUsers, Level::Read), owner).await;
+    let (administers, _) = made.unwrap().unwrap();
+    let made = env.make(anywhere(CreateIn::Instance), owner).await;
+    let (creates, _) = made.unwrap().unwrap();
+    set_admin(&env.ctx, "alice", false).await;
+
+    let lasting = |days| Edit {
+        lifetime: Some(Lifetime::Days(days)),
+        ..Edit::default()
+    };
+    env.edit(&administers.uid, lasting(1)).await.unwrap();
+    let refused = env.edit(&administers.uid, lasting(20)).await;
+    assert!(matches!(refused, Err(EditError::Grant(GrantError::OwnerNotAdmin))));
+
+    let rename = || Edit {
+        label: Some("renamed".to_string()),
+        ..Edit::default()
+    };
+    let refused = env.edit(&creates.uid, rename()).await;
+    assert!(matches!(refused, Err(EditError::Grant(GrantError::OwnerNotAdmin))));
+    assert_eq!(env.stored(&creates.uid).await.label, "agent");
+    let to_own = Edit {
+        permissions: Some(anywhere(CreateIn::Own)),
+        ..rename()
+    };
+    env.edit(&creates.uid, to_own).await.unwrap();
+    let renewed = pat::renew(&env.ctx, &creates.uid, None).await.unwrap();
+    assert!(matches!(renewed, Renewal::Renewed { .. }), "{renewed:?}");
+}
+
+/// `repo:admin` says `instance` for anybody, so an edit takes it off.
+#[tokio::test]
+async fn an_edit_of_an_ordinary_repo_admin_token_takes_only_its_creation_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path()).await;
+    let made = env.make(older(ApiScope::RepoAdmin), Permission::Owner).await;
+    let (token, _) = made.unwrap().unwrap();
+    let mut expected = env.stored(&token.uid).await.api.unwrap().translated().into_owned();
+    expected.create_in = None;
+    expected.permissions.remove(&Subject::RepoCreate);
+
+    let rename = Edit {
+        label: Some("renamed".to_string()),
+        ..Edit::default()
+    };
+    env.edit(&token.uid, rename).await.unwrap();
+    assert_eq!(env.stored(&token.uid).await.api.unwrap(), expected);
 }

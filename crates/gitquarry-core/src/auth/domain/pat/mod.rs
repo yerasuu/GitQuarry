@@ -9,13 +9,14 @@
 //! same convention federation's own `domain::token::create` follows.
 
 mod edit;
+mod owner;
 mod places;
 mod trail;
 
 pub(crate) use edit::path_covers;
 pub use edit::{
     Edit, EditError, EditOutcome, Edited, EditedBy, TokenRefusal, Widening, covers, covers_with_groups, edit,
-    edit_confirmed, plan_edit, preview_edit,
+    edit_confirmed, preview_edit,
 };
 use edit::{hold_to, lasts_longer};
 pub use places::{MAX_PLACES_PER_TOKEN, Selection, candidate_repos, place_name};
@@ -119,9 +120,10 @@ pub enum GrantError {
     /// A place to make repos in that is no group its owner owns, nor their
     /// personal namespace.
     UnknownPlaceToCreate,
-    /// A permission over the instance for the token of somebody who isn't an
-    /// instance admin. It would do nothing now, and everything it says from the
-    /// moment its owner was made one, who may no longer know that it is there.
+    /// A permission over the instance, or making repos in any namespace, for the
+    /// token of somebody who isn't an instance admin. It would do nothing now,
+    /// and everything it says from the moment its owner was made one, who may no
+    /// longer know that it is there.
     OwnerNotAdmin,
 }
 
@@ -157,7 +159,8 @@ impl fmt::Display for GrantError {
             ),
             GrantError::OwnerNotAdmin => write!(
                 f,
-                "only the token of an instance admin may have permissions over the instance"
+                "only the token of an instance admin may have permissions over the instance or create repos in any \
+                 namespace"
             ),
             GrantError::NoApiScope => write!(f, "an API token needs at least one permission"),
             GrantError::NoRepoForScope => write!(
@@ -625,7 +628,7 @@ pub async fn add_created_repos(
     Ok(ScopeAddition::Conflict)
 }
 
-/// Why [`renewal_expires_at`] refuses a renewal.
+/// Why [`preview_renewal`] refuses a renewal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RenewalError {
     Lifetime(LifetimeError),
@@ -644,12 +647,14 @@ pub enum RenewalError {
         until: String,
     },
     /// The token would last past `until`, when the other one renewing it
-    /// expires ([`renewal_by_token`]).
+    /// expires ([`renew_by_token`]).
     PastRenewer {
         until: String,
     },
     /// It no longer opens anything, and a renewal would bring it back.
     Expired,
+    /// As [`GrantError::OwnerNotAdmin`], of a token that has it already.
+    OwnerNotAdmin,
 }
 
 impl fmt::Display for RenewalError {
@@ -669,13 +674,18 @@ impl fmt::Display for RenewalError {
             }
             RenewalError::NoCreationTime => write!(f, "this token has no creation time to renew it from"),
             RenewalError::Expired => write!(f, "this token has expired, and an expired token is never renewed"),
+            RenewalError::OwnerNotAdmin => write!(
+                f,
+                "only the token of an instance admin, which this one's owner isn't, is renewed with permissions over \
+                 the instance or creating repos in any namespace"
+            ),
         }
     }
 }
 
 impl std::error::Error for RenewalError {}
 
-/// The `expires_at` [`renew`] would give `token` now: `days` from now
+/// The `expires_at` [`renew`] gives `token` now: `days` from now
 /// (`None`: [`Lifetime::Default`]), within the maximum of what the token can do
 /// ([`max_days`]). Under a maximum, never later than `token.created_at` plus that maximum, so a
 /// leaked token can't keep itself alive by renewing: an explicit `days`
@@ -688,7 +698,7 @@ impl std::error::Error for RenewalError {}
 /// # Errors
 ///
 /// [`RenewalError`] as above.
-pub fn renewal_expires_at(
+fn renewal_expires_at(
     ctx: &AppContext,
     token: &PersonalAccessToken,
     days: Option<u32>,
@@ -713,7 +723,7 @@ pub fn renewal_expires_at(
     }
 }
 
-/// The `expires_at` [`renew_by_token`] would give `token` now: that of
+/// The `expires_at` [`renew_by_token`] gives `token` now: that of
 /// [`renewal_expires_at`], and if `caller` is another token, never later than
 /// `caller` itself expires. An explicit `days` past that is refused and the
 /// default is cut to it, unless `token` already lasts longer: a renewal that
@@ -722,7 +732,7 @@ pub fn renewal_expires_at(
 /// # Errors
 ///
 /// [`RenewalError`] as above.
-pub fn renewal_by_token(
+fn renewal_by_token(
     ctx: &AppContext,
     caller: &PersonalAccessToken,
     token: &PersonalAccessToken,
@@ -785,11 +795,60 @@ pub enum Renewal {
     Conflict,
 }
 
-/// Sets `token_uid`'s expiry to [`renewal_expires_at`]: `days` from now,
-/// which is shorter than what the token has left if it asks for fewer. Of its
-/// terms only `expires_at` changes, so a renewal can't raise the token's scopes, repos
-/// or paths. Read-modify-write under the token's etag, retried on a lost
-/// race as [`add_created_repos`] is.
+/// What [`renew`], or [`renew_by_token`] with a `caller`, would make of `token`
+/// now, writing nothing. `expires_at` is `days` from now (`None`:
+/// [`Lifetime::Default`]), within the maximum of what the token can do
+/// ([`max_days`]). Under a maximum, never later than `token.created_at` plus
+/// that maximum, so a leaked token can't keep itself alive by renewing: an
+/// explicit `days` past that cap is refused, the default is cut to it, and once
+/// it is reached nothing renews. Without a maximum, which only a token of
+/// [`Risk::Normal`] can be, there is no such cap. A token's
+/// [`PersonalAccessToken::renewable_until`] is a cap of the same kind, with or
+/// without a maximum, and so is the expiry of another token that renews it. An
+/// expired token is refused either way.
+///
+/// The token of somebody who isn't an instance admin now is refused if it has
+/// permissions over the instance, or was asked to create repos in any namespace.
+/// One that has the latter from `repo:admin`, which says so for anybody, is
+/// renewed without it and without `repo:create`.
+///
+/// # Errors
+///
+/// Storage or decryption failures; a refused renewal is the inner `Err`.
+pub async fn preview_renewal(
+    ctx: &AppContext,
+    caller: Option<&PersonalAccessToken>,
+    token: PersonalAccessToken,
+    days: Option<u32>,
+) -> Result<std::result::Result<Edited, RenewalError>> {
+    let other = caller.filter(|caller| caller.uid != token.uid);
+    let planned = match other {
+        Some(other) => renewal_by_token(ctx, other, &token, days),
+        None => renewal_expires_at(ctx, &token, days),
+    };
+    let expires_at = match planned {
+        Ok(expires_at) => expires_at,
+        Err(refused) => return Ok(Err(refused)),
+    };
+    let mut after = token.clone();
+    after.expires_at = Some(expires_at);
+    if !owner::is_admin(ctx, &token.owner_uid).await? {
+        owner::drop_inert_creation(&token, &mut after);
+        if after.api.as_ref().is_some_and(ApiGrant::administers_instance) || owner::creates_anywhere(&after) {
+            return Ok(Err(RenewalError::OwnerNotAdmin));
+        }
+    }
+    if let Some(other) = other {
+        hold_to(&mut after, other);
+    }
+    Ok(Ok(Edited { before: token, after }))
+}
+
+/// Writes what [`preview_renewal`] says of the token `token_uid`: its expiry,
+/// which is shorter than what it has left if `days` asks for fewer, and nothing
+/// else it may do, so a renewal can't raise its scopes, repos or paths.
+/// Read-modify-write under the token's etag, retried on a lost race as
+/// [`add_created_repos`] is.
 ///
 /// # Errors
 ///
@@ -799,10 +858,13 @@ pub async fn renew(ctx: &AppContext, token_uid: &Uid, days: Option<u32>) -> Resu
     renew_as(ctx, None, token_uid, days).await
 }
 
-/// [`renew`] asked for by the token `caller`, to [`renewal_by_token`]. Another
-/// token than itself is left unable to renew past `caller`'s expiry afterwards
-/// ([`PersonalAccessToken::renewable_until`]), or it would go on by itself from
-/// where `caller` had to stop. The caller has checked that `caller` covers it.
+/// [`renew`] asked for by the token `caller`, never past its own expiry: an
+/// explicit `days` past that is refused and the default is cut to it, unless the
+/// renewed token already lasts longer, since a renewal that names no days would
+/// otherwise shorten it. Another token than itself is left unable to renew past
+/// `caller`'s expiry afterwards ([`PersonalAccessToken::renewable_until`]), or it
+/// would go on by itself from where `caller` had to stop. The caller has checked
+/// that `caller` covers it.
 ///
 /// # Errors
 ///
@@ -813,51 +875,33 @@ pub async fn renew_by_token(
     token_uid: &Uid,
     days: Option<u32>,
 ) -> Result<Renewal> {
-    renew_as(
-        ctx,
-        Some(caller).filter(|caller| &caller.uid != token_uid),
-        token_uid,
-        days,
-    )
-    .await
+    renew_as(ctx, Some(caller), token_uid, days).await
 }
 
-/// `other`: the token that renews this one, if it isn't itself.
 async fn renew_as(
     ctx: &AppContext,
-    other: Option<&PersonalAccessToken>,
+    caller: Option<&PersonalAccessToken>,
     token_uid: &Uid,
     days: Option<u32>,
 ) -> Result<Renewal> {
     const MAX_ATTEMPTS: u32 = 5;
     let backend = ctx.backend();
     for attempt in 1..=MAX_ATTEMPTS {
-        let (Some(mut token), etag) =
-            PersonalAccessToken::get(backend.as_ref(), &ctx.cipher, token_uid.as_str()).await?
+        let (Some(token), etag) = PersonalAccessToken::get(backend.as_ref(), &ctx.cipher, token_uid.as_str()).await?
         else {
             return Ok(Renewal::Gone);
         };
-        let planned = match other {
-            Some(other) => renewal_by_token(ctx, other, &token, days),
-            None => renewal_expires_at(ctx, &token, days),
-        };
-        let expires_at = match planned {
-            Ok(expires_at) => expires_at,
+        let mut change = match preview_renewal(ctx, caller, token, days).await? {
+            Ok(change) => Box::new(change),
             Err(refused) => return Ok(Renewal::Refused(refused)),
         };
-        let before = token.clone();
-        token.expires_at = Some(expires_at.clone());
-        if let Some(other) = other
-            && hold_to(&mut token, other)
-        {
-            access::admit_form(backend.as_ref(), &ctx.cipher, &token).await?;
+        if change.after.renewable_until != change.before.renewable_until {
+            access::admit_form(backend.as_ref(), &ctx.cipher, &change.after).await?;
         }
-        token.updated_at = Some(format_unix_secs(unix_secs()));
-        match token.put(backend.as_ref(), &ctx.cipher, etag.as_deref()).await? {
-            Cas::Ok => {
-                let change = Box::new(Edited { before, after: token });
-                return Ok(Renewal::Renewed { expires_at, change });
-            }
+        change.after.updated_at = Some(format_unix_secs(unix_secs()));
+        let expires_at = change.after.expires_at.clone().context("a renewal sets an expiry")?;
+        match change.after.put(backend.as_ref(), &ctx.cipher, etag.as_deref()).await? {
+            Cas::Ok => return Ok(Renewal::Renewed { expires_at, change }),
             Cas::Conflict => crate::storage::cas_retry_backoff(attempt).await,
         }
     }

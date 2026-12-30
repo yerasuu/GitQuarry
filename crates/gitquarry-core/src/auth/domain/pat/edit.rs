@@ -6,6 +6,7 @@
 //! for another token of the same owner that could do all of it itself. A token
 //! takes from another, or renames it, only if it could do all the other can.
 
+use super::owner;
 use super::places;
 use super::{
     GrantError, Lifetime, LifetimeError, RenewalError, Selection, ceiling, check_grant, creation_cap, expiry_after,
@@ -43,7 +44,7 @@ pub struct Edit {
     pub lifetime: Option<Lifetime>,
 }
 
-/// Why [`plan_edit`] refuses an [`Edit`].
+/// Why [`preview_edit`] refuses an [`Edit`] for what it says by itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EditError {
     /// An expired token is never brought back, whatever the edit asks.
@@ -167,6 +168,10 @@ impl Edited {
             if had != has {
                 changes.push(format!("namespace {place}: {had} -> {has}"));
             }
+        }
+        let anywhere = owner::creates_anywhere(before);
+        if anywhere && !owner::creates_anywhere(after) {
+            changes.push("create_in: instance -> none".to_string());
         }
         if before.expires_at != after.expires_at {
             let stamp = |token: &PersonalAccessToken| token.expires_at.clone().unwrap_or_else(|| "never".to_string());
@@ -331,9 +336,8 @@ fn covers_repos(outer: &PersonalAccessToken, inner: &PersonalAccessToken) -> boo
     })
 }
 
-/// What `change` makes of `token` now, writing nothing. Whether the token may be
-/// given the places it names then is only for [`preview_edit`] to say, which reads
-/// them.
+/// What `change` makes of `token`, before anything of who asks, or of the places
+/// it names, is looked at.
 ///
 /// What a new token couldn't be given, an edited one can't either, so whatever
 /// lifetime is asked for has to be within the maximum of what the token can do
@@ -352,7 +356,12 @@ fn covers_repos(outer: &PersonalAccessToken, inner: &PersonalAccessToken) -> boo
 /// # Errors
 ///
 /// [`EditError`] as above.
-pub fn plan_edit(ctx: &AppContext, token: PersonalAccessToken, change: &Edit) -> Result<Edited, EditError> {
+fn plan_edit(
+    ctx: &AppContext,
+    token: PersonalAccessToken,
+    change: &Edit,
+    owner_is_admin: bool,
+) -> Result<Edited, EditError> {
     if access::has_expired(&token) {
         return Err(EditError::Expired);
     }
@@ -384,6 +393,10 @@ pub fn plan_edit(ctx: &AppContext, token: PersonalAccessToken, change: &Edit) ->
             e.downcast::<GrantError>()
                 .map_or_else(|e| EditError::Path(e.to_string()), EditError::Grant)
         })?;
+    }
+    // Before the expiry: what is taken here is nothing the token gets.
+    if !owner_is_admin {
+        owner::drop_inert_creation(&edited.before, &mut edited.after);
     }
     edited.after.expires_at = new_expiry(ctx, &edited, change.lifetime)?;
     edited.after.renewable_until = new_cut(&edited, change.lifetime);
@@ -614,6 +627,16 @@ pub enum EditOutcome {
 
 /// How [`edit`] would end if it wrote `token` now, writing nothing.
 ///
+/// What a new token couldn't be given, an edited one can't either, so whatever
+/// lifetime is asked for has to be within the maximum of what the token can do
+/// after the edit ([`max_days`]), from now. More time also stops at the token's
+/// creation plus the operator maximum, as a renewal does.
+///
+/// For an owner who isn't an instance admin now, a token with permissions over the
+/// instance gets no more time, and one asked to create repos in any namespace is
+/// refused whatever the edit unless it takes that off; one that has it from
+/// `repo:admin` loses it, and `repo:create`, as in [`super::preview_renewal`].
+///
 /// A token given more reach or time by another can't be renewed past the expiry
 /// of that other either ([`PersonalAccessToken::renewable_until`]): what a token
 /// was given to do for some days, or had cut to them, would otherwise go on in
@@ -628,7 +651,8 @@ pub async fn preview_edit(
     change: &Edit,
     widening: Widening<'_>,
 ) -> Result<EditOutcome> {
-    let mut edited = match plan_edit(ctx, token, change) {
+    let owner_is_admin = owner::is_admin(ctx, &token.owner_uid).await?;
+    let mut edited = match plan_edit(ctx, token, change, owner_is_admin) {
         Ok(edited) => Box::new(edited),
         Err(refused) => return Ok(EditOutcome::Refused(refused)),
     };

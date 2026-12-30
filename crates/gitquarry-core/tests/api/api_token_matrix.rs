@@ -490,7 +490,13 @@ async fn walk_every_operation(owner_is_admin: bool, form: Form) {
                 uri.push_str("dry_run=true");
             }
             let page = fx.call(method, &uri, &secret, fx.fill(case.body, &token)).await;
-            let expected = case.anyone.contains(&scope) || (fx.owner_is_admin && case.admins.contains(&scope));
+            // A token with permissions over the instance is renewed only for an admin.
+            let outranks = !fx.owner_is_admin
+                && case.operation == "renew_token"
+                && case.path == "/tokens/self/renew"
+                && matches!(scope, ApiScope::AdminRead | ApiScope::AdminWrite);
+            let expected =
+                !outranks && case.anyone.contains(&scope) || (fx.owner_is_admin && case.admins.contains(&scope));
             if fx.let_through(case, &page) != expected {
                 wrong.push(format!(
                     "{} on {} {}: expected {expected}, got {} {}",

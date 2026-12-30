@@ -476,3 +476,36 @@ async fn a_git_token_is_edited_as_one() {
     assert!(stored.api.is_none());
     assert_eq!(stored.scopes[&env.proj], Permission::Reporter);
 }
+
+/// Renewing a `repo:admin` token of somebody who isn't an instance admin takes
+/// the creation it never had off it, and the form still has to keep the rest.
+#[tokio::test]
+async fn a_repo_admin_token_without_its_creation_is_saved_as_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path()).await;
+    let grant = ApiGrant {
+        scopes: BTreeSet::from([ApiScope::RepoAdmin]),
+        ..ApiGrant::default()
+    };
+    let repos = BTreeMap::from([(env.proj.clone(), Permission::Developer)]);
+    let alice = env.uid_of("alice").await;
+    let made = pat::create_api(&env.ctx, &alice, "agent", repos, grant, Lifetime::Default).await;
+    let (token, _) = made.unwrap().unwrap();
+    pat::renew(&env.ctx, &token.uid, None).await.unwrap();
+    let renewed = env.stored(&token).await;
+
+    let html = env.form(&renewed).await;
+    assert!(html.contains(r#"name="repo:admin" value="1" checked"#), "{html}");
+    let html = env
+        .post(
+            &renewed,
+            &[
+                ("label", "agent"),
+                ("repo_access:alice/proj", "write"),
+                ("repo:admin", "1"),
+            ],
+        )
+        .await;
+    assert!(html.contains("flash-ok"), "{html}");
+    assert_eq!(env.stored(&token).await.api, renewed.api);
+}

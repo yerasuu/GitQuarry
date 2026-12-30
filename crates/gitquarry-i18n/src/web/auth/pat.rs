@@ -602,8 +602,8 @@ msg!(unknown_place_to_create() {
     Locale::En => "a token only creates repos in your personal namespace and in groups you own.",
 });
 msg!(owner_not_admin() {
-    Locale::Es => "solo los tokens de un administrador de la instancia pueden llevar permisos de administración.",
-    Locale::En => "only an instance admin's tokens may have administration permissions.",
+    Locale::Es => "solo los tokens de un administrador de la instancia pueden llevar permisos de administración o crear repositorios en cualquier espacio.",
+    Locale::En => "only an instance admin's tokens may have administration permissions or create repos in any namespace.",
 });
 msg!(unknown_place() {
     Locale::Es => "un token solo llega a grupos de los que eres miembro y a tu espacio personal.",

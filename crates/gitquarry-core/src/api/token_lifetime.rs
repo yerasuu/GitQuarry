@@ -56,6 +56,10 @@ fn renewal_refused(refused: RenewalError) -> ApiError {
                 "ask for fewer `days`; the token's owner extends it on /_account/pat, confirming who they are",
             )
         }
+        RenewalError::OwnerNotAdmin => ApiError::new(ErrorCode::Forbidden, refused.to_string()).with_hint(
+            "take the `admin_*` permissions and `create_in` `instance` off the token (`PATCH /tokens/{token_uid}`, \
+             /_account/pat, or `gitquarry token edit` on the server), or create a new token",
+        ),
         RenewalError::NoCreationTime | RenewalError::Expired => {
             ApiError::new(ErrorCode::Forbidden, refused.to_string())
                 .with_hint("create a new token (/_account/pat, or `gitquarry token create` on the server)")
@@ -73,7 +77,7 @@ fn token_gone() -> ApiError {
 /// `POST /_api/v1/tokens/self/renew` (`{days?}`): sets the calling token's
 /// `expires_at` to `days` from now, bounded by the maximum of what it can do
 /// (`pat::max_days`) and, under one, by the token's
-/// creation plus it (`pat::renewal_expires_at`). An expired token can't
+/// creation plus it (`pat::preview_renewal`). An expired token can't
 /// call it, since it no longer authenticates.
 pub(super) async fn renew(
     State(ctx): State<Arc<AppContext>>,
@@ -86,10 +90,14 @@ pub(super) async fn renew(
             let body: RenewBody = parse(&body)?;
             let token = principal.token();
             let (previous, expires_at) = match mode {
-                Mode::DryRun => (
-                    token.expires_at.clone(),
-                    pat::renewal_expires_at(ctx, token, body.days).map_err(renewal_refused)?,
-                ),
+                Mode::DryRun => {
+                    let change = pat::preview_renewal(ctx, None, token.clone(), body.days)
+                        .await
+                        .map_err(|e| ApiError::internal(&e))?
+                        .map_err(renewal_refused)?;
+                    let expires_at = change.after.expires_at.unwrap_or_default();
+                    (change.before.expires_at, expires_at)
+                }
                 Mode::Apply => match pat::renew(ctx, &token.uid, body.days)
                     .await
                     .map_err(|e| ApiError::internal(&e))?
