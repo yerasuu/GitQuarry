@@ -179,7 +179,7 @@ impl<'a> RepoLookup<'a> {
         }
         // First, or the groups that both names share would be read once here and twice
         // for a name of no repo.
-        self.read_asked_groups().await?;
+        self.check_asked_groups().await?;
         match repo.full_name.rsplit_once('/') {
             Some((namespace, _slug)) => self.reads.read_groups(namespace).await,
             None => Ok(()),
