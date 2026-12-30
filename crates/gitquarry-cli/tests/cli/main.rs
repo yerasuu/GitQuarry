@@ -22,3 +22,4 @@ mod search;
 mod server;
 mod token;
 mod user;
+mod web_login;

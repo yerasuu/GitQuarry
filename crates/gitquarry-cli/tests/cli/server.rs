@@ -17,6 +17,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use tempfile::TempDir;
 use tokio::io::AsyncWriteExt;
+use tokio::process::Command;
 
 pub const REPO: &str = "alice/proj";
 
@@ -273,8 +274,8 @@ impl Server {
 /// keyring doesn't either: logins use the file, and D-Bus is given a dead
 /// address because without one it falls back to `/run/user/UID/bus`, the
 /// real session's.
-pub async fn run_gq(home: &Path, args: &[&str], env: &[(&str, &str)], stdin: Option<&[u8]>) -> Run {
-    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_gq"));
+pub fn gq_command(home: &Path, args: &[&str], env: &[(&str, &str)]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_gq"));
     command
         .args(args)
         .env_clear()
@@ -293,7 +294,12 @@ pub async fn run_gq(home: &Path, args: &[&str], env: &[(&str, &str)], stdin: Opt
     for (key, value) in env {
         command.env(key, value);
     }
-    let mut child = command.spawn().expect("starting gq");
+    command
+}
+
+/// [`gq_command`] run to its end, with `stdin` or an empty one.
+pub async fn run_gq(home: &Path, args: &[&str], env: &[(&str, &str)], stdin: Option<&[u8]>) -> Run {
+    let mut child = gq_command(home, args, env).spawn().expect("starting gq");
     let mut input = child.stdin.take().unwrap();
     if let Some(stdin) = stdin {
         input.write_all(stdin).await.unwrap();

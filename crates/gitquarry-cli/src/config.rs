@@ -161,7 +161,7 @@ pub fn normalize_host(raw: &str, allow_http: bool) -> Result<Url> {
     }
     if !url.username().is_empty() || url.password().is_some() {
         return Err(Error::usage("the server URL must not hold credentials")
-            .with_hint("log in with `gq auth login --with-token` instead"));
+            .with_hint("log in with `gq auth login --web` or `--with-token` instead"));
     }
     if url.query().is_some() || url.fragment().is_some() {
         return Err(bad());
@@ -345,7 +345,7 @@ pub fn resolve(flag: Option<&str>, allow_http: bool) -> Result<Credentials> {
         Some(host) => normalize_host(host, allow_http)?,
         None => {
             return Err(Error::not_logged_in("no GitQuarry server configured")
-                .with_hint("pass --host or set GQ_HOST, and run `gq auth login --with-token` or set GQ_TOKEN"));
+                .with_hint("pass --host or set GQ_HOST, and run `gq auth login --web` or set GQ_TOKEN"));
         }
     };
     if let Some(token) = env_token {
@@ -358,7 +358,7 @@ pub fn resolve(flag: Option<&str>, allow_http: bool) -> Result<Credentials> {
     let key = host_key(&host);
     let entry = file.hosts.get(&key).ok_or_else(|| {
         Error::not_logged_in(format!("not logged in to {key}"))
-            .with_hint("run `gq auth login --with-token < token-file`, or set GQ_TOKEN")
+            .with_hint("run `gq auth login --web` or `gq auth login --with-token < token-file`, or set GQ_TOKEN")
     })?;
     Ok(Credentials {
         token: stored_token(&path, &key, entry)?,
@@ -380,17 +380,19 @@ fn stored_token(path: &Path, key: &str, entry: &HostEntry) -> Result<Token> {
         (Place::Keyring, None) => Item::new(path, key)
             .load()
             .map_err(|reason| {
-                Error::config(format!("cannot read the token for {key} from the system keyring: {reason}")).with_hint(
-                    if FILE_MAY_HOLD_TOKENS {
-                        "unlock the keyring, set GQ_TOKEN, or log in again with `gq auth login --with-token --token-store file`"
-                    } else {
-                        "set GQ_TOKEN, or log in again from a session that can use Credential Manager"
-                    },
-                )
+                Error::config(format!(
+                    "cannot read the token for {key} from the system keyring: {reason}"
+                ))
+                .with_hint(if FILE_MAY_HOLD_TOKENS {
+                    "unlock the keyring, set GQ_TOKEN, or log in again with `gq auth login --web --token-store file`"
+                } else {
+                    "set GQ_TOKEN, or log in again from a session that can use Credential Manager"
+                })
             })?
             .ok_or_else(|| {
-                Error::not_logged_in(format!("the system keyring no longer holds a token for {key}"))
-                    .with_hint("run `gq auth login --with-token < token-file`, or set GQ_TOKEN")
+                Error::not_logged_in(format!("the system keyring no longer holds a token for {key}")).with_hint(
+                    "run `gq auth login --web` or `gq auth login --with-token < token-file`, or set GQ_TOKEN",
+                )
             }),
         (Place::File, None) | (Place::Keyring, Some(_)) => Err(Error::config(format!(
             "the entry for {key} in {} needs either a token or store = \"keyring\"",

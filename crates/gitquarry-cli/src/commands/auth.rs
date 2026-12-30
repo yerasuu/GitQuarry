@@ -1,9 +1,10 @@
-use super::Ctx;
+use super::{Ctx, web_login};
 use crate::client::Client;
 use crate::config::{self, Place, StoreChoice, Token};
 use crate::error::{Error, Result};
 use crate::output;
 use clap::Subcommand;
+use reqwest::Url;
 use serde_json::{Value, json};
 use std::io::{IsTerminal, Read};
 
@@ -12,12 +13,18 @@ const MAX_TOKEN_INPUT: u64 = 16 * 1024;
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Store an API token for a host; the token is read from stdin, never from an argument
+    /// Get an API token for a host through the browser, or store one read from stdin
     #[command(after_help = "\
-gq can't mint a token itself. Do it on the server's /_account/pat page, where
+--web opens a page of the server where you sign in, see what the token will be
+able to do, change it if you like, and approve it. gq then collects the token and
+stores it without ever showing it. The page asks for the confirmation gq prints
+here: never give that to anybody, and approve nothing you didn't start yourself.
+It waits 10 minutes. --use, --repo and --group only fill the page in.
+
+--with-token stores a token you made: on the server's /_account/pat page, where
 \"gq (command line)\" fills the form in, or with `gitquarry token create --out FILE`
-on the server, then pipe it in. It has to be an API token; a git token is refused.
-The token is checked against /_api/v1/whoami before it is stored.
+on the server. It has to be an API token; a git token is refused. gq never takes
+one as an argument. The token is checked against /_api/v1/whoami before it is stored.
 
 It goes to the system keyring, or to hosts.toml in plain text (mode 0600) when
 there is none, as on most servers and in CI; the output says which. Log in again
@@ -36,12 +43,20 @@ Name each repo or group it needs, up to what those permissions need there.
 Paths are optional: a directory or file of a repo, to reach nothing else.
 
 Examples:
+  gq auth login --host https://git.example.com --web
+  gq auth login --web --use gq --group team
+  gq auth login --web --use create
   gq auth login --host https://git.example.com --with-token < token.txt
   printf '%s' \"$TOKEN\" | gq auth login --host git.example.com --with-token")]
     Login {
-        /// Read the token from stdin (required: gq never takes a token as an argument)
-        #[arg(long)]
+        /// Read the token from stdin
+        #[arg(long, conflicts_with = "web")]
         with_token: bool,
+        /// Approve a new token in the browser
+        #[arg(long)]
+        web: bool,
+        #[command(flatten)]
+        asks: web_login::Asks,
         /// Where to keep the token
         #[arg(
             long,
@@ -65,18 +80,28 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
     match command {
         Command::Login {
             with_token,
+            web,
+            asks,
             token_store,
-        } => login(with_token, token_store, ctx).await,
+        } => {
+            token_store.check_supported()?;
+            if web {
+                web_login::run(&asks, token_store, ctx).await
+            } else {
+                login(with_token, token_store, ctx).await
+            }
+        }
         Command::Status => status(ctx).await,
         Command::Logout => logout(ctx),
     }
 }
 
 async fn login(with_token: bool, token_store: StoreChoice, ctx: &Ctx) -> Result<()> {
-    token_store.check_supported()?;
     if !with_token {
-        return Err(Error::usage("gq auth login needs --with-token and the token on stdin")
-            .with_hint("gq auth login --host https://git.example.com --with-token < token.txt"));
+        return Err(
+            Error::usage("gq auth login needs --web, or --with-token and the token on stdin")
+                .with_hint("gq auth login --host https://git.example.com --web"),
+        );
     }
     if std::io::stdin().is_terminal() {
         return Err(
@@ -84,12 +109,7 @@ async fn login(with_token: bool, token_store: StoreChoice, ctx: &Ctx) -> Result<
                 .with_hint("pipe it in so it is never echoed: gq auth login --with-token < token.txt"),
         );
     }
-    let host = ctx
-        .global
-        .host
-        .as_deref()
-        .ok_or_else(|| Error::usage("no host to log in to").with_hint("pass --host https://… or set GQ_HOST"))?;
-    let host = config::normalize_host(host, ctx.global.allow_http)?;
+    let host = host(ctx)?;
     let mut input = String::new();
     std::io::stdin()
         .take(MAX_TOKEN_INPUT)
@@ -100,16 +120,30 @@ async fn login(with_token: bool, token_store: StoreChoice, ctx: &Ctx) -> Result<
         .next()
         .and_then(Token::new)
         .ok_or_else(|| Error::usage("no token on stdin"))?;
+    keep(&host, token, token_store, ctx).await
+}
 
+/// The host to log in to, which a login never takes from the hosts file.
+pub(super) fn host(ctx: &Ctx) -> Result<Url> {
+    let host = ctx
+        .global
+        .host
+        .as_deref()
+        .ok_or_else(|| Error::usage("no host to log in to").with_hint("pass --host https://… or set GQ_HOST"))?;
+    config::normalize_host(host, ctx.global.allow_http)
+}
+
+/// Checks `token` against `host`, stores it and says so.
+pub(super) async fn keep(host: &Url, token: Token, token_store: StoreChoice, ctx: &Ctx) -> Result<()> {
     let client = Client::with_token(host.clone(), &token, ctx.out)?;
     let whoami = client.get(client.url(&["whoami"])?).await?;
     let user = whoami
         .pointer("/user/username")
         .and_then(Value::as_str)
         .map(str::to_string);
-    let stored = config::store(&host, token, user.clone(), token_store)?;
+    let stored = config::store(host, token, user.clone(), token_store)?;
     let body = json!({
-        "host": config::host_key(&host),
+        "host": config::host_key(host),
         "user": user,
         "config_file": stored.path.display().to_string(),
         "token_store": stored.place.as_str(),
@@ -122,7 +156,7 @@ async fn login(with_token: bool, token_store: StoreChoice, ctx: &Ctx) -> Result<
         };
         format!(
             "Logged in to {} as {} (token stored in {place})",
-            config::host_key(&host),
+            config::host_key(host),
             user.as_deref().unwrap_or("?"),
         )
     });

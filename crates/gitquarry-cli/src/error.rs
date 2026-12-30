@@ -97,6 +97,12 @@ impl Error {
         self.class == Class::Network || matches!(self.code.as_str(), "idempotency_key_in_use" | "invalid_response")
     }
 
+    /// Whether the answer wasn't in the shape every GitQuarry endpoint gives its
+    /// errors, so that something else wrote it: a proxy, or a page.
+    pub fn is_foreign(&self) -> bool {
+        self.code == "invalid_response" || self.code.starts_with("http_")
+    }
+
     pub fn is_server_failure(&self) -> bool {
         self.class == Class::Server
     }

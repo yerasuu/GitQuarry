@@ -19,7 +19,7 @@ are paged with --limit/--cursor (or --all), code is read and searched without a 
 and nothing ever prompts unless stdin is a terminal.
 
 Server: --host, else GQ_HOST, else the host last logged in to.
-Token:  GQ_TOKEN, else the token `gq auth login --with-token` stored for that host
+Token:  GQ_TOKEN, else the token `gq auth login` stored for that host
         in the system keyring, or without one in $XDG_CONFIG_HOME/gq/hosts.toml
         (~/.config/gq/hosts.toml), mode 0600. On Windows, in Credential Manager only,
         with the host list in %APPDATA%\\gq\\hosts.toml.
@@ -27,6 +27,7 @@ Repo:   -R/--repo namespace/name, else GQ_REPO.";
 
 const EXAMPLES: &str = "\
 Examples:
+  gq auth login --host https://git.example.com --web
   echo \"$TOKEN\" | gq auth login --host https://git.example.com --with-token
   gq code cat -R team/api src/main.rs --lines 1:80
   gq code search -R team/api \"fn handler\" --json

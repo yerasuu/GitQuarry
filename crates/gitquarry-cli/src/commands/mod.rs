@@ -16,6 +16,7 @@ pub mod search;
 pub mod token;
 mod tracker;
 pub mod user;
+mod web_login;
 
 use crate::cli::{BodyArgs, Cli, Command, Global};
 use crate::client::Client;
