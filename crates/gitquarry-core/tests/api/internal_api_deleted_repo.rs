@@ -295,3 +295,31 @@ async fn a_deleted_fork_cannot_be_proposed_from() {
     let refused = merge_request::Rejection::of(&error).expect("a refusal, not a failure");
     assert_eq!(refused.kind(), merge_request::RejectionKind::NotFound);
 }
+
+/// The refusal of a deleted source must not carry the uid its name still has.
+#[tokio::test]
+async fn proposing_from_a_deleted_repo_answers_as_from_a_missing_one() {
+    use axum::body::Bytes;
+    use axum::extract::State;
+
+    let lab = Lab::new(Visibility::Public).await;
+    let gone = repo::create(&lab.ctx, "alice/gone", None, None, None, Visibility::Private)
+        .await
+        .unwrap()
+        .unwrap();
+    repo::delete(&lab.ctx, &gone, "alice/gone").await.unwrap();
+    let propose = async |source: &str| {
+        let body = serde_json::json!({
+            "repo": REPO, "source_repo": source, "source_branch": "feature", "target_branch": "main",
+            "title": "again", "description": "", "author": "alice",
+        });
+        let ctx = State(Arc::clone(&lab.ctx));
+        let answer = gitquarry_core::internal_api::handler_mr_create(ctx, Bytes::from(body.to_string())).await;
+        let status = answer.status();
+        let body = axum::body::to_bytes(answer.into_body(), usize::MAX).await.unwrap();
+        (status, body)
+    };
+    let of_deleted = propose("alice/gone").await;
+    assert_eq!(of_deleted, propose("alice/nothing").await);
+    assert_eq!(of_deleted.0, StatusCode::NOT_FOUND);
+}

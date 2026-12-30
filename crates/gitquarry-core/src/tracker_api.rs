@@ -188,7 +188,7 @@ struct UserExistsResponse {
 /// an account that holds a grant on that repo (see
 /// [`access::holds_repo_grant`]), so a missing account and one with no stake
 /// in the repo answer alike and an issue author can't probe usernames
-/// through the assignee field. Without `uid` it is plain existence.
+/// through the assignee field. Nobody holds one on a deleted repo. Without `uid` it is plain existence.
 async fn handler_user_exists(
     State(ctx): State<Arc<AppContext>>,
     Query(params): Query<HashMap<String, String>>,
@@ -206,8 +206,8 @@ async fn handler_user_exists(
     let Some(uid) = params.get("uid") else {
         return json_response(StatusCode::OK, &UserExistsResponse { exists: true });
     };
-    let config = match storage::settings::find_repo_config(ctx.backend().as_ref(), uid, &ctx.cipher).await {
-        Ok(Some((config, _etag))) => config,
+    let config = match find_live_config(&ctx, uid).await {
+        Ok(Some(config)) => config,
         Ok(None) => return json_response(StatusCode::OK, &UserExistsResponse { exists: false }),
         Err(e) => return storage_failure("reading the repo config", &e),
     };
@@ -222,6 +222,7 @@ async fn handler_user_exists(
 /// own MR lookup, uid-keyed (tracker only ever has a uid, never a repo
 /// name) and visibility-unfiltered, same posture
 /// [`crate::internal_api::handler_authorize`]'s own doc comment establishes: an internal trusted caller, not a public listing.
+/// A soft-deleted repo has no merge requests until it is restored.
 /// Feeds both the "closes #N" auto-close text parse (title+description) and
 /// the board MR-card existence check.
 async fn handler_tracker_merge_request(
@@ -234,6 +235,11 @@ async fn handler_tracker_merge_request(
     let Some(number) = params.get("number").and_then(|s| s.parse::<u64>().ok()) else {
         return json_error(StatusCode::BAD_REQUEST, "missing or invalid ?number=");
     };
+    match find_live_config(&ctx, uid).await {
+        Ok(Some(_live)) => {}
+        Ok(None) => return json_error(StatusCode::NOT_FOUND, "no such merge request"),
+        Err(e) => return storage_failure("reading the repo config", &e),
+    }
     let uid = Uid::from(uid.clone());
     let target = crate::app::ResolvedRepo {
         remote: ctx.remote_for_uid(&uid),

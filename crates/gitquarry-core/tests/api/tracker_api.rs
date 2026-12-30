@@ -201,27 +201,31 @@ async fn labels_and_users_need_their_query_parameter() {
 async fn seed_merge_request(server: &Server) -> Uid {
     let uid = Uid::from("team/proj".to_string());
     gitquarry_test_support::repo_config(server.ctx.backend().as_ref(), &server.ctx.cipher, &uid, "team/proj").await;
-    let remote = server.ctx.remote_for_uid(&uid);
+    let target = gitquarry_core::app::ResolvedRepo {
+        uid: uid.clone(),
+        remote: server.ctx.remote_for_uid(&uid),
+    };
+    propose(server, &target).await;
+    uid
+}
+
+/// Gives the empty `target` two branches and merge request #1 between them.
+async fn propose(server: &Server, target: &gitquarry_core::app::ResolvedRepo) {
     let mut manifest = Manifest::default();
     manifest.refs.insert("refs/heads/main".to_string(), "a".repeat(40));
     manifest.refs.insert("refs/heads/feature".to_string(), "b".repeat(40));
-    let _ = remote.put_manifest(&manifest, None).await.unwrap();
-    let target = gitquarry_core::app::ResolvedRepo {
-        uid: uid.clone(),
-        remote,
-    };
+    let _ = target.remote.put_manifest(&manifest, None).await.unwrap();
     let new = NewMergeRequest {
-        source_repo: &uid,
+        source_repo: &target.uid,
         source_branch: "feature",
         target_branch: "main",
         title: "Fixes #3",
         description: "d",
         author: "alice",
     };
-    create(&server.ctx, &target, new, gitquarry_i18n::Locale::En)
+    create(&server.ctx, target, new, gitquarry_i18n::Locale::En)
         .await
         .unwrap();
-    uid
 }
 
 #[tokio::test]
@@ -488,5 +492,55 @@ async fn a_deleted_repo_answers_like_a_missing_one() {
         let deleted = server.get(path, &[("uid", repo.uid.as_str())]).await;
         assert_eq!(deleted, server.get(path, &[("uid", "nope")]).await, "{path}");
         assert_eq!(deleted.0, StatusCode::NOT_FOUND, "{path}");
+    }
+}
+
+/// Its grants and merge requests stay in the bucket for a restore.
+#[tokio::test]
+async fn a_deleted_repo_keeps_its_people_and_merge_requests_to_itself() {
+    let server = Server::start().await;
+    gitquarry_test_support::account(&server.ctx, "alice", None).await;
+    let target = gitquarry_test_support::repo(&server.ctx, "team/proj").await;
+    let uid = target.uid.clone();
+    propose(&server, &target).await;
+    let _ = gitquarry_core::auth::domain::user::set_repo_perm(
+        &server.ctx,
+        "alice",
+        "team/proj",
+        Some(gitquarry_core::auth::entities::Permission::Reporter),
+        gitquarry_i18n::Locale::En,
+    )
+    .await
+    .unwrap();
+    let routes = [
+        ("/users/exists", ("username", "alice")),
+        ("/tracker/merge-request", ("number", "1")),
+    ];
+    let mut live = Vec::new();
+    for (path, param) in routes {
+        let of_live = server.get(path, &[param, ("uid", uid.as_str())]).await;
+        let of_missing = server.get(path, &[param, ("uid", "nope")]).await;
+        assert_ne!(of_live, of_missing, "{path}");
+        live.push(of_live);
+    }
+
+    gitquarry_core::domain::repo::delete(&server.ctx, &target, "team/proj")
+        .await
+        .unwrap();
+    for (path, param) in routes {
+        let of_deleted = server.get(path, &[param, ("uid", uid.as_str())]).await;
+        let of_missing = server.get(path, &[param, ("uid", "nope")]).await;
+        assert_eq!(of_deleted, of_missing, "{path}");
+    }
+
+    gitquarry_core::domain::repo::restore(&server.ctx, &target)
+        .await
+        .unwrap();
+    for ((path, param), before) in routes.into_iter().zip(live) {
+        assert_eq!(
+            server.get(path, &[param, ("uid", uid.as_str())]).await,
+            before,
+            "{path}"
+        );
     }
 }

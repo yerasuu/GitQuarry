@@ -572,12 +572,13 @@ pub async fn handler_mr_create(State(ctx): State<Arc<AppContext>>, body: Bytes) 
         Ok(target) => target,
         Err(resp) => return *resp,
     };
-    let source_uid =
-        match storage::settings::resolve_repo_name(ctx.backend().as_ref(), &ctx.cipher, &req.source_repo).await {
-            Ok(Some(uid)) => uid,
-            Ok(None) => return json_error(StatusCode::NOT_FOUND, "no such source repo"),
-            Err(e) => return lookup_failed(&req.source_repo, &e),
-        };
+    let source_uid = match live_repo_or_404(&ctx, &req.source_repo).await {
+        Ok(source) => source.uid,
+        Err(resp) if resp.status() == StatusCode::NOT_FOUND => {
+            return json_error(StatusCode::NOT_FOUND, "no such source repo");
+        }
+        Err(resp) => return *resp,
+    };
     let new = merge_request::NewMergeRequest {
         source_repo: &source_uid,
         source_branch: &req.source_branch,
