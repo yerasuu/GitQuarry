@@ -14,6 +14,7 @@ pub(super) fn bulk_bar(
     choices: &FieldChoices<'_>,
     config: &RepoConfig,
     milestones: &[MilestoneSummaryDto],
+    repo_name: &str,
     locale: Locale,
 ) -> Html {
     html! {
@@ -38,7 +39,8 @@ pub(super) fn bulk_bar(
                 }
             }
             span class="bulk-value bulk-value-assignee" {
-                input name="assignee" size="12" placeholder=(t::bulk_assignee_placeholder(locale)) aria-label=(t::bulk_assignee_placeholder(locale));
+                input name="assignee" size="12" placeholder=(t::bulk_assignee_placeholder(locale)) aria-label=(t::bulk_assignee_placeholder(locale))
+                    data-suggest-users="/_users/suggest" data-repo=(repo_name);
             }
             span class="bulk-value bulk-value-milestone" {
                 select name="milestone" aria-label=(t::milestone_filter_label(locale)) {

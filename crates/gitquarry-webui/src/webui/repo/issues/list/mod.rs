@@ -167,7 +167,7 @@ pub async fn render_issues_list(
                 input type="hidden" name="repo" value=(repo_name);
                 (table.render(true))
                 @if !shown.is_empty() {
-                    (bulk_bar(&choices, &config, &milestones, locale))
+                    (bulk_bar(&choices, &config, &milestones, repo_name, locale))
                 }
             }
         } @else {
@@ -188,7 +188,7 @@ pub async fn render_issues_list(
                 }
             }
         }
-        (super::shortcuts::help_panel(repo_name, super::shortcuts::Shortcuts { new: logged_in, search: true, edit: false }, locale))
+        (super::shortcuts::help_panel(repo_name, super::shortcuts::Shortcuts { new: logged_in, search: true, ..Default::default() }, locale))
     }
     .into_string())
 }

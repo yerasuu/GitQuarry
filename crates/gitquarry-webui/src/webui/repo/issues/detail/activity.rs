@@ -76,7 +76,7 @@ impl Activity<'_> {
                 @if !self.can_comment {
                     p class="alert alert-warn" id="issue-locked-notice" { (t::locked_comment_notice(locale)) }
                 } @else if self.viewer.is_some() {
-                    form method="post" action="/_issues/comment" {
+                    form method="post" action="/_issues/comment" data-shortcut="comment" data-keep="comment-form" {
                         (PreEscaped(self.csrf_html))
                         input type="hidden" name="repo" value=(self.repo_name);
                         input type="hidden" name="number" value=(self.issue.number);
@@ -93,7 +93,7 @@ impl Activity<'_> {
         let locale = self.locale;
         let is_author = self.viewer == Some(comment.author.as_str());
         html! {
-            article class="comment" id=(format!("comment-{}", comment.id)) {
+            article class="comment" id=(format!("comment-{}", comment.id)) data-keep=(format!("comment-{}", comment.id)) {
                 p class="comment-meta" { strong { (comment.author) } " " (when::time(&comment.created_at, locale)) }
                 @if is_author && self.can_comment {
                     details class="comment-edit" {

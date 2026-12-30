@@ -26,7 +26,7 @@ mod edit;
 mod head;
 mod relations;
 
-pub(super) use actions::render_issue_actions;
+use actions::render_issue_actions;
 pub(in crate::webui::repo) use relations::render_mentioned_in;
 
 /// The id the title field, outside the edit form, names it by.
@@ -138,10 +138,13 @@ pub async fn render_issue_detail(
         new: logged_in,
         search: false,
         edit: can_manage,
+        pickers: can_manage && !editing,
+        comment: logged_in && can_comment && !editing,
+        submit: logged_in,
     };
 
     Ok(html! {
-        div class="issue-layout" {
+        div class="issue-layout" data-issue=(issue.number) data-repo=(repo_name) data-saved=(t::saved_notice(locale)) {
             (head::Head {
                 issue: &issue,
                 relations: &relations,

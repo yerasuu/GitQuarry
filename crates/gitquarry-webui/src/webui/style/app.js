@@ -588,24 +588,29 @@ function paintLabelColor(el) {
   el.style.setProperty("--label-color", el.dataset.labelColor);
 }
 document.querySelectorAll("[data-label-color]").forEach(paintLabelColor);
-// The swatch beside a label in the issue sidebar's picker is a filled dot of
-// the label's colour, painted the same way.
-document.querySelectorAll("[data-label-swatch]").forEach((el) => {
-  el.style.background = el.dataset.labelSwatch;
-});
 
-// The label picker's filter box ships `hidden` (it does nothing without
-// this script); showing it and hiding the rows that don't match is the only
-// enhancement, the checkboxes post the same without it.
-document.querySelectorAll("[data-picker-filter]").forEach((box) => {
-  box.hidden = false;
-  box.addEventListener("input", () => {
-    const needle = box.value.trim().toLowerCase();
-    box.closest("form").querySelectorAll("[data-filter-text]").forEach((row) => {
-      row.hidden = needle !== "" && !row.dataset.filterText.includes(needle);
+// What the label pickers need from a script. Global: `issue.js` runs it again
+// on a page it has swapped in.
+function enhancePickers(root) {
+  // The swatch beside a label in the picker is a filled dot of the label's
+  // colour, painted the same way as the pills.
+  root.querySelectorAll("[data-label-swatch]").forEach((el) => {
+    el.style.background = el.dataset.labelSwatch;
+  });
+  // The label picker's filter box ships `hidden` (it does nothing without
+  // this script); showing it and hiding the rows that don't match is the only
+  // enhancement, the checkboxes post the same without it.
+  root.querySelectorAll("[data-picker-filter]").forEach((box) => {
+    box.hidden = false;
+    box.addEventListener("input", () => {
+      const needle = box.value.trim().toLowerCase();
+      box.closest("form").querySelectorAll("[data-filter-text]").forEach((row) => {
+        row.hidden = needle !== "" && !row.dataset.filterText.includes(needle);
+      });
     });
   });
-});
+}
+enhancePickers(document);
 new MutationObserver((mutations) => {
   mutations.forEach((mutation) => {
     mutation.addedNodes.forEach((node) => {
@@ -705,93 +710,6 @@ document.querySelectorAll("form[data-bulk]").forEach((form) => {
   window.addEventListener("pageshow", sync);
   sync();
 });
-
-// Issue-tracker keyboard shortcuts. Every target and every text comes from
-// markup the server renders on the issue pages (`data-shortcut`,
-// `#issue-shortcuts`); on any other page there is no help panel and nothing
-// here binds.
-(function () {
-  "use strict";
-  const help = document.getElementById("issue-shortcuts");
-  if (!help) return;
-  const SEQUENCE_MS = 1000;
-  let pendingG = 0;
-  let opener = null;
-
-  function typing(node) {
-    if (!(node instanceof Element)) return false;
-    return node.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(node.tagName);
-  }
-
-  function target(name) {
-    return document.querySelector('[data-shortcut="' + name + '"]');
-  }
-
-  function openHelp() {
-    opener = document.activeElement;
-    help.hidden = false;
-    help.focus();
-  }
-
-  function closeHelp() {
-    help.hidden = true;
-    if (opener && opener.focus) opener.focus();
-    opener = null;
-  }
-
-  function activate(name) {
-    const node = target(name);
-    if (!node) return false;
-    if (node.tagName === "A") {
-      location.assign(node.href);
-    } else {
-      node.focus();
-      node.scrollIntoView({ block: "center" });
-    }
-    return true;
-  }
-
-  help.querySelector("[data-shortcuts-close]")?.addEventListener("click", closeHelp);
-
-  document.addEventListener("keydown", function (event) {
-    if (event.key === "Escape" && !help.hidden) {
-      closeHelp();
-      return;
-    }
-    if (event.ctrlKey || event.altKey || event.metaKey || event.defaultPrevented) return;
-    if (typing(event.target)) return;
-    if (document.querySelector(".composer-suggest:not([hidden])")) return;
-
-    const waiting = pendingG && Date.now() - pendingG < SEQUENCE_MS;
-    pendingG = 0;
-    if (waiting && event.key === "i") {
-      if (activate("issues")) event.preventDefault();
-      return;
-    }
-    let handled = false;
-    switch (event.key) {
-      case "g":
-        pendingG = Date.now();
-        return;
-      case "c":
-        handled = activate("new");
-        break;
-      case "/":
-        handled = activate("search");
-        break;
-      case "e":
-        handled = activate("edit");
-        break;
-      case "?":
-        if (help.hidden) openHelp();
-        else closeHelp();
-        handled = true;
-        break;
-    }
-    // Focusing a field must swallow the key, or it would be typed into it.
-    if (handled) event.preventDefault();
-  });
-})();
 
 // The flash banner's close control is a span (styler's markup contract), so
 // Enter/Space must be mapped to the click styler's delegate listens for.

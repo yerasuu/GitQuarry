@@ -40,7 +40,7 @@ pub(crate) use subtasks::{handler_subtask_add_post, handler_subtask_create_post}
 pub(crate) use suggest::{handler_issues_suggest, handler_users_suggest};
 pub(crate) use task::handler_task_post;
 
-use super::{can_manage, fields, open_children, render_issue_actions};
+use super::fields;
 
 fn tracker_unavailable(locale: Locale) -> AppError {
     AppError::service_unavailable(anyhow::anyhow!(

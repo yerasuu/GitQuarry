@@ -75,7 +75,7 @@ impl Sidebar<'_> {
             section class="sidebar-field" id=(id) {
                 h3 class="sidebar-field-title" { (heading) }
                 @if let Some(picker) = picker {
-                    details class="picker" {
+                    details class="picker" data-shortcut=[id.strip_prefix("sidebar-").filter(|n| matches!(*n, "assignees" | "labels"))] {
                         summary title=(t::sidebar_edit_field(self.locale, heading)) {
                             span class="sidebar-field-value" { (value) }
                             span class="picker-pencil" { (icons::pencil()) }
@@ -116,7 +116,7 @@ impl Sidebar<'_> {
     /// The picker's form, carrying the issue and the field it saves.
     fn form(&self, field: &str, inner: Html) -> Html {
         html! {
-            form method="post" action="/_issues/field" class="picker-form" {
+            form method="post" action="/_issues/field" class="picker-form" data-live-save="" {
                 (PreEscaped(self.csrf_html))
                 input type="hidden" name="repo" value=(self.repo_name);
                 input type="hidden" name="number" value=(self.issue.number);
@@ -228,7 +228,8 @@ impl Sidebar<'_> {
             self.form(
                 field,
                 html! {
-                    input type="text" name=(name) size="24" value=(value) aria-label=(hint) placeholder=(hint);
+                    input type="text" name=(name) size="24" value=(value) aria-label=(hint) placeholder=(hint)
+                        data-suggest-users="/_users/suggest" data-suggest-list="" data-repo=(self.repo_name);
                 },
             )
         })

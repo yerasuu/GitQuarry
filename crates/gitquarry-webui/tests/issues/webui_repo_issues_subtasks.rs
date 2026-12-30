@@ -2,10 +2,9 @@
 //! The subtasks of an issue page and the forms that hang one more under it,
 //! driven through `webui::router` against a real tracker and core.
 
-use axum::body::Body;
-use axum::http::{Request, StatusCode, header};
+use axum::http::StatusCode;
 use gitquarry_i18n::Locale;
-use gitquarry_test_support::{Session, TrackerFixture, send, tracker_fixture, user};
+use gitquarry_test_support::{Session, TrackerFixture, tracker_fixture, user};
 use gitquarry_tracker::domain::issue::{self, IssueChange, IssueFields, NewIssue};
 use gitquarry_tracker::storage::issues::IssueMeta;
 use std::sync::Arc;
@@ -263,24 +262,20 @@ async fn closing_over_open_subtasks_warns_and_is_allowed() {
     assert!(!page(&app, &alice, child).await.contains(notice));
 
     let number = feature.to_string();
-    let act = |route: &'static str| {
-        let form = format!("csrf={}&repo=team/proj&number={number}", alice.csrf);
-        let request = Request::post(route)
-            .header(header::COOKIE, &alice.cookie)
-            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-            .header("x-gq-async", "1")
-            .body(Body::from(form))
-            .unwrap();
-        send(&app, request)
-    };
-    let closed = act("/_issues/close").await;
-    assert_eq!(closed.status, StatusCode::OK, "{}", closed.body);
-    assert!(!closed.body.contains(notice), "{}", closed.body);
+    let form = [("repo", "team/proj"), ("number", number.as_str())];
+    let closed = alice.post(&app, "/_issues/close", &form).await;
+    assert!(closed.status.is_redirection(), "{}: {}", closed.status, closed.body);
+    assert!(!page(&app, &alice, feature).await.contains(notice));
     assert!(stored(&f, child).await.unwrap().closed_at.is_none());
 
-    let reopened = act("/_issues/reopen").await;
-    assert_eq!(reopened.status, StatusCode::OK, "{}", reopened.body);
-    assert!(reopened.body.contains(notice), "{}", reopened.body);
+    let reopened = alice.post(&app, "/_issues/reopen", &form).await;
+    assert!(
+        reopened.status.is_redirection(),
+        "{}: {}",
+        reopened.status,
+        reopened.body
+    );
+    assert!(page(&app, &alice, feature).await.contains(notice));
 
     close(&f, child).await;
     assert!(!page(&app, &alice, feature).await.contains(notice));

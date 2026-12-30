@@ -197,6 +197,21 @@ pub(crate) fn composer_js_url() -> &'static str {
     &URL
 }
 
+/// `GET /_assets/issue.js` — saving without reload, keyboard shortcuts and
+/// autocomplete on the issue pages; only those load it.
+async fn handler_issue_js(headers: axum::http::HeaderMap) -> Response {
+    static ETAG: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| asset_etag(ISSUE_JS));
+    static_asset_response(&headers, "text/javascript; charset=utf-8", ISSUE_JS, &ETAG, true)
+}
+const ISSUE_JS: &str = include_str!("style/issue.js");
+
+/// The `<script src>` for [`handler_issue_js`] — see [`versioned_asset_url`].
+pub(crate) fn issue_js_url() -> &'static str {
+    static URL: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| versioned_asset_url("/_assets/issue.js", ISSUE_JS));
+    &URL
+}
+
 /// `GET /_assets/passkey.js` — the WebAuthn ceremonies (see that file's own
 /// comment). Its own file rather than part of `app.js` because only the
 /// pages with a passkey control load it.
@@ -288,6 +303,7 @@ pub fn asset_routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
         .route("/_assets/pat.js", get(handler_pat_js))
         .route("/_assets/board.js", get(handler_board_js))
         .route("/_assets/composer.js", get(handler_composer_js))
+        .route("/_assets/issue.js", get(handler_issue_js))
         .route("/_assets/hljs.js", get(handler_hljs_js))
         .route("/_assets/hljs-line-numbers.js", get(handler_hljs_line_numbers_js))
 }

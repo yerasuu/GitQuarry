@@ -146,7 +146,7 @@ pub fn render_new_issue_form(page: &NewIssuePage<'_>, headers: &HeaderMap, local
             }
             (render_fields(page, &choices, locale))
         }
-        (shortcuts::help_panel(repo_name, shortcuts::Shortcuts { new: true, search: false, edit: false }, locale))
+        (shortcuts::help_panel(repo_name, shortcuts::Shortcuts { new: true, submit: true, ..Default::default() }, locale))
         (composer::composer_script(locale))
     }
 }
@@ -160,7 +160,8 @@ fn render_fields(page: &NewIssuePage<'_>, choices: &FieldChoices<'_>, locale: Lo
             (choices.select(IssueField::Priority, "issue", draft.priority, locale))
             div class="field" {
                 label for="issue-assignees" { (t::assignees_label(locale)) }
-                input type="text" id="issue-assignees" name="assignees" value=(draft.assignees) placeholder=(t::assignees_placeholder(locale));
+                input type="text" id="issue-assignees" name="assignees" value=(draft.assignees) placeholder=(t::assignees_placeholder(locale))
+                    data-suggest-users="/_users/suggest" data-suggest-list="" data-repo=(page.repo_name);
                 @if page.logged_in {
                     label class="issue-check" {
                         input type="checkbox" name="assign_me" value="1" checked[draft.assign_me];
@@ -198,7 +199,8 @@ fn render_fields(page: &NewIssuePage<'_>, choices: &FieldChoices<'_>, locale: Lo
             }
             div class="field" {
                 label for="issue-parent" { (t::parent_label(locale)) }
-                input type="text" id="issue-parent" name="parent" value=(draft.parent) placeholder=(t::relation_issue_placeholder(locale));
+                input type="text" id="issue-parent" name="parent" value=(draft.parent) placeholder=(t::relation_issue_placeholder(locale))
+                    data-suggest-issues="/_issues/suggest" data-repo=(page.repo_name);
             }
         }
     }

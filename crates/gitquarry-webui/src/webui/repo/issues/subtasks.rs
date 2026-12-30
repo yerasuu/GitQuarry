@@ -144,7 +144,8 @@ impl Subtasks<'_> {
             "/_issues/subtasks/add",
             html! {
                 label for="subtask-existing" { (t::subtask_existing_label(locale)) }
-                input type="text" id="subtask-existing" name="child" size="8" value=[kept("child")] required placeholder="#";
+                input type="text" id="subtask-existing" name="child" size="8" value=[kept("child")] required placeholder="#"
+                    data-suggest-issues="/_issues/suggest" data-suggest-exclude=(self.issue.number) data-repo=(self.repo_name);
                 button type="submit" { (t::subtask_add_button(locale)) }
             },
         )
