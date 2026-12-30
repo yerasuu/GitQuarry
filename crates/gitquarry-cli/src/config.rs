@@ -4,7 +4,7 @@
 //! the file's entry for that host. There is deliberately no `--token` flag:
 //! a secret on the command line ends up in shell history and in every
 //! process listing. The file is `$XDG_CONFIG_HOME/gq/hosts.toml` (or
-//! `~/.config/gq/hosts.toml`). An entry either holds its token or says the
+//! `~/.config/gq/hosts.toml`, and `%APPDATA%\gq\hosts.toml` on Windows). An entry either holds its token or says the
 //! system keyring does; since it may hold tokens, the file is written 0600 in
 //! a 0700 directory and refused when group or others can read it.
 
@@ -165,11 +165,26 @@ pub fn host_key(host: &Url) -> String {
 pub fn file_path() -> Result<PathBuf> {
     let base = match std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from) {
         Some(dir) if dir.is_absolute() => dir,
-        _ => std::env::var_os("HOME")
-            .map(|home| PathBuf::from(home).join(".config"))
-            .ok_or_else(|| Error::config("neither XDG_CONFIG_HOME nor HOME is set"))?,
+        _ => user_config_dir()?,
     };
     Ok(base.join("gq").join("hosts.toml"))
+}
+
+#[cfg(not(windows))]
+fn user_config_dir() -> Result<PathBuf> {
+    std::env::var_os("HOME")
+        .map(|home| PathBuf::from(home).join(".config"))
+        .ok_or_else(|| Error::config("neither XDG_CONFIG_HOME nor HOME is set"))
+}
+
+/// `HOME` is not looked at: Git Bash sets it and PowerShell doesn't, and `gq`
+/// must find the same logins from both.
+#[cfg(windows)]
+fn user_config_dir() -> Result<PathBuf> {
+    std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .ok_or_else(|| Error::config("neither XDG_CONFIG_HOME nor APPDATA is set to an absolute path"))
 }
 
 fn token_from_env() -> Option<Token> {

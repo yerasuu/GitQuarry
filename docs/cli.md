@@ -86,7 +86,9 @@ the attempt, and any wait for an unlock prompt. Login prints where the token
 went (`token_store` and `note` with `--json`), and `gq auth status` where the
 one in use came from: `env`, `keyring` or `file`.
 
-The hosts file is `$XDG_CONFIG_HOME/gq/hosts.toml` (`~/.config/gq/hosts.toml`):
+The hosts file is `$XDG_CONFIG_HOME/gq/hosts.toml`; without that variable,
+`~/.config/gq/hosts.toml` on Linux and macOS and `%APPDATA%\gq\hosts.toml` on
+Windows:
 
 ```toml
 # Written by gq. May hold API tokens: keep it mode 0600.
