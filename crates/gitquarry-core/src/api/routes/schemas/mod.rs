@@ -149,6 +149,7 @@ fn token_permissions() -> Value {
         if let Some((resource, level)) = entry.name.split_once(':') {
             resources.entry(resource).or_default().push(json!({
                 "const": level,
+                "x-gitquarry-available": entry.available,
                 "x-gitquarry-class": entry.risk,
                 "x-gitquarry-role": entry.role,
             }));
@@ -162,7 +163,7 @@ fn token_permissions() -> Value {
         "type": "object",
         "properties": properties,
         "additionalProperties": false,
-        "description": "What a token may do: a level for each resource it has one on. `{\"contents\": \"write\"}` is the permission `contents:write`, the name every operation's `security` uses; `write` includes `read`. `x-gitquarry-role` is the least its owner has to be where it is used.",
+        "description": "What a token may do: a level for each resource it has one on. `{\"contents\": \"write\"}` is the permission `contents:write`, the name every operation's `security` uses; `write` includes `read`. `x-gitquarry-role` is the least its owner has to be where it is used. No token can be given a level whose `x-gitquarry-available` is `false`; one that already has it keeps it until it is taken off.",
     })
 }
 

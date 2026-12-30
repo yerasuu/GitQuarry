@@ -429,6 +429,7 @@ pub(super) fn refusal(error: &anyhow::Error, locale: Locale) -> String {
         Some(GrantError::NoPlaceHeld) => t::no_place_held(locale),
         Some(GrantError::UnknownPlaceToCreate) => t::unknown_place_to_create(locale),
         Some(GrantError::OwnerNotAdmin) => t::owner_not_admin(locale),
+        Some(GrantError::Unavailable(name)) => t::unavailable_permission(locale, name),
         None => failed(error, locale),
     }
 }

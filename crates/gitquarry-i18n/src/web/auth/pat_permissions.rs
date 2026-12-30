@@ -96,8 +96,8 @@ msg!(permissions_hint() {
     Locale::En => "Choose only what it will use; nothing comes chosen. A token never gives more than you can do, nor more than the access set on each repo.",
 });
 msg!(unused() {
-    Locale::Es => "Ninguna petición lo usa todavía: empezará a valer cuando el servidor añada una.",
-    Locale::En => "No request uses this yet: it starts to count when the server adds one.",
+    Locale::Es => "Ninguna petición lo usa todavía y no se puede dar a un token. Este lo conserva hasta que lo quites.",
+    Locale::En => "No request uses this yet and no token can be given it. This one keeps it until you take it off.",
 });
 msg!(level_create() {
     Locale::Es => "crear",

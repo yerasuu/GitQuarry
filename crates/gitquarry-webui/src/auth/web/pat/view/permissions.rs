@@ -23,8 +23,8 @@ impl Page<'_> {
         }
     }
 
-    /// Nothing for a resource none of whose permissions is in the viewer's
-    /// reach, unless the form already asks for one: what a token holds is
+    /// Nothing for a resource none of whose permissions can be given and is in
+    /// the viewer's reach, unless the form already asks for one: what a token holds is
     /// always in sight, or saving it would take it away unseen.
     fn resource(&self, entries: &[Entry]) -> Html {
         let locale = self.locale;
@@ -35,7 +35,7 @@ impl Page<'_> {
         let chosen = self.form.value(PERMISSION, name);
         let offered: Vec<_> = entries
             .iter()
-            .filter(|entry| self.choices.viewer.reaches(entry) || entry.name == chosen)
+            .filter(|entry| entry.available && self.choices.viewer.reaches(entry) || entry.name == chosen)
             .collect();
         if offered.is_empty() {
             return html! {};
@@ -61,7 +61,7 @@ impl Page<'_> {
                     @for entry in &offered {
                         li { code { (entry.name) } (risk_badge(entry.risk, locale)) " " (permission_sentence(entry, locale)) }
                     }
-                    @if catalogue::unused(first.subject) { li { (p::unused(locale)) } }
+                    @if offered.iter().any(|entry| !entry.available) { li { (p::unused(locale)) } }
                 }
             }
         }

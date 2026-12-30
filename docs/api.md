@@ -63,7 +63,10 @@ answer has them as `permissions`, `{"contents": "write", "issues": "read"}` bein
 | `admin_*` | [Administering the instance](#administering-the-instance) |
 
 `refs:write`, `rules:write`, `tracker_settings:write`, `webhooks:*` and `members:*`
-are names no request asks for yet.
+are names no request asks for yet, so no token can be given them: the web form
+doesn't offer them, and a `PATCH` that adds one is `invalid_parameter`. A token
+that already has one keeps it through other edits, and can lose it. The OpenAPI
+document marks them with `x-gitquarry-available: false`.
 
 `gitquarry token create` still asks for scopes, the names of releases up
 to 0.8.0, and so do tokens made then. Each stands for these permissions, which is

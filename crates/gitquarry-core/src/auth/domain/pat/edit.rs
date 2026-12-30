@@ -9,13 +9,13 @@
 use super::owner;
 use super::places;
 use super::{
-    GrantError, Lifetime, LifetimeError, RenewalError, Selection, ceiling, check_grant, creation_cap, expiry_after,
+    GrantError, Lifetime, LifetimeError, RenewalError, Selection, ceiling, check_shape, creation_cap, expiry_after,
     max_days, risk_max_days, since_creation,
 };
 use crate::app::AppContext;
 use crate::auth::access;
 use crate::auth::entities::{ApiGrant, Permission, PersonalAccessToken};
-use crate::auth::token_permissions::{CreateIn, Level, Permissions, Reach, Subject, Within};
+use crate::auth::token_permissions::{CreateIn, Level, Permissions, Reach, Subject, Within, newly_unavailable};
 use crate::storage::Cas;
 use crate::storage::audit::format_unix_secs;
 use crate::storage::uid::Uid;
@@ -396,6 +396,10 @@ fn plan_edit(
         None => {}
     }
     let mut edited = Edited { before: token, after };
+    let given = edited.after.api.as_ref();
+    if let Some(name) = given.and_then(|grant| newly_unavailable(edited.before.api.as_ref(), grant)) {
+        return Err(EditError::Grant(GrantError::Unavailable(name)));
+    }
     // A token stored under older rules can still be renamed.
     if edited.changes_reach() {
         let Edited { after, .. } = &edited;
@@ -403,7 +407,7 @@ fn plan_edit(
             repos: after.scopes.clone(),
             namespaces: after.namespaces.clone(),
         };
-        check_grant(&selection, after.api.as_ref()).map_err(|e| {
+        check_shape(&selection, after.api.as_ref()).map_err(|e| {
             e.downcast::<GrantError>()
                 .map_or_else(|e| EditError::Path(e.to_string()), EditError::Grant)
         })?;

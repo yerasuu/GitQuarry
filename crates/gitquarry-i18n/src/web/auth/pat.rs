@@ -565,6 +565,10 @@ msg!(owner_not_admin() {
     Locale::Es => "solo los tokens de un administrador de la instancia pueden llevar permisos de administración o crear repositorios en cualquier espacio.",
     Locale::En => "only an instance admin's tokens may have administration permissions or create repos in any namespace.",
 });
+msg!(unavailable_permission(name: &str) {
+    Locale::Es => "permisos: {name} todavía no se puede dar a un token, porque ninguna petición lo usa.",
+    Locale::En => "permissions: {name} can't be given to a token yet, as no request uses it.",
+});
 msg!(unknown_place() {
     Locale::Es => "un token solo llega a grupos de los que eres miembro y a tu espacio personal.",
     Locale::En => "a token only reaches groups you are a member of and your personal namespace.",

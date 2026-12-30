@@ -10,7 +10,7 @@ use gitquarry_core::auth::token_permissions::{CATALOGUE, CreateIn, Level, Permis
 use gitquarry_core::storage::audit;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_test_support::namespaces::{group_of, set_role};
-use gitquarry_test_support::{PASSWORD, Session, ctx, set_admin, user};
+use gitquarry_test_support::{PASSWORD, Session, ctx, set_admin, stored_holding, user};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
@@ -123,7 +123,12 @@ async fn what_the_account_cannot_reach_is_not_offered() {
     let alone = env.page("").await;
     for entry in CATALOGUE {
         let beyond = entry.name.starts_with("admin_") || entry.name.starts_with("groups:");
-        assert_eq!(offered(&alone, entry.name), !beyond, "{}", entry.name);
+        assert_eq!(
+            offered(&alone, entry.name),
+            entry.available && !beyond,
+            "{}",
+            entry.name
+        );
     }
     assert!(!alone.contains(r#"<option value="instance""#), "{alone}");
 
@@ -163,10 +168,7 @@ async fn saving_the_form_as_shown_keeps_every_permission_and_place() {
     let only = || Some(Within::Listed(BTreeSet::from([team.uid.clone()])));
     let grant = ApiGrant::from(Permissions {
         levels: BTreeMap::from([
-            (Subject::Refs, Level::Write),
             (Subject::Settings, Level::Write),
-            (Subject::Webhooks, Level::Read),
-            (Subject::Members, Level::Write),
             (Subject::Groups, Level::Write),
             (Subject::Packages, Level::Read),
             (Subject::RepoCreate, Level::Write),
@@ -186,6 +188,14 @@ async fn saving_the_form_as_shown_keeps_every_permission_and_place() {
     };
     let made = pat::create_over(&env.ctx, &env.uid, "all", selection, Some(grant), Lifetime::Default).await;
     let (token, _) = made.unwrap().unwrap();
+    // Permissions no token can be given now, as one stored before may hold them.
+    let older = [
+        (Subject::Refs, Level::Write),
+        (Subject::Webhooks, Level::Read),
+        (Subject::Members, Level::Write),
+    ];
+    stored_holding(env.ctx.backend().as_ref(), &env.ctx.cipher, &token.uid, &older).await;
+    let token = env.tokens().await.remove(0);
 
     let shown = as_shown(&env.page(&format!("?edit={}", token.uid)).await, "edit-token");
     let fields: Vec<_> = shown
@@ -201,6 +211,54 @@ async fn saving_the_form_as_shown_keeps_every_permission_and_place() {
     assert_eq!((stored.api, stored.namespaces), (token.api, token.namespaces));
     let trail = audit::list_recent(&env.ctx.backend(), &env.ctx.cipher).await.unwrap();
     assert!(trail.iter().all(|entry| entry.action != "pat.edit"));
+}
+
+#[tokio::test]
+async fn a_permission_no_request_uses_can_be_taken_off_and_not_given_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path()).await;
+    let create = [
+        ("pat_action", "create"),
+        ("label", "agent"),
+        ("kind", "api"),
+        ("permission:contents", "contents:read"),
+        ("place_access:alice", "auto"),
+        ("reauth", PASSWORD),
+    ];
+    let forged = [&create[..], &[("permission:members", "members:read")]].concat();
+    for preview in [&[][..], &[("preview", "summary")]] {
+        let html = env.post(&[&forged[..], preview].concat()).await;
+        assert!(html.contains("members:read can"), "{html}");
+    }
+    assert!(env.tokens().await.is_empty());
+
+    env.post(&create).await;
+    let uid = env.tokens().await.remove(0).uid;
+    let older = [(Subject::Members, Level::Write), (Subject::Refs, Level::Write)];
+    stored_holding(env.ctx.backend().as_ref(), &env.ctx.cipher, &uid, &older).await;
+
+    let edit = format!("?edit={uid}");
+    let page = env.page(&edit).await;
+    assert!(page.contains(r#"<option value="members:write" selected>"#), "{page}");
+    assert!(!page.contains(r#"<option value="members:read""#), "{page}");
+    let mut fields = as_shown(&page, "edit-token");
+    fields.retain(|(name, _)| !["csrf", "reauth", "permission:members"].contains(&name.as_str()));
+    fields.push(("reauth".to_string(), PASSWORD.to_string()));
+    let fields: Vec<_> = fields
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    let html = env.post(&fields).await;
+    assert!(html.contains("flash-ok"), "{html}");
+    let levels = env.tokens().await.remove(0).api.unwrap().permissions;
+    let expected = BTreeMap::from([(Subject::Contents, Level::Read), (Subject::Refs, Level::Write)]);
+    assert_eq!(levels, expected);
+    assert!(!env.page(&edit).await.contains(r#"<option value="members:"#));
+
+    let again = [&fields[..], &[("permission:members", "members:write")]].concat();
+    let html = env.post(&again).await;
+    assert!(html.contains("members:write can"), "{html}");
+    assert_eq!(env.tokens().await.remove(0).api.unwrap().permissions, expected);
 }
 
 #[tokio::test]

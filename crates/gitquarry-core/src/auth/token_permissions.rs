@@ -133,6 +133,18 @@ pub struct Entry {
     /// account and the instance.
     pub role: Option<Permission>,
     pub risk: Risk,
+    /// Whether a token can be given it. `false` while no request asks for it,
+    /// or a token would gain power unseen the day one did: the change that adds
+    /// the first such request turns it on. A token stored with it keeps it, and
+    /// can lose it.
+    pub available: bool,
+}
+
+impl Entry {
+    const fn unavailable(mut self) -> Entry {
+        self.available = false;
+        self
+    }
 }
 
 const fn entry(name: &'static str, subject: Subject, level: Level, role: Option<Permission>, risk: Risk) -> Entry {
@@ -142,6 +154,7 @@ const fn entry(name: &'static str, subject: Subject, level: Level, role: Option<
         level,
         role,
         risk,
+        available: true,
     }
 }
 
@@ -155,7 +168,7 @@ pub const CATALOGUE: &[Entry] = {
     &[
         entry("contents:read", Subject::Contents, Read, Some(Reporter), Normal),
         entry("contents:write", Subject::Contents, Write, Some(Developer), Normal),
-        entry("refs:write", Subject::Refs, Write, Some(Developer), Normal),
+        entry("refs:write", Subject::Refs, Write, Some(Developer), Normal).unavailable(),
         entry(
             "merge_requests:read",
             Subject::MergeRequests,
@@ -177,18 +190,19 @@ pub const CATALOGUE: &[Entry] = {
         entry("issues:write", Subject::Issues, Write, Some(Developer), Normal),
         entry("fork:write", Subject::Fork, Write, Some(Reporter), Normal),
         entry("settings:write", Subject::Settings, Write, Some(Maintainer), Sensitive),
-        entry("rules:write", Subject::Rules, Write, Some(Maintainer), Sensitive),
+        entry("rules:write", Subject::Rules, Write, Some(Maintainer), Sensitive).unavailable(),
         entry(
             "tracker_settings:write",
             Subject::TrackerSettings,
             Write,
             Some(Maintainer),
             Sensitive,
-        ),
-        entry("webhooks:read", Subject::Webhooks, Read, Some(Maintainer), Sensitive),
-        entry("webhooks:write", Subject::Webhooks, Write, Some(Maintainer), Sensitive),
-        entry("members:read", Subject::Members, Read, Some(Maintainer), Sensitive),
-        entry("members:write", Subject::Members, Write, Some(Owner), Sensitive),
+        )
+        .unavailable(),
+        entry("webhooks:read", Subject::Webhooks, Read, Some(Maintainer), Sensitive).unavailable(),
+        entry("webhooks:write", Subject::Webhooks, Write, Some(Maintainer), Sensitive).unavailable(),
+        entry("members:read", Subject::Members, Read, Some(Maintainer), Sensitive).unavailable(),
+        entry("members:write", Subject::Members, Write, Some(Owner), Sensitive).unavailable(),
         entry("repo:create", Subject::RepoCreate, Write, Some(Owner), Sensitive),
         entry("packages:read", Subject::Packages, Read, Some(Reporter), Normal),
         entry("packages:write", Subject::Packages, Write, Some(Developer), Normal),
@@ -213,6 +227,24 @@ pub const CATALOGUE: &[Entry] = {
 pub(crate) fn permission_name(subject: Subject, level: Level) -> String {
     let entry = CATALOGUE.iter().find(|e| e.subject == subject && e.level == level);
     entry.map_or_else(|| format!("{subject:?}:{level:?}"), |entry| entry.name.to_string())
+}
+
+/// The permission `after` gives that `before` didn't have and no token can be
+/// given; `None` if it gives none.
+pub(crate) fn newly_unavailable(before: Option<&ApiGrant>, after: &ApiGrant) -> Option<&'static str> {
+    let before = before.map(ApiGrant::translated);
+    let after = after.translated();
+    after.permissions.iter().find_map(|(&subject, &level)| {
+        let held = before.as_ref().and_then(|grant| grant.permissions.get(&subject));
+        let entries = || CATALOGUE.iter().filter(move |e| e.subject == subject);
+        // A level above every entry of its subject opens what the highest one does.
+        let covered = entries().any(|e| e.level >= level);
+        if held >= Some(&level) || entries().any(|e| (!covered || e.level >= level) && e.available) {
+            return None;
+        }
+        let named = entries().find(|e| e.level == level).or_else(|| entries().next());
+        named.map(|e| e.name)
+    })
 }
 
 /// Where [`Subject::RepoCreate`] lets a token make repos.

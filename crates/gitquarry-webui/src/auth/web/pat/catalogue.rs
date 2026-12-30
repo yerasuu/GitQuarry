@@ -35,12 +35,3 @@ impl Viewer {
         }
     }
 }
-
-/// Whether no request of this server asks for the permission yet, so that it
-/// only starts to count when a later one does.
-pub(super) fn unused(subject: Subject) -> bool {
-    matches!(
-        subject,
-        Subject::Refs | Subject::Rules | Subject::TrackerSettings | Subject::Webhooks | Subject::Members
-    )
-}

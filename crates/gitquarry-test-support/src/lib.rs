@@ -44,6 +44,7 @@ use futures::future::BoxFuture;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::auth::domain::user::{self, NewUser};
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, PersonalAccessToken};
+use gitquarry_core::auth::token_permissions::{Level, Subject};
 use gitquarry_core::config::{LocalEngine, LocalParams};
 use gitquarry_core::crypto::Cipher;
 use gitquarry_core::maintenance::repack::KeptObject;
@@ -392,6 +393,18 @@ pub async fn stored_by_names(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, 
         paths: token.api.unwrap().paths,
         ..ApiGrant::default()
     });
+    let stored = token.put(backend, cipher, etag.as_deref()).await.unwrap();
+    assert_eq!(stored, Cas::Ok);
+}
+
+/// Adds `levels` to what the API token `uid` holds, past what making or editing
+/// one refuses: how a record written before that refusal looks.
+pub async fn stored_holding(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, levels: &[(Subject, Level)]) {
+    let (token, etag) = PersonalAccessToken::get(backend, cipher, uid.as_str()).await.unwrap();
+    let mut token = token.unwrap();
+    let mut grant = token.api.unwrap().translated().into_owned();
+    grant.permissions.extend(levels.iter().copied());
+    token.api = Some(grant);
     let stored = token.put(backend, cipher, etag.as_deref()).await.unwrap();
     assert_eq!(stored, Cas::Ok);
 }

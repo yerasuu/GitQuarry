@@ -26,7 +26,7 @@ use crate::app::AppContext;
 use crate::auth::access;
 use crate::auth::entities::{ApiGrant, Permission, PersonalAccessToken, PersonalAccessTokenIndexes};
 use crate::auth::revoked_tokens::{self, HashedToken};
-use crate::auth::token_permissions::{CreateIn, Risk, Subject, Within};
+use crate::auth::token_permissions::{CreateIn, Risk, Subject, Within, newly_unavailable};
 use crate::storage::Cas;
 use crate::storage::audit::format_unix_secs;
 use crate::storage::token_audit;
@@ -127,11 +127,17 @@ pub enum GrantError {
     /// and everything it says from the moment its owner was made one, who may no
     /// longer know that it is there.
     OwnerNotAdmin,
+    /// A permission of this name that no token can be given
+    /// ([`Entry::available`](crate::auth::token_permissions::Entry::available)).
+    Unavailable(&'static str),
 }
 
 impl fmt::Display for GrantError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            GrantError::Unavailable(name) => {
+                write!(f, "no token can be given `{name}` yet: no request uses it")
+            }
             GrantError::NoRepoScope => write!(f, "a token needs at least one repo scope"),
             GrantError::UnknownPlace => write!(
                 f,
@@ -354,6 +360,15 @@ pub async fn create(
 ///
 /// A [`GrantError`], or an invalid path.
 pub fn check_grant(selection: &Selection, api: Option<&ApiGrant>) -> Result<()> {
+    if let Some(name) = api.and_then(|grant| newly_unavailable(None, grant)) {
+        return Err(GrantError::Unavailable(name).into());
+    }
+    check_shape(selection, api)
+}
+
+/// [`check_grant`] but for which permissions can be given, which for a stored
+/// token depends on those it already has.
+fn check_shape(selection: &Selection, api: Option<&ApiGrant>) -> Result<()> {
     let Selection {
         repos: scopes,
         namespaces,
