@@ -66,7 +66,8 @@ impl RefChanges {
     }
 
     /// Writes the changes in one compare-and-swap, or nothing when the record
-    /// already says all of it.
+    /// already says all of it, or points at another remote than `mirror`, the
+    /// one the changes were seen on: an edit made meanwhile reset the state.
     ///
     /// Changes that would grow the record past its size limit are left out and
     /// logged, statuses before synced shas: the sha is what tells a deleted ref
@@ -78,7 +79,7 @@ impl RefChanges {
     ///
     /// The mirror is gone, or the record can't be read or written; none of the
     /// changes is stored then.
-    pub(crate) async fn write(&self, ctx: &AppContext, uid: &Uid, mirror_id: &str) -> Result<Vec<String>> {
+    pub(crate) async fn write(&self, ctx: &AppContext, uid: &Uid, mirror: &ExternalMirror) -> Result<Vec<String>> {
         if self.0.is_empty() {
             return Ok(Vec::new());
         }
@@ -87,17 +88,20 @@ impl RefChanges {
             ctx.backend().as_ref(),
             &ctx.cipher,
             uid,
-            mirror_id,
+            &mirror.id,
             "ref state",
-            |mirror| {
-                let (changed, skipped) = self.apply(mirror)?;
+            |stored| {
+                if stored.remote_url != mirror.remote_url {
+                    return Ok(false);
+                }
+                let (changed, skipped) = self.apply(stored)?;
                 left_out = skipped;
                 Ok(changed)
             },
         )
         .await?;
         if left_out.changes > 0 {
-            warn!(repo = %uid, mirror = mirror_id, refs = left_out.changes, "the mirror's record is full, some refs' state isn't recorded");
+            warn!(repo = %uid, mirror = %mirror.id, refs = left_out.changes, "the mirror's record is full, some refs' state isn't recorded");
         }
         Ok(left_out.unsynced)
     }
@@ -206,6 +210,7 @@ impl Drop for CutSafe<'_> {
         // The long-lived backend, since this outlives the request.
         let (backend, cipher) = (Arc::clone(&self.ctx.backend), Arc::clone(&self.ctx.cipher));
         let (uid, id) = (self.uid.clone(), self.mirror.id.clone());
+        let remote_url = self.mirror.remote_url.clone();
         self.ctx.shutdown.spawn(async move {
             if !pulling.is_empty() {
                 let prefix = format!("{REPOS_PREFIX}/{uid}");
@@ -225,6 +230,9 @@ impl Drop for CutSafe<'_> {
                 return;
             }
             let written = update_mirror_if(backend.as_ref(), &cipher, &uid, &id, "ref state", |mirror| {
+                if mirror.remote_url != remote_url {
+                    return Ok(false);
+                }
                 // The repo's sweep lock and lease went with the run, so a later
                 // one may have recorded a newer sha already.
                 synced

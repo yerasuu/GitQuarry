@@ -926,6 +926,27 @@ async fn a_mirror_disabled_while_a_sync_uploads_pulls_nothing() {
     assert_eq!(f.local_main().await.as_deref(), Some(f.local.as_str()));
 }
 
+/// The edit reset what had been agreed with the old remote.
+#[tokio::test]
+async fn a_sync_records_nothing_on_a_mirror_pointed_elsewhere_meanwhile() {
+    let f = Fixture::new().await;
+    let target = f.target.to_string_lossy().into_owned();
+    git(
+        f.local_work.path(),
+        &["push", "-q", "-f", &target, &format!("{}:{MAIN}", f.local)],
+    )
+    .await;
+
+    let record = format!("repos/{}/mirrors/{}", f.repo.uid, f.mirror.id);
+    synced_while_edited(&f, Before::PutUnder, record, |mirror| {
+        mirror.remote_url.push_str("-moved");
+        mirror.last_synced.clear();
+    })
+    .await;
+
+    assert!(f.stored_mirror().await.last_synced.is_empty());
+}
+
 /// As the page shows it, the mirror still pushes: that was turned off since.
 #[tokio::test]
 async fn nothing_is_overwritten_or_put_back_by_a_mirror_changed_since() {

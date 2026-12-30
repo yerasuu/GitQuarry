@@ -9,7 +9,7 @@ use axum::response::{IntoResponse, Response};
 use gitquarry_core::app::AppContext;
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::uid::Uid;
-use gitquarry_mirror_external::access::{ExternalMirror, ExternalMirrorProvider, SyncDirection};
+use gitquarry_mirror_external::access::{ExternalMirror, ExternalMirrorProvider, SyncDirection, update_last_synced};
 use gitquarry_mirror_external::domain::{self, HostChangedTokenRequired};
 use gitquarry_mirror_external::engine;
 use gitquarry_test_support::{Work, ctx};
@@ -216,4 +216,35 @@ async fn after_a_refused_edit_the_sync_still_goes_to_the_old_endpoint() {
         old_seen.iter().any(|(_, api)| api.as_deref() == Some(OLD_TOKEN)),
         "the forge API never got the old token: {old_seen:?}"
     );
+}
+
+#[tokio::test]
+async fn pointing_a_mirror_at_another_repo_forgets_what_was_synced_with_the_old_one() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = ctx(root.path());
+    let uid = gitquarry_test_support::repo(&ctx, "alice/src").await.uid;
+    let original = "https://github.com/acme/demo.git";
+    let mirror = stored_mirror(&ctx, &uid, original).await;
+    update_last_synced(
+        ctx.backend().as_ref(),
+        &ctx.cipher,
+        &uid,
+        &mirror.id,
+        "refs/heads/main",
+        &"a".repeat(40),
+    )
+    .await
+    .unwrap();
+
+    let _ = edit(&ctx, &uid, &mirror.id, original, None).await.unwrap();
+    let (kept, _etag) = domain::get(&ctx, &uid, &mirror.id).await.unwrap().unwrap();
+    assert_eq!(kept.last_synced.len(), 1);
+    assert_eq!(kept.ref_status.len(), 1);
+
+    let _ = edit(&ctx, &uid, &mirror.id, "https://github.com/acme/other.git", None)
+        .await
+        .unwrap();
+    let (moved, _etag) = domain::get(&ctx, &uid, &mirror.id).await.unwrap().unwrap();
+    assert!(moved.last_synced.is_empty(), "{:?}", moved.last_synced);
+    assert!(moved.ref_status.is_empty(), "{:?}", moved.ref_status);
 }

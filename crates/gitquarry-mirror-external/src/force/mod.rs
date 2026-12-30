@@ -49,6 +49,7 @@ use crate::divergence::{
     CommitPage, DiffLimits, Divergence, DivergenceRefused, MirrorRefName, Offsets, Pins, Side, Workspace,
 };
 use crate::pulled_refs::{MANIFEST_CAS_MAX_RETRIES, Persisted, PulledRef, announce_packs, persist_pulled_refs};
+use crate::ref_state::RefChanges;
 use crate::sweep_lease;
 use anyhow::{Result, bail};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
@@ -388,16 +389,9 @@ async fn force_pinned(
         )),
     })?;
     info!(repo = %resolved.uid, mirror = %mirror.id, ref_name, side = side.as_str(), actor, policy = policy.map(OnDiverge::as_str), "forced a mirror ref");
-    if let Err(e) = crate::access::update_last_synced(
-        ctx.backend().as_ref(),
-        &ctx.cipher,
-        &resolved.uid,
-        &mirror.id,
-        ref_name,
-        written,
-    )
-    .await
-    {
+    let mut synced = RefChanges::default();
+    synced.synced(ref_name, written);
+    if let Err(e) = synced.write(ctx, &resolved.uid, mirror).await {
         warn!(repo = %resolved.uid, mirror = %mirror.id, ref_name, error = %without_contents(&e), "forced, but couldn't record the ref as synced");
     }
     let mut detail = format!("{}: {} {ref_name} {overwritten} -> {written}", mirror.id, side.as_str());

@@ -104,7 +104,7 @@ pub(super) async fn forget_refs_missing_here(
     warn!(repo = %resolved.uid, mirror = %mirror.id, forgotten, "first sync that may delete: nothing is deleted, refs missing here are taken as never synced");
     // On its own and first: the refs' outcomes, written at the end, are at
     // most one change per ref and don't all touch what was last synced.
-    changes.write(ctx, &resolved.uid, &mirror.id).await?;
+    changes.write(ctx, &resolved.uid, mirror).await?;
     Ok(kept)
 }
 

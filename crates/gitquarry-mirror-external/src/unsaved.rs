@@ -180,7 +180,7 @@ async fn correct_last_synced(
             changes.last_synced(name, sha);
         }
         changes
-            .write(ctx, &resolved.uid, &mirror.id)
+            .write(ctx, &resolved.uid, mirror)
             .await
             .with_context(|| format!("correcting what mirror {} last synced", mirror.id))?;
     }

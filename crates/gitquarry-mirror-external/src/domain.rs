@@ -56,6 +56,13 @@ pub async fn update(ctx: &AppContext, uid: &Uid, mirror: &ExternalMirror, expect
         if stored.token.expose() != mirror.token.expose() || stored.remote_url != mirror.remote_url {
             mirror.rate_limited_until = None;
         }
+        // What was agreed with the old remote says nothing about the new one: a
+        // ref it lacks would read as deleted there, and be deleted here.
+        if stored.remote_url != mirror.remote_url {
+            mirror.last_synced.clear();
+            mirror.ref_status.clear();
+            mirror.ref_status_reasons.clear();
+        }
     }
     match access::set_external_mirror(ctx.backend().as_ref(), &ctx.cipher, uid, &mirror, Some(expected_etag)).await? {
         Cas::Ok => {

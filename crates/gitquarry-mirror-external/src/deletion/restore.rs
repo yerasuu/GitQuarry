@@ -17,6 +17,7 @@ use super::pending::{self, PendingDeletion, PendingKind, PendingStatus};
 use super::plan::{DeletionClass, DeletionSide};
 use crate::access::{self, ExternalMirror};
 use crate::divergence::MirrorRefName;
+use crate::ref_state::RefChanges;
 use anyhow::{Result, bail};
 use gitquarry_core::app::{AppContext, Mirror, ResolvedRepo};
 use gitquarry_core::storage::Cas;
@@ -463,15 +464,9 @@ async fn settle_last_synced(
     };
     let settled = match both_sides {
         true => {
-            access::update_last_synced(
-                backend.as_ref(),
-                &ctx.cipher,
-                uid,
-                &mirror.id,
-                ref_name,
-                &record.expected_sha,
-            )
-            .await
+            let mut synced = RefChanges::default();
+            synced.synced(ref_name, &record.expected_sha);
+            synced.write(ctx, uid, mirror).await.map(drop)
         }
         false => access::forget_ref(backend.as_ref(), &ctx.cipher, uid, &mirror.id, ref_name).await,
     };

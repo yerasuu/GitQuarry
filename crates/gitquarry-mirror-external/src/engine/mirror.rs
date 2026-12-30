@@ -27,7 +27,7 @@ async fn write_ref_state(
     changes: &RefChanges,
     report: &mut SyncReport,
 ) {
-    match changes.write(ctx, &resolved.uid, &mirror.id).await {
+    match changes.write(ctx, &resolved.uid, mirror).await {
         Ok(unrecorded) => report.unrecorded.extend(unrecorded),
         Err(e) => {
             warn!(repo = %resolved.uid, mirror = %mirror.id, error = %without_contents(&e), "couldn't record the refs' state");
