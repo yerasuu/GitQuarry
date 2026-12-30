@@ -188,11 +188,13 @@ impl ErrorCode {
                 "Over the token's rate limit, the client address's for failed credentials, or the limit of copies at once."
             }
             ErrorCode::ResponseTooLarge => "The answer is over the instance's `[api] max_response_bytes`.",
-            ErrorCode::AlreadyExists => "A repo, release, branch, user or group with that name already exists.",
+            ErrorCode::AlreadyExists => "A repo, release, branch, tag, user or group with that name already exists.",
             ErrorCode::EditConflict => "The thing changed between the read and the write; nothing was written.",
             ErrorCode::PreconditionFailed => "`If-Match` names an older version of the resource; nothing was written.",
             ErrorCode::InvalidState => "The merge request's status or draft state doesn't allow the action.",
-            ErrorCode::StaleHead => "The review or commit names a head that is no longer the branch's head.",
+            ErrorCode::StaleHead => {
+                "The review, commit or delete names a head that is no longer the head of the branch, or of the tag."
+            }
             ErrorCode::MergeBlocked => {
                 "A gate refuses the merge for now: reviews, a diverged fast-forward, a gone branch."
             }

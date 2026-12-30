@@ -74,6 +74,7 @@ answer has them as `permissions`, `{"contents": "write", "issues": "read"}` bein
 | Permission | What it reaches |
 | --- | --- |
 | `contents:read`, `contents:write` | The repo, its code, history and search; commits |
+| `refs:write` | [Creating and deleting branches and tags](#branches-and-tags) |
 | `merge_requests:read`, `merge_requests:write` | Merge requests, comments and reviews; never merging |
 | `merge:write` | [Merging](#merging), with `merge_requests:read` |
 | `releases:read`, `releases:write` | Releases and their assets |
@@ -87,7 +88,7 @@ answer has them as `permissions`, `{"contents": "write", "issues": "read"}` bein
 | `groups:read`, `groups:write` | The groups the owner is in; [managing them](#managing-groups) |
 | `admin_*` | [Administering the instance](#administering-the-instance) |
 
-`refs:write`, `rules:write`, `tracker_settings:write`, `webhooks:*` and `members:*`
+`rules:write`, `tracker_settings:write`, `webhooks:*` and `members:*`
 are names no request asks for yet, so no token can be given them: the web form
 doesn't offer them, and a `PATCH` that adds one is `invalid_parameter`. A token
 that already has one keeps it through other edits, and can lose it. The OpenAPI
@@ -485,6 +486,8 @@ changes, and everything in a repo below it:
 | `POST /_api/v1/repos/{uid}/forks` | Fork it, within the owner's storage quota and the instance's `max_repos_per_account` (`403 forbidden` past either) |
 | `GET /_api/v1/repos/{uid}/{tree,blob,commits,diff,search}` | Read it at `?rev=`, with `path`, `base`, `q` and the rest as query parameters |
 | `POST /_api/v1/repos/{uid}/commits` | Commit file changes to a branch that is neither the default one nor protected (see below) |
+| `POST /_api/v1/repos/{uid}/{branches,tags}` `{name, target}` | Create a branch or a tag (`refs:write`, [below](#branches-and-tags)) |
+| `DELETE /_api/v1/repos/{uid}/branches/{branch}`, `.../tags/{tag}` `{sha}` | Delete one (`refs:write`) |
 | `GET`, `POST /_api/v1/repos/{uid}/merges` | List merge requests (`?status=`, `?q=`), open one (from a fork: `source_repo` is its uid) |
 | `GET`, `PATCH /_api/v1/repos/{uid}/merges/{number}` | One merge request; edit its title, description, labels, assignees, reviewers |
 | `GET /_api/v1/repos/{uid}/merges/{number}/comments` | Its comments, oldest first |
@@ -567,7 +570,7 @@ Every resource answer starts with the same fields:
 
 | Field | Meaning |
 | --- | --- |
-| `uid` | The resource's id (a merge request's is its number, a release's its tag, a commit's its sha); `null` only in a dry run of a create, fork or commit |
+| `uid` | The resource's id (a merge request's is its number, a release's its tag, a branch's or tag's its name, a commit's its sha); `null` only in a dry run of a create, fork or commit |
 | `url` | Its absolute API URL, from the request's `Host`, with the scheme the client used (see [operations.md](operations.md) for what a proxy must send) |
 | `created_at`, `updated_at` | RFC 3339 UTC, `null` where not recorded (a repo made before 0.7.0, a release's `updated_at`) |
 | `permission` | The lower of the token owner's permission and the token's ceiling; `null` when the token doesn't cover the repo |
@@ -884,6 +887,36 @@ Commit to a feature branch, then open a merge request into the target.
   the repo still holds, as git does: a commit a force-push left unreachable
   stays readable by its sha, to a token that can read the repo, until the
   server's copy is evicted. Knowing the sha is the only barrier.
+
+### Branches and tags
+
+`POST /_api/v1/repos/{uid}/branches` and `POST .../tags` create a branch or a
+lightweight tag from `{"name": "fix-login", "target": "main"}`; `target` is a
+branch, tag or commit the repo has (`not_found` otherwise). `DELETE
+.../branches/{branch}` and `DELETE .../tags/{tag}` delete one. The name in the path
+is one segment, so `release/1.2` is sent as `release%2F1.2`.
+
+- They need the `refs:write` permission, which no older scope includes, and
+  developer from the token and its owner both. A token confined to paths in the
+  repo is refused (`forbidden`): a branch or a tag spans all of it.
+- They land the way a git push does, with the same rules. Only who may push to a
+  protected branch or tag creates one with a protected name, and nobody deletes one
+  that exists. The default branch and a tag with a release aren't deleted either.
+  Those are `forbidden`, as an archived repo and an owner over their quota are.
+- A name that is taken is `already_exists`: nothing here moves a branch or a tag.
+  `v1/rc1` can't be created where there is a `v1`, nor the other way round
+  (`invalid_parameter`). Names take letters, digits, `-`, `_`, `.` and `/`; delete one
+  with anything else with git.
+- A delete takes `{"sha": "<full sha>"}` to go ahead only while the branch or tag is
+  still there. Anything else, and one that moves while the request runs, is
+  `stale_head` (409) and deletes nothing. For an annotated tag it is the sha of the
+  tag object, as `git ls-remote` shows it.
+- The answer is `{name, ref, sha}` in the usual envelope; a delete answers what is
+  gone, so its `sha` is where to create it again. `url` and `Location` list the
+  commits of the ref, which needs `contents:read`.
+- Each sends a `push` webhook event and is in the audit log as `branch.create`,
+  `branch.delete`, `tag.create` or `tag.delete`. `?dry_run=true` checks all of the
+  above and changes nothing.
 
 ### Merge request diffs
 

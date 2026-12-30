@@ -17,6 +17,7 @@ mod api_merge_issues;
 mod api_merges;
 mod api_openapi;
 mod api_packages;
+mod api_refs;
 mod api_releases;
 mod api_repos;
 mod api_repos_abandoned;
