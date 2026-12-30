@@ -88,7 +88,9 @@ impl Interrupted {
             }
             let action = self.action.lock().await.take();
             if let Some(action) = action {
-                action.await;
+                // In a task of its own: as part of the request it would write through
+                // the backend that is scoped to it, as no other request does.
+                tokio::spawn(action).await.expect("what interrupts the request");
             }
         }
     }

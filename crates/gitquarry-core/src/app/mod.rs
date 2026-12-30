@@ -7,6 +7,7 @@
 //! without which a clone and a UI render could touch the same mirror at the
 //! same time.
 
+mod guarded_writes;
 mod limits;
 mod locks;
 

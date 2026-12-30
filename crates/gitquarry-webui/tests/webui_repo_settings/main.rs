@@ -9,6 +9,7 @@ mod identity;
 mod issue_fields;
 mod labels;
 mod lfs_limit;
+mod lost_access;
 mod mirror_delete;
 mod mirror_deletions;
 mod mirror_diff;

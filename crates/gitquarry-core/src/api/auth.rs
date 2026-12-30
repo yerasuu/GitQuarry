@@ -484,6 +484,60 @@ impl ApiPrincipal {
         }
     }
 
+    /// A guard that this request may still change the settings `area` covers of
+    /// the repo `uid`: a `Maintainer`'s, over the whole repo, archived or not.
+    pub(super) fn settings_guard(&self, ctx: &Arc<AppContext>, area: Area, uid: &Uid) -> WriteGuard {
+        let (ctx, asked) = (Arc::clone(ctx), Arc::new((self.clone(), uid.clone())));
+        WriteGuard::new(move || {
+            let (ctx, asked) = (Arc::clone(&ctx), Arc::clone(&asked));
+            REQUEST_BACKEND.scope(ctx.latest_backend(), async move {
+                let (principal, uid) = asked.as_ref();
+                let whole_repo = [String::new()];
+                let checked = principal.check_repo(&ctx, area, uid, &whole_repo, Permission::Maintainer);
+                checked.await.map(drop)
+            })
+        })
+    }
+
+    /// A guard that this request's token and account still are live, and then
+    /// that `allowed` holds for them as they are stored now.
+    pub(super) fn account_guard<F>(
+        &self,
+        ctx: &Arc<AppContext>,
+        allowed: impl Fn(Arc<AppContext>, ApiPrincipal) -> F + Send + Sync + 'static,
+    ) -> WriteGuard
+    where
+        F: Future<Output = Result<bool, ApiError>> + Send + 'static,
+    {
+        let asked = Arc::new((Arc::clone(ctx), self.clone(), allowed));
+        WriteGuard::new(move || {
+            let asked = Arc::clone(&asked);
+            let latest = asked.0.latest_backend();
+            REQUEST_BACKEND.scope(latest, async move {
+                let (ctx, principal, allowed) = asked.as_ref();
+                let principal = principal.reread(ctx).await?.ok_or(AccessLost::Credential)?;
+                match allowed(Arc::clone(ctx), principal).await {
+                    Ok(true) => Ok(()),
+                    Err(e) if e.code() == ErrorCode::Internal => Err(AccessLost::Unchecked.into()),
+                    // What can't be seen any more is refused as an error.
+                    Ok(false) | Err(ApiError { .. }) => Err(AccessLost::Permission.into()),
+                }
+            })
+        })
+    }
+
+    /// Whether this principal can do all that `before`, the same one read
+    /// earlier, could, and no more.
+    pub(super) fn is_as_able_as(&self, before: &ApiPrincipal) -> bool {
+        let (now, then) = (&self.token, &before.token);
+        self.user.is_admin == before.user.is_admin
+            && now.api == then.api
+            && now.scopes == then.scopes
+            && now.namespaces == then.namespaces
+            && now.expires_at == then.expires_at
+            && now.renewable_until == then.renewable_until
+    }
+
     async fn check_write(&self, ctx: &AppContext, area: Area, uid: &Uid, paths: &[String]) -> Result<()> {
         let needed = match area {
             Area::Rules => Permission::Maintainer,

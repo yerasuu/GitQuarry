@@ -173,15 +173,14 @@ impl Gate {
             return Ok(Json(self.rules(headers, config)).into_response());
         }
         if config != *current {
-            let backend = ctx.backend();
-            let stored = settings::put_repo_config(
-                backend.as_ref(),
-                self.target.resolved.uid.as_str(),
-                &config,
-                self.target.config_etag.as_deref(),
-                &ctx.cipher,
-            );
-            if stored.await.map_err(|e| ApiError::internal(&e))? == Cas::Conflict {
+            let uid = &self.target.resolved.uid;
+            let guard = self.principal.settings_guard(ctx, Area::Rules, uid);
+            let store = async {
+                let (backend, etag) = (ctx.backend(), self.target.config_etag.as_deref());
+                settings::put_repo_config(backend.as_ref(), uid.as_str(), &config, etag, &ctx.cipher).await
+            };
+            let stored = ctx.while_allowed(Some(&guard), store).await?;
+            if stored.map_err(|e| ApiError::internal(&e))? == Cas::Conflict {
                 return Err(conflict());
             }
             for (action, detail) in changes(current, &config) {
@@ -295,7 +294,8 @@ pub(in crate::api) async fn view(
 
 /// `PATCH /_api/v1/repos/{uid}/rules`: the fields given, all in one write, the
 /// rest left as they are. Like the settings pages, on an archived repo too. A
-/// change that lands in between is `edit_conflict`, never overwritten.
+/// change that lands in between is `edit_conflict`, never overwritten, and
+/// whether the request may is asked again as it is stored.
 pub(in crate::api) async fn update(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,

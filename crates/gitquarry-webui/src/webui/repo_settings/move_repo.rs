@@ -3,18 +3,23 @@
 use super::{FormChrome, RepoConfForm};
 use crate::auth::web::reauth;
 use crate::webui::PreEscaped;
+use crate::webui::guards::session_guard;
 use crate::webui::{AppError, repo_link};
 use axum::http::HeaderMap;
+use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::auth::entities::User;
 use gitquarry_core::domain;
 use gitquarry_core::domain::repo_batch::{self, BatchAction, ItemOutcome};
 use gitquarry_core::domain::repo_select::Selector;
 use gitquarry_core::repo_quota;
 use gitquarry_core::storage::audit;
+use gitquarry_core::storage::entities::OwnerRef;
+use gitquarry_core::storage::remote::{AccessLost, WriteGuard};
 use gitquarry_core::unwritten::Unwritten;
 use gitquarry_core::validate;
 use gitquarry_wire::without_contents;
 use maud::{Html, html};
+use std::sync::Arc;
 
 /// Relocates the repo — since physical storage is keyed by `resolved.uid`,
 /// not by its display name, this is a pure metadata update: claim
@@ -51,10 +56,10 @@ use maud::{Html, html};
 ///
 /// Whoever does it confirms who they are, also to rename it in its namespace.
 pub(super) async fn move_repo(
-    ctx: &gitquarry_core::app::AppContext,
+    ctx: &Arc<AppContext>,
     headers: &HeaderMap,
     me: Option<&User>,
-    resolved: &gitquarry_core::app::ResolvedRepo,
+    resolved: &ResolvedRepo,
     name: &str,
     form: &RepoConfForm,
     locale: gitquarry_i18n::Locale,
@@ -124,6 +129,20 @@ pub(super) async fn move_repo(
         Ok(confirmed) => confirmed,
         Err(message) => return Ok(Err(message)),
     };
+    let guard = match me {
+        Some(me) if current_namespace != Some(new_namespace) => {
+            let source = current_namespace.unwrap_or(name);
+            Some(transfer_guard(
+                ctx,
+                headers,
+                me,
+                resolved,
+                (source, new_namespace),
+                &new_owner,
+            ))
+        }
+        _ => resolved.remote.write_guard().cloned(),
+    };
     let rename = domain::repo::rename(
         ctx,
         resolved,
@@ -133,7 +152,8 @@ pub(super) async fn move_repo(
         Some(new_display_name),
         locale,
     );
-    let renamed = repo_quota::exempt_if(me.is_none_or(|me| me.is_admin), rename).await;
+    let rename = repo_quota::exempt_if(me.is_none_or(|me| me.is_admin), rename);
+    let renamed = ctx.while_allowed(guard.as_ref(), rename).await?;
     let audited = match &renamed {
         Ok(renamed) => renamed.clone(),
         Err(e) => domain::repo::MoveUnsettled::of(e).map(|moved| format!("{new_name}{}", moved.audit_note())),
@@ -174,12 +194,40 @@ pub(super) async fn move_repo(
     Ok(Ok(moved))
 }
 
-async fn drop_grants(
-    ctx: &gitquarry_core::app::AppContext,
-    selector: &Selector,
-    action: &BatchAction,
-    actor: &str,
-) -> anyhow::Result<()> {
+/// `resolved`'s own guard, and that `me` may still take the repo from the first
+/// namespace to the second, held by `new_owner` as when the move was decided.
+fn transfer_guard(
+    ctx: &Arc<AppContext>,
+    headers: &HeaderMap,
+    me: &User,
+    resolved: &ResolvedRepo,
+    (from, to): (&str, &str),
+    new_owner: &OwnerRef,
+) -> WriteGuard {
+    let about = Arc::new((
+        resolved.remote.write_guard().cloned(),
+        from.to_owned(),
+        to.to_owned(),
+        new_owner.clone(),
+    ));
+    session_guard(ctx, headers, me, move |ctx, me| {
+        let about = Arc::clone(&about);
+        async move {
+            let (repo_guard, from, to, new_owner) = about.as_ref();
+            if let Some(repo_guard) = repo_guard {
+                repo_guard.check().await?;
+            }
+            if !domain::repo::can_move_out_of(&ctx, &me, from).await?
+                || domain::repo::transfer_target(&ctx, &me, to).await?.as_ref() != Some(new_owner)
+            {
+                return Err(AccessLost::Permission.into());
+            }
+            Ok(())
+        }
+    })
+}
+
+async fn drop_grants(ctx: &AppContext, selector: &Selector, action: &BatchAction, actor: &str) -> anyhow::Result<()> {
     let plan = repo_batch::plan(ctx, selector, action).await?;
     let report = repo_batch::apply(ctx, selector, action, &plan.digest, actor).await?;
     if let Some(left) = report.results.iter().find(|r| r.outcome != ItemOutcome::Applied) {
@@ -207,7 +255,7 @@ impl MoveTargets {
     ///
     /// Storage failures reading the actor's group memberships.
     pub(crate) async fn for_actor(
-        ctx: &gitquarry_core::app::AppContext,
+        ctx: &AppContext,
         me: Option<&User>,
         repo_name: &str,
         users: &[User],

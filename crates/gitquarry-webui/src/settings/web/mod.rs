@@ -17,6 +17,8 @@ mod oidc;
 
 use crate::auth::web::login;
 use crate::auth::web::reauth::Confirmed;
+use crate::webui::bootstrap;
+use crate::webui::guards::session_guard;
 use crate::webui::{AppError, admin_header, effective_locale, federation_ui_active, layout_for_viewer};
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Redirect, Response};
@@ -28,11 +30,13 @@ use gitquarry_core::domain::server_settings;
 use gitquarry_core::storage;
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::entities::ServerSettings;
+use gitquarry_core::storage::remote::{AccessLost, WriteGuard};
 use gitquarry_i18n::web::chrome;
 use maud::{Html, html};
 pub(crate) use mirrors_cache::{handler_settings_mirrors_cache_get, handler_settings_mirrors_cache_post};
 pub(crate) use network::{handler_settings_network_get, handler_settings_network_post};
 pub(crate) use oidc::{handler_settings_oidc_get, handler_settings_oidc_post};
+use std::sync::Arc;
 
 /// `None` if this request may proceed to render an admin page
 /// (`/_settings/*`, `/_users`, a repo's "settings" tab); `Some(response)` is
@@ -76,6 +80,30 @@ pub(crate) async fn require_admin(ctx: &AppContext, headers: &HeaderMap, return_
         }
         None => Some(login_redirect(return_to)),
     }
+}
+
+/// That whoever [`require_admin`] let in is still an admin, for a change of theirs
+/// to be asked as it is written; `None` for the holder of the bootstrap grant.
+///
+/// # Errors
+///
+/// Their session ended since.
+pub(crate) async fn admin_guard(ctx: &Arc<AppContext>, headers: &HeaderMap) -> Result<Option<WriteGuard>, AccessLost> {
+    let Some(me) = login::current_user(ctx, headers).await else {
+        let by_grant = !login::login_enforced(ctx).await && bootstrap::holds_grant(ctx, headers);
+        return if by_grant {
+            Ok(None)
+        } else {
+            Err(AccessLost::Credential)
+        };
+    };
+    Ok(Some(session_guard(ctx, headers, &me, |_, me| async move {
+        if me.is_admin {
+            Ok(())
+        } else {
+            Err(AccessLost::Permission.into())
+        }
+    })))
 }
 
 /// Same shape as [`require_admin`], but also lets a non-admin
@@ -235,7 +263,7 @@ fn is_async(headers: &HeaderMap) -> bool {
 /// was saved. What `confirmed` cost is given back if they lost to
 /// another change.
 async fn save(
-    ctx: &AppContext,
+    ctx: &Arc<AppContext>,
     headers: &HeaderMap,
     section: &str,
     (before, etag): (&ServerSettings, Option<&str>),
@@ -247,7 +275,9 @@ async fn save(
         Ok(settings) => settings,
         Err(refused) => return Ok((*refused.unsaved, Err(refused.error.text(locale)))),
     };
-    let stored = storage::settings::put_settings(ctx.backend().as_ref(), &settings, etag, &ctx.cipher).await;
+    let guard = admin_guard(ctx, headers).await?;
+    let put = async { storage::settings::put_settings(ctx.backend().as_ref(), &settings, etag, &ctx.cipher).await };
+    let stored = ctx.while_allowed(guard.as_ref(), put).await?;
     confirmed.give_back_on_conflict(ctx, &stored).await;
     let saved = match stored? {
         Cas::Ok => {

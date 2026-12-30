@@ -20,6 +20,7 @@ use crate::auth::domain::pat::{
 };
 use crate::auth::entities::{ApiGrant, ApiScope, Permission, PersonalAccessToken};
 use crate::auth::token_permissions::{Level, Subject};
+use crate::storage::remote::WriteGuard;
 use crate::storage::uid::Uid;
 use axum::Json;
 use axum::extract::State;
@@ -107,6 +108,20 @@ fn no_such_token() -> ApiError {
 fn may(principal: &ApiPrincipal, token: &PersonalAccessToken, level: Level) -> bool {
     (token.owner_uid == principal.user().uid && principal.may(Subject::Tokens, level))
         || principal.may(Subject::AdminTokens, level)
+}
+
+/// A guard of a change to the token `uid` that the calling token still is what
+/// it was when the change was decided. `None` if it is `uid` itself, which the
+/// change reads and replaces at one version.
+fn caller_guard(ctx: &Arc<AppContext>, principal: &ApiPrincipal, uid: &Uid) -> Option<WriteGuard> {
+    if principal.token().uid == *uid {
+        return None;
+    }
+    let before = principal.clone();
+    Some(principal.account_guard(ctx, move |_ctx, principal| {
+        let unchanged = principal.is_as_able_as(&before);
+        async move { Ok(unchanged) }
+    }))
 }
 
 /// The token the path names, whoever asks.
@@ -250,7 +265,9 @@ pub(in crate::api) async fn revoke_token(
             let current = token_resource(headers, principal, &token);
             if_match.check(&current.etag()?)?;
             if mode == Mode::Apply {
-                let revoked = pat::revoke(ctx, &token.owner_uid, token.uid.as_str(), false).await;
+                let guard = caller_guard(ctx, principal, &token.uid);
+                let revoke = pat::revoke(ctx, &token.owner_uid, token.uid.as_str(), false);
+                let revoked = ctx.while_allowed(guard.as_ref(), revoke).await?;
                 let kept = kept_after_revoke(revoked)?;
                 audit::record_token_revocation(ctx, principal, &token).await;
                 if let Some(kept) = kept {
@@ -334,8 +351,12 @@ pub(in crate::api) async fn renew_token(
                     let expires_at = change.after.expires_at.unwrap_or_default();
                     (change.before.expires_at, expires_at)
                 }
-                Mode::Apply => match pat::renew_by_token(ctx, principal.token(), &token.uid, body.days)
-                    .await
+                Mode::Apply => match ctx
+                    .while_allowed(
+                        caller_guard(ctx, principal, &token.uid).as_ref(),
+                        pat::renew_by_token(ctx, principal.token(), &token.uid, body.days),
+                    )
+                    .await?
                     .map_err(|e| ApiError::internal(&e))?
                 {
                     Renewal::Renewed { expires_at, change } => {
@@ -589,8 +610,11 @@ pub(in crate::api) async fn edit_token(
                         .map_err(|e| ApiError::internal(&e))?,
                 )?,
                 Mode::Apply => {
-                    let outcome = pat::edit(ctx, &token.owner_uid, token.uid.as_str(), &change, by)
-                        .await
+                    let guard = caller_guard(ctx, principal, &token.uid);
+                    let edit = pat::edit(ctx, &token.owner_uid, token.uid.as_str(), &change, by);
+                    let outcome = ctx
+                        .while_allowed(guard.as_ref(), edit)
+                        .await?
                         .map_err(|e| ApiError::internal(&e))?;
                     let edited = landed(outcome)?;
                     if edited.is_change() {

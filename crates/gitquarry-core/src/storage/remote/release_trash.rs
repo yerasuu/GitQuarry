@@ -660,6 +660,7 @@ impl Remote {
     /// `Purging`, since some may be gone, and the purge can be retried.
     pub async fn purge_trashed(&self, id: &TrashId) -> Result<()> {
         let (record, _etag) = self.get_record(id).await?;
+        self.check_guard().await?;
         if record.status == TrashStatus::Restored && record.kind != TrashKind::Unknown {
             return self.drop_record(id).await;
         }

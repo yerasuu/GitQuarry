@@ -1,13 +1,13 @@
 //! `POST` of the settings forms: dispatches each `action` to the module that saves it.
 
-use super::authority::{Authority, hidden_by_deletion, needs_owner_tier, require_repo_authority};
+use super::authority::{Authority, hidden_by_deletion, require_repo_authority};
 use super::move_repo::MoveTargets;
 use super::required_reviewers::fetch_reviewers_without_grant;
 use super::section::{OpenSections, mirrors_on_replica, render_settings_section, section_for_action};
 use super::{FlashOutcome, FormChrome, Namespaces, PageChrome, RepoConfForm, RepoState, section_url};
 use crate::auth::web::{login, reauth};
 use crate::webui::bootstrap;
-use crate::webui::guards::{Tier, guarded};
+use crate::webui::guards::{Tier, While, guarded_while};
 use crate::webui::repo::{Opened, Purpose, open_repo};
 use crate::webui::repo_link;
 use crate::webui::{
@@ -17,26 +17,82 @@ use crate::webui::{
 use axum::extract::{Form, Path, State};
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Redirect, Response};
+use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::auth::access;
 use gitquarry_core::domain::issue_fields::IssueField;
 use gitquarry_core::domain::repo_lookup::NamedRepo;
 use gitquarry_core::validate;
 
-/// Who may still send `form` when its action writes refs or a release for
-/// whoever sent it, `None` for any other. A sync of a mirror writes them as
-/// well, but on the server's own account: the next sweep would do the same.
-fn publishing_tier(form: &RepoConfForm) -> Option<Tier> {
-    match form.action.as_str() {
+/// Who may still send `form`, and to a repo in what state, as what it changes is
+/// written; `None` for an action that only shows something or starts a run. A
+/// sync of a mirror writes refs as well, but on the server's own account: the
+/// next sweep would do the same.
+fn written_by(form: &RepoConfForm) -> Option<(Tier, While)> {
+    let lasting = match form.action.as_str() {
+        "view_mirror_diff"
+        | "preview_mirror_force"
+        | "preview_deletions"
+        | "preview_publish_mirror"
+        | "sync_mirror_now"
+        | "publish_mirror_now" => return None,
         "set_default_branch"
         | "restore_deletion"
         | "apply_mirror_force"
         | "restore_mirror_force"
-        | "restore_release_trash" => Some(if needs_owner_tier(form) {
-            Tier::Ownership
-        } else {
-            Tier::Settings
-        }),
-        _ => None,
+        | "restore_release_trash"
+        | "approve_deletions" => While::Writable,
+        "restore_repo" | "purge_repo" => While::Stored,
+        _ => While::Kept,
+    };
+    let tier = match Authority::needed_by(form) {
+        Authority::Settings => Tier::Settings,
+        Authority::Ownership => Tier::Ownership,
+        Authority::Instance => Tier::Instance,
+    };
+    Some((tier, lasting))
+}
+
+/// The settings that are a field of the repo's config, and nothing else is
+/// written before it.
+async fn save_config(
+    ctx: &AppContext,
+    resolved: &ResolvedRepo,
+    name: &str,
+    form: &RepoConfForm,
+    actor: &str,
+    locale: gitquarry_i18n::Locale,
+) -> Result<FlashOutcome, AppError> {
+    match form.action.as_str() {
+        "set_protected_branches" => {
+            super::protected_branches::save_protected_branches(ctx, resolved, name, form, actor, locale).await
+        }
+        "set_protected_tags" => {
+            super::protected_tags::save_protected_tags(ctx, resolved, name, form, actor, locale).await
+        }
+        "set_require_signed_commits" => {
+            super::require_signed_commits::save_require_signed_commits(ctx, resolved, name, form, actor, locale).await
+        }
+        "set_topics" => super::topics::save_topics(ctx, resolved, name, form, actor, locale).await,
+        "set_required_reviewers" => {
+            super::required_reviewers::save_required_reviewers(ctx, resolved, name, form, actor, locale).await
+        }
+        "set_close_issues_on" => {
+            super::close_issues::save_close_issues_on(ctx, resolved, name, form, actor, locale).await
+        }
+        "set_labels" => super::labels::save_labels(ctx, resolved, name, form, actor, locale).await,
+        "set_workflow_states" => super::workflow::save_workflow(ctx, resolved, name, form, actor, locale).await,
+        "set_issue_priorities" => {
+            super::issue_fields::save_issue_field(ctx, resolved, name, form, actor, IssueField::Priority, locale).await
+        }
+        "set_issue_kinds" => {
+            super::issue_fields::save_issue_field(ctx, resolved, name, form, actor, IssueField::Kind, locale).await
+        }
+        "set_lfs_max_blob_size" => {
+            super::lfs_limit::save_lfs_max_blob_size(ctx, resolved, name, form, actor, locale).await
+        }
+        other => Ok(FlashOutcome::Invalid(gitquarry_i18n::shared::unknown_action(
+            locale, other,
+        ))),
     }
 }
 
@@ -76,10 +132,11 @@ pub(crate) async fn handler_repo_conf_post(
         return Ok(resp);
     }
     let NamedRepo { resolved, config, .. } = *repo;
-    let resolved = match (&me, publishing_tier(&form)) {
-        (Some(me), Some(tier)) => guarded(&ctx, &headers, me, resolved, tier),
+    let resolved = match (&me, written_by(&form)) {
+        (Some(me), Some((tier, lasting))) => guarded_while(&ctx, &headers, me, resolved, tier, lasting),
         _ => resolved,
     };
+    let guard = resolved.remote.write_guard();
     let refused_by_deletion =
         config.deleted_at.is_some() && !matches!(form.action.as_str(), "restore_repo" | "purge_repo");
     if refused_by_deletion && hidden_by_deletion(&config, me.as_ref()) {
@@ -134,46 +191,34 @@ pub(crate) async fn handler_repo_conf_post(
             crate::webui::repo::require_unarchived(&config, locale)?;
             super::default_branch::save_default_branch(&ctx, &resolved, &name, &form, actor, locale).await?
         }
-        "set_protected_branches" => {
-            super::protected_branches::save_protected_branches(&ctx, &resolved, &name, &form, actor, locale).await?
-        }
-        "set_protected_tags" => {
-            super::protected_tags::save_protected_tags(&ctx, &resolved, &name, &form, actor, locale).await?
-        }
-        "set_require_signed_commits" => {
-            super::require_signed_commits::save_require_signed_commits(&ctx, &resolved, &name, &form, actor, locale)
-                .await?
-        }
-        "set_topics" => super::topics::save_topics(&ctx, &resolved, &name, &form, actor, locale).await?,
-        "set_required_reviewers" => {
-            super::required_reviewers::save_required_reviewers(&ctx, &resolved, &name, &form, actor, locale).await?
-        }
-        "set_close_issues_on" => {
-            super::close_issues::save_close_issues_on(&ctx, &resolved, &name, &form, actor, locale).await?
-        }
-        "set_labels" => super::labels::save_labels(&ctx, &resolved, &name, &form, actor, locale).await?,
-        "set_workflow_states" => super::workflow::save_workflow(&ctx, &resolved, &name, &form, actor, locale).await?,
-        "set_issue_priorities" => {
-            super::issue_fields::save_issue_field(&ctx, &resolved, &name, &form, actor, IssueField::Priority, locale)
-                .await?
-        }
-        "set_issue_kinds" => {
-            super::issue_fields::save_issue_field(&ctx, &resolved, &name, &form, actor, IssueField::Kind, locale)
-                .await?
-        }
-        "set_lfs_max_blob_size" => {
-            super::lfs_limit::save_lfs_max_blob_size(&ctx, &resolved, &name, &form, actor, locale).await?
+        "set_protected_branches"
+        | "set_protected_tags"
+        | "set_require_signed_commits"
+        | "set_topics"
+        | "set_required_reviewers"
+        | "set_close_issues_on"
+        | "set_labels"
+        | "set_workflow_states"
+        | "set_issue_priorities"
+        | "set_issue_kinds"
+        | "set_lfs_max_blob_size" => {
+            let save = save_config(&ctx, &resolved, &name, &form, actor, locale);
+            ctx.while_allowed(guard, save).await??
         }
         "add_mirror" | "edit_mirror" | "sync_mirror_now" => {
             super::mirrors::save_mirror(&ctx, &headers, &resolved, &name, &form, actor, locale).await?
         }
         "delete_mirror" => {
-            let (outcome, confirm) =
-                super::mirrors::delete_mirror(&ctx, &resolved, &name, &form, actor, locale).await?;
+            let delete = super::mirrors::delete_mirror(&ctx, &resolved, &name, &form, actor, locale);
+            let (outcome, confirm) = ctx.while_allowed(guard, delete).await??;
             shown_delete = confirm;
             outcome
         }
-        "approve_deletions" | "discard_deletions" | "restore_deletion" | "preview_deletions" => {
+        "approve_deletions" | "discard_deletions" => {
+            let decide = super::mirror_deletions::save_deletions(&ctx, &resolved, &name, &form, actor, locale);
+            ctx.while_allowed(guard, decide).await??
+        }
+        "restore_deletion" | "preview_deletions" => {
             super::mirror_deletions::save_deletions(&ctx, &resolved, &name, &form, actor, locale).await?
         }
         "restore_release_trash" | "purge_release_trash" => {
@@ -207,7 +252,9 @@ pub(crate) async fn handler_repo_conf_post(
             shown_secret = secret;
             outcome
         }
-        "redeliver_webhook" => super::webhooks::redeliver(&ctx, &headers, &resolved, &name, &form, actor, locale).await,
+        "redeliver_webhook" => {
+            super::webhooks::redeliver(&ctx, &headers, &resolved, &name, &form, actor, locale).await?
+        }
         _ => super::general::save_conf(&ctx, &headers, &resolved, &name, &form, actor, locale).await?,
     };
     let is_async = headers.contains_key(crate::webui::ASYNC_HEADER);

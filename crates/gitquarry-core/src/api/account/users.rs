@@ -328,8 +328,18 @@ pub(in crate::api) async fn update_user(
                 user.storage_quota_bytes = quota;
             }
             if mode == Mode::Apply {
-                match access::put_user(ctx.backend().as_ref(), &ctx.cipher, &user, etag.as_deref())
-                    .await
+                let (prefers, limits) = (body.touches_preferences(), body.storage_quota_bytes.is_some());
+                let own = user.uid == principal.user().uid;
+                let guard = principal.account_guard(ctx, move |_ctx, principal| async move {
+                    let own = own && principal.may(Subject::Profile, Level::Write);
+                    let admin = principal.may(Subject::AdminUsers, Level::Write);
+                    Ok((own || admin) && (own || !prefers) && (admin || !limits))
+                });
+                let store =
+                    async { access::put_user(ctx.backend().as_ref(), &ctx.cipher, &user, etag.as_deref()).await };
+                match ctx
+                    .while_allowed(Some(&guard), store)
+                    .await?
                     .map_err(|e| ApiError::internal(&e))?
                 {
                     Cas::Ok => record_update(ctx, principal, &body, &user).await,
@@ -427,7 +437,11 @@ pub(in crate::api) async fn create_user(
                 locale: Locale::DEFAULT,
             };
             let mut revoked = Vec::new();
-            let created = user::create(ctx, new_user, &mut revoked).await;
+            let guard = principal.account_guard(ctx, |_ctx, principal| async move {
+                Ok(principal.may(Subject::AdminUsers, Level::Write))
+            });
+            let create = user::create(ctx, new_user, &mut revoked);
+            let created = ctx.while_allowed(Some(&guard), create).await?;
             record_revocations(ctx, principal, &body.username, &revoked, created.as_ref().err()).await;
             if created.map_err(|e| ApiError::internal(&e))?.is_none() {
                 check_namespace(ctx, &body.username, taken()).await?;
