@@ -190,7 +190,7 @@ pub const CATALOGUE: &[Entry] = {
         entry("issues:write", Subject::Issues, Write, Some(Developer), Normal),
         entry("fork:write", Subject::Fork, Write, Some(Reporter), Normal),
         entry("settings:write", Subject::Settings, Write, Some(Maintainer), Sensitive),
-        entry("rules:write", Subject::Rules, Write, Some(Maintainer), Sensitive).unavailable(),
+        entry("rules:write", Subject::Rules, Write, Some(Maintainer), Sensitive),
         entry(
             "tracker_settings:write",
             Subject::TrackerSettings,

@@ -16,7 +16,7 @@ pub fn parse_csv_field(s: &str) -> BTreeSet<String> {
 }
 
 /// The first of `names` that isn't a ref of the repo under `prefix`.
-async fn first_missing<'a>(
+pub(super) async fn first_missing<'a>(
     resolved: &ResolvedRepo,
     prefix: &str,
     names: &'a BTreeSet<String>,

@@ -23,6 +23,7 @@ mod api_repos;
 mod api_repos_abandoned;
 mod api_repos_moved;
 mod api_revision;
+mod api_rules;
 mod api_scopes;
 mod api_search;
 mod api_token_audit;

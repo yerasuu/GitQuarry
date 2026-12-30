@@ -81,6 +81,7 @@ answer has them as `permissions`, `{"contents": "write", "issues": "read"}` bein
 | `issues:read`, `issues:write` | The issue tracker, board and milestones |
 | `fork:write` | Forking, with `contents:read` |
 | `settings:write` | The repo's description, making it private and archiving it |
+| `rules:write` | Its [rules and default branch](#rules-and-default-branch), to read and to change |
 | `repo:create` | [Creating repos](#creating-repos) |
 | `packages:read`, `packages:write` | [Packages](#packages) of the owner's namespaces, or of some of them |
 | `profile:read`, `profile:write` | The owner's own account |
@@ -88,7 +89,7 @@ answer has them as `permissions`, `{"contents": "write", "issues": "read"}` bein
 | `groups:read`, `groups:write` | The groups the owner is in; [managing them](#managing-groups) |
 | `admin_*` | [Administering the instance](#administering-the-instance) |
 
-`rules:write`, `tracker_settings:write`, `webhooks:*` and `members:*`
+`tracker_settings:write`, `webhooks:*` and `members:*`
 are names no request asks for yet, so no token can be given them: the web form
 doesn't offer them, and a `PATCH` that adds one is `invalid_parameter`. A token
 that already has one keeps it through other edits, and can lose it. The OpenAPI
@@ -483,6 +484,8 @@ changes, and everything in a repo below it:
 | Request | What it does |
 | --- | --- |
 | `GET`, `PATCH /_api/v1/repos/{uid}` | The repo; its description, visibility, archived flag. A token may make a repo private or archive it, never the other way round: another visibility, or unarchiving, is `403 forbidden` and done in the repo's settings on the web, which confirm who you are |
+| `GET`, `PATCH /_api/v1/repos/{uid}/rules` | Its protected branches and tags, required signatures and reviewers, LFS limit, topics and template flag (`rules:write`, [below](#rules-and-default-branch)) |
+| `PATCH /_api/v1/repos/{uid}/default-branch` `{default_branch}` | Change its default branch (`rules:write`) |
 | `POST /_api/v1/repos/{uid}/forks` | Fork it, within the owner's storage quota and the instance's `max_repos_per_account` (`403 forbidden` past either) |
 | `GET /_api/v1/repos/{uid}/{tree,blob,commits,diff,search}` | Read it at `?rev=`, with `path`, `base`, `q` and the rest as query parameters |
 | `POST /_api/v1/repos/{uid}/commits` | Commit file changes to a branch that is neither the default one nor protected (see below) |
@@ -917,6 +920,41 @@ is one segment, so `release/1.2` is sent as `release%2F1.2`.
 - Each sends a `push` webhook event and is in the audit log as `branch.create`,
   `branch.delete`, `tag.create` or `tag.delete`. `?dry_run=true` checks all of the
   above and changes nothing.
+
+### Rules and default branch
+
+`GET /_api/v1/repos/{uid}/rules` answers what the repo's settings pages show, and
+`PATCH` changes the fields it is given, all in one write:
+
+| Field | Value |
+| --- | --- |
+| `protected_branches`, `protected_tags` | Names of branches and tags the repo has |
+| `require_signed_commits` | Names of the branches that take only signed commits |
+| `required_reviewers` | Usernames, each with at least reporter on the repo |
+| `lfs_max_blob_size` | A size such as `50M`; `""` takes the limit off, shown as `null` |
+| `topics` | Up to 32 lowercase letters, digits and `-` each |
+| `is_template` | Whether new repos can be made from it |
+
+- They need the `rules:write` permission, which no older scope includes, and
+  maintainer from the token and its owner both, also to read them. A token confined
+  to paths in the repo is refused (`forbidden`): the rules are for all of it.
+- **`rules:write` can take a protection or a required reviewer off**, as a maintainer
+  can on the web. A token that also has `contents:write` or `merge:write` can then
+  write where the rule stood in its way, so give both only to something you trust
+  with the repo.
+- A list takes the place of the whole one: send the names to keep too. A name that is
+  added and isn't a branch or a tag of the repo, or an account that can't read it, is
+  `invalid_parameter`, and nothing is written. One that was already there may stay.
+- `ETag` and `If-Match` work as on the repo itself, but only a change of the rules
+  makes a new `ETag`, not a push. A change that lands meanwhile is `edit_conflict`.
+- `PATCH .../default-branch` takes `{"default_branch": "main"}`, a branch the repo has.
+  On an archived repo it is `forbidden`; the rules can still be changed there, as on
+  the web.
+- Each rule changed is in the audit log under the name the web uses, such as
+  `repo.set_protected_branches`, with its new value. `?dry_run=true` checks all of the
+  above and answers what the rules would be.
+- Which merges close issues, access to the repo, webhooks, mirrors, and deleting,
+  moving or opening the repo are not here: they are done in its settings on the web.
 
 ### Merge request diffs
 

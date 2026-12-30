@@ -266,7 +266,9 @@ pub(super) async fn search(
     if principal.scope_ceiling(query.kind.area()).is_none() {
         let needed = match query.kind.area() {
             Area::MergeRequests => "merge_requests:read",
-            Area::Repo | Area::Contents | Area::Refs | Area::Merge | Area::Releases | Area::Tracker => "contents:read",
+            Area::Repo | Area::Contents | Area::Refs | Area::Rules | Area::Merge | Area::Releases | Area::Tracker => {
+                "contents:read"
+            }
         };
         return Err(
             ApiError::new(ErrorCode::Forbidden, format!("this needs the `{needed}` permission"))

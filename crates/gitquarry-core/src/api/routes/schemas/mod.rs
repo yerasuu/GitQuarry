@@ -124,6 +124,7 @@ pub(super) fn all() -> Map<String, Value> {
         .into_iter()
         .chain(discovery())
         .chain(repos::repos())
+        .chain(repos::rules())
         .chain(code::code())
         .chain(merges::merges())
         .chain(refs::refs())

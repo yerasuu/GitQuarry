@@ -72,6 +72,10 @@ pub enum Area {
     /// Its branches and tags as names: making and deleting them. Apart from
     /// [`Self::Contents`], whose write moves a branch and never deletes one.
     Refs,
+    /// Its rules: the default branch, topics, template, LFS limit, protections,
+    /// signatures and reviewers. Apart from [`Self::Repo`], whose permission only
+    /// closes a repo, while whoever writes here can take a protection off.
+    Rules,
     MergeRequests,
     /// Landing a merge request. Apart from [`Self::MergeRequests`], where
     /// writing reaches the tier merging asks for.
@@ -92,6 +96,7 @@ fn tier(reach: &Reach, area: Area) -> Option<Permission> {
         Area::Repo if runs => Some(Permission::Owner),
         Area::Repo | Area::Contents => read_or(reach, Subject::Contents, writer),
         Area::Refs => reach.holds(Subject::Refs, Level::Write).then_some(writer),
+        Area::Rules => reach.holds(Subject::Rules, Level::Write).then_some(Permission::Owner),
         Area::MergeRequests => read_or(reach, Subject::MergeRequests, writer),
         Area::Merge => reach.holds(Subject::Merge, Level::Write).then_some(writer),
         Area::Releases => read_or(reach, Subject::Releases, writer),
@@ -447,7 +452,8 @@ impl ApiPrincipal {
 
     /// `resolved` for a write of this request that lands in `area` and touches
     /// `paths` (`""` for the whole repo): each publication asks again whether
-    /// the request may make it, at [`Permission::Developer`]. What it needs
+    /// the request may make it, at [`Permission::Developer`], or at
+    /// [`Permission::Maintainer`] in [`Area::Rules`]. What it needs
     /// packed and uploaded first can take hours.
     pub(super) fn guarded(
         &self,
@@ -479,7 +485,17 @@ impl ApiPrincipal {
     }
 
     async fn check_write(&self, ctx: &AppContext, area: Area, uid: &Uid, paths: &[String]) -> Result<()> {
-        let (_, config) = self.check_repo(ctx, area, uid, paths, Permission::Developer).await?;
+        let needed = match area {
+            Area::Rules => Permission::Maintainer,
+            Area::Repo
+            | Area::Contents
+            | Area::Refs
+            | Area::MergeRequests
+            | Area::Merge
+            | Area::Releases
+            | Area::Tracker => Permission::Developer,
+        };
+        let (_, config) = self.check_repo(ctx, area, uid, paths, needed).await?;
         if config.archived {
             return Err(AccessLost::Archived.into());
         }

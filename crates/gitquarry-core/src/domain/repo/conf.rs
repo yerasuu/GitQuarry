@@ -100,7 +100,7 @@ pub async fn set_conf_over(
     Ok((cas, detail))
 }
 
-fn normalize_topic(raw: &str) -> Option<String> {
+pub(super) fn normalize_topic(raw: &str) -> Option<String> {
     let normalized: String = raw
         .trim()
         .to_ascii_lowercase()

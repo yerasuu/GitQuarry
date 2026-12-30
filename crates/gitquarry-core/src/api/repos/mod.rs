@@ -11,9 +11,11 @@
 //! endpoint gave it.
 
 mod read;
+mod rules;
 mod write;
 
 pub(super) use read::{list, view};
+pub(super) use rules::{set_default_branch, update as update_rules, view as view_rules};
 pub(super) use write::{create, fork, update};
 
 use super::auth::{ApiPrincipal, Area, enough};

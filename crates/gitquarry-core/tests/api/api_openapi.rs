@@ -12,6 +12,7 @@ use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::domain;
 use gitquarry_core::auth::domain::pat::Lifetime;
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission};
+use gitquarry_core::auth::token_permissions::{Level, Subject};
 use gitquarry_core::config::ApiSection;
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::merge_requests::{self, MergeRequestMeta};
@@ -35,7 +36,7 @@ struct Fixture {
 }
 
 /// `alice/proj` with one commit on `main`, and a token naming it with every
-/// scope, under a rate limit no test here reaches.
+/// scope and `rules:write`, which none has, under a rate limit no test here reaches.
 async fn fixture(dir: &Path) -> Fixture {
     let section = ApiSection {
         requests_per_minute: 1200,
@@ -58,6 +59,8 @@ async fn fixture(dir: &Path) -> Fixture {
         scopes: ApiScope::ALL.into_iter().collect(),
         ..ApiGrant::default()
     };
+    let mut grant = grant.translated().into_owned();
+    grant.permissions.insert(Subject::Rules, Level::Write);
     let repos = BTreeMap::from([(resolved.uid.clone(), Permission::Owner)]);
     let secret =
         gitquarry_test_support::token_made_as_admin(&ctx, &alice.uid, "agent", repos, grant, Lifetime::Default)
@@ -452,6 +455,7 @@ async fn the_schemas_hold_the_fields_the_answers_send() {
     let whoami = fixture.get("/_api/v1/whoami").await;
     same_fields(&spec, "Whoami", &whoami);
     same_fields(&spec, "Repo", &fixture.get(&repo).await);
+    same_fields(&spec, "Rules", &fixture.get(&format!("{repo}/rules")).await);
     let list = fixture.get("/_api/v1/repos").await;
     same_fields(&spec, "RepoPage", &list);
     same_fields(&spec, "Repo", &list["items"][0]);

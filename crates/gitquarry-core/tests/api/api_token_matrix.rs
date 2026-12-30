@@ -109,6 +109,10 @@ const CASES: &[Case] = &[
     case("delete_branch", "/repos/{uid}/branches/x", NONE),
     case("create_tag", "/repos/{uid}/tags", NONE).body(r#"{"name":"x","target":"main"}"#),
     case("delete_tag", "/repos/{uid}/tags/x", NONE),
+    // As is `rules:write`.
+    case("get_rules", "/repos/{uid}/rules", NONE),
+    case("update_rules", "/repos/{uid}/rules", NONE).body(r#"{"topics":["x"]}"#),
+    case("set_default_branch", "/repos/{uid}/default-branch", NONE).body(r#"{"default_branch":"main"}"#),
     case("search", "/search?type=repos&q=proj", REPO_READ),
     case("search", "/search?type=merges&q=x", REPO_READ),
     case("search", "/search?type=commits&q=x", REPO_READ),

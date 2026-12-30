@@ -41,6 +41,7 @@ includes `read`:
     issues:read, issues:write                  issues, board and milestones
     fork:write                                 fork
     settings:write                             description, visibility, archived
+    rules:write                                default branch, protections, reviewers, topics
   held where told below
     repo:create                                create empty repos
     packages:read, packages:write              download; publish and delete
