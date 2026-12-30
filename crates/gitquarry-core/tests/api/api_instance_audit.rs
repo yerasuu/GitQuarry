@@ -59,7 +59,14 @@ impl Env {
 
     /// Recorded as `pat.create`, as every surface that makes one does.
     async fn token(&self, owner: &Uid, grant: ApiGrant) -> (Uid, String) {
-        let made = domain::pat::create_api(&self.ctx, owner, "agent", BTreeMap::new(), grant, Lifetime::Default);
+        let made = gitquarry_test_support::token_made_as_admin(
+            &self.ctx,
+            owner,
+            "agent",
+            BTreeMap::new(),
+            grant,
+            Lifetime::Default,
+        );
         let (token, secret) = made.await.unwrap().unwrap();
         domain::pat::record_created(&self.ctx, "operator", &token, EditedBy::Operator).await;
         (token.uid, secret)

@@ -57,7 +57,7 @@ impl Env {
             ..ApiGrant::default()
         };
         let repos = BTreeMap::from([(self.one.clone(), Permission::Developer)]);
-        pat::create_api(&self.ctx, &self.owner, "agent", repos, grant, lifetime)
+        gitquarry_test_support::token_made_as_admin(&self.ctx, &self.owner, "agent", repos, grant, lifetime)
             .await
             .unwrap()
             .unwrap()
@@ -464,6 +464,7 @@ async fn a_token_without_an_expiry_needs_one_to_get_more_access() {
 async fn a_token_that_becomes_an_admin_one_gets_the_lifetime_of_a_new_one() {
     let dir = tempfile::tempdir().unwrap();
     let env = Env::new(dir.path(), 365).await;
+    gitquarry_test_support::set_admin(&env.ctx, "alice", true).await;
     let administer = |lifetime| Edit {
         permissions: Some(Permissions::from(BTreeSet::from([
             ApiScope::RepoWrite,
@@ -556,6 +557,7 @@ async fn a_cut_holds_until_someone_who_confirmed_goes_past_it() {
 async fn only_a_lifetime_somebody_chose_is_a_cut() {
     let dir = tempfile::tempdir().unwrap();
     let env = Env::new(dir.path(), 365).await;
+    gitquarry_test_support::set_admin(&env.ctx, "alice", true).await;
     let (token, _) = env.api(Lifetime::Default).await;
     let administer = Edit {
         permissions: Some(Permissions::from(BTreeSet::from([

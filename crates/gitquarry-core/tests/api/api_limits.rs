@@ -8,7 +8,6 @@ use axum::http::{Request, StatusCode, header};
 use gitquarry_core::api;
 use gitquarry_core::api::limits::ApiLimits;
 use gitquarry_core::app::AppContext;
-use gitquarry_core::auth::domain;
 use gitquarry_core::auth::domain::pat::Lifetime;
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission};
 use gitquarry_core::config::ApiSection;
@@ -51,7 +50,7 @@ async fn token(ctx: &AppContext, owner: &Owner) -> String {
         ..ApiGrant::default()
     };
     let scopes = BTreeMap::from([(owner.proj.clone(), Permission::Reporter)]);
-    domain::pat::create_api(ctx, &owner.alice, "agent", scopes, grant, Lifetime::Default)
+    gitquarry_test_support::token_made_as_admin(ctx, &owner.alice, "agent", scopes, grant, Lifetime::Default)
         .await
         .unwrap()
         .unwrap()
@@ -289,10 +288,11 @@ async fn the_page_size_is_capped_by_config() {
         ..ApiGrant::default()
     };
     let scopes = BTreeMap::from([(owner.proj, Permission::Reporter), (other, Permission::Reporter)]);
-    let (_, secret) = domain::pat::create_api(&ctx, &owner.alice, "agent", scopes, grant, Lifetime::Default)
-        .await
-        .unwrap()
-        .unwrap();
+    let (_, secret) =
+        gitquarry_test_support::token_made_as_admin(&ctx, &owner.alice, "agent", scopes, grant, Lifetime::Default)
+            .await
+            .unwrap()
+            .unwrap();
     let bearer = format!("Bearer {secret}");
 
     let page = Call::get("/_api/v1/whoami", Some(&bearer)).send(&ctx).await;
@@ -327,10 +327,11 @@ async fn a_response_over_the_byte_cap_is_a_400_response_too_large() {
         ..ApiGrant::default()
     };
     let scopes = BTreeMap::from([(owner.proj.clone(), Permission::Reporter)]);
-    let (_, secret) = domain::pat::create_api(&ctx, &owner.alice, "agent", scopes, grant, Lifetime::Default)
-        .await
-        .unwrap()
-        .unwrap();
+    let (_, secret) =
+        gitquarry_test_support::token_made_as_admin(&ctx, &owner.alice, "agent", scopes, grant, Lifetime::Default)
+            .await
+            .unwrap()
+            .unwrap();
 
     let page = Call::get("/_api/v1/whoami", Some(&small)).send(&ctx).await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);

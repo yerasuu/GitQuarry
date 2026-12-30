@@ -59,11 +59,12 @@ async fn fixture(dir: &Path) -> Fixture {
         ..ApiGrant::default()
     };
     let repos = BTreeMap::from([(resolved.uid.clone(), Permission::Owner)]);
-    let secret = domain::pat::create_api(&ctx, &alice.uid, "agent", repos, grant, Lifetime::Default)
-        .await
-        .unwrap()
-        .unwrap()
-        .1;
+    let secret =
+        gitquarry_test_support::token_made_as_admin(&ctx, &alice.uid, "agent", repos, grant, Lifetime::Default)
+            .await
+            .unwrap()
+            .unwrap()
+            .1;
     Fixture {
         ctx,
         repo: resolved.uid,

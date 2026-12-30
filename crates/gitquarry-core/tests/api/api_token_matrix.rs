@@ -376,10 +376,17 @@ impl Fixture {
             ..ApiGrant::default()
         };
         let repos = BTreeMap::from([(self.repo.clone(), ceiling)]);
-        let (token, secret) = domain::pat::create_api(&self.ctx, &self.owner, "agent", repos, grant, Lifetime::Default)
-            .await
-            .unwrap()
-            .unwrap();
+        let (token, secret) = gitquarry_test_support::token_made_as_admin(
+            &self.ctx,
+            &self.owner,
+            "agent",
+            repos,
+            grant,
+            Lifetime::Default,
+        )
+        .await
+        .unwrap()
+        .unwrap();
         let backend = self.ctx.backend();
         if self.form != Form::Made {
             gitquarry_test_support::stored_by_names(backend.as_ref(), &self.ctx.cipher, &token.uid, scopes).await;
@@ -562,7 +569,14 @@ async fn each_account_permission_reaches_its_own_area_and_no_other() {
                 groups: (held == Subject::Groups).then_some(Within::Own),
                 ..ApiGrant::default()
             };
-            let made = domain::pat::create_api(&fx.ctx, &fx.owner, "agent", BTreeMap::new(), grant, Lifetime::Default);
+            let made = gitquarry_test_support::token_made_as_admin(
+                &fx.ctx,
+                &fx.owner,
+                "agent",
+                BTreeMap::new(),
+                grant,
+                Lifetime::Default,
+            );
             let (token, secret) = made.await.unwrap().unwrap();
             for (subject, needed, operation, path, body) in requests {
                 let request = case(operation, path, NONE);
@@ -630,7 +644,14 @@ async fn each_admin_permission_reaches_its_own_area_and_no_other() {
                     ..ApiGrant::default()
                 };
                 let repos = BTreeMap::from([(fx.repo.clone(), Permission::Owner)]);
-                let made = domain::pat::create_api(&fx.ctx, &fx.owner, "agent", repos, grant, Lifetime::Default);
+                let made = gitquarry_test_support::token_made_as_admin(
+                    &fx.ctx,
+                    &fx.owner,
+                    "agent",
+                    repos,
+                    grant,
+                    Lifetime::Default,
+                );
                 let (token, secret) = made.await.unwrap().unwrap();
                 let ask = async |operation: &'static str, path: &'static str, body: &'static str| {
                     let method = &methods[operation];

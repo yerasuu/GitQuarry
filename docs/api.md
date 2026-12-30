@@ -134,6 +134,10 @@ instance admin, which every request checks:
 the last: no token made with either reads the audit log. No page or command gives
 one of these alone, nor `admin_audit:read`, yet.
 
+Only the token of an instance admin is given any of them, wherever it is made or
+edited. A token that had one before its owner stopped being an admin keeps it, and it
+does nothing meanwhile.
+
 No token deletes a user or a group or makes an instance admin: that is done on
 `/_users` and `/_groups`, which confirm who you are.
 

@@ -47,7 +47,15 @@ impl Env {
             paths: BTreeMap::from([(self.repo.clone(), BTreeSet::from(["src".to_string()]))]),
             ..ApiGrant::default()
         };
-        let made = pat::create_api(ctx, &self.owner, "agent", self.repos(), grant, Lifetime::Default).await;
+        let made = gitquarry_test_support::token_made_as_admin(
+            ctx,
+            &self.owner,
+            "agent",
+            self.repos(),
+            grant,
+            Lifetime::Default,
+        )
+        .await;
         let (token, secret) = made.unwrap().unwrap();
         (token.uid, secret)
     }

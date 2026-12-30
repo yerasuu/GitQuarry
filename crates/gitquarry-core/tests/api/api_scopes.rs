@@ -44,7 +44,7 @@ fn grant(scopes: &[ApiScope]) -> ApiGrant {
 }
 
 async fn api_token(ctx: &AppContext, owner: &Uid, repo: &Uid, ceiling: Permission, grant: ApiGrant) -> String {
-    domain::pat::create_api(
+    gitquarry_test_support::token_made_as_admin(
         ctx,
         owner,
         "agent",

@@ -88,10 +88,17 @@ impl World {
         };
         let repos = BTreeMap::from([(self.proj.uid.clone(), Permission::Owner)]);
         let owner = owner.unwrap().uid;
-        let (token, secret) = pat::create_api(&self.elsewhere, &owner, "agent", repos, grant, Lifetime::Default)
-            .await
-            .unwrap()
-            .unwrap();
+        let (token, secret) = gitquarry_test_support::token_made_as_admin(
+            &self.elsewhere,
+            &owner,
+            "agent",
+            repos,
+            grant,
+            Lifetime::Default,
+        )
+        .await
+        .unwrap()
+        .unwrap();
         (token.uid.to_string(), secret)
     }
 

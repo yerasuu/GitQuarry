@@ -38,7 +38,7 @@ fn every_scope() -> ApiGrant {
 
 /// alice's API token over `scopes`, returning its secret.
 async fn token(ctx: &AppContext, owner: &Uid, scopes: BTreeMap<Uid, Permission>) -> String {
-    domain::pat::create_api(ctx, owner, "agent", scopes, every_scope(), Lifetime::Default)
+    gitquarry_test_support::token_made_as_admin(ctx, owner, "agent", scopes, every_scope(), Lifetime::Default)
         .await
         .unwrap()
         .unwrap()
@@ -150,7 +150,7 @@ async fn a_revoked_token_stops_working() {
     let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
     let alice = account(&ctx, "alice", None).await;
     let proj = repo(&ctx, "alice/proj").await;
-    let (record, secret) = domain::pat::create_api(
+    let (record, secret) = gitquarry_test_support::token_made_as_admin(
         &ctx,
         &alice.uid,
         "agent",

@@ -115,6 +115,10 @@ pub enum GrantError {
     /// A place to make repos in that is no group its owner owns, nor their
     /// personal namespace.
     UnknownPlaceToCreate,
+    /// A permission over the instance for the token of somebody who isn't an
+    /// instance admin. It would do nothing now, and everything it says from the
+    /// moment its owner was made one, who may no longer know that it is there.
+    OwnerNotAdmin,
 }
 
 impl fmt::Display for GrantError {
@@ -141,6 +145,10 @@ impl fmt::Display for GrantError {
             GrantError::UnknownPlaceToCreate => write!(
                 f,
                 "a token only makes repos in groups its owner owns and in their own personal namespace"
+            ),
+            GrantError::OwnerNotAdmin => write!(
+                f,
+                "only the token of an instance admin may have permissions over the instance"
             ),
             GrantError::NoApiScope => write!(f, "an API token needs at least one scope"),
             GrantError::NoRepoForScope => write!(

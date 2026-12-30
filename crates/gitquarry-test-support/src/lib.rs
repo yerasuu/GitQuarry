@@ -415,3 +415,41 @@ pub async fn stored_running_groups(backend: &dyn Backend, cipher: &Cipher, uid: 
         .unwrap();
     assert_eq!(stored, Cas::Ok);
 }
+
+/// Makes `username` an instance admin, or no longer one, as `/_users` does.
+pub async fn set_admin(ctx: &AppContext, username: &str, is_admin: bool) {
+    use gitquarry_core::auth::access;
+    let backend = ctx.backend();
+    let (stored, etag) = access::get_user(backend.as_ref(), &ctx.cipher, username)
+        .await
+        .expect("reading the test account");
+    let mut account = stored.expect("the test account exists");
+    account.is_admin = is_admin;
+    let put = access::put_user(backend.as_ref(), &ctx.cipher, &account, etag.as_deref()).await;
+    assert_eq!(put.expect("storing the test account"), Cas::Ok);
+}
+
+/// `pat::create_api` for an owner who is an instance admin while the token is made,
+/// and afterwards whatever they were: the only way for anybody else to have a token
+/// with permissions over the instance.
+pub async fn token_made_as_admin(
+    ctx: &AppContext,
+    owner: &Uid,
+    label: &str,
+    repos: std::collections::BTreeMap<Uid, gitquarry_core::auth::entities::Permission>,
+    grant: ApiGrant,
+    lifetime: gitquarry_core::auth::domain::pat::Lifetime,
+) -> anyhow::Result<Option<(PersonalAccessToken, String)>> {
+    use gitquarry_core::auth::{access, domain::pat};
+    let demoted = access::resolve_user_uid(ctx.latest_backend().as_ref(), &ctx.cipher, owner)
+        .await?
+        .filter(|user| !user.is_admin);
+    if let Some(user) = &demoted {
+        set_admin(ctx, &user.username, true).await;
+    }
+    let made = pat::create_api(ctx, owner, label, repos, grant, lifetime).await;
+    if let Some(user) = &demoted {
+        set_admin(ctx, &user.username, false).await;
+    }
+    made
+}

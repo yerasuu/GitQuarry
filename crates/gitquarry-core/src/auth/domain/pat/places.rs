@@ -1,13 +1,14 @@
 //! The groups and the personal namespace a token names
 //! ([`PersonalAccessToken::namespaces`]): which it may be given, which it covers
-//! of another's, and which repos they hold.
+//! of another's, and which repos they hold; and the other refusals of a token
+//! that depend on what it had before or on what its owner is now.
 
 use super::GrantError;
 use crate::app::AppContext;
 use crate::auth::access;
 use crate::auth::domain::group;
 use crate::auth::entities::{Group, Permission, PersonalAccessToken};
-use crate::auth::token_permissions::CreateIn;
+use crate::auth::token_permissions::{CreateIn, Place};
 use crate::storage::entities::OwnerRef;
 use crate::storage::settings;
 use crate::storage::uid::Uid;
@@ -45,9 +46,10 @@ async fn group_in_reach(ctx: &AppContext, token: &PersonalAccessToken, place: &U
         .flatten())
 }
 
-/// What the places of `after` add to what `before` had (`None`: a new token) and
-/// it can't be given. What it already had is left alone, or a token whose owner
-/// left one group could no longer be narrowed.
+/// What `after` adds, of places, ceilings and permissions over the instance, to
+/// what `before` had (`None`: a new token) and it can't be given. What it already
+/// had is left alone, or a token whose owner left one group could no longer be
+/// narrowed.
 ///
 /// # Errors
 ///
@@ -57,6 +59,9 @@ pub(super) async fn refusal(
     before: Option<&PersonalAccessToken>,
     after: &PersonalAccessToken,
 ) -> Result<Option<GrantError>> {
+    if outranks_owner(ctx, before, after).await? {
+        return Ok(Some(GrantError::OwnerNotAdmin));
+    }
     let had = |place: &Uid| before.and_then(|before| before.namespaces.get(place)).copied();
     let count = after.namespaces.len();
     if count > MAX_PLACES_PER_TOKEN && before.is_none_or(|before| before.namespaces.len() < count) {
@@ -82,6 +87,29 @@ pub(super) async fn refusal(
     Ok(confined_in_place(ctx, before, after)
         .await?
         .then_some(GrantError::PathRepoInPlace))
+}
+
+/// Whether `after` has a permission over the instance that `before` didn't, or at a
+/// higher level, and an owner who isn't an instance admin now.
+async fn outranks_owner(
+    ctx: &AppContext,
+    before: Option<&PersonalAccessToken>,
+    after: &PersonalAccessToken,
+) -> Result<bool> {
+    let held = |token: &PersonalAccessToken| {
+        let grant = token.api.as_ref().map(|grant| grant.translated().into_owned());
+        grant.unwrap_or_default().permissions
+    };
+    let had = before.map(held).unwrap_or_default();
+    let gains = held(after)
+        .iter()
+        .any(|(subject, level)| subject.place() == Place::Instance && had.get(subject) < Some(level));
+    if !gains {
+        return Ok(false);
+    }
+    // Past the cache, which may still have an admin who has just been demoted.
+    let owner = access::resolve_user_uid(ctx.latest_backend().as_ref(), &ctx.cipher, &after.owner_uid).await?;
+    Ok(!owner.is_some_and(|owner| owner.is_admin))
 }
 
 /// Whether `after` names a place to make repos in, which `before` didn't, where

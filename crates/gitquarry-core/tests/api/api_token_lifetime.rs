@@ -71,10 +71,11 @@ impl Env {
             ..ApiGrant::default()
         };
         let repos = BTreeMap::from([(self.proj.clone(), Permission::Reporter)]);
-        let (token, secret) = domain::pat::create_api(&self.ctx, &self.owner, "agent", repos, grant, lifetime)
-            .await
-            .unwrap()
-            .unwrap();
+        let (token, secret) =
+            gitquarry_test_support::token_made_as_admin(&self.ctx, &self.owner, "agent", repos, grant, lifetime)
+                .await
+                .unwrap()
+                .unwrap();
         Token {
             uid: token.uid,
             bearer: format!("Bearer {secret}"),

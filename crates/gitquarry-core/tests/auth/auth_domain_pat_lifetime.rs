@@ -57,7 +57,7 @@ async fn create(
         ..ApiGrant::default()
     };
     Ok(
-        domain::pat::create_api(ctx, owner, "agent", scopes.clone(), grant, lifetime)
+        gitquarry_test_support::token_made_as_admin(ctx, owner, "agent", scopes.clone(), grant, lifetime)
             .await?
             .unwrap(),
     )
@@ -109,7 +109,7 @@ async fn create_with(
         scopes: BTreeSet::from([scope]),
         ..ApiGrant::default()
     };
-    let made = domain::pat::create_api(ctx, owner, "ops", scopes.clone(), grant, lifetime).await?;
+    let made = gitquarry_test_support::token_made_as_admin(ctx, owner, "ops", scopes.clone(), grant, lifetime).await?;
     Ok(made.unwrap().0)
 }
 

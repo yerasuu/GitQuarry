@@ -81,7 +81,7 @@ impl Env {
     }
 
     async fn granted(&self, owner: &User, grant: ApiGrant) -> (Uid, String) {
-        let made = domain::pat::create_api(
+        let made = gitquarry_test_support::token_made_as_admin(
             &self.ctx,
             &owner.uid,
             "agent",

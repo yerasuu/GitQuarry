@@ -187,10 +187,11 @@ async fn a_token_opens_nothing_once_a_move_dropped_its_owners_grant() {
         .await
         .unwrap()
         .unwrap();
-    let (_token, api) = domain::pat::create_api(&ctx, &bob, "api", scopes, grant, Lifetime::Default)
-        .await
-        .unwrap()
-        .unwrap();
+    let (_token, api) =
+        gitquarry_test_support::token_made_as_admin(&ctx, &bob, "api", scopes, grant, Lifetime::Default)
+            .await
+            .unwrap()
+            .unwrap();
     let base = serve(Arc::clone(&ctx)).await;
     // Used before the move, so that nothing remembered from then lets it in.
     assert_eq!(fetch_refs(&base, "alice/proj", &git).await, StatusCode::OK);
@@ -375,10 +376,11 @@ async fn an_api_token_is_refused_over_git_http() {
         scopes: ApiScope::ALL.into_iter().collect(),
         ..ApiGrant::default()
     };
-    let (_token, secret) = domain::pat::create_api(&ctx, &owner_uid, "agent", scopes, grant, Lifetime::Default)
-        .await
-        .unwrap()
-        .unwrap();
+    let (_token, secret) =
+        gitquarry_test_support::token_made_as_admin(&ctx, &owner_uid, "agent", scopes, grant, Lifetime::Default)
+            .await
+            .unwrap()
+            .unwrap();
     let base = serve(Arc::clone(&ctx)).await;
 
     assert_eq!(whoami(&ctx, &secret).await, axum::http::StatusCode::OK);

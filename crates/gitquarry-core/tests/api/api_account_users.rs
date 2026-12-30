@@ -77,7 +77,7 @@ impl Env {
             scopes: scopes.iter().copied().collect(),
             ..ApiGrant::default()
         };
-        domain::pat::create_api(
+        gitquarry_test_support::token_made_as_admin(
             &self.ctx,
             &owner.uid,
             "agent",

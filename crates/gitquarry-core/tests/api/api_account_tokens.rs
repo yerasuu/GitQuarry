@@ -77,10 +77,11 @@ impl Env {
             paths,
             ..ApiGrant::default()
         };
-        let (token, secret) = domain::pat::create_api(&self.ctx, owner, "agent", repos, grant, Lifetime::Default)
-            .await
-            .unwrap()
-            .unwrap();
+        let (token, secret) =
+            gitquarry_test_support::token_made_as_admin(&self.ctx, owner, "agent", repos, grant, Lifetime::Default)
+                .await
+                .unwrap()
+                .unwrap();
         Token { uid: token.uid, secret }
     }
 

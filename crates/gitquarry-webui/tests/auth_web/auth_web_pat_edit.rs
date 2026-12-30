@@ -85,10 +85,11 @@ impl Env {
             .map(|repo| (repo.clone(), Permission::Developer))
             .collect();
         let owner = self.uid_of("alice").await;
-        let (token, _) = pat::create_api(&self.ctx, &owner, "agent", repos, grant, Lifetime::Default)
-            .await
-            .unwrap()
-            .unwrap();
+        let (token, _) =
+            gitquarry_test_support::token_made_as_admin(&self.ctx, &owner, "agent", repos, grant, Lifetime::Default)
+                .await
+                .unwrap()
+                .unwrap();
         token
     }
 

@@ -173,10 +173,17 @@ async fn an_api_token_reaches_no_git_endpoint_whatever_its_scope() {
             ..ApiGrant::default()
         };
         let repos = server.repos(Permission::Owner);
-        let (_, secret) = pat::create_api(&server.ctx, &server.alice, "agent", repos, grant, Lifetime::Default)
-            .await
-            .unwrap()
-            .unwrap();
+        let (_, secret) = gitquarry_test_support::token_made_as_admin(
+            &server.ctx,
+            &server.alice,
+            "agent",
+            repos,
+            grant,
+            Lifetime::Default,
+        )
+        .await
+        .unwrap()
+        .unwrap();
         let answers = server.answers(&secret, [127, 0, 2, n as u8 + 1]).await;
         assert!(
             answers.iter().all(|&status| status == StatusCode::UNAUTHORIZED),

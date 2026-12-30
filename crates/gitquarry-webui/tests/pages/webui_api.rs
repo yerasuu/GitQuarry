@@ -6,7 +6,6 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use gitquarry_core::api::limits::ApiLimits;
 use gitquarry_core::app::AppContext;
-use gitquarry_core::auth::domain;
 use gitquarry_core::auth::domain::pat::Lifetime;
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission};
 use gitquarry_core::config::ApiSection;
@@ -57,7 +56,7 @@ async fn the_web_ui_router_applies_the_api_rate_limit() {
         scopes: ApiScope::ALL.into_iter().collect(),
         ..ApiGrant::default()
     };
-    let (_, secret) = domain::pat::create_api(
+    let (_, secret) = gitquarry_test_support::token_made_as_admin(
         &ctx,
         &alice.uid,
         "agent",

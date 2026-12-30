@@ -8,7 +8,7 @@ use gitquarry_core::auth::token_permissions::CreateIn;
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::{audit, settings};
 use gitquarry_test_support::namespaces::group_of;
-use gitquarry_test_support::{PASSWORD, Page, Session, ctx, send, user};
+use gitquarry_test_support::{PASSWORD, Page, Session, ctx, send, set_admin, user};
 use std::sync::Arc;
 
 /// `/_account/pat` as `session` sees it, which has to render.
@@ -677,6 +677,7 @@ async fn an_absent_maximum_offers_a_year_and_no_token_without_an_expiry() {
 async fn an_admin_token_lives_thirty_days_by_default_and_warns() {
     let dir = tempfile::tempdir().unwrap();
     let (app, session, ctx) = app_with_max(dir.path(), None).await;
+    set_admin(&ctx, "alice", true).await;
     assert!(
         pat_page(&app, &session)
             .await
