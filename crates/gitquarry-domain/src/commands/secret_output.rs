@@ -19,7 +19,7 @@ pub const USAGE: &str = "\
 A command that makes a secret needs one of these, or it does nothing:
   --out FILE  write it to a new file only you can read (mode 0600) and print
               the path; an existing file or a symlink is refused
-  --copy      put it on the clipboard (wl-copy, xclip, xsel or pbcopy)
+  --copy      put it on the clipboard (wl-copy, xclip or xsel)
   --show      print it on stdout, also when stdout is redirected";
 
 /// A clipboard tool that hangs on a display that isn't answering.
@@ -191,10 +191,7 @@ pub struct Clipboard {
 impl Clipboard {
     async fn find() -> Result<Self> {
         let set = |name| std::env::var_os(name).is_some_and(|value| !value.is_empty());
-        let mut candidates: Vec<(&str, &'static [&'static str])> = Vec::with_capacity(4);
-        if cfg!(target_os = "macos") {
-            candidates.push(("pbcopy", &[]));
-        }
+        let mut candidates: Vec<(&str, &'static [&'static str])> = Vec::with_capacity(3);
         if set("WAYLAND_DISPLAY") {
             candidates.push(("wl-copy", &[]));
         }
@@ -212,7 +209,7 @@ impl Clipboard {
         }
         bail!(
             "--copy found no clipboard it can write: it needs wl-copy under Wayland, xclip or xsel under X11, \
-             or pbcopy on macOS, and a session to talk to. Use --out FILE or --show; nothing was done"
+             and a session to talk to. Use --out FILE or --show; nothing was done"
         )
     }
 

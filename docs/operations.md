@@ -183,7 +183,7 @@ of these, and without one changes nothing, also when stdout is redirected:
 | Flag | What happens |
 | --- | --- |
 | `--out FILE` | The secret is written to a new file, mode 0600, and stdout gets only the path. A file that exists, or a symlink, is refused |
-| `--copy` | The secret goes to the clipboard through `wl-copy`, `xclip`, `xsel` or `pbcopy`, and stdout says `copied`. Without a clipboard that works, nothing is done. Trying it empties the clipboard |
+| `--copy` | The secret goes to the clipboard through `wl-copy`, `xclip` or `xsel`, and stdout says `copied`. Without a clipboard that works, nothing is done. Trying it empties the clipboard |
 | `--show` | The secret is printed on stdout. A script that captures it needs this |
 
 If the secret can't be delivered, a new token or webhook is removed again and a webhook keeps its old secret. 2FA
