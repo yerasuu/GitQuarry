@@ -2,7 +2,10 @@
 //! (tracker plan #531, section G), answered by core over `gitquarry-tracker`'s
 //! loopback API through [`crate::tracker_client`].
 //!
-//! Every endpoint here opens a [`Gate`] first. It checks the token's
+//! What the issues can be, their labels, states, priorities and kinds, and the
+//! board's columns take another permission and another gate, [`settings::Gate`].
+//!
+//! Every other endpoint here opens a [`Gate`] first. It checks the token's
 //! `issues` permission, then the repo under [`Area::Tracker`], whose ceiling
 //! is independent of the others, so an `issues:write` token files issues on a
 //! repo it can't push to; then that `[tracker]` is configured at all. A
@@ -28,10 +31,13 @@
 //! value from the request.
 
 mod board;
+mod columns;
 mod issues;
 mod milestones;
+mod settings;
 
 pub(in crate::api) use board::{add_card, move_card, remove_card, view_board};
+pub(in crate::api) use columns::{add_column, edit_column, list_columns, remove_column};
 pub(in crate::api) use issues::{
     MAX_OPERATIONS, Status, add_comment, batch, close, create, delete_comment, edit, edit_comment, edit_related, kinds,
     list, list_comments, list_merges, list_related, reopen, timeline, view,
@@ -39,6 +45,8 @@ pub(in crate::api) use issues::{
 pub(in crate::api) use milestones::{
     close_milestone, create_milestone, edit_milestone, list_milestones, reopen_milestone, view_milestone,
 };
+
+pub(in crate::api) use settings::{update_settings, view_settings};
 
 use super::audit;
 use super::auth::{ApiPrincipal, Area};

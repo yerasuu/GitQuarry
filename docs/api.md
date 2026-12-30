@@ -82,6 +82,7 @@ answer has them as `permissions`, `{"contents": "write", "issues": "read"}` bein
 | `fork:write` | Forking, with `contents:read` |
 | `settings:write` | The repo's description, making it private and archiving it |
 | `rules:write` | Its [rules and default branch](#rules-and-default-branch), to read and to change |
+| `tracker_settings:write` | The [labels, states, priorities and kinds](#what-issues-can-be) of its issues and the board's columns, to read and to change |
 | `repo:create` | [Creating repos](#creating-repos) |
 | `packages:read`, `packages:write` | [Packages](#packages) of the owner's namespaces, or of some of them |
 | `profile:read`, `profile:write` | The owner's own account |
@@ -89,7 +90,7 @@ answer has them as `permissions`, `{"contents": "write", "issues": "read"}` bein
 | `groups:read`, `groups:write` | The groups the owner is in; [managing them](#managing-groups) |
 | `admin_*` | [Administering the instance](#administering-the-instance) |
 
-`tracker_settings:write`, `webhooks:*` and `members:*`
+`webhooks:*` and `members:*`
 are names no request asks for yet, so no token can be given them: the web form
 doesn't offer them, and a `PATCH` that adds one is `invalid_parameter`. A token
 that already has one keeps it through other edits, and can lose it. The OpenAPI
@@ -607,7 +608,8 @@ API changes or deletes an entry. What a token itself did is in its own trail,
 
 On an instance with `[tracker]`, `/_api/v1/repos/{uid}/tracker` is the
 repo's issue tracker, answered through `gitquarry-tracker`. Its endpoints
-need `issues:read` to read and `issues:write` to change anything, and no
+need `issues:read` to read and `issues:write` to change anything, but for
+[what issues can be](#what-issues-can-be), and no
 other permission reaches them: each caps a token independently, so an
 `issues:write` token can file issues on a repo it can't push to. A
 token's ceiling on the repo and its owner's permission still apply, and a
@@ -636,6 +638,9 @@ request field can name another one.
 | `POST /_api/v1/repos/{uid}/board/columns/{column}/cards` | Put a card at the end of a column: `{type: "issue"\|"merge_request", number}` or `{type: "note", text}` |
 | `POST /_api/v1/repos/{uid}/board/cards/{card_id}/move` | Move a card `{column, position}` |
 | `DELETE /_api/v1/repos/{uid}/board/cards/{card_id}` | Take a card off the board |
+| `GET`, `PATCH /_api/v1/repos/{uid}/tracker/settings` | Its labels, states, priorities and kinds (`tracker_settings:write`, [below](#what-issues-can-be)) |
+| `GET`, `POST /_api/v1/repos/{uid}/board/columns` | The board's columns without their cards; add one `{name, bound_state, wip_limit}` (`tracker_settings:write`) |
+| `PATCH`, `DELETE /_api/v1/repos/{uid}/board/columns/{column}` | Change or move one `{name, bound_state, wip_limit, position}`; remove one without cards (`tracker_settings:write`) |
 
 Reading needs `issues:read` and reporter on the repo; every write needs
 `issues:write` and developer (the lower of the token's ceiling and its
@@ -792,8 +797,7 @@ audited as `milestone.create`, `milestone.edit`, `milestone.close` and
 The board is one answer, not pages: at most 16 columns and 200 cards, whose
 notes hold at most 240 KiB in all. A board never changed has four columns,
 "To do", "In progress", "In review" (bound to the workflow state `open`) and
-"Done" (bound to `closed`). The API doesn't manage columns (the web UI does),
-so `{column}` is a column's `index` from the read. Every card write answers the board as it is after it, since that is
+"Done" (bound to `closed`). `{column}` is a column's `index` from the read. Every card write answers the board as it is after it, since that is
 where the new card's `id` is; an issue or merge request may be on the
 board once, a note any number of times. The board has no `ETag`: the
 tracker writes it whole and refuses a write that lost a race as
@@ -808,6 +812,44 @@ tracker endpoint is `tracker_unavailable` (503), after the token and the
 repo are checked. A refusal from the tracker keeps its meaning:
 `invalid_parameter`, `not_found`, `forbidden`, or `edit_conflict` when
 the issue changed since it was read.
+
+### What issues can be
+
+`GET /_api/v1/repos/{uid}/tracker/settings` answers the labels, states, priorities
+and kinds the repo's issues can have, the defaults where it has none of its own, and
+`PATCH` changes the lists it is given, all in one write:
+
+| Field | Each entry |
+| --- | --- |
+| `labels` | `{name, color}`, with a color such as `#d73a4a` and no comma in the name; up to 500, answered by name |
+| `states` | `{id, name, terminal}`, in order; an issue in a `terminal` one is closed. Up to 32, at least one of each sort |
+| `priorities` | `{id, name}`, the highest first; up to 16 |
+| `kinds` | `{id, name, level}`, `level` being 1 (the highest) to 16, or `null`; up to 16 |
+
+- They and the board's columns need the `tracker_settings:write` permission, which no
+  older scope includes, also to read them, and from the token and its owner both what
+  the web asks: maintainer for the lists, developer for the columns. A token confined
+  to paths in the repo is refused (`forbidden`).
+- A list takes the place of the whole one: send the entries to keep too. An `id` is up
+  to 32 lowercase letters, digits and `-`, and is what the issues hold; a `name` is
+  free to change. `[]` puts the priorities or the kinds back on the defaults.
+- A state, priority or kind that some issue has can't be dropped, nor such a state
+  change its `terminal`: that is `invalid_parameter`, and nothing is written. Without
+  `[tracker]` every one there counts as held. A label can go; the issues keep its name.
+- The columns are answered as a list of `{index, name, bound_state, wip_limit}`, after
+  a write too. `bound_state` is the `id` of a state, or `null`; `wip_limit` is 1 to
+  999, or `null`, and refuses no card. A column added is the last one; `position` moves
+  one, with its cards. One that has cards can't be removed.
+- `ETag` and `If-Match` work as on the repo itself, but only a change of these makes a
+  new `ETag`, not a push. A column is known by its `index` alone, so send the `ETag`
+  you read it with. A change that lands meanwhile is `edit_conflict`.
+- The lists can be changed on an archived repo, as on the web; the columns can't
+  (`forbidden`).
+- Each change is in the audit log under the name the web uses: `repo.set_labels`,
+  `repo.set_workflow_states`, `repo.set_issue_priorities`, `repo.set_issue_kinds`,
+  `board.add_column`, `board.rename_column`, `board.column_settings`,
+  `board.move_column` and `board.remove_column`. `?dry_run=true` checks all of the
+  above and answers what there would be.
 
 ### Searching across repos
 

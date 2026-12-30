@@ -538,6 +538,21 @@ pub async fn add_board_column(tracker: &TrackerLink, uid: &Uid, name: &str) -> R
     .await
 }
 
+/// Makes `columns` the board's columns in one write, if it still has `expected`.
+pub async fn replace_board_columns(
+    tracker: &TrackerLink,
+    uid: &Uid,
+    expected: Vec<BoardColumnFields>,
+    columns: Vec<PlacedBoardColumn>,
+) -> Result<bool> {
+    post(
+        tracker,
+        endpoint(tracker, uid, &["board", "columns", "replace"])?,
+        &ReplaceBoardColumnsRequest { expected, columns },
+    )
+    .await
+}
+
 pub async fn rename_board_column(tracker: &TrackerLink, uid: &Uid, column_index: usize, name: &str) -> Result<bool> {
     post(
         tracker,

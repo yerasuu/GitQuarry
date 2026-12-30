@@ -158,6 +158,10 @@ pub fn router(state: Arc<TrackerState>) -> Router {
         .route("/_internal/board", get(board::handler_board_get))
         .route("/_internal/board/columns", post(board::handler_board_add_column))
         .route(
+            "/_internal/board/columns/replace",
+            post(board::handler_board_replace_columns),
+        )
+        .route(
             "/_internal/board/columns/{column_index}/rename",
             post(board::handler_board_rename_column),
         )

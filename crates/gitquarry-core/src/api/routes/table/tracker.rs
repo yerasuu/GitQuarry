@@ -1,9 +1,9 @@
 use super::{CURSOR, LIMIT, PAGE_QUERY};
-use crate::api::routes::Access::Tracker;
+use crate::api::routes::Access::{Repo, Tracker};
 use crate::api::routes::Kind::{OneOf, Text};
 use crate::api::routes::{Answer, Body, Op, Param, Route};
 use crate::api::tracker;
-use crate::auth::entities::Permission::{Developer, Reporter};
+use crate::auth::entities::Permission::{Developer, Maintainer, Reporter};
 
 const ISSUES_QUERY: &[Param] = &[
     Param::optional(
@@ -418,6 +418,99 @@ pub(super) fn tracker_routes() -> Vec<Route> {
                         "The issue or merge request it showed is left as it is. Answers the board.",
                     )
                     .needs(write),
+            ],
+        ),
+    ]
+}
+
+const UPDATE_SETTINGS: &str = "The lists given, in one write, the rest left as they are; each takes the place of the \
+whole one, so name what is to stay too. An `id` is what the issues hold, a `name` is free to change. A state, priority \
+or kind that some issue has is never dropped, nor a state made to close issues or to stop closing them; without an \
+issue tracker to ask, every one there is counts as held. An empty `priorities` or `kinds` goes back to the defaults. An \
+archived repo takes it too. A change landing between this request's read and its write is `edit_conflict`, never \
+overwritten. A token confined to paths in the repo can't.";
+
+const COLUMN_WRITE: &str = "An archived repo refuses it (`forbidden`). A column is addressed by its position, so send \
+the `ETag` of the read in `If-Match`; a change landing after that is `precondition_failed` or `edit_conflict`. Answers \
+the board's columns, without their cards.";
+
+pub(super) fn settings_routes() -> Vec<Route> {
+    let develops = Tracker("tracker_settings:write", Developer);
+    vec![
+        Route::new(
+            "/repos/{uid}/tracker/settings",
+            "repo.tracker_settings",
+            vec![
+                Op::get(
+                    "get_tracker_settings",
+                    tracker::view_settings,
+                    Answer::json("TrackerSettings").etag(),
+                )
+                .doc(
+                    "View what issues can be",
+                    "The repo's labels, and the workflow states, priorities and kinds in effect, the defaults where \
+                     it has none of its own, with an `ETag` that `If-Match` on its `PATCH` takes back. A token \
+                     confined to paths in the repo can't.",
+                )
+                .needs(Repo("tracker_settings:write", Maintainer)),
+                Op::patch(
+                    "update_tracker_settings",
+                    tracker::update_settings,
+                    Answer::json("TrackerSettings").etag(),
+                )
+                .doc("Change what issues can be", UPDATE_SETTINGS)
+                .needs(Tracker("tracker_settings:write", Maintainer))
+                .body(Body::Json("TrackerSettingsUpdate"))
+                .if_match(),
+            ],
+        ),
+        Route::new(
+            "/repos/{uid}/board/columns",
+            "board.columns",
+            vec![
+                Op::get(
+                    "list_board_columns",
+                    tracker::list_columns,
+                    Answer::json("BoardColumns").etag(),
+                )
+                .doc(
+                    "List the board's columns",
+                    "In order, without their cards, with an `ETag` that `If-Match` on a write to them takes back. A \
+                     token confined to paths in the repo can't.",
+                )
+                .needs(develops),
+                Op::post(
+                    "add_board_column",
+                    tracker::add_column,
+                    Answer::json("BoardColumns").created().etag(),
+                )
+                .doc("Add a column", COLUMN_WRITE)
+                .needs(develops)
+                .body(Body::Json("BoardColumnCreate"))
+                .if_match(),
+            ],
+        ),
+        Route::new(
+            "/repos/{uid}/board/columns/{column}",
+            "board.column",
+            vec![
+                Op::patch(
+                    "update_board_column",
+                    tracker::edit_column,
+                    Answer::json("BoardColumns").etag(),
+                )
+                .doc("Change or move a column", COLUMN_WRITE)
+                .needs(develops)
+                .body(Body::Json("BoardColumnUpdate"))
+                .if_match(),
+                Op::delete(
+                    "remove_board_column",
+                    tracker::remove_column,
+                    Answer::json("BoardColumns").etag(),
+                )
+                .doc("Remove a column without cards", COLUMN_WRITE)
+                .needs(develops)
+                .if_match(),
             ],
         ),
     ]

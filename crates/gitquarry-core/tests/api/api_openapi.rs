@@ -36,7 +36,7 @@ struct Fixture {
 }
 
 /// `alice/proj` with one commit on `main`, and a token naming it with every
-/// scope and `rules:write`, which none has, under a rate limit no test here reaches.
+/// scope and `rules:write` and `tracker_settings:write`, which none has, under a rate limit no test here reaches.
 async fn fixture(dir: &Path) -> Fixture {
     let section = ApiSection {
         requests_per_minute: 1200,
@@ -61,6 +61,7 @@ async fn fixture(dir: &Path) -> Fixture {
     };
     let mut grant = grant.translated().into_owned();
     grant.permissions.insert(Subject::Rules, Level::Write);
+    grant.permissions.insert(Subject::TrackerSettings, Level::Write);
     let repos = BTreeMap::from([(resolved.uid.clone(), Permission::Owner)]);
     let secret =
         gitquarry_test_support::token_made_as_admin(&ctx, &alice.uid, "agent", repos, grant, Lifetime::Default)
@@ -456,6 +457,8 @@ async fn the_schemas_hold_the_fields_the_answers_send() {
     same_fields(&spec, "Whoami", &whoami);
     same_fields(&spec, "Repo", &fixture.get(&repo).await);
     same_fields(&spec, "Rules", &fixture.get(&format!("{repo}/rules")).await);
+    let settings = fixture.get(&format!("{repo}/tracker/settings")).await;
+    same_fields(&spec, "TrackerSettings", &settings);
     let list = fixture.get("/_api/v1/repos").await;
     same_fields(&spec, "RepoPage", &list);
     same_fields(&spec, "Repo", &list["items"][0]);

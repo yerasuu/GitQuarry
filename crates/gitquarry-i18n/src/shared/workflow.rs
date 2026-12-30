@@ -12,8 +12,8 @@ msg!(invalid_id(id: &str) {
     Locale::En => "invalid state id (a-z, 0-9 and '-', max 32): {id}",
 });
 msg!(invalid_name(id: &str) {
-    Locale::Es => "nombre inválido para el estado \"{id}\" (vacío, demasiado largo o con caracteres de control)",
-    Locale::En => "invalid name for state \"{id}\" (empty, too long, or with control characters)",
+    Locale::Es => "nombre inválido para el estado \"{id}\" (vacío, demasiado largo, con espacios alrededor, \"|\" o caracteres de control)",
+    Locale::En => "invalid name for state \"{id}\" (empty, too long, or with spaces around it, \"|\" or control characters)",
 });
 msg!(duplicate_id(id: &str) {
     Locale::Es => "el id de estado \"{id}\" aparece más de una vez",

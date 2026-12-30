@@ -130,6 +130,7 @@ pub(super) fn all() -> Map<String, Value> {
         .chain(refs::refs())
         .chain(releases::releases())
         .chain(tracker::tracker())
+        .chain(tracker::settings())
         .chain(packages::packages())
         .chain(search::search())
         .chain(tokens::tokens())

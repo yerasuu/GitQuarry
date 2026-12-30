@@ -197,8 +197,7 @@ pub const CATALOGUE: &[Entry] = {
             Write,
             Some(Maintainer),
             Sensitive,
-        )
-        .unavailable(),
+        ),
         entry("webhooks:read", Subject::Webhooks, Read, Some(Maintainer), Sensitive).unavailable(),
         entry("webhooks:write", Subject::Webhooks, Write, Some(Maintainer), Sensitive).unavailable(),
         entry("members:read", Subject::Members, Read, Some(Maintainer), Sensitive).unavailable(),
