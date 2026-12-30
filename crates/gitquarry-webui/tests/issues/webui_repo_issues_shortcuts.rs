@@ -1,7 +1,7 @@
 #![cfg(feature = "tracker")]
 //! The keyboard shortcuts of the issue pages: the server renders the targets
 //! (`data-shortcut`) and the help panel in the viewer's language, and
-//! `app.js` only binds to them.
+//! `issue.js` only binds to them.
 
 use axum::http::StatusCode;
 use gitquarry_test_support::{Session, TrackerFixture, tracker_fixture};
@@ -77,10 +77,10 @@ async fn the_new_issue_form_carries_the_help_panel_without_a_search_row() {
 }
 
 #[tokio::test]
-async fn app_js_binds_to_the_rendered_help_panel_and_targets() {
+async fn issue_js_binds_to_the_rendered_help_panel_and_targets() {
     let f = tracker_fixture(&[]).await;
     let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
-    let script = Session::get_as(&app, "/_assets/app.js", None).await;
+    let script = Session::get_as(&app, "/_assets/issue.js", None).await;
     assert_eq!(script.status, StatusCode::OK);
     assert!(script.body.contains("issue-shortcuts"), "{}", script.body);
     assert!(script.body.contains("data-shortcut"), "{}", script.body);

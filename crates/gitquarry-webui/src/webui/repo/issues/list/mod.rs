@@ -188,7 +188,7 @@ pub async fn render_issues_list(
                 }
             }
         }
-        (super::shortcuts::help_panel(repo_name, super::shortcuts::Shortcuts { new: logged_in, search: true, edit: false }, locale))
+        (super::shortcuts::help_panel(repo_name, super::shortcuts::Shortcuts { new: logged_in, search: true, ..Default::default() }, locale))
     }
     .into_string())
 }

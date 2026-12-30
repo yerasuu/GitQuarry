@@ -75,7 +75,7 @@ impl Sidebar<'_> {
             section class="sidebar-field" id=(id) {
                 h3 class="sidebar-field-title" { (heading) }
                 @if let Some(picker) = picker {
-                    details class="picker" {
+                    details class="picker" data-shortcut=[id.strip_prefix("sidebar-").filter(|n| matches!(*n, "assignees" | "labels"))] {
                         summary title=(t::sidebar_edit_field(self.locale, heading)) {
                             span class="sidebar-field-value" { (value) }
                             span class="picker-pencil" { (icons::pencil()) }

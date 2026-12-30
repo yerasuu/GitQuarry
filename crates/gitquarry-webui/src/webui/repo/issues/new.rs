@@ -146,7 +146,7 @@ pub fn render_new_issue_form(page: &NewIssuePage<'_>, headers: &HeaderMap, local
             }
             (render_fields(page, &choices, locale))
         }
-        (shortcuts::help_panel(repo_name, shortcuts::Shortcuts { new: true, search: false, edit: false }, locale))
+        (shortcuts::help_panel(repo_name, shortcuts::Shortcuts { new: true, submit: true, ..Default::default() }, locale))
         (composer::composer_script(locale))
     }
 }

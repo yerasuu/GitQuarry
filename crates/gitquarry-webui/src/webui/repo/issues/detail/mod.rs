@@ -138,6 +138,9 @@ pub async fn render_issue_detail(
         new: logged_in,
         search: false,
         edit: can_manage,
+        pickers: can_manage && !editing,
+        comment: logged_in && can_comment && !editing,
+        submit: logged_in,
     };
 
     Ok(html! {

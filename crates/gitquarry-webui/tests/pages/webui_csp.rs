@@ -142,6 +142,7 @@ async fn every_kind_of_response_carries_the_policy() {
     for path in [
         "/_license",
         "/_assets/app.js",
+        "/_assets/issue.js",
         "/_raw/plain/acme/missing",
         "/acme/missing",
     ] {
