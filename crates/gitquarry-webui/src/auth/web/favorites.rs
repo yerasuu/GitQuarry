@@ -23,7 +23,7 @@
 
 use super::login;
 use crate::webui::PreEscaped;
-use crate::webui::repo::{can_list_repo, require_writable_repo};
+use crate::webui::repo::{Purpose, can_list_repo, writable_repo};
 use crate::webui::{
     AppError, Flash, State_, account_settings_page, csrf_field, effective_locale, federation_ui_active,
     is_local_redirect, layout_for_viewer, render_flash, require_csrf, require_login, settings_section, url_encode,
@@ -261,25 +261,16 @@ pub(crate) async fn handler_account_favorites_post(
     }
 
     let repo = gitquarry_core::validate::sanitize_path(&form.repo).map_err(AppError::bad_request)?;
-    let Some(resolved) = ctx.resolve_repo(&repo).await? else {
-        return Err(AppError::not_found(anyhow::anyhow!(
-            "{}",
-            gitquarry_i18n::shared::repo::repo_not_found(locale, &repo)
-        )));
-    };
     // Same check `handler_repo` gates viewing with, and same not-found
     // response on failure: without it, any logged-in user could star (and
     // thus fingerprint the existence of) a private repo they have no grant
-    // on — the exists() check above only confirms the repo is in the
-    // bucket, not that this user is allowed to know that. Only gates
+    // on. Only gates
     // *adding* a star: unstarring an entry already in the user's own list
     // isn't a new disclosure (the name is already on their favorites page)
     // and shouldn't leave them unable to clean up a repo they lost access
     // to after starring it.
-    if !me.starred.contains(&resolved.uid) {
-        let (repo_config, _etag) = resolved.remote.get_repo_config().await?;
-        require_writable_repo(&ctx, &headers, &repo, &repo_config, locale).await?;
-    }
+    let purpose = Purpose::Listed(&me.starred);
+    let resolved = writable_repo(&ctx, &headers, &repo, purpose, locale).await?.resolved;
 
     // domain::repo::toggle_star re-reads the user's etag right before
     // writing so we don't stomp a concurrent edit: the CAS fails and we

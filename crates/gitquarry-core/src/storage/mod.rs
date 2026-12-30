@@ -2,6 +2,7 @@ pub mod audit;
 mod auth_cache;
 pub mod commit_sig;
 pub mod entities;
+pub mod even_reads;
 pub mod history;
 pub mod lfs_locks;
 pub mod merge_requests;

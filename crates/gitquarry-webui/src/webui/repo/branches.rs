@@ -4,6 +4,7 @@
 //! hidden form field, not a path segment. No create route — unlike a tag, a
 //! branch only ever comes into existence via a real push.
 
+use super::Purpose;
 use crate::webui::guards::{Tier, guarded};
 use crate::webui::{AppError, State_, effective_locale, repo_link, require_csrf, require_login, url_encode};
 use axum::extract::{Form, Path, State};
@@ -12,6 +13,7 @@ use axum::response::{IntoResponse, Redirect, Response};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::auth::entities::{Permission, User};
 use gitquarry_core::domain;
+use gitquarry_core::domain::repo_lookup::NamedRepo;
 use gitquarry_core::git;
 use gitquarry_core::storage::Cas;
 use gitquarry_core::validate;
@@ -28,19 +30,9 @@ async fn require_write_target(
     locale: gitquarry_i18n::Locale,
 ) -> Result<(ResolvedRepo, String), AppError> {
     let name = validate::sanitize_path(repo).map_err(AppError::bad_request)?;
-    let not_found = || {
-        AppError::not_found(anyhow::anyhow!(
-            "{}",
-            gitquarry_i18n::shared::repo::repo_not_found(locale, &name)
-        ))
-    };
-    let Some(resolved) = ctx.resolve_repo(&name).await? else {
-        return Err(not_found());
-    };
     // Before the permission: a soft-deleted repo keeps its grants for a
     // restore.
-    let (config, _etag) = resolved.remote.get_repo_config().await?;
-    super::require_writable_repo(ctx, headers, &name, &config, locale).await?;
+    let NamedRepo { resolved, config, .. } = super::writable_repo(ctx, headers, &name, Purpose::View, locale).await?;
     let perm =
         gitquarry_core::auth::access::effective_permission_for_user(ctx.backend().as_ref(), &ctx.cipher, me, &name)
             .await?;

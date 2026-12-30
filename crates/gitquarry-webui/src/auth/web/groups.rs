@@ -30,8 +30,10 @@ use crate::webui::{
 use axum::extract::{Form, Query, State};
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Redirect, Response};
+use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain;
+use gitquarry_core::auth::domain::group_lookup;
 use gitquarry_core::auth::entities::{Group, Permission, User};
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{Cas, settings};
@@ -311,7 +313,7 @@ pub(crate) async fn handler_groups_post(
 /// `?`) — those two classes are never something a retry on this same page
 /// can fix, so they keep the full-page treatment.
 async fn apply_groups_action(
-    ctx: &gitquarry_core::app::AppContext,
+    ctx: &AppContext,
     headers: &HeaderMap,
     me: &User,
     form: &GroupsForm,
@@ -324,9 +326,7 @@ async fn apply_groups_action(
             // parent already holds, so managing that parent is enough.
             let parent = match non_empty(form.parent.trim().to_string()) {
                 Some(parent_name) => {
-                    if !access::can_manage_group_for(ctx.backend().as_ref(), &ctx.cipher, &me.username, &parent_name)
-                        .await?
-                    {
+                    if !manages(ctx, me, &parent_name).await? {
                         return Err(AppError::forbidden(anyhow::anyhow!(
                             "{}",
                             gitquarry_i18n::shared::auth::you_dont_manage_group(locale, &parent_name)
@@ -429,7 +429,7 @@ async fn apply_groups_action(
             .await?))
         }
         "set_description" | "set_member" | "remove_member" => {
-            if !access::can_manage_group_for(ctx.backend().as_ref(), &ctx.cipher, &me.username, &form.name).await? {
+            if !manages(ctx, me, &form.name).await? {
                 return Err(AppError::forbidden(anyhow::anyhow!(
                     "{}",
                     gitquarry_i18n::shared::auth::you_dont_manage_group(locale, &form.name)
@@ -467,7 +467,7 @@ async fn apply_groups_action(
 /// leaves in `confirmed` what the confirmation cost, also when it is refused
 /// afterwards.
 async fn apply_group_action(
-    ctx: &gitquarry_core::app::AppContext,
+    ctx: &AppContext,
     headers: &HeaderMap,
     me: &User,
     group: &mut Group,
@@ -889,4 +889,13 @@ fn deleted_member_row(group_name: &str, uid: &Uid, perm: Permission, can_manage:
             }
         }
     }
+}
+
+/// Whether `me` may manage the group called `name`, by the groups on the way to it. One
+/// they don't takes the same reads whether there is such a group or not.
+async fn manages(ctx: &AppContext, me: &User, name: &str) -> anyhow::Result<bool> {
+    let chain = group_lookup::chain_at(ctx, name, me.is_admin, |chain| {
+        access::can_manage_group(Some(me), chain)
+    });
+    Ok(chain.await?.is_some())
 }

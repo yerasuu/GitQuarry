@@ -6,6 +6,7 @@
 
 pub mod authenticator;
 pub mod bucket_reads;
+pub mod counted;
 pub mod crossed;
 pub mod fake_gitea;
 pub mod fake_github;

@@ -24,6 +24,7 @@ mod webui_federation_proxy;
 mod webui_flash;
 mod webui_footer;
 mod webui_health;
+mod webui_hidden_reads;
 mod webui_icons;
 mod webui_identicon;
 mod webui_index_cache;

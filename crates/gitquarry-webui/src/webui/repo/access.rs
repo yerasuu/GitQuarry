@@ -1,13 +1,15 @@
 //! Whether the current request may see, name or change a repo.
 
 use crate::auth::web::login;
-use crate::webui::AppError;
+use crate::webui::{AppError, bootstrap};
 use anyhow::Result;
 use axum::http::HeaderMap;
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::entities::Permission;
+use gitquarry_core::domain::repo_lookup::{Asker, Named, NamedRepo, RepoLookup};
 use gitquarry_core::storage::entities::{RepoConfig, Visibility};
 use gitquarry_core::storage::uid::Uid;
+use std::collections::BTreeSet;
 
 /// `true` if the current request can see the repo `config` is of. A
 /// soft-deleted one is hidden from everyone but an admin, who needs its page
@@ -36,39 +38,135 @@ pub(crate) async fn can_view_repo(
     can_list_repo(ctx, headers, name, config).await
 }
 
-/// Whether the current request may go on to change the repo `config` is of, or
-/// copy it: what every handler of such a write calls before looking at grants.
+/// What the current request gets of the repo it names.
+pub(crate) enum Opened {
+    Repo(Box<NamedRepo>),
+    /// The name is one the repo had before a move, and this is what it is called now.
+    /// Only for whoever may see it named by someone else under that name
+    /// ([`can_list_repo`]): a redirect would tell anyone else that a private repo
+    /// exists and what it is called. An unlisted one is open to whoever has its
+    /// address, and a rename is how that address is taken back, so knowing the
+    /// former one isn't enough.
+    Moved(String),
+    /// No such repo, or none the request may know of.
+    Hidden,
+}
+
+/// What a request opens a repo for, which decides who else gets one that
+/// [`can_view_repo`] doesn't let them see.
+#[derive(Clone, Copy)]
+pub(crate) enum Purpose<'a> {
+    View,
+    /// Its settings: also for the operator before any login exists, and for an owner
+    /// of a soft-deleted repo, who restores it from there.
+    Settings,
+    /// To take it off a list of the caller's own, which has these: they already know
+    /// of a repo in it.
+    Listed(&'a BTreeSet<Uid>),
+}
+
+/// The repo that this request calls `name`, already sanitized. Every page and form
+/// that takes a repo's name finds it here: whatever is [`Opened::Hidden`] took the same
+/// reads ([`RepoLookup::refuse`]), and callers must answer it one way.
 ///
 /// # Errors
 ///
-/// 404 when it can't see the repo ([`can_view_repo`]): a refused write must not
-/// confirm that a private one exists. 400 when the repo is soft-deleted, which
-/// only an admin gets to hear: they see its page to restore or purge it, and
-/// anything else written meanwhile would come back with it unannounced.
-pub(crate) async fn require_writable_repo(
+/// Storage failures, and a damaged repo for whoever may see it.
+pub(crate) async fn open_repo(
     ctx: &AppContext,
     headers: &HeaderMap,
     name: &str,
-    config: &RepoConfig,
+    purpose: Purpose<'_>,
+) -> Result<Opened, AppError> {
+    // Before the lookup, and so for any name.
+    let me = login::current_user(ctx, headers).await;
+    let is_operator = matches!(purpose, Purpose::Settings)
+        && me.is_none()
+        && bootstrap::holds_grant(ctx, headers)
+        && !login::login_enforced(ctx).await;
+    let (mut lookup, named) = RepoLookup::find(ctx, name).await?;
+    match named {
+        Named::Repo(repo) => {
+            let is_open = is_operator
+                || can_view_repo(ctx, headers, name, &repo.config).await?
+                || match (purpose, &me) {
+                    (Purpose::Settings, Some(me)) if repo.config.deleted_at.is_some() => {
+                        lookup.permission(me, &repo).await? >= Some(Permission::Owner)
+                    }
+                    (Purpose::Listed(known), _) => known.contains(&repo.resolved.uid),
+                    (Purpose::View | Purpose::Settings, _) => false,
+                };
+            if is_open {
+                return Ok(Opened::Repo(Box::new(repo)));
+            }
+        }
+        Named::Former(repo) => {
+            let is_listable = match (repo.config.visibility, &me) {
+                (Visibility::Public, _) | (Visibility::Limited, Some(_)) => true,
+                (_, Some(me)) => me.is_admin || lookup.permission(me, &repo).await? >= Some(Permission::Reporter),
+                (_, None) => false,
+            };
+            if is_listable && lookup.still_leads(&repo).await? {
+                return Ok(Opened::Moved(repo.full_name));
+            }
+        }
+        Named::Nothing => {}
+    }
+    let asker = me.as_ref().map_or(Asker::Anonymous, Asker::User);
+    lookup.refuse(asker).await?;
+    Ok(Opened::Hidden)
+}
+
+/// The repo `name`, if this request may see it under that name.
+///
+/// # Errors
+///
+/// As [`open_repo`].
+pub(crate) async fn viewable_repo(
+    ctx: &AppContext,
+    headers: &HeaderMap,
+    name: &str,
+) -> Result<Option<NamedRepo>, AppError> {
+    Ok(match open_repo(ctx, headers, name, Purpose::View).await? {
+        Opened::Repo(repo) => Some(*repo),
+        Opened::Moved(_) | Opened::Hidden => None,
+    })
+}
+
+/// The repo `name`, if the current request may go on to change it or copy it: what
+/// every handler of such a write calls before looking at grants.
+///
+/// # Errors
+///
+/// 404 when it can't see the repo ([`open_repo`]): a refused write must not
+/// confirm that a private one exists. 400 when the repo is soft-deleted, which
+/// only an admin gets to hear: they see its page to restore or purge it, and
+/// anything else written meanwhile would come back with it unannounced.
+pub(crate) async fn writable_repo(
+    ctx: &AppContext,
+    headers: &HeaderMap,
+    name: &str,
+    purpose: Purpose<'_>,
     locale: gitquarry_i18n::Locale,
-) -> Result<(), AppError> {
-    if !can_view_repo(ctx, headers, name, config).await? {
+) -> Result<NamedRepo, AppError> {
+    let Opened::Repo(repo) = open_repo(ctx, headers, name, purpose).await? else {
         return Err(AppError::not_found(anyhow::anyhow!(
             "{}",
             gitquarry_i18n::shared::repo::repo_not_found(locale, name)
         )));
-    }
-    if config.deleted_at.is_some() {
+    };
+    let is_listed = matches!(purpose, Purpose::Listed(known) if known.contains(&repo.resolved.uid));
+    if repo.config.deleted_at.is_some() && !is_listed {
         return Err(AppError::bad_request(anyhow::anyhow!(
             "{}",
             gitquarry_i18n::shared::repo::repo_is_deleted(locale, name)
         )));
     }
-    Ok(())
+    Ok(*repo)
 }
 
 /// Refuses, with 403, a change to a ref, a release or a merge request of the
-/// archived repo `config` is of. Called after [`require_writable_repo`], so only whoever
+/// archived repo `config` is of. Called after [`writable_repo`], so only whoever
 /// can see the repo hears that it is archived.
 pub(crate) fn require_unarchived(config: &RepoConfig, locale: gitquarry_i18n::Locale) -> Result<(), AppError> {
     if config.archived {

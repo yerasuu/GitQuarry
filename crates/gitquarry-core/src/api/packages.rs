@@ -18,8 +18,9 @@ use super::auth::ApiPrincipal;
 use super::error::{ApiError, ErrorCode};
 use super::write::{Mode, WriteRequest, parse};
 use crate::app::{AppContext, ArtifactsLink};
+use crate::auth::access;
+use crate::auth::domain::group_lookup;
 use crate::auth::entities::Permission;
-use crate::domain::repo::resolve_owner_ref;
 use crate::storage::entities::OwnerRef;
 use crate::validate;
 use anyhow::{Context, anyhow};
@@ -173,21 +174,34 @@ async fn namespace_owner(
     if validate::validate_package_namespace(namespace).is_err() {
         return Err(no_such_package());
     }
-    let owner = resolve_owner_ref(ctx, namespace)
-        .await
-        .map_err(|e| ApiError::internal(&e))?
-        .ok_or_else(no_such_package)?;
-    let ceiling = principal
-        .packages_ceiling_in(ctx, &owner)
+    let owner = deletable_namespace(ctx, principal, namespace)
         .await
         .map_err(|e| ApiError::internal(&e))?;
-    if ceiling < Some(Permission::Developer) {
-        return Err(no_such_package());
+    owner.ok_or_else(no_such_package)
+}
+
+/// `namespace` if it is the token owner's own or a group they are a member of, and the
+/// token may delete packages there; artifacts asks what else it takes. Nobody else
+/// deletes anything there, and asking artifacts only about a namespace that exists
+/// would tell it from one that doesn't.
+async fn deletable_namespace(
+    ctx: &AppContext,
+    principal: &ApiPrincipal,
+    namespace: &str,
+) -> anyhow::Result<Option<NamespaceOwner>> {
+    let user = principal.user();
+    if namespace == user.username {
+        let owner = OwnerRef::User(user.uid.clone());
+        let ceiling = principal.packages_ceiling_in(ctx, &owner).await?;
+        return Ok((ceiling >= Some(Permission::Developer)).then(|| NamespaceOwner::User(user.uid.clone())));
     }
-    Ok(match owner {
-        OwnerRef::User(uid) => NamespaceOwner::User(uid),
-        OwnerRef::Group(uid) => NamespaceOwner::Group(uid),
-    })
+    let chain = group_lookup::chain_at(ctx, namespace, false, |chain| {
+        chain.last().is_some_and(|group| group.name == namespace)
+            && access::is_group_member(&user.uid, chain)
+            && principal.packages_ceiling_over(chain) >= Some(Permission::Developer)
+    });
+    let group = chain.await?.and_then(|mut chain| chain.pop());
+    Ok(group.map(|group| NamespaceOwner::Group(group.uid)))
 }
 
 /// The audit action a delete is recorded under, in both trails.

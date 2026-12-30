@@ -1,14 +1,15 @@
 //! What a request is told about a repo that is missing or has moved.
 
-use super::auth::{Authz, Denial, authenticate, authorize};
+use super::auth::{Authz, Denial, authenticate, authorize, unknown_asker};
 use super::route::{Kind, classify, query_param};
 use super::{MAX_LFS_BATCH_BYTES, read_capped};
 use crate::app::AppContext;
 use crate::auth::entities::Permission;
-use crate::domain::repo_redirect::Moved;
+use crate::domain::repo_lookup::{Asker, NamedRepo, RepoLookup};
 use crate::storage::entities::Visibility;
 use crate::storage::uid::Uid;
 use anyhow::{Context, Result};
+use axum::body::Body;
 use axum::extract::Request;
 use axum::http::{Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -17,15 +18,29 @@ use axum::response::{IntoResponse, Response};
 /// as [`handle`](super::handle) answers one the caller can't read, so that neither tells
 /// them which names are taken: whoever sent no valid credential is asked for
 /// one, as git needs to ever send any, and whoever did gets a 404.
-pub(super) async fn refuse_missing(ctx: &AppContext, kind: Kind, client_key: &str, req: Request) -> Result<Response> {
+///
+/// `lookup` is the one that found no repo.
+pub(super) async fn refuse_missing(
+    ctx: &AppContext,
+    lookup: &mut RepoLookup<'_>,
+    kind: Kind,
+    client_key: &str,
+    req: Request,
+) -> Result<Response> {
     let headers = req.headers().clone();
     if kind == Kind::LfsBatch {
         read_capped(req.into_body(), MAX_LFS_BATCH_BYTES, "reading LFS batch body").await?;
     }
     // The default uid is never a real repo's, so no token covers it.
     let denial = match authenticate(ctx, &headers, client_key, &Uid::default()).await? {
-        Ok(_) => Denial::NotFound,
-        Err(denial) => denial,
+        Ok(caller) => {
+            lookup.refuse(Asker::User(caller.user())).await?;
+            Denial::NotFound
+        }
+        Err(denial) => {
+            lookup.refuse(unknown_asker(&headers)).await?;
+            denial
+        }
     };
     Ok(denial.into_response_for(kind))
 }
@@ -39,7 +54,8 @@ pub(super) async fn refuse_missing(ctx: &AppContext, kind: Kind, client_key: &st
 /// without a grant on it.
 pub(super) async fn answer_moved(
     ctx: &AppContext,
-    moved: &Moved,
+    lookup: &mut RepoLookup<'_>,
+    moved: &NamedRepo,
     kind: Kind,
     client_key: &str,
     req: Request,
@@ -56,16 +72,21 @@ pub(super) async fn answer_moved(
     };
     let authz = authorize(
         ctx,
+        lookup,
         &parts.headers,
         client_key,
-        &moved.full_name,
-        &moved.resolved.uid,
+        moved,
         visibility,
         Permission::Reporter,
     )
     .await?;
     let denial = match authz {
-        Authz::Allowed(_) => None,
+        Authz::Allowed(_) if lookup.still_leads(moved).await? => None,
+        Authz::Allowed(Some(caller)) => Some(caller.missing_repo(ctx, client_key)),
+        Authz::Allowed(None) => {
+            let req = Request::from_parts(parts, Body::empty());
+            return refuse_missing(ctx, lookup, kind, client_key, req).await;
+        }
         // "No permission" would say that there is a repo.
         Authz::Denied(Denial::Forbidden) => Some(Denial::NotFound),
         Authz::Denied(denial) => Some(denial),

@@ -12,9 +12,11 @@ use crate::auth::access;
 use crate::auth::entities::{Permission, User};
 use crate::crypto::Cipher;
 use crate::domain;
+use crate::domain::repo_lookup::{Asker, Named, RepoLookup};
 use crate::mirror::{Commands, PushCommands, resync_after_push, spawn_git_subcommand};
 use crate::storage::entities::Visibility;
-use crate::storage::{Backend, Cas, settings};
+use crate::storage::uid::Uid;
+use crate::storage::{Backend, Cas};
 use crate::validate;
 use anyhow::{Context, Result, bail};
 use gitquarry_wire::without_contents;
@@ -268,12 +270,22 @@ impl ConnHandler {
 /// Which repo a command is served from ([`ConnHandler::asked_repo`]).
 struct AskedRepo {
     name: String,
-    /// The visibility of the repo a push creates under `name`, `None` where a
-    /// push creates none. For a name a repo moved from, never more open than
-    /// that repo, deleted since or not: the push may come from a clone whose
-    /// remote was never updated, and a private repo's contents must not end up
-    /// in a public one.
-    create_as: Option<Visibility>,
+    found: Found,
+}
+
+enum Found {
+    /// A repo the user may read, with their permission on it.
+    Repo(Uid, Permission),
+    /// None, and the push creates it with this visibility. For a name a repo
+    /// moved from, never more open than that repo, deleted since or not: the push
+    /// may come from a clone whose remote was never updated, and a private repo's
+    /// contents must not end up in a public one.
+    ToCreate(Visibility),
+}
+
+/// `permission` if it lets its holder know that the repo is there.
+fn readable(permission: Option<Permission>) -> Option<Permission> {
+    permission.filter(|&permission| permission >= Permission::Reporter)
 }
 
 impl server::Handler for ConnHandler {
@@ -377,40 +389,55 @@ impl ConnHandler {
     /// # Errors
     ///
     /// Any other push, which says where the repo went: it must not land in a
-    /// repo other than the one its remote names.
+    /// repo other than the one its remote names. A repo that `user` can't read, or
+    /// that is deleted, gets the error of a name of no repo, after the same reads.
     async fn asked_repo(&self, user: &User, git_subcmd: &str, name: String) -> Result<AskedRepo> {
-        if self.ctx.resolve_repo(&name).await?.is_some() {
-            return Ok(AskedRepo { name, create_as: None });
+        let (mut lookup, named) = RepoLookup::find(&self.ctx, &name).await?;
+        let is_push = git_subcmd == "receive-pack";
+        match named {
+            Named::Repo(repo) if repo.config.deleted_at.is_none() => {
+                if let Some(permission) = readable(lookup.permission(user, &repo).await?) {
+                    let found = Found::Repo(repo.resolved.uid, permission);
+                    return Ok(AskedRepo { name, found });
+                }
+            }
+            Named::Former(repo) => {
+                let permission = readable(lookup.permission(user, &repo).await?);
+                if let Some(permission) = permission
+                    && lookup.still_leads(&repo).await?
+                {
+                    if !is_push {
+                        return Ok(AskedRepo {
+                            name: repo.full_name,
+                            found: Found::Repo(repo.resolved.uid, permission),
+                        });
+                    }
+                    if self.ctx.push_create.is_none() || !self.owns_namespace_of(user, &name).await? {
+                        bail!(
+                            "repo '{name}' moved to '{}': point the remote at its new address to push",
+                            repo.full_name
+                        );
+                    }
+                }
+            }
+            Named::Repo(_) | Named::Nothing => {}
         }
-        let create_as = match self.ctx.push_create {
-            Some(configured) if git_subcmd == "receive-pack" => {
+        if let Some(configured) = self.ctx.push_create.filter(|_| is_push && lookup.holder().is_none()) {
+            let backend = self.ctx.backend();
+            let nothing = Uid::default();
+            let permission =
+                access::permission_by_config(backend.as_ref(), &self.ctx.cipher, user, &name, &nothing, None).await?;
+            if permission >= Some(required_permission(git_subcmd)) {
                 let former = domain::repo_redirect::visibility_of_former(&self.ctx, &name).await?;
-                Some(former.map_or(configured, |former| configured.strictest(former)))
+                let visibility = former.map_or(configured, |former| configured.strictest(former));
+                return Ok(AskedRepo {
+                    name,
+                    found: Found::ToCreate(visibility),
+                });
             }
-            _ => None,
-        };
-        let Some(moved) = domain::repo_redirect::moved(&self.ctx, &name).await? else {
-            return Ok(AskedRepo { name, create_as });
-        };
-        let backend = self.ctx.backend();
-        let permission =
-            access::effective_permission_for_user(backend.as_ref(), &self.ctx.cipher, user, &moved.full_name).await?;
-        if permission < Some(Permission::Reporter) {
-            return Ok(AskedRepo { name, create_as });
         }
-        if git_subcmd == "receive-pack" {
-            if create_as.is_some() && self.owns_namespace_of(user, &name).await? {
-                return Ok(AskedRepo { name, create_as });
-            }
-            bail!(
-                "repo '{name}' moved to '{}': point the remote at its new address to push",
-                moved.full_name
-            );
-        }
-        Ok(AskedRepo {
-            name: moved.full_name,
-            create_as: None,
-        })
+        lookup.refuse(Asker::User(user)).await?;
+        bail!("repo '{name}' doesn't exist, or this key has no access to it")
     }
 
     /// Whether `user` owns the namespace a repo called `name` goes in: their
@@ -446,38 +473,23 @@ impl ConnHandler {
             .await?
             .context("this key no longer belongs to any user")?;
         let asked = self.asked_repo(&user, git_subcmd, name);
-        let AskedRepo { name, create_as } = REQUEST_BACKEND.scope(Arc::clone(&backend), asked).await?;
-        let permission = access::effective_permission_for_user(backend.as_ref(), &self.ctx.cipher, &user, &name)
-            .await?
-            .with_context(|| format!("no access to '{name}'"))?;
+        let AskedRepo { name, found } = REQUEST_BACKEND.scope(Arc::clone(&backend), asked).await?;
         let (username, is_admin) = (user.username, user.is_admin);
-        let required = required_permission(git_subcmd);
-        if permission < required {
-            let verb = if required == Permission::Developer {
-                "write"
-            } else {
-                "read"
-            };
-            bail!("key has no {verb} permission on '{name}'");
-        }
-
-        let known = settings::resolve_repo_name(backend.as_ref(), &self.ctx.cipher, &name).await?;
-        let resolved = match (known, create_as) {
+        let resolved = match found {
+            Found::Repo(_, permission) if permission < required_permission(git_subcmd) => {
+                bail!("key has no write permission on '{name}'")
+            }
             // Over the shared backend: what `backend` remembers would be out of
             // date once the push is in.
-            (Some(uid), _) => ResolvedRepo {
+            Found::Repo(uid, _) => ResolvedRepo {
                 remote: self.ctx.remote_for_uid(&uid),
                 uid,
             },
-            // `receive-pack` here already implies at least `Permission::Developer` (the
-            // bail above), so a nonexistent repo under a namespace this
-            // pusher can write to is exactly "first push creates it" —
-            // same implicit-create `webui::repo_new` assumes for a personal
-            // namespace, just reached via `git push` instead of `/_new`.
-            // `create_as` is `None` unless `allow_push_create` is on: a typo'd
-            // repo name shouldn't silently create a new empty repo.
-            // `upload-pack` never takes this branch: cloning something that
-            // doesn't exist yet is an error, not an implicit creation.
+            // A nonexistent repo under a namespace this pusher can write to is
+            // exactly "first push creates it" — same implicit-create
+            // `webui::repo_new` assumes for a personal namespace, just reached via
+            // `git push` instead of `/_new`. Only where `allow_push_create` is on:
+            // a typo'd repo name shouldn't silently create a new empty repo.
             //
             // Goes through `domain::repo::create` (writes a real
             // `RepoConfig`, not just the identity claim `AppContext::create_repo`
@@ -485,7 +497,7 @@ impl ConnHandler {
             // showing up as a blank row on `/`/`/_profile/<user>`, since
             // those list by `RepoConfig::full_name`, which nothing used to
             // write for this path.
-            (None, Some(visibility)) if git_subcmd == "receive-pack" => {
+            Found::ToCreate(visibility) => {
                 let owner = match name.rsplit_once('/') {
                     Some((namespace, _)) => domain::repo::resolve_owner_ref(&self.ctx, namespace).await?,
                     None => None,
@@ -495,21 +507,7 @@ impl ConnHandler {
                     .await?
                     .with_context(|| format!("couldn't create '{name}'"))?
             }
-            (None, _) => bail!("repo '{name}' doesn't exist"),
         };
-        // Same reasoning as `git::http`'s own gate: a soft-deleted repo
-        // (`domain::repo::delete`) is invisible over every transport, not
-        // just blocked on push like an archived one. So is one with no
-        // config, which might have been either.
-        let Some((config, _etag)) =
-            settings::find_repo_config(backend.as_ref(), resolved.uid.as_str(), &self.ctx.cipher).await?
-        else {
-            warn!(repo = %resolved.uid, "refusing a repo that has no config.json");
-            bail!("repo '{name}' doesn't exist");
-        };
-        if config.deleted_at.is_some() {
-            bail!("repo '{name}' doesn't exist");
-        }
 
         // Reads only, same reasoning as `git::http`'s own call: pulling
         // from the external side immediately before accepting a push is how

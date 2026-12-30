@@ -247,16 +247,11 @@ pub(crate) async fn handler_fork_post(
     }
 
     let source = validate::sanitize_path(&source).map_err(AppError::bad_request)?;
-    let Some(source_resolved) = ctx.resolve_repo(&source).await? else {
-        return Err(AppError::not_found(anyhow::anyhow!(
-            "{}",
-            gitquarry_i18n::shared::repo::repo_not_found(locale, &source)
-        )));
-    };
-    let (source_config, _etag) = source_resolved.remote.get_repo_config().await?;
     // Same visibility check the repo page itself applies: forking can't be
     // a side channel to read a private repo you otherwise couldn't see.
-    super::repo::require_writable_repo(&ctx, &headers, &source, &source_config, locale).await?;
+    let source_resolved = super::repo::writable_repo(&ctx, &headers, &source, super::repo::Purpose::View, locale)
+        .await?
+        .resolved;
 
     // Re-rendered as a form error rather than an error page, since the
     // namespace field is what led here and the form keeps what was typed.

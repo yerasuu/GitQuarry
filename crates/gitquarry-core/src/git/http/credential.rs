@@ -90,6 +90,14 @@ impl Credential {
         }
     }
 
+    /// Whether it is a token, which is only good for the repos it covers.
+    pub(super) fn is_token(&self) -> bool {
+        match self.proof {
+            Proof::Password { .. } => false,
+            Proof::FederationToken { .. } | Proof::Pat { .. } => true,
+        }
+    }
+
     /// Whether the credential, the account, the grants and the repo that `backend` has still allow
     /// `required` on the repo. `backend` must not answer from a cache. Neither the password nor a rate
     /// limit is checked again.

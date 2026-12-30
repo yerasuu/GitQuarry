@@ -44,31 +44,39 @@ pub async fn moved(ctx: &AppContext, former: &str) -> Result<Option<Moved>> {
     let Some(uid) = settings::repo_redirect(backend.as_ref(), &ctx.cipher, former).await? else {
         return Ok(None);
     };
-    // The repo's own claim is the one a move couldn't release, which opens
-    // nothing (`settings::resolve_repo_name`).
-    let holder = settings::repo_name_claim(backend.as_ref(), &ctx.cipher, former).await?;
-    if holder.is_some_and(|holder| holder != uid)
-        || access::namespace_reserved(backend.as_ref(), &ctx.cipher, former).await?
-    {
-        return Ok(None);
-    }
     let Some((config, _etag)) = settings::find_repo_config(backend.as_ref(), uid.as_str(), &ctx.cipher).await? else {
         return Ok(None);
     };
     if config.full_name.is_empty() || config.full_name == former || config.deleted_at.is_some() {
         return Ok(None);
     }
-    let Some(resolved) = ctx.resolve_repo(&config.full_name).await? else {
-        return Ok(None);
-    };
-    if resolved.uid != uid {
+    if !still_leads(ctx, former, &config.full_name, &uid).await? {
         return Ok(None);
     }
     Ok(Some(Moved {
         full_name: config.full_name.clone(),
-        resolved,
+        resolved: ResolvedRepo {
+            remote: ctx.remote_for_uid(&uid),
+            uid,
+        },
         config,
     }))
+}
+
+/// Whether `former`, which has a redirect to the repo `uid`, is free, and `now`,
+/// what that repo calls itself, leads to it.
+pub(super) async fn still_leads(ctx: &AppContext, former: &str, now: &str, uid: &Uid) -> Result<bool> {
+    let backend = ctx.backend();
+    // The repo's own claim is the one a move couldn't release, which opens
+    // nothing (`settings::resolve_repo_name`).
+    let holder = settings::repo_name_claim(backend.as_ref(), &ctx.cipher, former).await?;
+    if holder.is_some_and(|holder| holder != *uid)
+        || access::namespace_reserved(backend.as_ref(), &ctx.cipher, former).await?
+    {
+        return Ok(false);
+    }
+    let named = settings::resolve_repo_name(backend.as_ref(), &ctx.cipher, now).await?;
+    Ok(named.as_ref() == Some(uid))
 }
 
 /// The visibility of the repo that was called `former` before a move, also

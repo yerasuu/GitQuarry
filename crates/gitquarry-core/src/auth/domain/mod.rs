@@ -7,6 +7,7 @@
 
 mod claims;
 pub mod group;
+pub mod group_lookup;
 pub mod passkey;
 pub mod pat;
 pub mod token_revocations;

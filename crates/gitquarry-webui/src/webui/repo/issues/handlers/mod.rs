@@ -2,7 +2,7 @@
 //! Top-level routes, not nested under the repo's own `/{*repo}` path — see
 //! [`super`]'s own doc comment on why.
 
-use crate::webui::repo::require_writable_repo;
+use crate::webui::repo::{Purpose, writable_repo};
 use crate::webui::{AppError, tracker_client};
 use axum::http::{HeaderMap, StatusCode};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
@@ -77,18 +77,8 @@ async fn resolve_target(
     locale: Locale,
 ) -> Result<(ResolvedRepo, String), AppError> {
     let name = validate::sanitize_path(repo).map_err(AppError::bad_request)?;
-    let not_found = || {
-        AppError::not_found(anyhow::anyhow!(
-            "{}",
-            gitquarry_i18n::shared::repo::repo_not_found(locale, &name)
-        ))
-    };
-    let Some(resolved) = ctx.resolve_repo(&name).await? else {
-        return Err(not_found());
-    };
-    let (config, _etag) = resolved.remote.get_repo_config().await?;
-    require_writable_repo(ctx, headers, &name, &config, locale).await?;
-    Ok((resolved, name))
+    let repo = writable_repo(ctx, headers, &name, Purpose::View, locale).await?;
+    Ok((repo.resolved, name))
 }
 
 /// `Err` if `number` doesn't exist, or `me` is neither its author nor

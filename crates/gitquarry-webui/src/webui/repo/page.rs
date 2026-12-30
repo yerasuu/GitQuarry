@@ -1,7 +1,7 @@
 //! `GET /{*repo}`: resolves the repo and renders the view its `?view=` names.
 
 use super::MAX_DIFF_BYTES;
-use super::access::can_view_repo;
+use super::access::{Opened, Purpose, can_view_repo, open_repo};
 use super::activity::render_activity;
 use super::blame::render_blame;
 use super::blob::render_blob;
@@ -26,6 +26,7 @@ use super::summary::{render_about, render_clone_urls, render_language_bar, rende
 use super::tree::render_tree;
 use crate::auth::web::{login, reauth};
 use crate::settings::web::require_admin;
+use crate::webui::compound_path::Compound;
 #[cfg(feature = "tracker")]
 use crate::webui::project_subnav;
 use crate::webui::repo_settings::Authority;
@@ -40,6 +41,7 @@ use axum::http::HeaderMap;
 use axum::response::{Html, IntoResponse, Response};
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
+use gitquarry_core::domain::repo_lookup::NamedRepo;
 use gitquarry_core::{git, validate};
 use std::collections::HashMap;
 
@@ -58,7 +60,12 @@ pub(crate) async fn handler_repo(
     // "steals" requests that were never going to resolve as a plain repo
     // name anyway. See `compound_path`'s module doc for why the split can't
     // just assume a fixed segment count.
-    if let Some(compound) = compound_path::resolve_compound_path(&ctx, &headers, &raw_repo, &["blob"]).await? {
+    let compound = match compound_path::resolve_compound_path(&ctx, &headers, &raw_repo, &["blob"]).await? {
+        Compound::Path(compound) => Some(compound),
+        Compound::Moved(now, rest) => return Ok(super::moved::redirect("", &now, &rest, raw_query.as_deref())),
+        Compound::No => None,
+    };
+    if let Some(compound) = compound {
         let description = compound.config.description.clone();
         let topnav = login::topnav(&ctx, &headers).await;
         return render_repo_view(
@@ -91,19 +98,23 @@ pub(crate) async fn handler_repo(
             gitquarry_i18n::shared::repo::repo_not_found_in_bucket(locale, &name)
         ))
     };
-    let Some(resolved) = ctx.resolve_repo(&name).await? else {
-        let moved = super::moved::redirect(&ctx, &headers, "", &raw_repo, &["blob"], raw_query.as_deref()).await?;
-        return moved.ok_or_else(not_found);
+    let view = params.get("view").map_or("about", String::as_str);
+    let is_settings = view == "settings" || view.starts_with("settings_");
+    let purpose = if is_settings { Purpose::Settings } else { Purpose::View };
+    // Same response for one the viewer can't see as for one that doesn't exist: it
+    // doesn't confirm a private repo is merely hidden vs. genuinely absent.
+    let NamedRepo { resolved, config, .. } = match open_repo(&ctx, &headers, &name, purpose).await? {
+        Opened::Repo(repo) => *repo,
+        Opened::Moved(now) => return Ok(super::moved::redirect("", &now, &[], raw_query.as_deref())),
+        Opened::Hidden => return Err(not_found()),
     };
-    let (config, _etag) = resolved.remote.find_repo_config().await?.ok_or_else(not_found)?;
     let description = config.description.clone();
     let description = description.as_deref();
     let owner = access::resolve_owner_display(ctx.backend().as_ref(), &ctx.cipher, config.owner.as_ref()).await?;
     let owner = owner.as_deref();
 
-    let view = params.get("view").map_or("about", String::as_str);
-    if view == "settings" || view.starts_with("settings_") {
-        // Exempt from the visibility check below: it's the only place
+    if is_settings {
+        // Open to more than its page is (`Purpose::Settings`): it's the only place
         // Private -> Public is reversible from, and (once logged in, if a
         // login method is configured — see the admin gate right below) this
         // is the trusted operator surface, not the anonymous-facing one.
@@ -266,14 +277,6 @@ pub(crate) async fn handler_repo(
             locale,
         ))
         .into_response());
-    }
-    if !can_view_repo(&ctx, &headers, &name, &config).await? {
-        // Same response as "doesn't exist": doesn't confirm a private repo
-        // is merely hidden vs. genuinely absent.
-        return Err(AppError::not_found(anyhow::anyhow!(
-            "{}",
-            gitquarry_i18n::shared::repo::repo_not_found_in_bucket(locale, &name)
-        )));
     }
 
     let topnav = login::topnav(&ctx, &headers).await;

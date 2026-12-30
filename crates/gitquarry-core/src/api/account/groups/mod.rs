@@ -21,7 +21,7 @@ use crate::api::error::{ApiError, ErrorCode};
 use crate::api::resource::{Id, Resource, Stamps};
 use crate::app::AppContext;
 use crate::auth::access;
-use crate::auth::domain::group as domain;
+use crate::auth::domain::{group as domain, group_lookup};
 use crate::auth::entities::{Group, Permission};
 use crate::auth::token_permissions::{Level, Subject, Within};
 use crate::storage::uid::Uid;
@@ -160,38 +160,51 @@ fn no_such_group() -> ApiError {
 }
 
 fn sees(principal: &ApiPrincipal, chain: &[Group]) -> bool {
-    principal.may(Subject::AdminGroups, Level::Read)
+    sees_all(principal)
         || (principal.may_on_group(Level::Read, chain) && access::is_group_member(&principal.user().uid, chain))
 }
 
-/// The group `name`, if the request may see it.
+fn sees_all(principal: &ApiPrincipal) -> bool {
+    principal.may(Subject::AdminGroups, Level::Read)
+}
+
+/// The group `name`, if the request may see it. A hidden one takes the reads of a
+/// missing one ([`group_lookup`]).
 async fn by_name(ctx: &AppContext, principal: &ApiPrincipal, name: &str) -> Result<Option<Found>, ApiError> {
-    let backend = ctx.backend();
-    let (group, etag) = access::get_group(backend.as_ref(), &ctx.cipher, name)
+    let is_seen = |chain: &[Group]| chain.last().is_some_and(|group| group.name == name) && sees(principal, chain);
+    let chain = group_lookup::chain_at(ctx, name, sees_all(principal), is_seen)
         .await
         .map_err(|e| ApiError::internal(&e))?;
-    let Some(group) = group else {
+    match chain {
+        Some(chain) => found(ctx, chain).await,
+        None => Ok(None),
+    }
+}
+
+/// The last group of `chain` as a [`Found`].
+async fn found(ctx: &AppContext, chain: Vec<Group>) -> Result<Option<Found>, ApiError> {
+    let Some(group) = chain.last() else {
         return Ok(None);
     };
-    let chain = access::ancestor_group_chain(backend.as_ref(), &ctx.cipher, &group.name)
+    // For its etag, by the caches that have just read it.
+    let (stored, etag) = access::get_group(ctx.backend().as_ref(), &ctx.cipher, &group.name)
         .await
         .map_err(|e| ApiError::internal(&e))?;
-    Ok(sees(principal, &chain).then_some(Found { group, etag, chain }))
+    Ok(stored
+        .filter(|stored| stored.uid == group.uid)
+        .map(|group| Found { group, etag, chain }))
 }
 
 /// The group `uid` names, if the request may see it; a malformed, unknown
-/// or unseen one is the one [`no_such_group`].
+/// or unseen one is the one [`no_such_group`], after the same reads but for the first.
 async fn by_uid(ctx: &AppContext, principal: &ApiPrincipal, uid: Option<Uid>) -> Result<Found, ApiError> {
     let uid = uid.ok_or_else(no_such_group)?;
-    let group = access::resolve_group_uid(ctx.backend().as_ref(), &ctx.cipher, &uid)
+    let is_seen = |chain: &[Group]| sees(principal, chain);
+    let chain = group_lookup::chain_of(ctx, &uid, sees_all(principal), is_seen)
         .await
         .map_err(|e| ApiError::internal(&e))?
-        .filter(|group| group.uid == uid)
         .ok_or_else(no_such_group)?;
-    by_name(ctx, principal, &group.name)
-        .await?
-        .filter(|found| found.group.uid == uid)
-        .ok_or_else(no_such_group)
+    found(ctx, chain).await?.ok_or_else(no_such_group)
 }
 
 /// The group the path's `group_uid` names.

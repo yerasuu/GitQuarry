@@ -73,7 +73,8 @@ use gitquarry_core::api::auth::ApiPrincipal;
 use gitquarry_core::api::error::{ApiError, ErrorCode};
 use gitquarry_core::app::{AppContext, ArtifactsLink};
 use gitquarry_core::auth::access;
-use gitquarry_core::auth::entities::{Permission, User};
+use gitquarry_core::auth::domain::group_lookup;
+use gitquarry_core::auth::entities::{Group, Permission, User};
 use gitquarry_core::auth::username_lookups::Lookup;
 use gitquarry_core::client_url;
 use gitquarry_core::storage::entities::OwnerRef;
@@ -289,6 +290,16 @@ impl Credential {
     }
 }
 
+impl Credential {
+    /// [`Self::reaches`] for the last group of `chain`, its ancestors and itself.
+    fn reaches_group(&self, chain: &[Group]) -> bool {
+        match self {
+            Credential::Session => true,
+            Credential::Token(principal) => principal.packages_ceiling_over(chain).is_some(),
+        }
+    }
+}
+
 /// The answer for a name nobody has, and for a namespace the caller must not
 /// tell from one.
 fn no_such_namespace() -> ApiError {
@@ -447,19 +458,20 @@ async fn visible_owner(
     credential: &Credential,
     namespace: &str,
 ) -> anyhow::Result<Option<OwnerRef>> {
-    let Some(owner) = gitquarry_core::domain::repo::resolve_owner_ref(ctx, namespace).await? else {
-        return Ok(None);
-    };
-    if !credential.reaches(ctx, &owner).await? {
-        return Ok(None);
+    if let Some(account) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, namespace)
+        .await?
+        .0
+    {
+        let owner = OwnerRef::User(account.uid);
+        return Ok(credential.reaches(ctx, &owner).await?.then_some(owner));
     }
-    let group = match &owner {
-        OwnerRef::User(_) => return Ok(Some(owner)),
-        group @ OwnerRef::Group(_) => group,
-    };
-    let role =
-        access::effective_namespace_permission_for_user(ctx.backend().as_ref(), &ctx.cipher, user, group).await?;
-    Ok(role.map(|_| owner))
+    let chain = group_lookup::chain_at(ctx, namespace, false, |chain| {
+        chain.last().is_some_and(|group| group.name == namespace)
+            && access::is_group_member(&user.uid, chain)
+            && credential.reaches_group(chain)
+    });
+    let group = chain.await?.and_then(|mut chain| chain.pop());
+    Ok(group.map(|group| OwnerRef::Group(group.uid)))
 }
 
 /// Every `/_packages/*` request. See the module doc for the URL shape and

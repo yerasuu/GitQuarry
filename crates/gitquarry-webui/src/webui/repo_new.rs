@@ -17,7 +17,7 @@ use crate::auth::web::login;
 use crate::settings::web::require_admin;
 use crate::webui::PreEscaped;
 use crate::webui::guards::session_guard;
-use crate::webui::repo::can_view_repo;
+use crate::webui::repo::{can_view_repo, viewable_repo};
 use axum::extract::{Form, State};
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Redirect, Response};
@@ -26,6 +26,7 @@ use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::group;
 use gitquarry_core::auth::entities::User;
 use gitquarry_core::domain;
+use gitquarry_core::domain::repo_lookup::NamedRepo;
 use gitquarry_core::repo_quota;
 use gitquarry_core::storage::entities::{OwnerRef, Visibility};
 use gitquarry_core::storage::remote::{AccessLost, WriteGuard};
@@ -123,14 +124,15 @@ pub(crate) async fn handler_new_post(
         None
     } else {
         const NOT_FOUND: &str = "template repo not found.";
-        let Some(source) = ctx.resolve_repo(template).await? else {
+        // Or a copy would be a way to read a repo they can't see.
+        let Some(NamedRepo {
+            resolved: source,
+            config,
+            ..
+        }) = viewable_repo(&ctx, &headers, template).await?
+        else {
             return error_page(&ctx, &headers, &me, NOT_FOUND).await;
         };
-        let (config, _etag) = source.remote.get_repo_config().await?;
-        // Or a copy would be a way to read a repo they can't see.
-        if !can_view_repo(&ctx, &headers, template, &config).await? {
-            return error_page(&ctx, &headers, &me, NOT_FOUND).await;
-        }
         if config.deleted_at.is_some() {
             let refusal = gitquarry_i18n::shared::repo::repo_is_deleted(locale, template);
             return error_page(&ctx, &headers, &me, &refusal).await;

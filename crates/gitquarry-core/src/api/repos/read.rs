@@ -7,7 +7,7 @@ use crate::api::resource::Operation;
 use crate::app::AppContext;
 use crate::auth::domain::pat;
 use crate::auth::entities::Permission;
-use crate::domain::repo_redirect;
+use crate::domain::repo_lookup::{Asker, Named, RepoLookup};
 use crate::storage::settings;
 use crate::storage::uid::Uid;
 use crate::validate;
@@ -56,7 +56,7 @@ fn filter(query: Option<&str>) -> Result<Filter, ApiError> {
 /// readable are left out, so a page can hold fewer than `limit` items and
 /// still have a `next_cursor`, and a `full_name` the token can't read gives
 /// an empty page, as a missing one does. One the repo had before a move is
-/// answered by [`former_name`].
+/// answered by [`moved_to`].
 pub(in crate::api) async fn list(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
@@ -76,30 +76,25 @@ pub(in crate::api) async fn list(
     );
     let after = page.position(&ctx.cipher, &scope)?.map(Uid::from);
     let lower = after.as_ref().map_or(Bound::Unbounded, Bound::Excluded);
-    // `Some(None)`: a name nothing claims, which matches no repo.
-    let only = match &filter.full_name {
-        Some(full_name) => {
-            let resolved = ctx.resolve_repo(full_name).await.map_err(|e| ApiError::internal(&e))?;
-            if resolved.is_none()
-                && let Some(redirect) = former_name(&ctx, &principal, full_name, uri.query()).await?
-            {
-                return Ok(redirect);
-            }
-            Some(resolved.map(|resolved| resolved.uid))
-        }
-        None => None,
-    };
+    if let Some(full_name) = &filter.full_name {
+        return named(
+            &ctx,
+            &principal,
+            full_name,
+            &filter,
+            after.as_ref(),
+            &headers,
+            uri.query(),
+        )
+        .await;
+    }
     let backend = ctx.backend();
     let mut items = Vec::new();
     let mut last = None;
     let mut more = false;
-    let candidates = match only {
-        // Each is checked below, so this one doesn't depend on the index either.
-        Some(only) => only.into_iter().collect(),
-        None => pat::candidate_repos(&ctx, token)
-            .await
-            .map_err(|e| ApiError::internal(&e))?,
-    };
+    let candidates = pat::candidate_repos(&ctx, token)
+        .await
+        .map_err(|e| ApiError::internal(&e))?;
     for repo_uid in candidates.range((lower, Bound::Unbounded)) {
         if items.len() == page.limit() {
             more = true;
@@ -146,55 +141,90 @@ pub(in crate::api) async fn list(
     Ok(Json(Page { items, next_cursor }).into_response())
 }
 
-/// The 301 from the lookup of `former`, a name its repo had before a move, to
-/// the same lookup, `query`, of the name it has now.
+/// The page of [`list`] with only the repo called `full_name`, if the token may read
+/// it, or the 301 to the same lookup, `query`, of the name it has now.
 ///
-/// `None` unless this token would find the repo under that name, so that any
-/// other gets the empty page of a name nobody ever had. Being public isn't
-/// enough, as it isn't for [`list`].
-async fn former_name(
+/// A name of a repo it may not read, being public not enough, gets the empty page of a
+/// name nobody ever had, after the same reads ([`RepoLookup::refuse`]).
+async fn named(
     ctx: &AppContext,
     principal: &ApiPrincipal,
-    former: &str,
+    full_name: &str,
+    filter: &Filter,
+    after: Option<&Uid>,
+    headers: &HeaderMap,
     query: Option<&str>,
-) -> Result<Option<Response>, ApiError> {
-    let Some(moved) = repo_redirect::moved(ctx, former)
-        .await
-        .map_err(|e| ApiError::internal(&e))?
-    else {
-        return Ok(None);
+) -> Result<Response, ApiError> {
+    let internal = |e: anyhow::Error| ApiError::internal(&e);
+    let mut page = Page {
+        items: Vec::new(),
+        next_cursor: None,
     };
-    let permission = principal
-        .permission_on(ctx, Area::Repo, &moved.resolved.uid, &moved.full_name)
-        .await
-        .map_err(|e| ApiError::internal(&e))?;
-    if permission < Some(Permission::Reporter) {
-        return Ok(None);
+    let (mut lookup, named) = RepoLookup::find(ctx, full_name).await.map_err(internal)?;
+    let found = match &named {
+        Named::Repo(repo) if repo.config.deleted_at.is_none() && !repo.config.full_name.is_empty() => Some(repo),
+        Named::Former(repo) => Some(repo),
+        Named::Repo(_) | Named::Nothing => None,
+    };
+    if let Some(repo) = found {
+        let uid = &repo.resolved.uid;
+        let permission = principal.permission_by_config(ctx, Area::Repo, uid, &repo.config);
+        let permission = lookup.judge(repo, permission).await.map_err(internal)?;
+        let is_readable = permission >= Some(Permission::Reporter);
+        if is_readable && matches!(named, Named::Repo(_)) {
+            let namespace = repo.full_name.rsplit_once('/').map(|(namespace, _slug)| namespace);
+            let is_asked = filter.namespace.is_none() || filter.namespace.as_deref() == namespace;
+            if is_asked && after.is_none_or(|after| uid > after) {
+                let branch = default_branch(&repo.resolved.remote).await?;
+                page.items.push(repo_resource(
+                    ctx,
+                    headers,
+                    Some(uid),
+                    &repo.full_name,
+                    &repo.config,
+                    branch,
+                    (principal, permission),
+                ));
+            }
+            return Ok(Json(page).into_response());
+        }
+        if is_readable && lookup.still_leads(repo).await.map_err(internal)? {
+            return Ok(moved_to(&repo.full_name, query));
+        }
     }
+    // Only a token that names the repo knows of it, whatever its owner sees.
+    let asker = match lookup.holder() {
+        Some(uid) if principal.token().scopes.contains_key(uid) => Asker::User(principal.user()),
+        _ => Asker::Refused,
+    };
+    lookup.refuse(asker).await.map_err(internal)?;
+    Ok(Json(page).into_response())
+}
+
+/// The 301 to the lookup of `full_name`, with the rest of `query`.
+fn moved_to(full_name: &str, query: Option<&str>) -> Response {
     let kept = form_urlencoded::parse(query.unwrap_or_default().as_bytes()).filter(|(key, _)| key != "full_name");
     let query = form_urlencoded::Serializer::new(String::new())
         .extend_pairs(kept)
-        .append_pair("full_name", &moved.full_name)
+        .append_pair("full_name", full_name)
         .finish();
     // The body is for a client that follows no redirect, and for a batch,
     // whose entries are JSON.
-    Ok(Some(
-        (
-            StatusCode::MOVED_PERMANENTLY,
-            // A stored 301 would outlive the former name's reuse.
-            [
-                (header::LOCATION, format!("{PREFIX}/repos?{query}")),
-                (header::CACHE_CONTROL, "no-store".to_string()),
-            ],
-            Json(RepoMoved {
-                full_name: moved.full_name,
-            }),
-        )
-            .into_response(),
-    ))
+    (
+        StatusCode::MOVED_PERMANENTLY,
+        // A stored 301 would outlive the former name's reuse.
+        [
+            (header::LOCATION, format!("{PREFIX}/repos?{query}")),
+            (header::CACHE_CONTROL, "no-store".to_string()),
+        ],
+        Json(RepoMoved {
+            full_name: full_name.to_string(),
+        }),
+    )
+        .into_response()
 }
 
-/// The body of a [`former_name`] redirect.
+/// The body of a [`moved_to`] redirect.
 #[derive(Serialize)]
 struct RepoMoved {
     full_name: String,
