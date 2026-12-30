@@ -30,7 +30,7 @@ nothing of the other two, and `admin_audit:read` reads the instance's audit log,
 admin: no token of anybody else is given one. A user, group or token the token can't see answers `not_found`.
 
 Up to 0.8.0 a token had `scopes` instead (`repo:read`, `repo:write`, ...). Those tokens keep working and answer the \
-permissions their scopes stand for; `PATCH /_api/v1/tokens/{token_uid}` still takes the old names, with a `Warning` header.
+permissions their scopes stand for; `PATCH /_api/v1/tokens/{token_uid}` still takes the old names, with a `Warning` header, and asks for `packages_in` with those that give packages the token doesn't have.
 
 No token gives power: not who is an instance admin, nor a role above `developer` in a group, nor members of a \
 group its owner doesn't own. Nor does one open a repo: it may make it private or archive it, never the other way \

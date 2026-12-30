@@ -108,6 +108,8 @@ admin_tokens:write takes access or time from anyone's token this one covers, and
 
 repo:create, groups and packages are held somewhere: --create-in, --groups and
 --packages-in say where, and are needed when the token gets the permission.
+--scope takes the older names, which say nothing of whose packages: --packages-in
+goes with them when the token gets packages.
 
 Examples:
   gq token edit <uid> --label ci
@@ -133,7 +135,7 @@ Examples:
         #[arg(long, value_name = "PLACE")]
         packages_in: Vec<String>,
         /// The older name of what --permission gives, such as repo:read; repeat for each one
-        #[arg(long = "scope", value_name = "SCOPE", conflicts_with_all = ["permissions", "create_in", "groups", "packages_in"])]
+        #[arg(long = "scope", value_name = "SCOPE", conflicts_with_all = ["permissions", "create_in", "groups"])]
         scopes: Vec<String>,
         /// A repo it is to have, by uid or namespace/name, and the most it may do there; repeat for each one
         #[arg(long = "repo", value_name = "REPO:TIER", value_parser = parse_repo_tier)]

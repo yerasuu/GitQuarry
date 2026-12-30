@@ -117,6 +117,22 @@ fn levels(named: &BTreeMap<String, String>) -> Result<BTreeMap<Subject, Level>, 
     Ok(levels)
 }
 
+fn listed(uids: Vec<String>, unknown: impl Fn() -> ApiError) -> Result<BTreeSet<Uid>, ApiError> {
+    let uids = place_uids(uids.iter().map(String::as_str), unknown)?;
+    Ok(uids.into_iter().collect())
+}
+
+/// `places` of `field`, which is never `instance`.
+fn within(places: Option<Places>, field: &str, unknown: impl Fn() -> ApiError) -> Result<Option<Within>, ApiError> {
+    places
+        .map(|places| match places {
+            Places::Own => Ok(Within::Own),
+            Places::Listed(uids) => listed(uids, unknown).map(Within::Listed),
+            Places::Instance => Err(invalid(format!("`{field}` is `own` or `listed`"))),
+        })
+        .transpose()
+}
+
 /// Where a permission is held after a change: where it says, or where it was.
 /// Saying where one the token won't have is held is refused, not ignored.
 fn held_in<T>(given: Option<T>, before: Option<T>, held: bool, field: &str, name: &str) -> Result<Option<T>, ApiError> {
@@ -159,46 +175,47 @@ impl GrantChange {
             || packages_in.is_some()
             || groups.is_some()
             || adds_created.is_some();
-        if let Some(scopes) = scopes {
-            if given {
-                return Err(invalid(
-                    "`scopes` is the older way to say what a token may do, and says all of it: leave it out",
-                )
-                .with_hint(
-                    "send `permissions`, with `create_in`, `packages_in`, `groups` and `adds_created` as needed",
-                ));
-            }
-            let permissions = Permissions::from(scopes);
-            return Ok(Some(permissions.keeping_creation(held).keeping_lists(held)));
+        // `packages_in` goes with `scopes` as well, whose names don't say whose.
+        let beyond_names = permissions.is_some() || create_in.is_some() || groups.is_some() || adds_created.is_some();
+        if scopes.is_some() && beyond_names {
+            return Err(invalid(
+                "`scopes` is the older way to say what a token may do, and says all of it but `packages_in`: leave \
+                 the rest out",
+            )
+            .with_hint("send `permissions`, with `create_in`, `packages_in`, `groups` and `adds_created` as needed"));
         }
-        if !given {
+        if scopes.is_none() && !given {
             return Ok(None);
         }
         let before = held.translated().into_owned();
+        if let Some(scopes) = scopes {
+            let mut named = Permissions::from(scopes).keeping_creation(held).keeping_lists(held);
+            let asks = named.levels.contains_key(&Subject::Packages);
+            let packages_in = within(packages_in, "packages_in", &unknown)?;
+            // The translation says every namespace, which only a token that has
+            // packages already may be taken to mean.
+            let has = before.permissions.contains_key(&Subject::Packages) && before.packages_in.is_some();
+            if asks && packages_in.is_none() && !has {
+                return Err(invalid(
+                    "`scopes` with packages gives the token packages it doesn't have: say whose in `packages_in`",
+                )
+                .with_hint("`\"packages_in\": {\"listed\": [uid, ...]}`, or `\"own\"` for all the owner reaches"));
+            }
+            let kept = named.packages_in.take();
+            named.packages_in = held_in(packages_in, kept, asks, "packages_in", "packages")?;
+            return Ok(Some(named));
+        }
         let levels = match permissions {
             Some(named) => levels(&named)?,
             None => before.permissions,
         };
         let has = |subject| levels.contains_key(&subject);
-        let listed = |uids: Vec<String>| {
-            let uids = place_uids(uids.iter().map(String::as_str), &unknown)?;
-            Ok::<_, ApiError>(uids.into_iter().collect::<BTreeSet<_>>())
-        };
-        let within = |places: Option<Places>, field: &str| {
-            places
-                .map(|places| match places {
-                    Places::Own => Ok(Within::Own),
-                    Places::Listed(uids) => listed(uids).map(Within::Listed),
-                    Places::Instance => Err(invalid(format!("`{field}` is `own` or `listed`"))),
-                })
-                .transpose()
-        };
-        let packages_in = within(packages_in, "packages_in")?;
-        let groups = within(groups, "groups")?;
+        let packages_in = within(packages_in, "packages_in", &unknown)?;
+        let groups = within(groups, "groups", &unknown)?;
         let create_in = create_in
             .map(|places| match places {
                 Places::Own => Ok(CreateIn::Own),
-                Places::Listed(uids) => listed(uids).map(CreateIn::Listed),
+                Places::Listed(uids) => listed(uids, &unknown).map(CreateIn::Listed),
                 // As a permission over the instance: it would start to work, unseen,
                 // the day its owner was made an admin.
                 Places::Instance if !owner_is_admin && before.create_in != Some(CreateIn::Instance) => Err(invalid(

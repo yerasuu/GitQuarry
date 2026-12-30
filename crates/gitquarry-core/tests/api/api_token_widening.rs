@@ -205,7 +205,7 @@ async fn a_token_gives_nothing_it_does_not_have_whatever_the_body_says() {
         json!({ "scopes": ["repo:admin"] }),
         json!({ "scopes": ["repo:merge"] }),
         json!({ "scopes": ["repo:write", "admin:write"] }),
-        json!({ "scopes": ["packages:read"] }),
+        json!({ "scopes": ["packages:read"], "packages_in": "own" }),
         json!({ "repos": [repo(one.as_str(), "maintainer")] }),
         json!({ "repos": [repo(one.as_str(), "reporter"), repo(two.as_str(), "reporter")] }),
         // One there isn't, and what is no uid, are answered as one it can't see.
@@ -547,4 +547,47 @@ async fn a_token_narrowed_or_revoked_gives_no_more_what_it_had() {
     assert_eq!(page.status, StatusCode::UNAUTHORIZED, "{}", page.body);
     let names = env.stored(&agent).await.api.unwrap().names();
     assert_eq!(names, BTreeSet::from([ApiScope::RepoRead]));
+}
+
+/// The older names say nothing of whose packages, so a token that gets them by
+/// those names is told in `packages_in`, and one that has them keeps its own.
+#[tokio::test]
+async fn the_older_names_give_packages_only_with_the_namespaces_said() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path()).await;
+    let held = [(&env.one, Permission::Developer)];
+    let giver: Vec<_> = GIVER.iter().copied().chain([ApiScope::PackagesWrite]).collect();
+    let giver = env.token(&env.alice, &giver, &held, 40).await;
+    let agent = env.token(&env.alice, &[ApiScope::RepoRead], &held, 30).await;
+    let listed = json!({ "listed": [env.alice] });
+
+    for scope in ["packages:read", "packages:write"] {
+        let before = env.stored(&agent).await;
+        let body = json!({ "scopes": ["repo:read", scope] });
+        for uri in [format!("{}?dry_run=true", agent.uri()), agent.uri()] {
+            let page = env.call(Method::PATCH, &uri, &giver, &body.to_string()).await;
+            assert_eq!(page.status, StatusCode::BAD_REQUEST, "{scope}: {}", page.body);
+            assert!(page.body.contains("say whose in `packages_in`"), "{}", page.body);
+        }
+        assert_eq!(env.stored(&agent).await.api, before.api);
+    }
+    // Where packages are held means nothing without them.
+    let body = json!({ "scopes": ["repo:read"], "packages_in": "own" });
+    let page = env.patch(&giver, &agent, &body).await;
+    assert_eq!(page.status, StatusCode::BAD_REQUEST, "{}", page.body);
+
+    let body = json!({ "scopes": ["repo:read", "packages:read"], "packages_in": listed });
+    let page = env.patch(&giver, &agent, &body).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let answer: Value = serde_json::from_str(&page.body).unwrap();
+    assert_eq!(answer["packages_in"], listed);
+    let page = env
+        .patch(&giver, &agent, &json!({ "scopes": ["repo:read", "packages:write"] }))
+        .await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let answer: Value = serde_json::from_str(&page.body).unwrap();
+    assert_eq!(
+        (&answer["permissions"]["packages"], &answer["packages_in"]),
+        (&json!("write"), &listed)
+    );
 }

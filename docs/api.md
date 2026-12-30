@@ -316,15 +316,15 @@ publishes and deletes too. `packages_in` says in which namespaces:
   in a namespace that doesn't exist.
 - `"own"` is every namespace the owner reaches, groups they join later included.
 
-A new token has to say which: the page and `gitquarry token create` ask for it
-(`--packages-in`, or `--packages-anywhere`). Either way the token does no more than its
+A token that gets packages has to say which: the page and `gitquarry token create` ask for it
+(`--packages-in`, or `--packages-anywhere`), and so does a `PATCH`, in `packages_in`,
+also with the older `scopes` names. Either way the token does no more than its
 owner can there at that moment: reporter to download, developer to publish, maintainer
 to delete. A listed namespace is the group or account itself, not its name: a new group
 with the name of a deleted one is not in the list. A publish whose token is
 revoked or loses the namespace before it finishes is refused.
 
-A token made before `packages_in` existed, or given its permission by the older scope
-names through the API, has `"own"`, and nothing narrows it by itself: with
+A token made before `packages_in` existed has `"own"`, and nothing narrows it by itself: with
 `packages:write` it still publishes in every namespace where its owner is a developer,
 and deletes where they are a maintainer. `gitquarry token list` and
 `GET /_api/v1/tokens` show which ones have it. To keep one to some namespaces,
@@ -386,7 +386,8 @@ calling token covers it as above; one it doesn't, it can revoke. In a
   whose repos it covers, at most 32.
 
 `scopes`, with the older names, still works instead of `permissions` and the fields
-that go with it, not together with them. It is read as the permissions in the table
+that go with it, not together with them but for `packages_in`: the names say nothing of
+whose packages, so a token that gets packages by them needs it. It is read as the permissions in the table
 [above](#what-a-token-may-do), a token held to some groups or namespaces stays held to
 them, and the answer has a `Warning: 299` header: it goes away in 0.10.0. An answer
 replayed for its `Idempotency-Key` doesn't repeat that header.

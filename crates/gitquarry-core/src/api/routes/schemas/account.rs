@@ -159,7 +159,7 @@ pub(super) fn account() -> Vec<(&'static str, Value)> {
                         "type": "array",
                         "items": reference("OlderScope"),
                         "deprecated": true,
-                        "description": "What it is to be able to do, in the names of releases up to 0.8.0: read as `permissions`, with a `Warning` header in the answer, and gone in 0.10.0. Not together with `permissions` or a field that says where one is held; places it is held to stay.",
+                        "description": "What it is to be able to do, in the names of releases up to 0.8.0: read as `permissions`, with a `Warning` header in the answer, and gone in 0.10.0. Not together with `permissions`, `create_in`, `groups` or `adds_created`; places it is held to stay. Packages the token doesn't have yet need `packages_in`, which the names don't say.",
                     },
                     "permissions": {
                         "allOf": [reference("TokenPermissions")],

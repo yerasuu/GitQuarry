@@ -315,6 +315,9 @@ async fn edit_narrows_a_token_and_never_widens_it() {
     wider.exits(3);
     let hint = wider.json()["error"]["hint"].as_str().unwrap().to_string();
     assert!(hint.contains("/_account/pat"), "{hint}");
+    // `packages_in` goes with the older names too: refused by the server, not by gq.
+    let older = edit(&["--scope", "packages:read", "--packages-in", "own"]).await;
+    older.exits(3);
     edit(&[]).await.exits(2);
     let human = server.gq_as(&writer, &["token", "edit", uid, "--label", "x"]).await;
     assert!(human.ok().stdout.starts_with("Edited token "), "{}", human.stdout);
