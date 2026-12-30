@@ -129,7 +129,7 @@ Examples:
         /// Which groups it reaches: `own`, or a group's uid; repeat for each uid
         #[arg(long, value_name = "PLACE")]
         groups: Vec<String>,
-        /// Which packages it reaches: `own`
+        /// Whose packages it reaches: `own`, or the uid of a group or of its owner; repeat for each uid
         #[arg(long, value_name = "PLACE")]
         packages_in: Vec<String>,
         /// The older name of what --permission gives, such as repo:read; repeat for each one
