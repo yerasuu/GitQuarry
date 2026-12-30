@@ -296,6 +296,8 @@ fn renewal_refused(refused: RenewalError) -> ApiError {
             ApiError::new(ErrorCode::Forbidden, refused.to_string())
                 .with_hint("create a new token (/_account/pat, or `gitquarry token create` on the server)")
         }
+        RenewalError::Uncovered => ApiError::new(ErrorCode::Forbidden, refused.to_string())
+            .with_hint("renew it with itself (`POST /tokens/self/renew`) or with a token that covers it"),
     }
 }
 
@@ -317,18 +319,6 @@ pub(in crate::api) async fn renew_token(
         return Err(forbidden(
             "renewing a token needs `tokens:write`, and only reaches your own",
             "the token's owner renews it",
-        ));
-    }
-    // Keeps a token from extending the life of a wider one.
-    let itself = principal.token().uid == token.uid;
-    let covered = itself
-        || pat::covers_with_groups(&ctx, principal.token(), &token)
-            .await
-            .map_err(|e| ApiError::internal(&e))?;
-    if !covered {
-        return Err(forbidden(
-            "this token can't renew a token that reaches more than it does",
-            "renew it with itself (`POST /tokens/self/renew`) or with a token that covers it",
         ));
     }
     let (ctx, principal) = (&ctx, &principal);
@@ -513,7 +503,8 @@ fn edit_refused(refused: EditError) -> ApiError {
             | RenewalError::PastRenewer { .. }
             | RenewalError::NoCreationTime
             | RenewalError::Expired
-            | RenewalError::OwnerNotAdmin,
+            | RenewalError::OwnerNotAdmin
+            | RenewalError::Uncovered,
         ) => ApiError::new(ErrorCode::Forbidden, refused.to_string())
             .with_hint("send fewer `expires_days`, or create a new token on /_account/pat"),
         EditError::GitToken

@@ -198,7 +198,7 @@ async fn edit(ctx: &AppContext, user: &User, uid: &str, args: Args) -> Result<()
         EditOutcome::Widens(edited) => bail!(
             "this gives the token more than it has, and whoever may have copied it too; nothing was changed. \
              Add --yes to go on:\n  {}",
-            show::changes(&edited).join("\n  ")
+            edited.changes().join("\n  ")
         ),
         EditOutcome::Denied(refused) => return Err(refused.into()),
         EditOutcome::Refused(refused) => return Err(refused.into()),
@@ -211,6 +211,6 @@ async fn edit(ctx: &AppContext, user: &User, uid: &str, args: Args) -> Result<()
     }
     pat::record_edited(ctx, &operator::actor(), &edited, EditedBy::Operator).await;
     // stdout, not tracing, because the outcome is the CLI's answer
-    println!("token {uid} edited:\n  {}", show::changes(&edited).join("\n  "));
+    println!("token {uid} edited:\n  {}", edited.changes().join("\n  "));
     Ok(())
 }

@@ -38,6 +38,42 @@ async fn enclosing(ctx: &AppContext, uid: &Uid) -> Result<Vec<Group>> {
     }
 }
 
+/// [`enclosing`] for a uid sent by a token of `owner`, empty also for a group that
+/// is in none of `places`. Of one of those the bucket is asked for as many objects
+/// that are there, and as many that aren't, as for a uid of no group, so that how
+/// long the refusal takes doesn't tell the token that the group exists.
+async fn enclosing_inside(
+    ctx: &AppContext,
+    owner: &Uid,
+    uid: &Uid,
+    places: impl IntoIterator<Item = &Uid>,
+) -> Result<Vec<Group>> {
+    let backend = ctx.backend();
+    let mut names = Vec::new();
+    // Before the group, and so the same reads for any uid.
+    for place in places {
+        let group = access::resolve_group_uid(backend.as_ref(), &ctx.cipher, place).await?;
+        names.extend(group.map(|group| group.name));
+    }
+    // The caches only ever have a group that exists.
+    let latest = ctx.latest_backend();
+    let found = access::resolve_group_uid(latest.as_ref(), &ctx.cipher, uid).await?;
+    match found {
+        Some(group) if names.iter().any(|place| access::is_name_within(place, &group.name)) => {
+            access::enclosing_groups(backend.as_ref(), &ctx.cipher, &group.name, uid).await
+        }
+        Some(_) => {
+            access::resolve_group_uid(latest.as_ref(), &ctx.cipher, &Uid::new()).await?;
+            Ok(Vec::new())
+        }
+        None => {
+            // An index entry and a record, as of a group.
+            access::resolve_user_uid(latest.as_ref(), &ctx.cipher, owner).await?;
+            Ok(Vec::new())
+        }
+    }
+}
+
 /// The group `place` if the owner of `token` is a member of it, which is when it
 /// gives the token anything.
 async fn group_in_reach(ctx: &AppContext, token: &PersonalAccessToken, place: &Uid) -> Result<Option<Group>> {
@@ -258,16 +294,17 @@ async fn ceiling_over(ctx: &AppContext, token: &PersonalAccessToken, namespace: 
     if token.namespaces.is_empty() {
         return Ok(None);
     }
-    let enclosing = enclosing(ctx, namespace).await?;
+    let enclosing = enclosing_inside(ctx, &token.owner_uid, namespace, token.namespaces.keys()).await?;
     Ok(enclosing
         .iter()
         .find_map(|group| token.namespaces.get(&group.uid))
         .copied())
 }
 
-/// Whether the group `uid` is one of `groups`, or inside one.
-pub(super) async fn is_within(ctx: &AppContext, uid: &Uid, groups: &BTreeSet<Uid>) -> Result<bool> {
-    Ok(enclosing(ctx, uid)
+/// Whether the group `uid` is one of `groups`, or inside one, for a token of
+/// `owner` that asks: see [`enclosing_inside`].
+pub(super) async fn is_within(ctx: &AppContext, owner: &Uid, uid: &Uid, groups: &BTreeSet<Uid>) -> Result<bool> {
+    Ok(enclosing_inside(ctx, owner, uid, groups)
         .await?
         .iter()
         .any(|group| groups.contains(&group.uid)))

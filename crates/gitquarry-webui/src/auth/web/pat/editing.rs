@@ -324,5 +324,7 @@ pub(super) fn edit_refusal(refused: EditError, locale: Locale) -> String {
         }
         EditError::Expiry(RenewalError::NoCreationTime) => t::edit_no_creation_time(locale),
         EditError::Expiry(RenewalError::OwnerNotAdmin) => t::owner_not_admin(locale),
+        // Only one token renewing another is refused so.
+        EditError::Expiry(refused @ RenewalError::Uncovered) => failed(&refused.into(), locale),
     }
 }

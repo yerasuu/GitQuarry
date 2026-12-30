@@ -4,11 +4,11 @@
 //! be gone, or say something else, by the time somebody reads it. Never the
 //! secret nor its hash.
 
-use super::edit::{Edited, EditedBy, repo_access};
+use super::edit::{Edited, EditedBy, grant_fields, repo_access};
 use crate::app::AppContext;
 use crate::auth::access;
 use crate::auth::entities::{ApiGrant, PersonalAccessToken};
-use crate::auth::token_permissions::{CreateIn, Risk, Within, permission_name};
+use crate::auth::token_permissions::{CreateIn, Risk, Within};
 use crate::storage::audit;
 use crate::storage::uid::Uid;
 use anyhow::Result;
@@ -97,7 +97,8 @@ fn described(token: &PersonalAccessToken, places: &Places) -> String {
         format!("class={risk}"),
     ];
     if let Some(grant) = api {
-        parts.extend(described_grant(grant, places));
+        let fields = grant_fields(grant, |uid| places.named(uid));
+        parts.extend(fields.map(|(field, held)| format!("{field}={held}")));
     }
     let repos = scopes
         .keys()
@@ -114,43 +115,6 @@ fn described(token: &PersonalAccessToken, places: &Places) -> String {
         parts.push(format!("renewable_until={until}"));
     }
     parts.join(" ")
-}
-
-/// All of `grant` but its paths, which go with their repo.
-fn described_grant(grant: &ApiGrant, places: &Places) -> [String; 5] {
-    let grant = grant.translated();
-    let ApiGrant {
-        // Empty once translated.
-        scopes: _,
-        permissions,
-        paths: _,
-        create_in,
-        packages_in,
-        groups,
-        adds_created,
-    } = grant.as_ref();
-    let permissions: Vec<_> = permissions
-        .iter()
-        .map(|(&subject, &level)| permission_name(subject, level))
-        .collect();
-    let within = |within: &Option<Within>| match within {
-        None => "none".to_string(),
-        Some(Within::Own) => "own".to_string(),
-        Some(Within::Listed(uids)) => places.listed(uids),
-    };
-    let create_in = match create_in {
-        None => "none".to_string(),
-        Some(CreateIn::Instance) => "instance".to_string(),
-        Some(CreateIn::Own) => "own".to_string(),
-        Some(CreateIn::Listed(uids)) => places.listed(uids),
-    };
-    [
-        format!("permissions={}", permissions.join(",")),
-        format!("create_in={create_in}"),
-        format!("adds_created={adds_created}"),
-        format!("packages_in={}", within(packages_in)),
-        format!("groups_in={}", within(groups)),
-    ]
 }
 
 /// The names of the groups and the personal namespace a token names anywhere.
@@ -193,11 +157,6 @@ impl Places {
             Some(name) => format!("{uid}({name:?})"),
             None => uid.to_string(),
         }
-    }
-
-    fn listed(&self, uids: &BTreeSet<Uid>) -> String {
-        let named: Vec<_> = uids.iter().map(|uid| self.named(uid)).collect();
-        format!("[{}]", named.join(", "))
     }
 }
 

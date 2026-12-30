@@ -219,9 +219,9 @@ pub(in crate::api) fn parse_uid(raw: &str) -> Option<Uid> {
 
 /// The repo `uid` names, if this request may do `op` on it in `area`, with
 /// the request's effective permission there. A uid the token doesn't name is
-/// refused before anything is read, so the answer can't time whether the
-/// repo exists, unless the token has a place it could be in; a malformed,
-/// unknown, soft-deleted or unreadable one is the same [`no_such_repo`].
+/// refused before anything is read or, by a token with places, after the same
+/// reads as one of no repo, so the answer can't time whether the repo exists; a
+/// malformed, unknown, soft-deleted or unreadable one is the same [`no_such_repo`].
 ///
 /// # Errors
 ///
@@ -235,7 +235,7 @@ pub(in crate::api) async fn repo(
     op: Operation,
 ) -> Result<(Target, Permission), ApiError> {
     let uid = uid.ok_or_else(no_such_repo)?;
-    let ceiling = principal.ceiling(ctx, area, &uid).await;
+    let ceiling = principal.ceiling_on_sent(ctx, area, &uid).await;
     if ceiling.map_err(|e| ApiError::internal(&e))?.is_none() {
         return Err(no_such_repo());
     }

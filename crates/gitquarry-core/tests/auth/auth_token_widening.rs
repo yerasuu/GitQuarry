@@ -739,3 +739,37 @@ async fn a_token_takes_from_one_over_a_group_its_own_contains() {
     let inside = over(GIVER, &web.uid, Developer).await;
     assert_eq!(env.denied(&inside, &above, &less).await, TokenRefusal::Uncovered);
 }
+
+/// Whoever calls it: the token's own record decides, not what the caller checked.
+#[tokio::test]
+async fn a_token_renews_none_it_does_not_cover_nor_somebody_elses() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path()).await;
+    let bob = account(&env.ctx, "bob", None).await.uid;
+    let (write, read) = (Permission::Developer, Permission::Reporter);
+    let giver = env.token(GIVER, &[(&env.one, write)], |_| ()).await;
+    let covered = env.token(&[ApiScope::RepoRead], &[(&env.one, read)], |_| ()).await;
+    let wider = env.token(&[ApiScope::RepoRead], &[(&env.two, read)], |_| ()).await;
+    let of_bob = env
+        .token(&[ApiScope::RepoRead], &[(&env.one, read)], |token| {
+            token.owner_uid = bob
+        })
+        .await;
+
+    for token in [&wider, &of_bob] {
+        let renewed = pat::renew_by_token(&env.ctx, &giver, &token.uid, Some(5))
+            .await
+            .unwrap();
+        assert!(
+            matches!(renewed, Renewal::Refused(RenewalError::Uncovered)),
+            "{renewed:?}"
+        );
+        let preview = pat::preview_renewal(&env.ctx, Some(&giver), token.clone(), Some(5)).await;
+        assert_eq!(preview.unwrap().unwrap_err(), RenewalError::Uncovered);
+        assert_eq!(env.stored(token).await.expires_at, token.expires_at);
+    }
+    let renewed = pat::renew_by_token(&env.ctx, &giver, &covered.uid, Some(5))
+        .await
+        .unwrap();
+    assert!(matches!(renewed, Renewal::Renewed { .. }), "{renewed:?}");
+}

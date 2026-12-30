@@ -668,7 +668,7 @@ async fn the_audit_holds_every_field_before_and_after_and_no_hash() {
     for part in [
         format!("token={} owner={} widened=true by=password", token.uid, env.owner),
         r#"label: "agent" -> "ci""#.to_string(),
-        "scopes: repo:write -> repo:read".to_string(),
+        "fork:write -> contents:read,".to_string(),
         format!(r#"repo {}: developer in {{"src"}} -> none"#, env.one),
         format!("repo {}: none -> reporter", env.two),
         format!("expires_at: {} -> {}", expiry(&token), expiry(&edited.after)),

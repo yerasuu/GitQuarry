@@ -672,6 +672,9 @@ pub enum RenewalError {
     Expired,
     /// As [`GrantError::OwnerNotAdmin`], of a token that has it already.
     OwnerNotAdmin,
+    /// It reaches something the other token renewing it doesn't, or is somebody
+    /// else's.
+    Uncovered,
 }
 
 impl fmt::Display for RenewalError {
@@ -696,6 +699,7 @@ impl fmt::Display for RenewalError {
                 "only the token of an instance admin, which this one's owner isn't, is renewed with permissions over \
                  the instance or creating repos in any namespace"
             ),
+            RenewalError::Uncovered => write!(f, "this token can't renew a token that reaches more than it does"),
         }
     }
 }
@@ -829,6 +833,9 @@ pub enum Renewal {
 /// One that has the latter from `repo:admin`, which says so for anybody, is
 /// renewed without it and without `repo:create`.
 ///
+/// Another token as `caller` renews only one of its own owner's that it covers
+/// ([`covers_with_groups`]), or it would keep a wider one alive.
+///
 /// # Errors
 ///
 /// Storage or decryption failures; a refused renewal is the inner `Err`.
@@ -839,6 +846,11 @@ pub async fn preview_renewal(
     days: Option<u32>,
 ) -> Result<std::result::Result<Edited, RenewalError>> {
     let other = caller.filter(|caller| caller.uid != token.uid);
+    if let Some(other) = other
+        && (other.owner_uid != token.owner_uid || !covers_with_groups(ctx, other, &token).await?)
+    {
+        return Ok(Err(RenewalError::Uncovered));
+    }
     let planned = match other {
         Some(other) => renewal_by_token(ctx, other, &token, days),
         None => renewal_expires_at(ctx, &token, days),
@@ -865,7 +877,8 @@ pub async fn preview_renewal(
 /// which is shorter than what it has left if `days` asks for fewer, and nothing
 /// else it may do, so a renewal can't raise its scopes, repos or paths.
 /// Read-modify-write under the token's etag, retried on a lost race as
-/// [`add_created_repos`] is.
+/// [`add_created_repos`] is: every refusal is decided on the very record the
+/// write replaces.
 ///
 /// # Errors
 ///
@@ -880,8 +893,9 @@ pub async fn renew(ctx: &AppContext, token_uid: &Uid, days: Option<u32>) -> Resu
 /// renewed token already lasts longer, since a renewal that names no days would
 /// otherwise shorten it. Another token than itself is left unable to renew past
 /// `caller`'s expiry afterwards ([`PersonalAccessToken::renewable_until`]), or it
-/// would go on by itself from where `caller` had to stop. The caller has checked
-/// that `caller` covers it.
+/// would go on by itself from where `caller` had to stop. One that `caller` doesn't
+/// cover as it is stored now is refused ([`RenewalError::Uncovered`]). Whoever passes
+/// `caller` has checked that it may renew tokens at all.
 ///
 /// # Errors
 ///

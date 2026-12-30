@@ -11,12 +11,13 @@ use gitquarry_core::auth::domain::group;
 use gitquarry_core::auth::domain::pat::{self, Lifetime, Selection};
 use gitquarry_core::auth::entities::Permission::{Developer, Owner, Reporter};
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Group, GroupIndexes, Permission};
-use gitquarry_core::auth::token_permissions::{CreateIn, Permissions};
+use gitquarry_core::auth::token_permissions::{CreateIn, Permissions, Within};
 use gitquarry_core::domain::repo;
 use gitquarry_core::storage::entities::OwnerRef;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{audit, settings};
 use gitquarry_i18n::Locale;
+use gitquarry_test_support::bucket_reads::{BucketCalls, Call};
 use gitquarry_test_support::namespaces::{group_of, move_repo, owned_repo, set_role, stored_group};
 use gitquarry_test_support::{Page, Work, account, git, send};
 use serde_json::{Value, json};
@@ -633,5 +634,146 @@ async fn the_audit_says_all_a_token_could_do_once_revoked() {
             assert!(detail.contains(&part), "no {part:?} in {detail}");
         }
         assert!(!detail.contains(&secret) && !detail.contains(&token.token_hash));
+    }
+}
+
+/// An instance over the bucket of [`Env`], behind a cache as a server's is, that
+/// counts what each request asks the bucket for.
+struct Counted {
+    server: Env,
+    bucket: Arc<BucketCalls>,
+}
+
+impl Counted {
+    fn over(env: &Env, root: &Path) -> Counted {
+        let bucket = BucketCalls::over(env.ctx.backend());
+        let config = s3db::CacheConfig::default().with_ttl(std::time::Duration::from_secs(600));
+        let ctx = AppContext {
+            backend: Arc::new(s3db::CachedBackend::new(bucket.clone(), config)),
+            cipher: Arc::clone(&env.ctx.cipher),
+            ..gitquarry_test_support::ctx(root)
+        };
+        let server = Env {
+            ctx: Arc::new(ctx),
+            alice: env.alice.clone(),
+            bob: env.bob.clone(),
+            team: env.team.clone(),
+            web: env.web.clone(),
+        };
+        Counted { server, bucket }
+    }
+
+    /// The answer, and how many objects it read that are there and that aren't.
+    async fn call(&self, method: Method, uri: &str, secret: &str, body: &str) -> (StatusCode, String, usize, usize) {
+        self.bucket.take();
+        let page = self.server.call(method, uri, secret, body.to_string()).await;
+        let (mut found, mut missing) = (0, 0);
+        for call in self.bucket.take() {
+            if let Call::Get(key) = call {
+                match self.server.ctx.backend.get(&key).await.unwrap().1 {
+                    Some(_) => found += 1,
+                    None => missing += 1,
+                }
+            }
+        }
+        (page.status, page.body, found, missing)
+    }
+}
+
+/// Neither the answer nor what it takes to give it tells a repo the token doesn't
+/// reach from none at all, the first time it is asked for or once the caches have
+/// seen it.
+#[tokio::test]
+async fn a_repo_out_of_the_places_costs_the_bucket_what_a_missing_one_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path()).await;
+    let ctx = &env.ctx;
+    let left = group_of(ctx, &env.alice, "left", None).await;
+    set_role(ctx, &left, "bob", Some("developer")).await;
+    let secret = env
+        .token(&[], &[(&env.web.uid, Developer), (&left.uid, Developer)], &[])
+        .await;
+    set_role(ctx, &left, "bob", None).await;
+    let other = group_of(ctx, &env.alice, "other", None).await;
+    let nested = group_of(ctx, &env.alice, "nested", Some(&other)).await;
+    group_of(ctx, &env.alice, "deep", Some(&nested)).await;
+    let mut hidden = Vec::new();
+    for name in [
+        "alice/app",
+        "bob/own",
+        "team/app",
+        "other/app",
+        "other/nested/deep/app",
+        "left/app",
+    ] {
+        hidden.push((name, owned_repo(ctx, name).await.uid));
+    }
+    let deleted = owned_repo(ctx, "team/web/deleted").await;
+    repo::delete(ctx, &deleted, "team/web/deleted").await.unwrap();
+    hidden.push(("team/web/deleted", deleted.uid));
+    let reached = owned_repo(ctx, "team/web/app").await.uid;
+
+    let counted = Counted::over(&env, &dir.path().join("counted"));
+    let view = async |uid: &Uid, of: &str| {
+        let uri = format!("/repos/{uid}{of}");
+        counted.call(Method::GET, &uri, &secret, "").await
+    };
+    assert_eq!(view(&reached, "").await.0, StatusCode::OK);
+    for of in ["", "/tree", "/merges", "/releases"] {
+        let missing = Uid::new();
+        let (first, again) = (view(&missing, of).await, view(&missing, of).await);
+        assert_eq!(first.0, StatusCode::NOT_FOUND, "{}", first.1);
+        for (name, uid) in &hidden {
+            assert_eq!(view(uid, of).await, first, "{name}{of}");
+            assert_eq!(view(uid, of).await, again, "{name}{of}, again");
+        }
+    }
+    assert_eq!(view(&reached, "").await.0, StatusCode::OK);
+}
+
+/// The same of a group that a token would give another.
+#[tokio::test]
+async fn a_group_out_of_the_places_costs_the_bucket_what_a_missing_one_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path()).await;
+    let ctx = &env.ctx;
+    let other = group_of(ctx, &env.alice, "other", None).await;
+    let nested = group_of(ctx, &env.alice, "nested", Some(&other)).await;
+    let team = || BTreeSet::from([env.team.uid.clone()]);
+    let make = async |scopes: &[ApiScope], place: &Uid| {
+        let grant = ApiGrant {
+            groups: Some(Within::Listed(team())),
+            ..ApiGrant::from(Permissions::from(scopes.iter().copied().collect::<BTreeSet<_>>()))
+        };
+        let selection = Selection {
+            namespaces: BTreeMap::from([(place.clone(), Developer)]),
+            ..Selection::default()
+        };
+        let made = pat::create_over(ctx, &env.bob, "agent", selection, Some(grant), Lifetime::Default).await;
+        made.unwrap().unwrap()
+    };
+    let (_, secret) = make(&[ApiScope::RepoRead, ApiScope::AccountWrite], &env.team.uid).await;
+    let (agent, _) = make(&[ApiScope::RepoRead, ApiScope::AccountRead], &env.web.uid).await;
+
+    let counted = Counted::over(&env, &dir.path().join("counted"));
+    let uri = format!("/tokens/{}?dry_run=true", agent.uid);
+    let give = async |body: &Value| counted.call(Method::PATCH, &uri, &secret, &body.to_string()).await;
+    let in_repos = |uid: &Uid| json!({ "namespaces": [{ "uid": uid, "ceiling": "reporter" }] });
+    let in_groups =
+        |uid: &Uid| json!({ "permissions": { "contents": "read", "groups": "read" }, "groups": { "listed": [uid] } });
+    for body in [&in_repos as &dyn Fn(&Uid) -> Value, &in_groups] {
+        // Fills the caches with what any of these requests reads.
+        give(&body(&Uid::new())).await;
+        let missing = give(&body(&Uid::new())).await;
+        assert_eq!(missing.0, StatusCode::FORBIDDEN, "{}", missing.1);
+        for group in [&other, &nested] {
+            for _ in 0..2 {
+                assert_eq!(give(&body(&group.uid)).await, missing, "{}", group.name);
+            }
+        }
+        for group in [&env.team, &env.web] {
+            let given = give(&body(&group.uid)).await;
+            assert_eq!(given.0, StatusCode::OK, "{}: {}", group.name, given.1);
+        }
     }
 }

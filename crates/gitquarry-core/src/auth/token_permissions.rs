@@ -650,48 +650,6 @@ impl ApiGrant {
             .collect()
     }
 
-    /// [`Self::names`] as one grant.
-    fn named(&self) -> ApiGrant {
-        let mut named = ApiGrant::default();
-        for scope in self.names() {
-            named.give(scope);
-        }
-        named
-    }
-
-    /// Every permission it holds, for a person: [`Self::names`], and then whatever
-    /// they leave out, by its name in [`CATALOGUE`], so none goes unseen.
-    pub fn labels(&self) -> Vec<String> {
-        let named = self.named();
-        let names = self.names().into_iter().map(|scope| scope.as_str().to_string());
-        let held = self.translated();
-        let rest = held.permissions.iter();
-        let rest = rest.filter(|(subject, level)| named.permissions.get(subject) < Some(level));
-        names
-            .chain(rest.map(|(&subject, &level)| permission_name(subject, level)))
-            .collect()
-    }
-
-    /// All it holds and where, for the audit trail.
-    pub(crate) fn described(&self) -> String {
-        let held = self.translated();
-        let named = self.named();
-        let mut parts = self.labels();
-        if held.create_in != named.create_in {
-            parts.push(format!("create_in={:?}", held.create_in));
-        }
-        if held.packages_in != named.packages_in {
-            parts.push(format!("packages_in={:?}", held.packages_in));
-        }
-        if held.groups != named.groups {
-            parts.push(format!("groups={:?}", held.groups));
-        }
-        if held.adds_created != named.adds_created {
-            parts.push(format!("adds_created={}", held.adds_created));
-        }
-        parts.join(",")
-    }
-
     /// Whether it holds every permission `inner` does, wherever `inner` holds
     /// it. Says nothing of the repos of either, nor of [`Self::paths`].
     pub(crate) fn permits_all_of(&self, inner: &ApiGrant) -> bool {

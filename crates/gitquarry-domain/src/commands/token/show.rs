@@ -1,10 +1,8 @@
-//! `list`'s table and what `edit` says it changes, by the names of the
-//! permissions.
+//! `list`'s table, by the names of the permissions.
 
 use anyhow::Result;
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
-use gitquarry_core::auth::domain::pat::Edited;
 use gitquarry_core::auth::entities::{ApiGrant, Permission, PersonalAccessToken, User};
 use gitquarry_core::auth::token_permissions::{CATALOGUE, CreateIn, Reach, Within};
 use gitquarry_core::storage::settings;
@@ -112,43 +110,4 @@ pub(super) async fn list(ctx: &AppContext, user: &User) -> Result<()> {
         );
     }
     Ok(())
-}
-
-/// [`Edited::changes`], with what the token may do by the names of the
-/// permissions, not those of releases up to 0.8.0.
-pub(super) fn changes(edited: &Edited) -> Vec<String> {
-    let mut changes: Vec<_> = edited
-        .changes()
-        .into_iter()
-        .filter(|line| !line.starts_with("scopes: ") && !line.starts_with("create_in: "))
-        .collect();
-    let held = |token: &PersonalAccessToken| {
-        let grant = token.api.as_ref().map(|grant| grant.translated().into_owned());
-        let grant = grant.unwrap_or_default();
-        let listed = |places: &BTreeSet<Uid>| places.iter().map(Uid::as_str).collect::<Vec<_>>().join(",");
-        let within = |held: &Option<Within>| match held {
-            None => "none".to_string(),
-            Some(Within::Own) => "own".to_string(),
-            Some(Within::Listed(places)) => listed(places),
-        };
-        let create_in = match &grant.create_in {
-            None => "none".to_string(),
-            Some(CreateIn::Instance) => "instance".to_string(),
-            Some(CreateIn::Own) => "own".to_string(),
-            Some(CreateIn::Listed(places)) => listed(places),
-        };
-        [
-            ("permissions", permission_names(&grant)),
-            ("create_in", create_in),
-            ("packages_in", within(&grant.packages_in)),
-            ("groups_in", within(&grant.groups)),
-            ("adds_created", grant.adds_created.to_string()),
-        ]
-    };
-    for ((field, had), (_, has)) in held(&edited.before).into_iter().zip(held(&edited.after)) {
-        if had != has {
-            changes.push(format!("{field}: {had} -> {has}"));
-        }
-    }
-    changes
 }
