@@ -349,6 +349,7 @@ async fn forced(ctx: &AppContext, repo: &ResolvedRepo, mirror: &ExternalMirror) 
         let state = match record.status {
             ForcedStatus::Restored => "restored",
             ForcedStatus::Applied if force::restorable(mirror, &record) => "restorable",
+            ForcedStatus::Applied if force::on_former_remote(mirror, &record) => "former-remote",
             ForcedStatus::Applied => "expired",
         };
         // stdout, not tracing, because the list is the CLI's answer

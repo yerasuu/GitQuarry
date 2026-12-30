@@ -11,6 +11,7 @@
 
 use super::pending::{self, PendingDeletion, PendingKind, PendingStatus};
 use super::plan::{DeletionClass, DeletionSide};
+use crate::access::ExternalMirror;
 use anyhow::Result;
 use gitquarry_core::app::AppContext;
 use gitquarry_core::storage::Cas;
@@ -67,7 +68,7 @@ impl PendingRelease<'_> {
             && entry.asset.as_deref() == self.asset
     }
 
-    fn queued(&self) -> PendingDeletion {
+    fn queued(&self, mirror: &ExternalMirror) -> PendingDeletion {
         PendingDeletion {
             side: self.side,
             class: match self.asset {
@@ -80,6 +81,7 @@ impl PendingRelease<'_> {
             tag: self.tag.to_string(),
             asset: self.asset.map(str::to_string),
             precondition: self.precondition.to_string(),
+            remote_generation: mirror.remote_generation.clone(),
             ..PendingDeletion::default()
         }
     }
@@ -196,20 +198,22 @@ pub(crate) struct ReleaseQueue {
 ///   [`MAX_QUEUED_RELEASE_DELETIONS`];
 /// - an entry nothing wants is dropped only when `settled` says the pass
 ///   judged its release or asset and found no such deletion. One the pass
-///   didn't reach (backing off, a failure before its assets) is kept.
+///   didn't reach (backing off, a failure before its assets) is kept;
+/// - an entry for another remote ([`PendingDeletion::remote_generation`]) is
+///   never kept: it is queued afresh when wanted here too, dropped otherwise.
 ///
 /// A concurrent write to one entry (a user deciding it meanwhile) leaves
 /// that entry to the next pass.
 pub(crate) async fn sync_release_queue(
     ctx: &AppContext,
     uid: &Uid,
-    mirror_id: &str,
+    mirror: &ExternalMirror,
     wanted: &[PendingRelease<'_>],
     queue_new: bool,
     settled: &(dyn Fn(&PendingDeletion) -> bool + Sync),
 ) -> Result<ReleaseQueue> {
     let backend = ctx.latest_backend();
-    let collection = pending::pending_collection(uid, mirror_id);
+    let collection = pending::pending_collection(uid, &mirror.id);
     let mut queue = ReleaseQueue::default();
     let mut present = BTreeSet::new();
     for name in collection.list_names(backend.as_ref()).await? {
@@ -225,14 +229,15 @@ pub(crate) async fn sync_release_queue(
         if entry.kind != PendingKind::Release || entry.status.is_record() {
             continue;
         }
+        let same_remote = entry.remote_generation == mirror.remote_generation;
         match wanted.iter().find(|w| w.same_target(&entry)) {
-            Some(w) if w.precondition == entry.precondition => {
+            Some(w) if same_remote && w.precondition == entry.precondition => {
                 present.insert(name);
                 queue.entries.push(entry);
             }
             Some(w) if queue_new => {
                 present.insert(name.clone());
-                let fresh = w.queued();
+                let fresh = w.queued(mirror);
                 match collection
                     .put(backend.as_ref(), &ctx.cipher, &name, &fresh, Some(&etag))
                     .await?
@@ -247,7 +252,7 @@ pub(crate) async fn sync_release_queue(
             Some(_) => {
                 collection.delete(backend.as_ref(), &ctx.cipher, &name).await?;
             }
-            None if settled(&entry) => {
+            None if !same_remote || settled(&entry) => {
                 collection.delete(backend.as_ref(), &ctx.cipher, &name).await?;
             }
             None => {
@@ -266,7 +271,7 @@ pub(crate) async fn sync_release_queue(
                 queue.full += 1;
                 continue;
             }
-            let entry = w.queued();
+            let entry = w.queued(mirror);
             if let Cas::Ok = collection
                 .put(backend.as_ref(), &ctx.cipher, &name, &entry, None)
                 .await?

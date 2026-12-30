@@ -123,7 +123,7 @@ async fn a_preview_plans_against_both_sides_and_writes_nothing() {
     );
     assert!(first.pending.is_empty());
 
-    record_pending(&ctx, &repo.uid, &stored.id, &first.plan).await.unwrap();
+    record_pending(&ctx, &repo.uid, &stored, &first.plan).await.unwrap();
     let before = bucket(ctx.backend().as_ref()).await;
     assert!(
         before.keys().any(|k| k.contains("/pending-deletions/")),

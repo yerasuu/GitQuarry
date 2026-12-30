@@ -84,6 +84,11 @@ fn per_repo_entities_classify_as_entities() {
         classify("repos/abc123/mirrors/m1/release-links/76312e302e30"),
         Class::Entities
     );
+    // Of a mirror whose URL changed.
+    for links in ["mr-links/1.json", "release-links/76312e302e30"] {
+        let key = format!("repos/abc123/mirrors/m1/remotes/0123456789abcdef/{links}");
+        assert_eq!(classify(&key), Class::Entities, "{key}");
+    }
     assert_eq!(classify("repos/abc123/publish-mirrors/m1.json"), Class::Entities);
     assert_eq!(classify("repos/abc123/publish-log/m1.json"), Class::Entities);
     assert_eq!(classify("repos/abc123/publish/m1/3/map/a7"), Class::Entities);
@@ -317,6 +322,7 @@ fn placeholder_samples() -> BTreeMap<&'static str, &'static str> {
         ("sister_name", "samplesister"),
         ("mark", "+"),
         ("sha256_hex", "abcd"),
+        ("remote_key", "samplemirror/remotes/0123456789abcdef"),
     ])
 }
 

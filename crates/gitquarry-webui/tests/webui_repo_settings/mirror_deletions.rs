@@ -62,7 +62,7 @@ async fn queue(gq: &Instance, mirror: &ExternalMirror, candidates: Vec<DeletionC
         excluded: Default::default(),
     };
     let uid = gq.resolved().await.uid;
-    record_pending(&gq.ctx, &uid, &mirror.id, &plan).await.unwrap();
+    record_pending(&gq.ctx, &uid, mirror, &plan).await.unwrap();
 }
 
 async fn records(gq: &Instance, mirror: &ExternalMirror) -> Vec<PendingDeletion> {
@@ -569,7 +569,7 @@ async fn a_restore_the_repo_cant_honour_says_why_and_changes_nothing() {
     assert!(
         unknown
             .body
-            .contains("can be restored (none, restored already or expired)"),
+            .contains("can be restored (none, restored already, expired or on a former remote)"),
         "{}",
         unknown.body
     );

@@ -53,6 +53,7 @@ that follows Track A on mirrors with `sync_releases` on (`releases/`, §9 and
 |---|---|
 | `id`, `label`, `created_at`, `updated_at` | identity and display |
 | `remote_url`, `token`, `provider` | endpoint and credential; `provider` is `GitHub`, `GitLab`, `Codeberg` or `Other` |
+| `remote_generation` | a new random id each time `remote_url` changes, empty until it does: which remote the state below is about ("A new URL") |
 | `direction` | `PushOnly`, `PullOnly`, `Bidirectional` (default); `allows_push`/`allows_pull` |
 | `enabled` | the sweep skips a disabled mirror |
 | `branch_patterns` | globs (`git::codeowners::segments_match`); empty means every branch |
@@ -67,7 +68,42 @@ that follows Track A on mirrors with `sync_releases` on (`releases/`, §9 and
 | `rate_limited_until` | Unix time the forge's rate limit ends; the MR and release syncs of a sweep or a pre-serve run send it nothing before (`rate_limit.rs`, §9.4) |
 
 Per-MR links live in a second collection, `repos/<uid>/mirrors/<id>/mr-links`
-(`ExternalPrLink`, keyed by the local MR number, `mr_links_collection`).
+(`ExternalPrLink`, keyed by the local MR number, `mr_links_collection`), and
+under `repos/<uid>/mirrors/<id>/remotes/<remote_generation>/mr-links` once the
+URL has changed (`ExternalMirror::remote_key`). Release links (§9.1) do the same.
+
+**A new URL starts the mirror over** (`domain::update`). A ref, a merge request
+number, a release id or a cursor of one remote means nothing on another, where
+the same number is somebody else's merge request. So the edit clears
+`last_synced`, the ref and release statuses, the release list's ETag, the
+discovery cursor, the failed exports, the last error and the rate limit, and
+draws a new `remote_generation`:
+
+- MR and release links are read from the new, empty prefix. Those of the old
+  remote stay in the bucket, unread, until the mirror is deleted. A run that was
+  still at the old remote writes its links there, and nothing else of what it
+  learnt (`same_remote`, `update_same_remote`); before its next write it stops
+  (§8.3).
+- A queued deletion carries the generation it was judged on; for another one it
+  is asked again, whatever was answered.
+- Records of deletions and forced overwrites **on the forge** can't be restored
+  any more (`on_former_remote`; the tab says "on a former remote"), since the
+  restore would go to the new one. Their objects are kept until the retention
+  ends, and those of this repo's own side stay restorable.
+
+Changing the URL back draws a new generation too, and so does a cosmetic edit
+such as adding `.git`: the project behind an old URL may have been deleted and
+made anew, with its numbers starting over. The cost is duplicates rather than a
+write to the wrong object. With `sync_merge_requests` on, the merge requests of
+the remote whose branches are here are imported as new local ones, beside those
+imported before, and open local ones are offered to it as new; a forge that
+already has one open for those branches refuses, which is tried 5 times.
+Releases are matched by tag again, without duplicates. Close the leftovers by
+hand.
+
+A mirror whose URL was changed by a version without this field keeps the links it
+had then: change its URL once more (adding or removing `.git` is enough) to start
+it over.
 
 Writes to the record go through a get/modify/put loop with CAS
 (`update_mirror`, `UPDATE_MAX_RETRIES = 8`). Error texts stored on the record
@@ -416,13 +452,16 @@ fields it ignores them and keeps reading the mirror.
 **Compatibility with older binaries.** An old binary ignores the unknown
 fields and then drops them the next time it rewrites the mirror (it does so on
 every tick: `update_mirror`). After rolling back, every new setting reads as
-off: the safe direction, but silent. The CHANGELOG records it. The change is an
+off: the safe direction, but silent. `remote_generation` is lost with them, so a
+mirror whose URL had changed reads the links of its first remote again: before
+rolling back, turn its merge request and release sync off, or delete it and add
+it anew. The CHANGELOG records it. The change is an
 additive `feat`, so it needs no breaking-version bump.
 
 New entities, outside `ExternalMirror` (which already grows by per-ref maps):
 
 - `repos/<uid>/mirrors/<id>/release-links` (`ExternalReleaseLink`, §9.1;
-  planned: task #265).
+  planned: task #265), below `remotes/<generation>/` once the URL has changed.
 - `repos/<uid>/mirrors/<id>/pending-deletions` (§7.3; planned: task #259).
 - A trash for releases and assets (§8.2; planned: task #286) and
   `repos/<uid>/mirrors/<id>/forced-overwrites`, the log of forced overwrites
@@ -465,7 +504,7 @@ Deletions and moves run only in the periodic sweep and in "sync now", never in
 the 5-second pre-serve path. Tags are filtered by `tag_patterns` where
 `ref_names` is built (built, #257).
 
-After a propagation `forget_ref` drops the entry. If the ref later reappears it
+After a propagation `RefChanges::forget` drops the entry. If the ref later reappears it
 is "never synced" and is created again.
 
 ## 6. Accepted design: conflicts and their resolution
@@ -732,7 +771,7 @@ same.
       the ref only while it is still at `last_synced` and is not `HEAD` (8
       retries), then `update-ref -d` in the bare repo (best effort: the next
       `open_mirror` drops any ref the manifest lacks).
-   3. Landed: `forget_ref`, the queue entry is removed, and an audit entry
+   3. Landed: `RefChanges::forget`, the queue entry is removed, and an audit entry
       `mirror.deletion.applied` with actor `mirror:<id>` (`Auto`) or the
       approving user (`Confirm`), target the repo's `full_name`, detail
       `<mirror id>: <side> <ref> at <sha>`.
@@ -786,8 +825,8 @@ by `validate_external_mirror`), read through
 `ExternalMirror::applied_retention`. Every run that may delete purges the
 `Applied` and `Restored` records whose `created_at` is older
 (`purge_expired_applied`); a record without a readable date is kept. A record
-is restorable (`deletion::restorable`) while it is `Applied` and within that
-retention. An older binary ignores the field and drops it on its next rewrite
+is restorable (`deletion::restorable`) while it is `Applied`, within that
+retention and not on a former remote (§1.1). An older binary ignores the field and drops it on its next rewrite
 of the mirror, falling back to 30 days. The mirrors tab sets it, in each
 mirror's sync settings; an empty field stores `None`.
 
@@ -835,7 +874,7 @@ never in the live bucket. None drops a restorable ref's objects.
 
 **Deleting a mirror** (#333, `domain::delete`). A mirror's records live
 under its own prefix, `repos/<uid>/mirrors/<id>/` (`pending-deletions`,
-`forced-overwrites`, `mr-links`), apart from the mirror object
+`forced-overwrites`, `mr-links`, `release-links`, `remotes/`), apart from the mirror object
 `repos/<uid>/mirrors/<id>.json`, so removing only the object used to leave
 them in the bucket with nothing listing, purging or restoring them. Now the
 deletion purges every object under that prefix (`s3db::payload::delete_prefix`,
@@ -921,7 +960,7 @@ restored under another.
 **The tombstone after a restore.** The deletion already dropped the ref from
 `last_synced`. The restore records the restored sha there only when both
 sides then agree (checked for a remote-side restore against the manifest);
-otherwise it forgets the ref (`forget_ref`). Writing the sha with the other
+otherwise it forgets the ref (`RefChanges::forget`). Writing the sha with the other
 side still lacking the ref would make the next run plan the very deletion
 again. Forgotten, the next run sees a ref on one side with no `last_synced`
 entry: not a deletion but a ref new to the other side, which goes the way
@@ -1040,7 +1079,8 @@ it is stored when that turn comes, not as it was when it was asked for, and what
 runs long compares the two again before each write to the forge, past the read
 cache (`archived::MirrorWrites`), and before each one to this repo. It stops when the mirror was deleted or
 disabled, or when its URL, token, provider, direction, patterns, deletions, tag
-moves, conflict level or what it syncs changed (`still_ordered_by`); a label, a
+moves, conflict level or what it syncs changed (`still_ordered_by`), also when the
+URL was changed back meanwhile (`remote_generation`); a label, a
 priority or a retention stops nothing. What is left is no failure and the next
 sync does it by the new settings. A "sync now" whose mirror was disabled while
 it waited, a force and a restore are refused instead. A mirror that was disabled
@@ -1084,10 +1124,10 @@ audited as `mirror.ref.force`, actor the user, target the repo, detail
 `repos/<uid>/mirrors/<id>/forced-overwrites`, named
 `<side>-<hex of the ref>-<unix secs>`: `ref_name`, `side` (the overwritten
 one), `overwritten_sha`, `written_sha`, `created_at`, `forced_by`, `status`
-(`applied`, `restored`), `restored_by`, `restored_at`. Kept for the mirror's
+(`applied`, `restored`), `restored_by`, `restored_at`, `remote_generation`. Kept for the mirror's
 `applied_retention` (§8.1); the runs that purge expired deletion records
 purge these too (`force::purge_expired`). `gitquarry repack` keeps the
-`overwritten_sha` of every restorable record through the same
+`overwritten_sha` of every record not restored yet through the same
 `refs/gitquarry-keep/<n>` callback as deletions (`kept_objects` chains
 `force::restore_points` after `deletion::restore_points`).
 
@@ -1099,7 +1139,7 @@ from the served mirror after downloading any bucket pack it lacks (the
 manifest never fetched it). Here: `InboundGate::check`, then the manifest CAS
 against `written_sha`; on the forge: `push --atomic
 --force-with-lease=<ref>:<written sha>`. The record becomes `restored`, the
-mirror forgets the ref (`forget_ref`), so the next sync compares the two
+mirror forgets the ref (`RefChanges::forget`), so the next sync compares the two
 sides without a remembered sha, and it is audited as
 `mirror.ref.force.restored`. For a remote-side record the tab also shows the
 same push as a command to run by hand from a clone that has the sha.

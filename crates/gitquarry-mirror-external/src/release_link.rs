@@ -145,8 +145,8 @@ impl ExternalReleaseAsset {
     }
 }
 
-fn release_links_collection(uid: &Uid, mirror_id: &str) -> Collection {
-    Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/mirrors/{mirror_id}/release-links")).without_history()
+fn release_links_collection(uid: &Uid, remote_key: &str) -> Collection {
+    Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/mirrors/{remote_key}/release-links")).without_history()
 }
 
 /// The collection key for a tag: hex-encoded, so `v1/rc1` is one key, not a
@@ -155,14 +155,16 @@ pub fn link_key(tag: &str) -> String {
     tag.as_bytes().iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// `remote_key` is `ExternalMirror::remote_key`, here and in the functions below:
+/// the bare id of a mirror whose URL changed names its first remote.
 pub async fn get_release_link(
     backend: &dyn Backend,
     cipher: &Cipher,
     uid: &Uid,
-    mirror_id: &str,
+    remote_key: &str,
     tag: &str,
 ) -> Result<(Option<ExternalReleaseLink>, Option<String>)> {
-    release_links_collection(uid, mirror_id)
+    release_links_collection(uid, remote_key)
         .get(backend, cipher, &link_key(tag))
         .await
 }
@@ -171,12 +173,12 @@ pub async fn put_release_link(
     backend: &dyn Backend,
     cipher: &Cipher,
     uid: &Uid,
-    mirror_id: &str,
+    remote_key: &str,
     link: &ExternalReleaseLink,
     expected_etag: Option<&str>,
 ) -> Result<Cas> {
     let key = link_key(&link.tag);
-    release_links_collection(uid, mirror_id)
+    release_links_collection(uid, remote_key)
         .put(backend, cipher, &key, link, expected_etag)
         .await
 }
@@ -190,11 +192,11 @@ pub async fn merge_release_link(
     backend: &dyn Backend,
     cipher: &Cipher,
     uid: &Uid,
-    mirror_id: &str,
+    remote_key: &str,
     tag: &str,
     apply: impl Fn(&mut ExternalReleaseLink),
 ) -> Result<()> {
-    let collection = release_links_collection(uid, mirror_id);
+    let collection = release_links_collection(uid, remote_key);
     let key = link_key(tag);
     for attempt in 1..=UPDATE_MAX_RETRIES {
         let (existing, etag) = collection.get::<ExternalReleaseLink>(backend, cipher, &key).await?;
@@ -212,18 +214,18 @@ pub async fn merge_release_link(
         }
     }
     bail!(
-        "too many CAS conflicts updating release link for tag '{tag}' on mirror '{mirror_id}' (giving up after {UPDATE_MAX_RETRIES} attempts)"
+        "too many CAS conflicts updating release link for tag '{tag}' on mirror '{remote_key}' (giving up after {UPDATE_MAX_RETRIES} attempts)"
     )
 }
 
-/// Every link under this mirror (tag ascending by key, so hex order).
+/// Every link to this remote (tag ascending by key, so hex order).
 pub async fn list_release_links(
     backend: &dyn Backend,
     cipher: &Cipher,
     uid: &Uid,
-    mirror_id: &str,
+    remote_key: &str,
 ) -> Result<Vec<ExternalReleaseLink>> {
-    let collection = release_links_collection(uid, mirror_id);
+    let collection = release_links_collection(uid, remote_key);
     let keys = collection.list_names(backend).await?;
     let mut links = Vec::with_capacity(keys.len());
     for key in keys.iter().filter(|k| !k.contains('/')) {
@@ -245,10 +247,10 @@ pub async fn delete_release_link(
     backend: &dyn Backend,
     cipher: &Cipher,
     uid: &Uid,
-    mirror_id: &str,
+    remote_key: &str,
     tag: &str,
 ) -> Result<()> {
-    let collection = release_links_collection(uid, mirror_id);
+    let collection = release_links_collection(uid, remote_key);
     collection.delete(backend, cipher, &link_key(tag)).await?;
     Ok(())
 }

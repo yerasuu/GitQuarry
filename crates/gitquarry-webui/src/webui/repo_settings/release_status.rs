@@ -35,7 +35,7 @@ pub(crate) async fn fetch_release_links(
 ) -> Result<HashMap<String, Vec<ExternalReleaseLink>>> {
     let mut by_mirror = HashMap::new();
     for (mirror, _etag) in mirrors.iter().filter(|(m, _)| m.sync_releases) {
-        let links = list_release_links(ctx.backend().as_ref(), &ctx.cipher, uid, &mirror.id).await?;
+        let links = list_release_links(ctx.backend().as_ref(), &ctx.cipher, uid, &mirror.remote_key()).await?;
         by_mirror.insert(mirror.id.clone(), links);
     }
     Ok(by_mirror)
@@ -184,7 +184,7 @@ pub(crate) async fn render_linked_mirrors(
         if !mirror.sync_releases {
             continue;
         }
-        let (link, _etag) = get_release_link(backend.as_ref(), &ctx.cipher, uid, &mirror.id, tag).await?;
+        let (link, _etag) = get_release_link(backend.as_ref(), &ctx.cipher, uid, &mirror.remote_key(), tag).await?;
         if link.is_some_and(|l| !l.local_digest.is_empty() && !l.remote_digest.is_empty()) {
             linked.push(mirror);
         }

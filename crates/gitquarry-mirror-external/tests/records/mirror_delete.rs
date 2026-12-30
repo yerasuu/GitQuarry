@@ -102,6 +102,7 @@ impl Fixture {
             status: ForcedStatus::Applied,
             restored_by: None,
             restored_at: None,
+            remote_generation: String::new(),
         };
         self.put("forced-overwrites", name, &record).await;
     }
@@ -117,7 +118,7 @@ impl Fixture {
             decision: DeletionDecision::Queue,
             excluded: Default::default(),
         };
-        record_pending(&self.ctx, &self.repo.uid, &self.mirror.id, &plan)
+        record_pending(&self.ctx, &self.repo.uid, &self.mirror, &plan)
             .await
             .unwrap();
     }

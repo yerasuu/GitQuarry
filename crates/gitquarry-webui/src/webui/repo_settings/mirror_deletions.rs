@@ -24,7 +24,7 @@ use gitquarry_mirror_external::access::{ExternalMirror, RefDeletionMode, RefStat
 use gitquarry_mirror_external::deletion::{
     DecisionRefused, DeletionBlock, DeletionDecision, DeletionSide, PendingDeletion, PendingRef, PendingRelease,
     PendingStatus, ReleaseDeletion, RestoreRefused, RestoreRequest, approve, approve_release, cancel, cancel_release,
-    list_pending, preview_deletions, restorable, restore_deleted_ref,
+    list_pending, on_former_remote, preview_deletions, restorable, restore_deleted_ref,
 };
 use gitquarry_mirror_external::divergence::MirrorRefName;
 use gitquarry_mirror_external::domain;
@@ -648,6 +648,8 @@ pub(super) fn render_deletions(
                                     }
                                 } @else if record.status == PendingStatus::Restored {
                                     span class="muted" { (t::deletions_restored_label(locale, record.restored_by.as_deref().unwrap_or(""))) }
+                                } @else if on_former_remote(mirror, record) {
+                                    span class="muted" { (t::deletions_former_remote_label(locale)) }
                                 } @else if !restorable(mirror, record) {
                                     span class="muted" { (t::deletions_expired_label(locale)) }
                                 }

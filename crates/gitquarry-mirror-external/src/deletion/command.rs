@@ -9,7 +9,8 @@
 //! every write goes to the bucket by compare-and-swap, as the server's own.
 
 use super::{
-    DeletionSide, PendingRef, PendingRelease, PendingStatus, RestorePlan, RestoreRequest, list_pending, restorable,
+    DeletionSide, PendingRef, PendingRelease, PendingStatus, RestorePlan, RestoreRequest, list_pending,
+    on_former_remote, restorable,
 };
 use crate::access::{self, ExternalMirror};
 use crate::divergence::MirrorRefName;
@@ -444,6 +445,7 @@ async fn render_mirror(
     for record in &records {
         let state = match record.status {
             PendingStatus::Applied if restorable(mirror, record) => "restorable",
+            PendingStatus::Applied if on_former_remote(mirror, record) => "former-remote",
             PendingStatus::Applied => "expired",
             PendingStatus::Restored => "restored",
             PendingStatus::Pending => "pending",

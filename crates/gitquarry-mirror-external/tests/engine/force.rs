@@ -970,3 +970,29 @@ async fn nothing_is_overwritten_or_put_back_by_a_mirror_changed_since() {
     assert_eq!(f.remote_main().await, moved);
     assert!(force_refused(forced).to_string().contains("the mirror was changed"));
 }
+
+/// Not even where the next remote holds the very sha that was forced, as a copy of
+/// the first one does.
+#[tokio::test]
+async fn an_overwrite_on_a_former_remote_is_not_undone_on_the_one_after() {
+    let mut f = Fixture::new().await;
+    f.apply(ForceDirection::LocalWins).await.unwrap();
+    f.mirror = f.stored_mirror().await;
+    f.mirror.remote_generation = "next".to_string();
+    crate::store(&f.ctx, &f.repo, &f.mirror).await;
+
+    let refused = f.restore(Side::Remote, &f.remote).await.unwrap_err();
+
+    assert_eq!(
+        refused.downcast_ref(),
+        Some(&ForceRestoreRefused::NoRecord),
+        "{refused:#}"
+    );
+    assert_eq!(f.remote_main().await, f.local);
+    let records = f.records().await;
+    assert!(remote_recovery_command(&f.mirror, &records[0]).is_none());
+    let kept = restore_points(f.ctx.backend.as_ref(), &f.ctx.cipher, &f.repo.uid)
+        .await
+        .unwrap();
+    assert_eq!(kept.len(), 1, "a repack would drop what only this repo still has");
+}

@@ -85,6 +85,7 @@ async fn restorable_records(gq: &Instance, mirror: &ExternalMirror) {
         status: ForcedStatus::Applied,
         restored_by: None,
         restored_at: None,
+        remote_generation: String::new(),
     };
     let _ = collection("forced-overwrites")
         .put(gq.ctx.backend().as_ref(), &gq.ctx.cipher, "local-forced", &forced, None)

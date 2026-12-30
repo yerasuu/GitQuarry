@@ -603,7 +603,7 @@ impl Target<'_> {
             self.ctx.backend().as_ref(),
             &self.ctx.cipher,
             &self.resolved.uid,
-            &self.mirror.id,
+            &self.mirror.remote_key(),
             tag,
         )
         .await?;

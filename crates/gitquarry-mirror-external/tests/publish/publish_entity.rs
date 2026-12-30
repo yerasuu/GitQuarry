@@ -257,6 +257,41 @@ async fn the_sweep_runs_enabled_mirrors_of_live_repos_only_and_rechecks_the_host
     assert_eq!(after_delete.runs.len(), 1, "a deleted repo is published nowhere");
 }
 
+#[tokio::test]
+async fn a_new_url_drops_how_the_last_run_went_at_the_old_one() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = ctx(root.path());
+    let resolved = gitquarry_test_support::repo(&ctx, "alice/private").await;
+    set_extra_hosts(&ctx, &["example.invalid"]).await;
+    let created = publish::create(
+        &ctx,
+        &resolved.uid,
+        PublishMirror {
+            remote_url: "https://example.invalid/acme/public.git".to_string(),
+            token: publish::MirrorToken::new("tok3n".to_string()),
+            enabled: true,
+            ..sample()
+        },
+    )
+    .await
+    .unwrap();
+    set_extra_hosts(&ctx, &[]).await;
+    publish::run::publish_repo_mirrors(&ctx, &resolved).await.unwrap();
+    set_extra_hosts(&ctx, &["example.invalid"]).await;
+
+    for (url, error_stays) in [
+        (created.remote_url.as_str(), true),
+        ("https://example.invalid/acme/other.git", false),
+    ] {
+        let (mut mirror, etag) = publish::get(&ctx, &resolved.uid, &created.id).await.unwrap().unwrap();
+        mirror.remote_url = url.to_string();
+        let _ = publish::update(&ctx, &resolved.uid, &mirror, &etag).await.unwrap();
+        let log = publish::log::get(&ctx, &resolved.uid, &created.id).await.unwrap();
+        assert_eq!(log.last_error.is_some(), error_stays, "{url}");
+        assert_eq!(log.runs.len(), 1, "the record of the runs stays");
+    }
+}
+
 async fn set_extra_hosts(ctx: &AppContext, hosts: &[&str]) {
     let (mut settings, etag) = gitquarry_core::storage::settings::get_settings(ctx.backend().as_ref(), &ctx.cipher)
         .await

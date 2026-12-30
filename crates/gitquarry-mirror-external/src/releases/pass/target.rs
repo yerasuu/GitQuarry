@@ -182,7 +182,7 @@ impl Target<'_> {
                     self.ctx.backend().as_ref(),
                     &self.ctx.cipher,
                     &self.resolved.uid,
-                    &self.mirror.id,
+                    &self.mirror.remote_key(),
                     tag,
                 )
                 .await?;
@@ -225,7 +225,7 @@ impl Target<'_> {
             self.ctx.backend().as_ref(),
             &self.ctx.cipher,
             &self.resolved.uid,
-            &self.mirror.id,
+            &self.mirror.remote_key(),
             self.tag,
             |link| {
                 if link.remote_id != remote_id {
@@ -251,7 +251,7 @@ impl Target<'_> {
             self.ctx.backend().as_ref(),
             &self.ctx.cipher,
             &self.resolved.uid,
-            &self.mirror.id,
+            &self.mirror.remote_key(),
             self.tag,
             |link| {
                 link.attempts = link.attempts.saturating_add(1);

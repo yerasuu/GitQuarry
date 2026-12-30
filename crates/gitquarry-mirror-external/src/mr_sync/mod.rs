@@ -142,7 +142,7 @@ async fn sync_merge_requests_once_with(writes: MirrorWrites<'_>, forge: &dyn For
     let MirrorWrites { ctx, resolved, mirror } = writes;
     let uid = &resolved.uid;
 
-    let links = access::list_mr_links(ctx.backend().as_ref(), &ctx.cipher, uid, &mirror.id).await?;
+    let links = access::list_mr_links(ctx.backend().as_ref(), &ctx.cipher, uid, &mirror.remote_key()).await?;
     let cursor = match mirror.mr_discovery_cursor.as_str() {
         "" => links
             .iter()
@@ -201,7 +201,7 @@ async fn sync_merge_requests_once_with(writes: MirrorWrites<'_>, forge: &dyn For
         let next = oldest_failed.or(newest.map(|n| cursor.as_deref().map_or(n, |c| crate::stamp::max(c, n))));
         if let Some(next) = next.filter(|n| *n != mirror.mr_discovery_cursor)
             && let Err(e) =
-                access::set_mr_discovery_cursor(ctx.backend().as_ref(), &ctx.cipher, uid, &mirror.id, next).await
+                access::set_mr_discovery_cursor(ctx.backend().as_ref(), &ctx.cipher, uid, mirror, next).await
         {
             warn!(repo = %uid, mirror = %mirror.id, label = ?mirror.label, error = %redacted(&e, mirror), "couldn't record the MR discovery cursor");
         }
@@ -245,7 +245,16 @@ async fn sync_merge_requests_once_with(writes: MirrorWrites<'_>, forge: &dyn For
                 // used to be dropped on the floor: with no link stored,
                 // the next pass sees this local MR as unlinked and creates
                 // a *second* one on the external side.
-                match access::put_mr_link(ctx.backend().as_ref(), &ctx.cipher, uid, &mirror.id, &link, None).await {
+                match access::put_mr_link(
+                    ctx.backend().as_ref(),
+                    &ctx.cipher,
+                    uid,
+                    &mirror.remote_key(),
+                    &link,
+                    None,
+                )
+                .await
+                {
                     Ok(Cas::Ok) => {}
                     Ok(Cas::Conflict) => {
                         warn!(repo = %uid, mirror = %mirror.id, label = ?mirror.label, number = mr.number, "created an external MR but a link for it already existed, it won't be synced: remove the stale link to recover")
@@ -262,8 +271,7 @@ async fn sync_merge_requests_once_with(writes: MirrorWrites<'_>, forge: &dyn For
             Err(e) => {
                 warn!(repo = %uid, mirror = %mirror.id, label = ?mirror.label, number = mr.number, error = %redacted(&e, mirror), "couldn't create the MR on the external side");
                 if let Err(e) =
-                    access::record_mr_export_failure(ctx.backend().as_ref(), &ctx.cipher, uid, &mirror.id, mr.number)
-                        .await
+                    access::record_mr_export_failure(ctx.backend().as_ref(), &ctx.cipher, uid, mirror, mr.number).await
                 {
                     warn!(repo = %uid, mirror = %mirror.id, label = ?mirror.label, number = mr.number, error = %redacted(&e, mirror), "couldn't record the failed export of an MR");
                 }
@@ -334,7 +342,7 @@ async fn create_local_mr_from_remote(writes: MirrorWrites<'_>, remote_mr: &Remot
         ctx.backend().as_ref(),
         &ctx.cipher,
         &resolved.uid,
-        &mirror.id,
+        &mirror.remote_key(),
         &link,
         None,
     )
@@ -354,7 +362,7 @@ async fn create_local_mr_from_remote(writes: MirrorWrites<'_>, remote_mr: &Remot
             ctx.backend().as_ref(),
             &ctx.cipher,
             &resolved.uid,
-            &mirror.id,
+            &mirror.remote_key(),
             mr.number,
             |stored| stored.remote_updated_cursor.clone_from(&remote_mr.updated_at),
         )
@@ -380,7 +388,7 @@ async fn record_synced_comment(
         ctx.backend().as_ref(),
         &ctx.cipher,
         uid,
-        &mirror.id,
+        &mirror.remote_key(),
         local_number,
         |stored| {
             if let Some(key) = local_key {
@@ -402,8 +410,14 @@ async fn record_synced_comment(
 async fn sync_one_linked_mr(writes: MirrorWrites<'_>, forge: &dyn ForgeApi, local_number: u64) -> Result<()> {
     let MirrorWrites { ctx, resolved, mirror } = writes;
     let uid = &resolved.uid;
-    let (Some(mut link), _link_etag) =
-        access::get_mr_link(ctx.backend().as_ref(), &ctx.cipher, uid, &mirror.id, local_number).await?
+    let (Some(mut link), _link_etag) = access::get_mr_link(
+        ctx.backend().as_ref(),
+        &ctx.cipher,
+        uid,
+        &mirror.remote_key(),
+        local_number,
+    )
+    .await?
     else {
         bail!("missing MR link for local #{local_number}");
     };
@@ -579,7 +593,7 @@ async fn sync_one_linked_mr(writes: MirrorWrites<'_>, forge: &dyn ForgeApi, loca
         ctx.backend().as_ref(),
         &ctx.cipher,
         uid,
-        &mirror.id,
+        &mirror.remote_key(),
         local_number,
         |stored| {
             stored

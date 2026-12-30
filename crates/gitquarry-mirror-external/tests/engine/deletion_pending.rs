@@ -4,6 +4,7 @@
 
 use gitquarry_core::app::AppContext;
 use gitquarry_core::storage::uid::Uid;
+use gitquarry_mirror_external::access::ExternalMirror;
 use gitquarry_mirror_external::deletion::*;
 use gitquarry_test_support::ctx;
 use std::collections::BTreeMap;
@@ -49,8 +50,17 @@ fn pending_ref<'a>(ref_name: &'a str, side: DeletionSide, sha: &'a str) -> Pendi
     }
 }
 
+/// [`MIRROR`], as pointed at the remote of that generation.
+fn mirror(remote_generation: &str) -> ExternalMirror {
+    ExternalMirror {
+        id: MIRROR.to_string(),
+        remote_generation: remote_generation.to_string(),
+        ..Default::default()
+    }
+}
+
 async fn record(ctx: &AppContext, plan: &DeletionPlan) -> QueueUpdate {
-    record_pending(ctx, &uid(), MIRROR, plan).await.unwrap()
+    record_pending(ctx, &uid(), &mirror(""), plan).await.unwrap()
 }
 
 async fn list(ctx: &AppContext) -> Vec<PendingDeletion> {
@@ -187,6 +197,31 @@ async fn a_changed_sha_requeues_the_entry_and_refuses_the_old_approval() {
     .await
     .unwrap();
     assert_eq!(list(&ctx).await[0].status, PendingStatus::Approved);
+}
+
+/// The same ref at the same sha, deleted on another remote, is another
+/// question: neither answer to the first one counts.
+#[tokio::test]
+async fn a_decision_about_one_remote_never_counts_for_the_next() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = instance(root.path()).await;
+    let gone = plan(
+        DeletionDecision::Queue,
+        vec![candidate("refs/heads/gone", DeletionSide::Remote, OLD)],
+    );
+    record(&ctx, &gone).await;
+    let seen = pending_ref("refs/heads/gone", DeletionSide::Remote, OLD);
+    approve(&ctx, &uid(), REPO, MIRROR, seen, "alice").await.unwrap();
+
+    for generation in ["b", "a-again"] {
+        let update = record_pending(&ctx, &uid(), &mirror(generation), &gone).await.unwrap();
+        assert_eq!(update.queued, gone.candidates, "{generation}");
+        let entries = list(&ctx).await;
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].status, PendingStatus::Pending);
+        assert_eq!(entries[0].decided_by, None);
+        cancel(&ctx, &uid(), REPO, MIRROR, seen, "alice").await.unwrap();
+    }
 }
 
 #[tokio::test]
@@ -338,7 +373,7 @@ async fn an_approval_the_bucket_keeps_is_not_reported_dropped() {
     let approved = pending_ref("refs/heads/gone", DeletionSide::Local, OLD);
     approve(&ctx, &uid(), REPO, MIRROR, approved, "alice").await.unwrap();
 
-    let dropped = record_pending(&ctx, &uid(), MIRROR, &plan(DeletionDecision::Queue, Vec::new())).await;
+    let dropped = record_pending(&ctx, &uid(), &mirror(""), &plan(DeletionDecision::Queue, Vec::new())).await;
 
     assert!(dropped.is_err());
     assert_eq!(list(&ctx).await[0].status, PendingStatus::Approved);

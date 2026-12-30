@@ -62,7 +62,7 @@ pub(super) async fn settle(
         return Ok(Vec::new());
     }
     let wanted: Vec<_> = candidates.iter().map(Candidate::pending).collect();
-    let queue = sync_release_queue(ctx, &run.resolved.uid, &mirror.id, &wanted, confirm, &|entry| {
+    let queue = sync_release_queue(ctx, &run.resolved.uid, mirror, &wanted, confirm, &|entry| {
         reached.settled(entry)
     })
     .await?;

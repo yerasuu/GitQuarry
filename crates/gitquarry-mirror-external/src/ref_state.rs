@@ -66,7 +66,7 @@ impl RefChanges {
     }
 
     /// Writes the changes in one compare-and-swap, or nothing when the record
-    /// already says all of it, or points at another remote than `mirror`, the
+    /// already says all of it, or stands for another remote than `mirror`, the
     /// one the changes were seen on: an edit made meanwhile reset the state.
     ///
     /// Changes that would grow the record past its size limit are left out and
@@ -91,7 +91,7 @@ impl RefChanges {
             &mirror.id,
             "ref state",
             |stored| {
-                if stored.remote_url != mirror.remote_url {
+                if !mirror.same_remote(stored) {
                     return Ok(false);
                 }
                 let (changed, skipped) = self.apply(stored)?;
@@ -210,7 +210,7 @@ impl Drop for CutSafe<'_> {
         // The long-lived backend, since this outlives the request.
         let (backend, cipher) = (Arc::clone(&self.ctx.backend), Arc::clone(&self.ctx.cipher));
         let (uid, id) = (self.uid.clone(), self.mirror.id.clone());
-        let remote_url = self.mirror.remote_url.clone();
+        let seen = self.mirror.clone();
         self.ctx.shutdown.spawn(async move {
             if !pulling.is_empty() {
                 let prefix = format!("{REPOS_PREFIX}/{uid}");
@@ -230,7 +230,7 @@ impl Drop for CutSafe<'_> {
                 return;
             }
             let written = update_mirror_if(backend.as_ref(), &cipher, &uid, &id, "ref state", |mirror| {
-                if mirror.remote_url != remote_url {
+                if !seen.same_remote(mirror) {
                     return Ok(false);
                 }
                 // The repo's sweep lock and lease went with the run, so a later

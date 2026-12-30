@@ -157,7 +157,7 @@ shorter than the unready phase; the blue/green compose file has the labels.
 | `gitquarry fsck --inherited-data` | List the forks and template copies that hold draft releases, release trash or issues, board and milestones of the repo they were copied from, and how sure each finding is, see [Data a copy inherited](#data-a-copy-inherited). Report only; exit 0 with or without findings, 1 if something couldn't be read |
 | `gitquarry repack <repo> [--max-pack-size BYTES] [--apply]` | Consolidate a repo's accumulated packs into as few as fit under the cap (1 GiB by default); `--apply` also deletes any `.idx` whose `.pack` is gone, which `gitquarry fsck` lists; keeps the objects of refs an external mirror deleted that can still be restored. Safe beside a running server of this version or later: a push or merge in progress notices and uploads again. Stop a server up to 0.7.0 first, it can lose that push. `[maintenance] repack_at_packs` makes the server do it by itself ([configuration.md](configuration.md)) |
 | `gitquarry repos list\|archive\|unarchive\|delete\|restore\|move NAMESPACE [--drop-grants]\|visibility VALUE\|grant USER PERMISSION\|revoke USER\|purge\|reconcile-usage [SELECTORS] [--apply --plan-digest HEX] [--json]` | Bulk repo management, see [Bulk repo management](#bulk-repo-management) |
-| `gitquarry mirror deletions --repo OWNER/NAME [--mirror ID]` | List each external mirror's queued deletions and the records of those it applied (`restorable`, `restored`, `expired`) |
+| `gitquarry mirror deletions --repo OWNER/NAME [--mirror ID]` | List each external mirror's queued deletions and the records of those it applied (`restorable`, `restored`, `expired`, or `former-remote`: made on a forge the mirror no longer points at) |
 | `gitquarry mirror approve\|cancel --repo OWNER/NAME --mirror ID --side local\|remote --expect VALUE (--ref REF \| --release TAG [--asset NAME])` | Approve or discard one queued deletion, as the mirrors tab does; `--expect` is the sha or value `mirror deletions` shows. See [mirror-releases.md](mirror-releases.md) |
 | `gitquarry mirror releases-trash list\|restore\|purge --repo OWNER/NAME ...` | List, restore and purge the releases and assets a mirror or user deleted; a mirror's sync also purges its own after 30 days unless set otherwise. Details in [mirror-releases.md](mirror-releases.md) |
 | `gitquarry mirror restore --repo OWNER/NAME --mirror ID --ref REF --side local\|remote [--expect SHA] [--as REF] [--apply]` | Recreate a branch or tag a mirror deleted, or whose commits it kept because the forge rewrote them, at its recorded sha, on the side of the record (the newest one, or the one at the `--expect` sha that `mirror deletions` lists); never over a ref that exists again. `--as` restores it under another full ref name, a branch as a branch and a tag as a tag, and leaves the ref that has its name now as it is. Without `--apply` it only says what it would do |
@@ -329,7 +329,8 @@ no packages, which belong to a user or group and not to a repo. Stop
 package records, tags and quota under it. A package file that a delete under way
 removes meanwhile is put back at the end.
 
-An external mirror's release links (`mirrors/<id>/release-links/*`) are backed
+An external mirror's release links (`mirrors/<id>/release-links/*`, and
+`mirrors/<id>/remotes/*/release-links/*` once its URL has changed) are backed
 up with the rest of the mirror's state. They are the memory that tells a release
 deleted on one side from one that is new, so losing them is not data loss: on
 the next sync every release looks new and is copied to the side that lacks it,

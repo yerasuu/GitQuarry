@@ -53,7 +53,7 @@ pub(crate) async fn remember(ctx: &AppContext, uid: &Uid, before: &ExternalMirro
         |mirror| {
             // A limit is of one token at one address, and an edit may have
             // changed either while the pass ran.
-            if mirror.token.expose() != before.token.expose() || mirror.remote_url != before.remote_url {
+            if mirror.token.expose() != before.token.expose() || !before.same_remote(mirror) {
                 return Ok(false);
             }
             if until.is_none() && mirror.rate_limited_until != before.rate_limited_until {

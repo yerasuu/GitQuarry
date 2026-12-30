@@ -38,6 +38,10 @@ pub async fn create(ctx: &AppContext, uid: &Uid, mut mirror: ExternalMirror) -> 
 /// [`HostChangedTokenRequired`] when `mirror` moves the stored record's URL to
 /// another scheme, host or port (`refuse_stored_token_on_new_host`) without a new
 /// token; nothing is written then. Any host-gate refusal; a bucket error.
+///
+/// A new URL, one it had before included, starts the mirror over
+/// ([`ExternalMirror::remote_generation`]): nothing remembered of the old remote
+/// is used with the new one.
 pub async fn update(ctx: &AppContext, uid: &Uid, mirror: &ExternalMirror, expected_etag: &str) -> Result<Cas> {
     check_host_allowed(ctx, &mirror.remote_url).await?;
     // Read here rather than trusted from the caller, so no caller can skip
@@ -56,12 +60,9 @@ pub async fn update(ctx: &AppContext, uid: &Uid, mirror: &ExternalMirror, expect
         if stored.token.expose() != mirror.token.expose() || stored.remote_url != mirror.remote_url {
             mirror.rate_limited_until = None;
         }
-        // What was agreed with the old remote says nothing about the new one: a
-        // ref it lacks would read as deleted there, and be deleted here.
+        mirror.remote_generation = stored.remote_generation;
         if stored.remote_url != mirror.remote_url {
-            mirror.last_synced.clear();
-            mirror.ref_status.clear();
-            mirror.ref_status_reasons.clear();
+            forget_remote(&mut mirror);
         }
     }
     match access::set_external_mirror(ctx.backend().as_ref(), &ctx.cipher, uid, &mirror, Some(expected_etag)).await? {
@@ -71,6 +72,25 @@ pub async fn update(ctx: &AppContext, uid: &Uid, mirror: &ExternalMirror, expect
         }
         Cas::Conflict => Ok(Cas::Conflict),
     }
+}
+
+/// Drops what `mirror` remembers of the remote it stood for, and leaves the
+/// links to that one's merge requests and releases behind. Its refs, numbers and
+/// cursors say nothing about another remote: a ref missing there would read as
+/// deleted and be deleted here, and a merge request number would name somebody
+/// else's.
+fn forget_remote(mirror: &mut ExternalMirror) {
+    mirror.remote_generation = access::generate_mirror_id();
+    mirror.last_synced.clear();
+    mirror.ref_status.clear();
+    mirror.ref_status_reasons.clear();
+    mirror.last_error = None;
+    mirror.last_notice = None;
+    mirror.release_status.clear();
+    mirror.release_asset_status.clear();
+    mirror.release_list_etag = None;
+    mirror.mr_export_failures.clear();
+    mirror.mr_discovery_cursor.clear();
 }
 
 pub async fn get(ctx: &AppContext, uid: &Uid, mirror_id: &str) -> Result<Option<(ExternalMirror, String)>> {

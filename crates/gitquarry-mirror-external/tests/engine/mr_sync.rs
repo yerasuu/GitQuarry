@@ -324,6 +324,36 @@ impl World {
         let _ = domain::update(&self.ctx, &self.repo.uid, &mirror, &etag).await.unwrap();
     }
 
+    /// Points the mirror at another project, or back, as the edit form does.
+    async fn point_at(&self, remote_url: &str) {
+        repoint(&self.ctx, &self.repo, &self.mirror.id, remote_url).await;
+    }
+
+    /// The repo as another server on the same bucket has it.
+    fn elsewhere(&self) -> (AppContext, ResolvedRepo) {
+        let ctx = AppContext {
+            backend: Arc::clone(&self.ctx.backend),
+            cipher: Arc::clone(&self.ctx.cipher),
+            ..ctx(&self._dir.path().join("elsewhere"))
+        };
+        let repo = ResolvedRepo {
+            remote: ctx.remote_for_uid(&self.repo.uid),
+            uid: self.repo.uid.clone(),
+        };
+        (ctx, repo)
+    }
+
+    /// Runs `action` right before the next GET of a path ending in `path`.
+    fn meanwhile(&self, path: &'static str, action: impl Future<Output = ()> + Send + 'static) {
+        let gl = self.gitlab.read().unwrap();
+        *gl.meanwhile.lock().unwrap() = Some((path, Box::pin(action)));
+    }
+
+    async fn stored(&self) -> ExternalMirror {
+        let stored = domain::get(&self.ctx, &self.repo.uid, &self.mirror.id).await;
+        stored.unwrap().unwrap().0
+    }
+
     fn requests(&self) -> u32 {
         self.gitlab.read().unwrap().requests
     }
@@ -402,6 +432,15 @@ impl World {
             .map(|n| n.iter().map(|n| n.body.clone()).collect())
             .unwrap_or_default()
     }
+}
+
+/// With a token of its own, as another host and port ask for.
+async fn repoint(ctx: &AppContext, repo: &ResolvedRepo, mirror_id: &str, remote_url: &str) {
+    let (mut mirror, etag) = domain::get(ctx, &repo.uid, mirror_id).await.unwrap().unwrap();
+    mirror.remote_url = remote_url.to_string();
+    mirror.token = gitquarry_mirror_external::publish::MirrorToken::new(format!("{}-next", mirror.token.expose()));
+    let saved = domain::update(ctx, &repo.uid, &mirror, &etag).await.unwrap();
+    assert_eq!(saved, gitquarry_core::storage::Cas::Ok);
 }
 
 fn with_mr(mr: FakeMr) -> FakeGitLab {
@@ -1228,4 +1267,175 @@ async fn a_repo_archived_while_a_closed_mr_is_imported_gets_it_only_once() {
     assert_eq!(local.len(), 1);
     assert_eq!(local[0].status, MrStatus::Closed);
     assert_eq!(w.gitlab.read().unwrap().mrs[0].state, "closed");
+}
+
+/// Somebody else's merge request, under the number of one synced before. Its
+/// branch isn't one of this repo's, so nothing links to it.
+fn unrelated() -> FakeMr {
+    FakeMr::open(7, "their-work", "somebody else's", "eve", T0)
+}
+
+impl World {
+    /// Merge request 7 of the forge imported here, then edited and commented on.
+    async fn imported_and_edited(&self) {
+        self.sweep().await;
+        let number = self.local_mrs().await[0].number;
+        let (stored, etag) =
+            merge_requests::get_merge_request(self.ctx.backend().as_ref(), &self.ctx.cipher, &self.repo.uid, number)
+                .await
+                .unwrap();
+        let mut edited = stored.unwrap();
+        edited.title = "edited here".to_string();
+        edited.updated_at = "2030-01-01T00:00:00Z".to_string();
+        let _ = merge_requests::put_merge_request(
+            self.ctx.backend().as_ref(),
+            &self.ctx.cipher,
+            &self.repo.uid,
+            &edited,
+            etag.as_deref(),
+        )
+        .await
+        .unwrap();
+        self.add_local_comment(
+            number,
+            MrComment {
+                author: "bob".to_string(),
+                body: "said here".to_string(),
+                created_at: T0.to_string(),
+                ..Default::default()
+            },
+        )
+        .await;
+    }
+}
+
+fn assert_untouched(gitlab: &Shared) {
+    let gl = gitlab.read().unwrap();
+    let theirs = gl.mrs.iter().find(|mr| mr.iid == 7).unwrap();
+    assert_eq!((theirs.title.as_str(), theirs.state), ("somebody else's", "opened"));
+    assert!(
+        !gl.notes.contains_key(&7),
+        "somebody else's merge request was commented on"
+    );
+}
+
+#[tokio::test]
+async fn a_mirror_pointed_elsewhere_leaves_the_merge_request_of_that_number_alone() {
+    let w = world(
+        SyncDirection::Bidirectional,
+        with_mr(FakeMr::open(7, "feature", "ours", "alice", T0)),
+    )
+    .await;
+    w.imported_and_edited().await;
+    let (other, theirs) = fake_gitlab(with_mr(unrelated())).await;
+
+    w.point_at(&format!("{other}/acme/demo")).await;
+    w.sweep().await;
+
+    assert_untouched(&theirs);
+    {
+        // Open here and unknown there, so it is offered as a new one.
+        let gl = theirs.read().unwrap();
+        assert_eq!(gl.mrs.len(), 2);
+        assert_eq!(gl.mrs[1].title, "edited here");
+        assert_eq!(gl.notes[&8][0].body, "said here");
+    }
+    w.sweep().await;
+    assert_eq!(theirs.read().unwrap().mrs.len(), 2, "offered twice");
+    assert_eq!(w.remote_note_bodies(7), [""; 0], "the old remote was written to");
+}
+
+/// The first remote's project was deleted and made anew by then: its numbers
+/// start over.
+#[tokio::test]
+async fn a_mirror_pointed_back_trusts_no_number_from_before() {
+    let w = world(
+        SyncDirection::Bidirectional,
+        with_mr(FakeMr::open(7, "feature", "ours", "alice", T0)),
+    )
+    .await;
+    w.imported_and_edited().await;
+    let (other, _theirs) = fake_gitlab(FakeGitLab::default()).await;
+    w.point_at(&format!("{other}/acme/demo")).await;
+    w.gitlab.write().unwrap().mrs = vec![unrelated()];
+
+    w.point_at(&w.mirror.remote_url).await;
+    w.sweep().await;
+
+    assert_untouched(&w.gitlab);
+}
+
+/// Both edits land while the first pass waits for the listing: what it was told
+/// is of a remote the mirror left, although the URL reads the same.
+#[tokio::test]
+async fn a_pass_stops_when_the_mirror_was_pointed_elsewhere_and_back() {
+    let w = world(
+        SyncDirection::Bidirectional,
+        with_mr(FakeMr::open(7, "feature", "ours", "alice", T0)),
+    )
+    .await;
+    let ((ctx, repo), mirror) = (w.elsewhere(), w.mirror.clone());
+    w.meanwhile("/merge_requests", async move {
+        repoint(&ctx, &repo, &mirror.id, "http://127.0.0.1:1/acme/demo").await;
+        let (mut back, etag) = domain::get(&ctx, &repo.uid, &mirror.id).await.unwrap().unwrap();
+        back.remote_url = mirror.remote_url;
+        back.token = mirror.token;
+        let _ = domain::update(&ctx, &repo.uid, &back, &etag).await.unwrap();
+    });
+
+    w.sweep().await;
+    assert!(w.local_mrs().await.is_empty(), "imported from a remote it had left");
+
+    w.sweep().await;
+    assert_eq!(w.local_mrs().await.len(), 1);
+}
+
+/// The pass has nothing to import, so only its bookkeeping is left to write.
+#[tokio::test]
+async fn a_pass_at_the_old_remote_leaves_no_cursor_nor_outcome_on_the_new_one() {
+    let w = world(
+        SyncDirection::Bidirectional,
+        with_mr(FakeMr::open(7, "not-mirrored", "theirs", "alice", T1)),
+    )
+    .await;
+    let ((ctx, repo), id) = (w.elsewhere(), w.mirror.id.clone());
+    w.meanwhile("/merge_requests", async move {
+        repoint(&ctx, &repo, &id, "http://127.0.0.1:1/acme/demo").await;
+    });
+
+    w.sweep().await;
+
+    let stored = w.stored().await;
+    assert_eq!(stored.mr_discovery_cursor, "");
+    assert_eq!(
+        stored.last_error, None,
+        "the old remote's failure is shown on the new one"
+    );
+}
+
+/// The link is there, the pass is about to add to it, and the next pass must not
+/// find it.
+#[tokio::test]
+async fn a_link_written_late_for_the_old_remote_is_never_followed_on_the_new_one() {
+    let mut old = with_mr(FakeMr::open(7, "feature", "ours", "alice", T0));
+    old.notes.insert(
+        7,
+        vec![FakeNote {
+            id: 1,
+            author: "alice".to_string(),
+            body: "said there".to_string(),
+        }],
+    );
+    let w = world(SyncDirection::Bidirectional, old).await;
+    let (other, theirs) = fake_gitlab(with_mr(unrelated())).await;
+    let ((ctx, repo), id) = (w.elsewhere(), w.mirror.id.clone());
+    w.meanwhile("/merge_requests/7", async move {
+        repoint(&ctx, &repo, &id, &format!("{other}/acme/demo")).await;
+    });
+
+    w.imported_and_edited().await;
+    w.sweep().await;
+
+    assert_untouched(&theirs);
+    assert_eq!(theirs.read().unwrap().mrs.len(), 2);
 }

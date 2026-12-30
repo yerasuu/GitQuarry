@@ -375,7 +375,8 @@ pub enum RefStatusReason {
 ///   that overwrites nothing, and deletion records kept for the default 30
 ///   days; the settings have to be set again after upgrading back. A
 ///   `release_trash_retention_days` of 0 is among them: until it is set
-///   again, the upgraded binary purges.
+///   again, the upgraded binary purges. So is `remote_generation`: until
+///   the URL changes again, the links of its first remote would be read.
 /// - A value a later binary adds to [`RefDeletionMode`], [`OnDiverge`] or
 ///   [`RefStatusReason`] reads as `Off`, `Manual` or `Unknown`, never as a
 ///   failure to read the mirror.
@@ -385,6 +386,14 @@ pub struct ExternalMirror {
     pub id: String,
     #[serde(default)]
     pub remote_url: String,
+    /// Which remote what this mirror remembers is about: a new random id each
+    /// time `remote_url` changes ([`crate::domain::update`] sets it, whatever
+    /// the caller put here), empty while it never has. A URL changed back gets
+    /// a new one too: the repo behind it may be another by then, and merge
+    /// request and release numbers mean nothing in another repo. See
+    /// [`Self::remote_key`].
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub remote_generation: String,
     #[serde(default)]
     pub token: crate::publish::MirrorToken,
     #[serde(default)]
@@ -466,7 +475,7 @@ pub struct ExternalMirror {
     pub last_error: Option<String>,
     /// Set when [`Self::last_error`] isn't a failure but something the sync
     /// left undone on purpose. Always written together with it
-    /// ([`set_mirror_outcome`]).
+    /// ([`set_run_outcome`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_notice: Option<SyncNotice>,
     /// Track B, opt-in and off by default: bidirectional MR/MR sync against
@@ -555,7 +564,6 @@ impl ExternalMirror {
     /// Every field is named, so that adding one has to say which kind it is.
     pub(crate) fn still_ordered_by(&self, now: &Self) -> bool {
         let Self {
-            remote_url,
             token,
             provider,
             direction,
@@ -568,6 +576,9 @@ impl ExternalMirror {
             on_diverge,
             sync_merge_requests,
             sync_releases,
+            // Compared by `same_remote`.
+            remote_url: _,
+            remote_generation: _,
             // Change no write of a run under way.
             id: _,
             label: _,
@@ -591,7 +602,7 @@ impl ExternalMirror {
             updated_at: _,
         } = now;
         (*enabled || !self.enabled)
-            && self.remote_url == *remote_url
+            && self.same_remote(now)
             && self.token == *token
             && self.provider == *provider
             && self.direction == *direction
@@ -603,6 +614,23 @@ impl ExternalMirror {
             && self.on_diverge == *on_diverge
             && self.sync_merge_requests == *sync_merge_requests
             && self.sync_releases == *sync_releases
+    }
+
+    /// Whether what was learnt from the remote of `self` holds for that of
+    /// `other`, two versions of one mirror.
+    pub(crate) fn same_remote(&self, other: &Self) -> bool {
+        self.remote_url == other.remote_url && self.remote_generation == other.remote_generation
+    }
+
+    /// Where the links to the merge requests and releases of the current
+    /// remote are kept, for [`list_mr_links`] and `release_link`: the mirror's
+    /// id, and below it a prefix per later remote. A run still at the previous
+    /// remote writes its links there, where nothing reads them again.
+    pub fn remote_key(&self) -> String {
+        match self.remote_generation.as_str() {
+            "" => self.id.clone(),
+            generation => format!("{}/remotes/{generation}", self.id),
+        }
     }
 
     /// The name to show a person; see `validate::display_name`. Never
@@ -862,9 +890,10 @@ pub async fn delete_external_mirror(backend: &dyn Backend, cipher: &Cipher, uid:
 
 /// Links one local `gitquarry_core::storage::merge_requests::MergeRequestMeta`
 /// to its counterpart on `mirror_id`'s external forge — Track B, keyed by
-/// `local_number` (scoped under one specific mirror, not the whole repo: a
-/// repo can have several `ExternalMirror`s, each with independent,
-/// unrelated MR sync).
+/// `local_number` (scoped under one remote of one specific mirror, not the
+/// whole repo: a repo can have several `ExternalMirror`s, each with
+/// independent, unrelated MR sync, and a number of one remote names another
+/// merge request, or none, on the next one).
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct ExternalPrLink {
     #[serde(default)]
@@ -895,18 +924,20 @@ pub struct ExternalPrLink {
     pub remote_updated_cursor: String,
 }
 
-fn mr_links_collection(uid: &Uid, mirror_id: &str) -> Collection {
-    Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/mirrors/{mirror_id}/mr-links")).without_history()
+fn mr_links_collection(uid: &Uid, remote_key: &str) -> Collection {
+    Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/mirrors/{remote_key}/mr-links")).without_history()
 }
 
+/// `remote_key` is [`ExternalMirror::remote_key`], here and in the functions
+/// below: the bare id of a mirror whose URL changed names its first remote.
 pub async fn get_mr_link(
     backend: &dyn Backend,
     cipher: &Cipher,
     uid: &Uid,
-    mirror_id: &str,
+    remote_key: &str,
     local_number: u64,
 ) -> Result<(Option<ExternalPrLink>, Option<String>)> {
-    mr_links_collection(uid, mirror_id)
+    mr_links_collection(uid, remote_key)
         .get(backend, cipher, &local_number.to_string())
         .await
 }
@@ -915,11 +946,11 @@ pub async fn put_mr_link(
     backend: &dyn Backend,
     cipher: &Cipher,
     uid: &Uid,
-    mirror_id: &str,
+    remote_key: &str,
     link: &ExternalPrLink,
     expected_etag: Option<&str>,
 ) -> Result<Cas> {
-    mr_links_collection(uid, mirror_id)
+    mr_links_collection(uid, remote_key)
         .put(backend, cipher, &link.local_number.to_string(), link, expected_etag)
         .await
 }
@@ -940,16 +971,16 @@ pub async fn merge_mr_link(
     backend: &dyn Backend,
     cipher: &Cipher,
     uid: &Uid,
-    mirror_id: &str,
+    remote_key: &str,
     local_number: u64,
     apply: impl Fn(&mut ExternalPrLink),
 ) -> Result<()> {
-    let collection = mr_links_collection(uid, mirror_id);
+    let collection = mr_links_collection(uid, remote_key);
     let key = local_number.to_string();
     for attempt in 1..=UPDATE_MAX_RETRIES {
         let (link, etag) = collection.get::<ExternalPrLink>(backend, cipher, &key).await?;
         let Some(mut link) = link else {
-            bail!("no such MR link: #{local_number} on mirror {mirror_id}");
+            bail!("no such MR link: #{local_number} on mirror {remote_key}");
         };
         apply(&mut link);
         match collection.put(backend, cipher, &key, &link, etag.as_deref()).await? {
@@ -962,20 +993,20 @@ pub async fn merge_mr_link(
         }
     }
     bail!(
-        "too many CAS conflicts updating MR link #{local_number} on mirror '{mirror_id}' (giving up after {UPDATE_MAX_RETRIES} attempts)"
+        "too many CAS conflicts updating MR link #{local_number} on mirror '{remote_key}' (giving up after {UPDATE_MAX_RETRIES} attempts)"
     )
 }
 
-/// Every MR link under this one mirror. Link count follows MR count on a
+/// Every MR link to this one remote. Link count follows MR count on a
 /// mirrored repo — small enough in practice for the same "fan out a tiny
 /// GET per entry" tradeoff [`list_external_mirrors`] already makes.
 pub async fn list_mr_links(
     backend: &dyn Backend,
     cipher: &Cipher,
     uid: &Uid,
-    mirror_id: &str,
+    remote_key: &str,
 ) -> Result<Vec<ExternalPrLink>> {
-    let collection = mr_links_collection(uid, mirror_id);
+    let collection = mr_links_collection(uid, remote_key);
     let ids = collection.list_names(backend).await?;
     let mut links = Vec::with_capacity(ids.len());
     for id in ids {
@@ -1001,25 +1032,6 @@ pub async fn update_last_synced(
         mirror.ref_status.insert(ref_name.to_string(), RefSyncStatus::InSync);
         mirror.ref_status_reasons.remove(ref_name);
         mirror.last_synced.insert(ref_name.to_string(), sha.to_string());
-    })
-    .await
-}
-
-/// Drops `ref_name` from both `last_synced` and `ref_status`, for a ref now
-/// gone from both sides. Otherwise the stale `last_synced` sha outlives the
-/// ref, and a later ref of the same name is mistaken for one side of a
-/// deletion and never synced.
-pub async fn forget_ref(
-    backend: &dyn Backend,
-    cipher: &Cipher,
-    uid: &Uid,
-    mirror_id: &str,
-    ref_name: &str,
-) -> Result<()> {
-    update_mirror(backend, cipher, uid, mirror_id, ref_name, |mirror| {
-        mirror.last_synced.remove(ref_name);
-        mirror.ref_status.remove(ref_name);
-        mirror.ref_status_reasons.remove(ref_name);
     })
     .await
 }
@@ -1078,36 +1090,30 @@ pub(crate) fn stored_status(mirror: &ExternalMirror, status: &RefSyncStatus) -> 
 
 /// One more failed attempt at opening local MR `local_number` on the
 /// external side, kept so the cap on [`ExternalMirror::mr_export_failures`]
-/// can bite.
-pub async fn record_mr_export_failure(
+/// can bite. Written as [`update_same_remote`] does.
+pub(crate) async fn record_mr_export_failure(
     backend: &dyn Backend,
     cipher: &Cipher,
     uid: &Uid,
-    mirror_id: &str,
+    seen: &ExternalMirror,
     local_number: u64,
 ) -> Result<()> {
-    update_mirror(
-        backend,
-        cipher,
-        uid,
-        mirror_id,
-        &format!("MR #{local_number}"),
-        |mirror| {
-            *mirror.mr_export_failures.entry(local_number).or_default() += 1;
-        },
-    )
+    update_same_remote(backend, cipher, uid, seen, &format!("MR #{local_number}"), |mirror| {
+        *mirror.mr_export_failures.entry(local_number).or_default() += 1;
+    })
     .await
 }
 
-/// See [`ExternalMirror::mr_discovery_cursor`].
-pub async fn set_mr_discovery_cursor(
+/// See [`ExternalMirror::mr_discovery_cursor`]. Written as
+/// [`update_same_remote`] does.
+pub(crate) async fn set_mr_discovery_cursor(
     backend: &dyn Backend,
     cipher: &Cipher,
     uid: &Uid,
-    mirror_id: &str,
+    seen: &ExternalMirror,
     cursor: &str,
 ) -> Result<()> {
-    update_mirror(backend, cipher, uid, mirror_id, "MR discovery cursor", |mirror| {
+    update_same_remote(backend, cipher, uid, seen, "MR discovery cursor", |mirror| {
         mirror.mr_discovery_cursor = cursor.to_string();
     })
     .await
@@ -1129,53 +1135,48 @@ pub async fn set_mirror_error(
     mirror_id: &str,
     error: Option<String>,
 ) -> Result<()> {
-    set_mirror_outcome(backend, cipher, uid, mirror_id, error, None).await
+    update_mirror_if(backend, cipher, uid, mirror_id, "error state", |mirror| {
+        Ok(set_outcome(mirror, error.as_deref(), None))
+    })
+    .await
 }
 
-/// [`set_mirror_error`] with the [`ExternalMirror::last_notice`] that says
-/// `error` is no failure; `None` for one that is.
+/// [`set_mirror_error`] for a run of `seen`, with the
+/// [`ExternalMirror::last_notice`] that says `error` is no failure; `None` for
+/// one that is.
+///
+/// Once the mirror stands for another remote only
+/// [`SyncNotice::MirrorChanged`] is stored: any other outcome is of the one the
+/// run was at.
 ///
 /// # Errors
 ///
 /// No such mirror, a bucket error, or a record that other writers kept
 /// changing.
-pub async fn set_mirror_outcome(
+pub(crate) async fn set_run_outcome(
     backend: &dyn Backend,
     cipher: &Cipher,
     uid: &Uid,
-    mirror_id: &str,
-    error: Option<String>,
-    notice: Option<SyncNotice>,
+    seen: &ExternalMirror,
+    error: Option<&str>,
+    notice: Option<&SyncNotice>,
 ) -> Result<()> {
-    let collection = mirrors_collection(uid);
-    for attempt in 1..=UPDATE_MAX_RETRIES {
-        let (mirror, etag) = collection.get::<ExternalMirror>(backend, cipher, mirror_id).await?;
-        let Some(mut mirror) = mirror else {
-            bail!("no such external mirror: {mirror_id}");
-        };
-        let error = error
-            .as_deref()
-            .map(|e| cap_error(&crate::git_remote::redact_secrets(e, &[mirror.token.expose()])));
-        if mirror.last_error == error && mirror.last_notice == notice {
-            return Ok(());
-        }
-        mirror.last_error = error;
-        mirror.last_notice = notice.clone();
-        match collection
-            .put(backend, cipher, mirror_id, &mirror, etag.as_deref())
-            .await?
-        {
-            Cas::Ok => return Ok(()),
-            Cas::Conflict if attempt < UPDATE_MAX_RETRIES => {
-                gitquarry_core::storage::cas_retry_backoff(attempt).await;
-                continue;
-            }
-            Cas::Conflict => break,
-        }
+    let of_any_remote = notice == Some(&SyncNotice::MirrorChanged);
+    update_mirror_if(backend, cipher, uid, &seen.id, "error state", |mirror| {
+        Ok((of_any_remote || seen.same_remote(mirror)) && set_outcome(mirror, error, notice))
+    })
+    .await
+}
+
+/// Whether that changed `mirror`.
+fn set_outcome(mirror: &mut ExternalMirror, error: Option<&str>, notice: Option<&SyncNotice>) -> bool {
+    let error = error.map(|e| cap_error(&crate::git_remote::redact_secrets(e, &[mirror.token.expose()])));
+    if mirror.last_error == error && mirror.last_notice.as_ref() == notice {
+        return false;
     }
-    bail!(
-        "too many CAS conflicts updating mirror '{mirror_id}' error state (giving up after {UPDATE_MAX_RETRIES} attempts)"
-    )
+    mirror.last_error = error;
+    mirror.last_notice = notice.cloned();
+    true
 }
 
 /// `what` only names the touched entry in the give-up error.
@@ -1190,6 +1191,26 @@ pub(crate) async fn update_mirror(
     update_mirror_if(backend, cipher, uid, mirror_id, what, |mirror| {
         apply(mirror);
         Ok(true)
+    })
+    .await
+}
+
+/// [`update_mirror`] for what a run of `seen` learnt from its remote: writes
+/// nothing once the mirror stands for another one.
+pub(crate) async fn update_same_remote(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    uid: &Uid,
+    seen: &ExternalMirror,
+    what: &str,
+    apply: impl Fn(&mut ExternalMirror),
+) -> Result<()> {
+    update_mirror_if(backend, cipher, uid, &seen.id, what, |mirror| {
+        let same = seen.same_remote(mirror);
+        if same {
+            apply(mirror);
+        }
+        Ok(same)
     })
     .await
 }

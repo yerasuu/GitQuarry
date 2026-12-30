@@ -9,7 +9,9 @@ use axum::response::{IntoResponse, Response};
 use gitquarry_core::app::AppContext;
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::uid::Uid;
-use gitquarry_mirror_external::access::{ExternalMirror, ExternalMirrorProvider, SyncDirection, update_last_synced};
+use gitquarry_mirror_external::access::{
+    ExternalMirror, ExternalMirrorProvider, ReleaseSyncState, SyncDirection, update_last_synced,
+};
 use gitquarry_mirror_external::domain::{self, HostChangedTokenRequired};
 use gitquarry_mirror_external::engine;
 use gitquarry_test_support::{Work, ctx};
@@ -247,4 +249,50 @@ async fn pointing_a_mirror_at_another_repo_forgets_what_was_synced_with_the_old_
     let (moved, _etag) = domain::get(&ctx, &uid, &mirror.id).await.unwrap().unwrap();
     assert!(moved.last_synced.is_empty(), "{:?}", moved.last_synced);
     assert!(moved.ref_status.is_empty(), "{:?}", moved.ref_status);
+}
+
+/// Whatever is learnt from a remote belongs in here: kept past a new URL, it would
+/// be taken for the new remote's.
+#[tokio::test]
+async fn a_new_url_starts_the_mirror_over_every_time() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = ctx(root.path());
+    let uid = gitquarry_test_support::repo(&ctx, "alice/src").await.uid;
+    let original = "https://github.com/acme/demo.git";
+    let mirror = stored_mirror(&ctx, &uid, original).await;
+    let (mut learnt, etag) = domain::get(&ctx, &uid, &mirror.id).await.unwrap().unwrap();
+    learnt.release_status.insert("v1".to_string(), ReleaseSyncState::InSync);
+    learnt.release_asset_status.insert("v1".to_string(), Default::default());
+    learnt.release_list_etag = Some("etag".to_string());
+    learnt.mr_export_failures.insert(1, 5);
+    learnt.mr_discovery_cursor = "2026-01-01T00:00:00Z".to_string();
+    learnt.last_error = Some("unreachable".to_string());
+    learnt.remote_generation = "of the caller".to_string();
+    let _ = domain::update(&ctx, &uid, &learnt, &etag).await.unwrap();
+    let (stored, _etag) = domain::get(&ctx, &uid, &mirror.id).await.unwrap().unwrap();
+    assert_eq!(
+        stored.mr_export_failures.len(),
+        1,
+        "an edit that keeps the URL forgets nothing"
+    );
+    assert_eq!(stored.remote_key(), mirror.id);
+
+    let mut seen = std::collections::BTreeSet::from([mirror.id.clone()]);
+    for url in [
+        "https://github.com/acme/other.git",
+        original,
+        "https://github.com/acme/other.git",
+    ] {
+        let _ = edit(&ctx, &uid, &mirror.id, url, None).await.unwrap();
+        let (moved, _etag) = domain::get(&ctx, &uid, &mirror.id).await.unwrap().unwrap();
+        assert!(moved.release_status.is_empty() && moved.release_asset_status.is_empty());
+        assert_eq!(moved.release_list_etag, None);
+        assert!(moved.mr_export_failures.is_empty());
+        assert_eq!(moved.mr_discovery_cursor, "");
+        assert_eq!(moved.last_error, None);
+        assert!(
+            seen.insert(moved.remote_key()),
+            "the links of an earlier remote are read again"
+        );
+    }
 }

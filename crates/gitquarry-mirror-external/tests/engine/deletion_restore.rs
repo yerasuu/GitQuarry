@@ -923,3 +923,27 @@ async fn a_ref_is_not_put_back_by_a_mirror_changed_since() {
     assert!(refused.contains("the mirror was changed"), "{refused}");
     assert_eq!(f.records().await[0].status, PendingStatus::Applied);
 }
+
+/// The next remote may be another project, where the ref was never deleted. What
+/// was deleted here is restorable all the same, and the commits of both stay kept.
+#[tokio::test]
+async fn a_deletion_on_a_former_remote_is_not_restored_on_the_one_after() {
+    let h = history().await;
+    let f = Fixture::new(&h, SyncDirection::Bidirectional).await;
+    f.deleted_here(&[BRANCH]).await;
+    f.deleted_on_the_forge(&[TAG]).await;
+    let mut mirror = f.mirror().await;
+    mirror.remote_generation = "next".to_string();
+    crate::store(&f.ctx, &f.repo, &mirror).await;
+
+    let kept = gitquarry_mirror_external::deletion::restore_points(f.ctx.backend.as_ref(), &f.ctx.cipher, &f.repo.uid)
+        .await
+        .unwrap();
+    assert_eq!(kept.len(), 2, "{kept:?}");
+    let refused_there = f.restore(DeletionSide::Remote, BRANCH).await;
+    assert_eq!(refused(refused_there), RestoreRefused::NoRecord);
+    assert_eq!(f.remote(BRANCH).await, None);
+
+    f.restore(DeletionSide::Local, TAG).await.unwrap();
+    assert_eq!(f.local(TAG).await, Some(h.c.clone()));
+}

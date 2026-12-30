@@ -701,3 +701,28 @@ async fn a_forge_release_that_changes_between_the_listing_and_its_deletion_is_ke
         assert_conflict_keeps_the_survivor(&w).await;
     }
 }
+
+/// The links say v1 was on the forge, but they are about the one before.
+#[tokio::test]
+async fn a_mirror_pointed_elsewhere_publishes_its_releases_there_and_deletes_none() {
+    let w = world(RefDeletionMode::Auto, SyncDirection::Bidirectional, None).await;
+    w.synced(&["v1"]).await;
+    let other = FakeGitHub::start("acme", "other").await;
+    let (mut mirror, etag) = domain::get(&w.ctx, &w.repo.uid, &w.mirror.id).await.unwrap().unwrap();
+    mirror.remote_url = other.repo_url("acme", "other");
+    mirror.token = MirrorToken::new(other.token.clone());
+    let saved = domain::update(&w.ctx, &w.repo.uid, &mirror, &etag).await.unwrap();
+    assert_eq!(saved, Cas::Ok);
+
+    for _ in 0..2 {
+        w.sweep().await;
+        assert!(
+            w.has_local("v1").await,
+            "a release the new forge never had was taken for a deleted one"
+        );
+    }
+
+    let published: Vec<_> = other.releases().into_iter().map(|r| r.tag_name).collect();
+    assert_eq!(published, ["v1"]);
+    assert_eq!(w.fake.releases().len(), 1, "the old forge was written to");
+}

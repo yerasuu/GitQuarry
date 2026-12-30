@@ -427,7 +427,7 @@ async fn a_tag_and_its_release_have_separate_queue_entries() {
     deletion::record_pending(
         &w.ctx,
         &w.repo.uid,
-        &w.mirror.id,
+        &w.mirror,
         &plan(DeletionDecision::Queue, vec![tag]),
     )
     .await
@@ -441,14 +441,9 @@ async fn a_tag_and_its_release_have_separate_queue_entries() {
     );
     only_release(&queue);
 
-    let update = deletion::record_pending(
-        &w.ctx,
-        &w.repo.uid,
-        &w.mirror.id,
-        &plan(DeletionDecision::Nothing, vec![]),
-    )
-    .await
-    .unwrap();
+    let update = deletion::record_pending(&w.ctx, &w.repo.uid, &w.mirror, &plan(DeletionDecision::Nothing, vec![]))
+        .await
+        .unwrap();
     assert_eq!(update.dropped.len(), 1, "{update:?}");
     assert_eq!(update.dropped[0].kind, PendingKind::Ref);
     only_release(&w.queue().await);

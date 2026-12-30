@@ -329,7 +329,7 @@ impl Target<'_> {
             self.ctx.backend().as_ref(),
             &self.ctx.cipher,
             &self.resolved.uid,
-            &self.mirror.id,
+            &self.mirror.remote_key(),
             self.tag,
             |link| match &entry {
                 Some(entry) => {
@@ -350,7 +350,7 @@ impl Target<'_> {
             self.ctx.backend().as_ref(),
             &self.ctx.cipher,
             &self.resolved.uid,
-            &self.mirror.id,
+            &self.mirror.remote_key(),
             self.tag,
             |link| {
                 let entry = link.assets.entry(name.to_string()).or_default();

@@ -505,6 +505,11 @@ async fn record(
     fingerprint: Option<Fingerprint>,
 ) -> Result<()> {
     let now = unix_secs();
+    // An edit meanwhile dropped the status of the remote this run was at.
+    let moved = matches!(
+        super::get_latest(ctx, &resolved.uid, &mirror.id).await,
+        Ok(Some((stored, _etag))) if stored.remote_url != mirror.remote_url
+    );
     log::update(ctx, &resolved.uid, &mirror.id, |log| {
         if let Some(fingerprint) = &fingerprint
             && matches!(run.outcome, RunOutcome::Published | RunOutcome::Unchanged)
@@ -531,7 +536,9 @@ async fn record(
                     RefSyncStatus::Error(r.error.clone().or_else(|| run.error.clone()).unwrap_or_default())
                 }
             };
-            log.ref_status.insert(r.ref_name.clone(), status);
+            if !moved {
+                log.ref_status.insert(r.ref_name.clone(), status);
+            }
             if let (RunOutcome::Published | RunOutcome::Unchanged, Some(commit), Some(tree)) =
                 (r.outcome, &r.public_head, &r.public_tree)
             {
@@ -546,7 +553,9 @@ async fn record(
                 log.pending.remove(&r.ref_name);
             }
         }
-        log.last_error = run.error.clone();
+        if !moved {
+            log.last_error = run.error.clone();
+        }
         log.push_run(run.clone());
     })
     .await

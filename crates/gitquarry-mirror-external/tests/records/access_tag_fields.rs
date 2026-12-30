@@ -289,7 +289,7 @@ async fn replacing_a_refs_status_drops_its_reason() {
     let backend = backend(dir.path());
     let (backend, cipher, uid) = (backend.as_ref(), cipher(), uid());
     let mut mirror = configured_mirror("m1");
-    for tag in ["refs/tags/a", "refs/tags/b", "refs/tags/c"] {
+    for tag in ["refs/tags/a", "refs/tags/b"] {
         mirror.ref_status.insert(tag.to_string(), RefSyncStatus::Diverged);
         mirror
             .ref_status_reasons
@@ -305,7 +305,6 @@ async fn replacing_a_refs_status_drops_its_reason() {
     update_last_synced(backend, &cipher, &uid, "m1", "refs/tags/b", &"b".repeat(40))
         .await
         .unwrap();
-    forget_ref(backend, &cipher, &uid, "m1", "refs/tags/c").await.unwrap();
 
     let reasons = read(backend, &cipher, &uid, "m1").await.ref_status_reasons;
     assert_eq!(

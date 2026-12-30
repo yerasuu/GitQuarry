@@ -11,9 +11,10 @@ use super::pending::{
     discard_applied, list_named, record_applied, record_pending, remove_queued,
 };
 use super::plan::{DeletionBlock, DeletionCandidate, DeletionDecision, DeletionSide, ProtectedRefs, plan_deletions};
-use crate::access::{self, ExternalMirror, RefStatusReason};
+use crate::access::{ExternalMirror, RefStatusReason};
 use crate::archived::{MirrorWrites, WritesRefused};
 use crate::notice::{HeldRef, SyncNotice};
+use crate::ref_state::RefChanges;
 use anyhow::{Context, Result};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::mirror::policy::refuses_deletion;
@@ -163,7 +164,7 @@ pub(crate) async fn run_deletions(
         return Ok(run);
     }
 
-    let update = record_pending(ctx, &resolved.uid, &mirror.id, &plan).await?;
+    let update = record_pending(ctx, &resolved.uid, mirror, &plan).await?;
     for queued in &update.queued {
         audit(ctx, &actor, AUDIT_DELETION_PENDING, repo, detail(mirror, queued)).await;
     }
@@ -178,6 +179,7 @@ pub(crate) async fn run_deletions(
         let entry = queue.iter().map(|(_name, entry)| entry).find(|e| {
             e.kind == PendingKind::Ref
                 && !e.status.is_record()
+                && e.remote_generation == mirror.remote_generation
                 && e.side == candidate.side
                 && e.ref_name == candidate.ref_name
         });
@@ -271,7 +273,7 @@ impl Applier<'_> {
         decided_at: Option<&str>,
     ) -> Result<(), Failure> {
         let (ctx, uid, mirror) = (self.ctx, &self.resolved.uid, self.mirror);
-        let record = record_applied(ctx, uid, &mirror.id, candidate, decided_by, decided_at)
+        let record = record_applied(ctx, uid, mirror, candidate, decided_by, decided_at)
             .await
             .map_err(|e| {
                 Failure::Failed(format!(
@@ -297,7 +299,9 @@ impl Applier<'_> {
         // left behind is dropped by the next run, which sees the ref gone
         // from both sides; a queue entry left behind is dropped by the next
         // `record_pending`, since the ref is no longer a candidate.
-        if let Err(e) = access::forget_ref(ctx.backend().as_ref(), &ctx.cipher, uid, &mirror.id, ref_name).await {
+        let mut gone = RefChanges::default();
+        gone.forget(ref_name);
+        if let Err(e) = gone.write(ctx, uid, mirror).await {
             warn!(repo = %uid, mirror = %mirror.id, ref_name, error = %without_contents(&e), "deleted, but couldn't forget the ref");
         }
         if let Err(e) = remove_queued(ctx, uid, &mirror.id, candidate.side, ref_name).await {

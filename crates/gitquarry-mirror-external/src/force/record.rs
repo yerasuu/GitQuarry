@@ -56,6 +56,9 @@ pub struct ForcedOverwrite {
     pub restored_by: Option<String>,
     #[serde(default)]
     pub restored_at: Option<String>,
+    /// The [`ExternalMirror::remote_generation`] the force ran under.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub remote_generation: String,
 }
 
 /// Only because `s3db`'s reads require it: a stored record without a `side`
@@ -73,6 +76,7 @@ impl Default for ForcedOverwrite {
             status: ForcedStatus::Applied,
             restored_by: None,
             restored_at: None,
+            remote_generation: String::new(),
         }
     }
 }
@@ -128,14 +132,26 @@ pub(crate) async fn list_named(
     Ok(records)
 }
 
-/// Whether `record` can be restored now: applied, not restored, and within
-/// `mirror`'s retention.
+/// Whether `record` is of an overwrite on a remote `mirror` stood for before
+/// its URL changed. The one it stands for now may hold another project, so
+/// nothing is put back there from it.
+pub fn on_former_remote(mirror: &ExternalMirror, record: &ForcedOverwrite) -> bool {
+    record.side == Side::Remote && record.remote_generation != mirror.remote_generation
+}
+
+/// Whether `record` can be restored now: applied, not restored, within
+/// `mirror`'s retention, and not [`on_former_remote`].
 pub fn restorable(mirror: &ExternalMirror, record: &ForcedOverwrite) -> bool {
+    kept(mirror, record) && !on_former_remote(mirror, record)
+}
+
+fn kept(mirror: &ExternalMirror, record: &ForcedOverwrite) -> bool {
     record.status == ForcedStatus::Applied && !expired(record, &retention_cutoff(mirror))
 }
 
 /// The forced overwrite of a mirror still within its retention: a sha that
-/// can be put back, and so objects `gitquarry repack` must keep.
+/// can be put back, and so objects `gitquarry repack` must keep. Also one
+/// [`on_former_remote`]: only this repo may still have what that remote lost.
 #[derive(Debug, Clone)]
 pub struct ForcedRestorePoint {
     pub mirror_id: String,
@@ -152,7 +168,7 @@ pub async fn restore_points(backend: &dyn Backend, cipher: &Cipher, uid: &Uid) -
     let mut points = Vec::new();
     for mirror in access::list_external_mirrors(backend, cipher, uid).await? {
         for (_name, record) in list_named(backend, cipher, uid, &mirror.id).await? {
-            if restorable(&mirror, &record) {
+            if kept(&mirror, &record) {
                 points.push(ForcedRestorePoint {
                     mirror_id: mirror.id.clone(),
                     record,

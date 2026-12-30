@@ -50,7 +50,8 @@ pub struct RestoreRequest<'a> {
 pub enum RestoreRefused {
     /// No applied deletion of that side, ref (and sha) within the mirror's
     /// retention: never deleted by this mirror, restored already, or its
-    /// record expired.
+    /// record expired. Or the forge it was deleted from is no longer the one
+    /// the mirror points at ([`on_former_remote`]).
     NoRecord,
     /// Something holds the name to restore under, at another sha. A restore
     /// never overwrites it.
@@ -77,7 +78,7 @@ impl std::fmt::Display for RestoreRefused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             RestoreRefused::NoRecord => {
-                f.write_str("no deletion of that ref by this mirror can be restored (none, restored or expired)")
+                f.write_str("no deletion of that ref by this mirror can be restored (none, restored, expired or on a former remote)")
             }
             RestoreRefused::RefExists { sha } => {
                 write!(
@@ -113,12 +114,21 @@ pub struct RestorePlan {
     pub already_there: bool,
 }
 
+/// Whether `record` is of a deletion on a remote `mirror` stood for before its
+/// URL changed. The one it stands for now may hold another project, so nothing
+/// is restored there from it.
+pub fn on_former_remote(mirror: &ExternalMirror, record: &PendingDeletion) -> bool {
+    record.side == DeletionSide::Remote && record.remote_generation != mirror.remote_generation
+}
+
 /// Whether `record` can be restored now: applied, not restored, with its
-/// objects in the bucket, and within `mirror`'s retention.
+/// objects in the bucket, within `mirror`'s retention, and not
+/// [`on_former_remote`].
 pub fn restorable(mirror: &ExternalMirror, record: &PendingDeletion) -> bool {
     record.kind == PendingKind::Ref
         && record.status == PendingStatus::Applied
         && record.is_kept()
+        && !on_former_remote(mirror, record)
         && !pending::expired(record, &pending::retention_cutoff(mirror))
 }
 
@@ -449,7 +459,7 @@ async fn settle_last_synced(
     record: &PendingDeletion,
     ref_name: &str,
 ) {
-    let (backend, uid) = (ctx.backend(), &resolved.uid);
+    let uid = &resolved.uid;
     let both_sides = match record.side {
         // Past the cache: a ref this repo no longer has, recorded as synced,
         // would be deleted from the forge again by the next run.
@@ -462,15 +472,12 @@ async fn settle_last_synced(
         },
         DeletionSide::Local => false,
     };
-    let settled = match both_sides {
-        true => {
-            let mut synced = RefChanges::default();
-            synced.synced(ref_name, &record.expected_sha);
-            synced.write(ctx, uid, mirror).await.map(drop)
-        }
-        false => access::forget_ref(backend.as_ref(), &ctx.cipher, uid, &mirror.id, ref_name).await,
-    };
-    if let Err(e) = settled {
+    let mut settled = RefChanges::default();
+    match both_sides {
+        true => settled.synced(ref_name, &record.expected_sha),
+        false => settled.forget(ref_name),
+    }
+    if let Err(e) = settled.write(ctx, uid, mirror).await {
         warn!(repo = %uid, mirror = %mirror.id, ref_name, error = %without_contents(&e), "restored, couldn't update what the mirror remembers of it");
     }
 }

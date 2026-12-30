@@ -46,7 +46,7 @@ pub(crate) async fn fetch_mr_links_by_mirror(
         if !mirror.sync_merge_requests {
             continue;
         }
-        let links = access::list_mr_links(ctx.backend().as_ref(), &ctx.cipher, uid, &mirror.id).await?;
+        let links = access::list_mr_links(ctx.backend().as_ref(), &ctx.cipher, uid, &mirror.remote_key()).await?;
         by_mirror.insert(mirror.id.clone(), links);
     }
     Ok(by_mirror)

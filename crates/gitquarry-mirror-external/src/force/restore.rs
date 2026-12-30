@@ -3,7 +3,7 @@
 //! exactly what the force wrote, so a restore never overwrites anything a
 //! user or a sync put there since.
 //!
-//! The mirror forgets the ref afterwards (`access::forget_ref`): the two
+//! The mirror forgets the ref afterwards (`RefChanges::forget`): the two
 //! sides differ again, as they did before the force, and the next sync
 //! compares them without a remembered sha, which never moves a tag on its own
 //! and settles a branch by ancestry alone.
@@ -11,6 +11,7 @@
 use super::record::{self, ForcedOverwrite, ForcedStatus};
 use crate::access::{self, ExternalMirror};
 use crate::divergence::Side;
+use crate::ref_state::RefChanges;
 use crate::sweep_lease;
 use anyhow::{Result, bail};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
@@ -37,7 +38,8 @@ pub struct ForceRestoreRequest<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ForceRestoreRefused {
     /// No restorable record of that side, ref and sha: never forced, already
-    /// restored, or past the mirror's retention.
+    /// restored, past the mirror's retention, or on a remote the mirror no
+    /// longer points at (`record::on_former_remote`).
     NoRecord,
     /// The side holds something other than what the force wrote (`None`: no
     /// such ref any more). A restore never overwrites it.
@@ -58,9 +60,9 @@ pub enum ForceRestoreRefused {
 impl std::fmt::Display for ForceRestoreRefused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NoRecord => {
-                f.write_str("no forced overwrite of that ref can be restored (none, restored or expired)")
-            }
+            Self::NoRecord => f.write_str(
+                "no forced overwrite of that ref can be restored (none, restored, expired or on a former remote)",
+            ),
             Self::Moved { sha: Some(sha) } => {
                 write!(
                     f,
@@ -193,15 +195,9 @@ async fn restore_unredacted(
         }
     }
     mark_restored(ctx, resolved, &mirror.id, &name, actor).await?;
-    if let Err(e) = access::forget_ref(
-        ctx.backend().as_ref(),
-        &ctx.cipher,
-        &resolved.uid,
-        &mirror.id,
-        &record.ref_name,
-    )
-    .await
-    {
+    let mut unsettled = RefChanges::default();
+    unsettled.forget(&record.ref_name);
+    if let Err(e) = unsettled.write(ctx, &resolved.uid, mirror).await {
         warn!(repo = %resolved.uid, mirror = %mirror.id, ref_name = %record.ref_name, error = %without_contents(&e), "restored, couldn't update what the mirror remembers of it");
     }
     super::audit(
@@ -225,9 +221,9 @@ async fn restore_unredacted(
 /// The command that puts the overwritten sha back on the forge by hand, for
 /// a remote-side record, from any clone that still has that sha: the same
 /// lease the restore button uses. The URL is the stored one, which never
-/// carries the token.
+/// carries the token. `None` for a record on a remote that URL no longer names.
 pub fn remote_recovery_command(mirror: &ExternalMirror, record: &ForcedOverwrite) -> Option<String> {
-    (record.side == Side::Remote).then(|| {
+    (record.side == Side::Remote && !record::on_former_remote(mirror, record)).then(|| {
         format!(
             "git push --atomic --force-with-lease={ref_name}:{written} {url} {overwritten}:{ref_name}",
             ref_name = record.ref_name,

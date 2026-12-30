@@ -126,6 +126,7 @@ msg!(forced_by_policy(level: &str) {
 msg!(restore_button() { Locale::Es => "restaurar", Locale::En => "restore" });
 msg!(restored_label(by: &str) { Locale::Es => "restaurado por {by}", Locale::En => "restored by {by}" });
 msg!(expired_label() { Locale::Es => "caducado", Locale::En => "expired" });
+msg!(former_remote_label() { Locale::Es => "en un remoto anterior", Locale::En => "on a former remote" });
 msg!(recovery_hint() {
     Locale::Es => "a mano, desde un clon que aún tenga ese sha:",
     Locale::En => "by hand, from a clone that still has that sha:",
@@ -143,8 +144,8 @@ msg!(invalid_restore() {
     Locale::En => "invalid restore request",
 });
 msg!(restore_refused_no_record() {
-    Locale::Es => "no hay ninguna sobrescritura de ese ref que se pueda restaurar (ninguna, ya restaurada o caducada)",
-    Locale::En => "no forced overwrite of that ref can be restored (none, restored already or expired)",
+    Locale::Es => "no hay ninguna sobrescritura de ese ref que se pueda restaurar (ninguna, ya restaurada, caducada o en un remoto anterior)",
+    Locale::En => "no forced overwrite of that ref can be restored (none, restored already, expired or on a former remote)",
 });
 msg!(restore_refused_moved(sha: &str) {
     Locale::Es => "el ref ha cambiado a {sha} desde que se forzó: una restauración nunca lo sobrescribe",

@@ -95,7 +95,7 @@ async fn keep(
         Some((owner, name)) => (owner, name.to_string()),
         None => {
             let by = format!("mirror:{}", mirror.id);
-            let name = pending::record_unsaved(ctx, &resolved.uid, &mirror.id, candidate, &by).await?;
+            let name = pending::record_unsaved(ctx, &resolved.uid, mirror, candidate, &by).await?;
             (mirror.id.as_str(), name)
         }
     };

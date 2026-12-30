@@ -38,7 +38,7 @@ pub(crate) use release_queue::{remove_release_entry, sync_release_queue};
 pub use release_trash_retention::AUDIT_RELEASE_TRASH_PURGED;
 pub(crate) use release_trash_retention::purge_expired_releases;
 pub use restore::{
-    AUDIT_DELETION_RESTORED, RestorePlan, RestoreRefused, RestoreRequest, preview_restore, restorable,
-    restore_deleted_ref,
+    AUDIT_DELETION_RESTORED, RestorePlan, RestoreRefused, RestoreRequest, on_former_remote, preview_restore,
+    restorable, restore_deleted_ref,
 };
 pub(crate) use unsaved::keep_unsaved;

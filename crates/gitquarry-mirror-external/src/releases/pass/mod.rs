@@ -336,7 +336,7 @@ pub(super) async fn run(
         || asset_status != mirror.release_asset_status
         || etag != mirror.release_list_etag
     {
-        access::update_mirror(backend.as_ref(), &ctx.cipher, uid, &mirror.id, "release status", |m| {
+        access::update_same_remote(backend.as_ref(), &ctx.cipher, uid, mirror, "release status", |m| {
             m.release_status = status.clone();
             m.release_asset_status = asset_status.clone();
             m.release_list_etag = etag.clone();
@@ -372,7 +372,8 @@ async fn links_by_tag(
     uid: &Uid,
     mirror: &ExternalMirror,
 ) -> Result<BTreeMap<String, ExternalReleaseLink>> {
-    let links = release_link::list_release_links(ctx.backend().as_ref(), &ctx.cipher, uid, &mirror.id).await?;
+    let links =
+        release_link::list_release_links(ctx.backend().as_ref(), &ctx.cipher, uid, &mirror.remote_key()).await?;
     Ok(links.into_iter().map(|link| (link.tag.clone(), link)).collect())
 }
 

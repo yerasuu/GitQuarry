@@ -305,6 +305,10 @@ address. See [configuration.md](configuration.md#external-mirror-settings)
   from a new one. Losing them is not data loss: on the next sync every release
   looks new and is copied to the side that lacks it, and a deletion made before
   the loss is not propagated. The release trash enters the backup inventory.
+- Changing the mirror's URL sets its release links aside (the new remote's go to
+  `mirrors/<id>/remotes/*/release-links/*`): each release is matched with the
+  new remote's by tag, none is deleted for being missing there, and queued
+  deletions are asked again.
 - Rolling back to a version without release sync: the older version ignores
   the new mirror fields (release status, conflict levels, release links) and
   drops them the next time it rewrites a mirror. Re-enable after the

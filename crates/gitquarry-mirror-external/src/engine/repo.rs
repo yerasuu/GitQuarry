@@ -219,7 +219,7 @@ async fn sync_phases(
         ),
         None => (None, None),
     };
-    record_sync_outcome(ctx, &resolved.uid, &mirror.id, failure.clone(), notice).await;
+    record_sync_outcome(ctx, &resolved.uid, mirror, failure.as_deref(), notice.as_ref()).await;
     failure
 }
 
@@ -243,13 +243,13 @@ pub fn sort_by_sync_priority(mirrors: &mut [access::ExternalMirror]) {
 async fn record_sync_outcome(
     ctx: &AppContext,
     uid: &Uid,
-    mirror_id: &str,
-    failure: Option<String>,
-    notice: Option<SyncNotice>,
+    mirror: &access::ExternalMirror,
+    failure: Option<&str>,
+    notice: Option<&SyncNotice>,
 ) {
     let backend = ctx.backend();
-    if let Err(e) = access::set_mirror_outcome(backend.as_ref(), &ctx.cipher, uid, mirror_id, failure, notice).await {
-        warn!(repo = %uid, mirror = %mirror_id, error = %without_contents(&e), "couldn't record sync status");
+    if let Err(e) = access::set_run_outcome(backend.as_ref(), &ctx.cipher, uid, mirror, failure, notice).await {
+        warn!(repo = %uid, mirror = %mirror.id, error = %without_contents(&e), "couldn't record sync status");
     }
 }
 

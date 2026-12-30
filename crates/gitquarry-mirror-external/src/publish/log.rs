@@ -18,9 +18,11 @@ use gitquarry_core::app::AppContext;
 use gitquarry_core::crypto::Cipher;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{Backend, REPOS_PREFIX};
+use gitquarry_wire::without_contents;
 use s3db::{Collection, Update};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use tracing::warn;
 
 /// Runs kept per mirror, newest first. The sweep runs every 15 minutes, so
 /// an unbounded list would grow by a hundred records a day for a mirror
@@ -221,6 +223,23 @@ pub(crate) async fn update(
         })
         .await?;
     Ok(())
+}
+
+/// Drops how the last run went at a remote the mirror no longer publishes to.
+/// What was published stays: a head only ever matches the very commit this mirror
+/// pushed, so another remote's branch still reads as somebody else's.
+///
+/// Never fails the save it follows, which has already landed: the next run
+/// replaces what is left.
+pub(crate) async fn forget_status(ctx: &AppContext, uid: &Uid, mirror_id: &str) {
+    let forgotten = update(ctx, uid, mirror_id, |log| {
+        log.ref_status.clear();
+        log.last_error = None;
+    });
+    if let Err(e) = forgotten.await {
+        warn!(target: "publish", repo = %uid, mirror = %mirror_id, error = %without_contents(&e),
+            "couldn't drop the status of the remote published to before");
+    }
 }
 
 /// # Errors

@@ -36,7 +36,9 @@ pub(crate) mod command;
 mod record;
 mod restore;
 
-pub use record::{ForcedOverwrite, ForcedRestorePoint, ForcedStatus, list_forced, restorable, restore_points};
+pub use record::{
+    ForcedOverwrite, ForcedRestorePoint, ForcedStatus, list_forced, on_former_remote, restorable, restore_points,
+};
 pub(crate) use record::{list_named, purge_expired};
 pub(crate) use restore::objects_present;
 pub use restore::{
@@ -375,6 +377,7 @@ async fn force_pinned(
         status: ForcedStatus::Applied,
         restored_by: None,
         restored_at: None,
+        remote_generation: mirror.remote_generation.clone(),
     };
     let workspace = &prepared.workspace;
     let forced = match side {

@@ -139,6 +139,11 @@ pub struct PendingDeletion {
     /// this value; a release that moved on is queued afresh.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub precondition: String,
+    /// The [`ExternalMirror::remote_generation`] this was judged on or applied
+    /// under. A queue entry of another one is as good as gone: its decision was
+    /// about a remote the mirror no longer stands for.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub remote_generation: String,
 }
 
 impl PendingDeletion {
@@ -149,7 +154,7 @@ impl PendingDeletion {
         self.decided_at.is_some()
     }
 
-    fn queued(candidate: &DeletionCandidate) -> Self {
+    fn queued(candidate: &DeletionCandidate, mirror: &ExternalMirror) -> Self {
         PendingDeletion {
             ref_name: candidate.ref_name.clone(),
             side: candidate.side,
@@ -165,6 +170,7 @@ impl PendingDeletion {
             tag: String::new(),
             asset: None,
             precondition: String::new(),
+            remote_generation: mirror.remote_generation.clone(),
         }
     }
 }
@@ -331,8 +337,9 @@ pub async fn restore_points(backend: &dyn Backend, cipher: &Cipher, uid: &Uid) -
 ///
 /// - A candidate already queued at the same sha keeps its entry and status,
 ///   so an approval or a cancellation survives re-planning.
-/// - A candidate queued at another sha gets a fresh pending entry: whatever
-///   was decided was decided about another commit.
+/// - A candidate queued at another sha, or for another remote
+///   ([`PendingDeletion::remote_generation`]), gets a fresh pending entry:
+///   whatever was decided was decided about something else.
 /// - An entry that isn't a candidate any more (the ref came back, or moved,
 ///   or deletions were turned off) is removed.
 /// - New candidates are queued only when the plan's decision is
@@ -345,14 +352,19 @@ pub async fn restore_points(backend: &dyn Backend, cipher: &Cipher, uid: &Uid) -
 ///
 /// A concurrent write to one entry (a user deciding it meanwhile) leaves that
 /// entry to the next run.
-pub async fn record_pending(ctx: &AppContext, uid: &Uid, mirror_id: &str, plan: &DeletionPlan) -> Result<QueueUpdate> {
+pub async fn record_pending(
+    ctx: &AppContext,
+    uid: &Uid,
+    mirror: &ExternalMirror,
+    plan: &DeletionPlan,
+) -> Result<QueueUpdate> {
     let mut update = QueueUpdate::default();
     if matches!(plan.decision, DeletionDecision::Blocked(_)) {
         return Ok(update);
     }
     let queue_new = plan.decision == DeletionDecision::Queue;
     let backend = ctx.latest_backend();
-    let collection = pending_collection(uid, mirror_id);
+    let collection = pending_collection(uid, &mirror.id);
     let wanted: BTreeMap<String, &DeletionCandidate> = plan
         .candidates
         .iter()
@@ -370,12 +382,15 @@ pub async fn record_pending(ctx: &AppContext, uid: &Uid, mirror_id: &str, plan: 
             continue;
         }
         match wanted.get(&name) {
-            Some(candidate) if candidate.expected_sha == entry.expected_sha => {
+            Some(candidate)
+                if candidate.expected_sha == entry.expected_sha
+                    && entry.remote_generation == mirror.remote_generation =>
+            {
                 present.insert(name);
             }
             Some(candidate) if queue_new => {
                 present.insert(name.clone());
-                let fresh = PendingDeletion::queued(candidate);
+                let fresh = PendingDeletion::queued(candidate, mirror);
                 let cas = collection
                     .put(backend.as_ref(), &ctx.cipher, &name, &fresh, Some(&etag))
                     .await?;
@@ -394,7 +409,7 @@ pub async fn record_pending(ctx: &AppContext, uid: &Uid, mirror_id: &str, plan: 
             if present.contains(&name) {
                 continue;
             }
-            let entry = PendingDeletion::queued(candidate);
+            let entry = PendingDeletion::queued(candidate, mirror);
             let cas = collection
                 .put(backend.as_ref(), &ctx.cipher, &name, &entry, None)
                 .await?;
@@ -578,13 +593,13 @@ pub(super) async fn decide_entry(
 pub(crate) async fn record_applied(
     ctx: &AppContext,
     uid: &Uid,
-    mirror_id: &str,
+    mirror: &ExternalMirror,
     candidate: &DeletionCandidate,
     decided_by: &str,
     decided_at: Option<&str>,
 ) -> Result<String> {
     let decided_at = decided_at.map_or_else(now, str::to_string);
-    write_applied(ctx, uid, mirror_id, candidate, decided_by, Some(decided_at)).await
+    write_applied(ctx, uid, mirror, candidate, decided_by, Some(decided_at)).await
 }
 
 /// [`record_applied`] for commits whose objects the bucket doesn't have yet:
@@ -592,17 +607,17 @@ pub(crate) async fn record_applied(
 pub(super) async fn record_unsaved(
     ctx: &AppContext,
     uid: &Uid,
-    mirror_id: &str,
+    mirror: &ExternalMirror,
     candidate: &DeletionCandidate,
     decided_by: &str,
 ) -> Result<String> {
-    write_applied(ctx, uid, mirror_id, candidate, decided_by, None).await
+    write_applied(ctx, uid, mirror, candidate, decided_by, None).await
 }
 
 async fn write_applied(
     ctx: &AppContext,
     uid: &Uid,
-    mirror_id: &str,
+    mirror: &ExternalMirror,
     candidate: &DeletionCandidate,
     decided_by: &str,
     decided_at: Option<String>,
@@ -628,8 +643,9 @@ async fn write_applied(
         tag: String::new(),
         asset: None,
         precondition: String::new(),
+        remote_generation: mirror.remote_generation.clone(),
     };
-    match pending_collection(uid, mirror_id)
+    match pending_collection(uid, &mirror.id)
         .put(ctx.backend().as_ref(), &ctx.cipher, &name, &record, None)
         .await?
     {

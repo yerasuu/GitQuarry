@@ -692,6 +692,7 @@ msg!(deletions_restore_button() { Locale::Es => "restaurar", Locale::En => "rest
 msg!(deletions_restore_as_label() { Locale::Es => "con otro nombre (opcional)", Locale::En => "under another name (optional)" });
 msg!(deletions_restored_label(by: &str) { Locale::Es => "restaurado por {by}", Locale::En => "restored by {by}" });
 msg!(deletions_expired_label() { Locale::Es => "retención vencida", Locale::En => "retention over" });
+msg!(deletions_former_remote_label() { Locale::Es => "en un remoto anterior", Locale::En => "on a former remote" });
 pub fn deletions_approved_flash(locale: Locale, count: usize) -> String {
     match (locale, count) {
         (Locale::Es, 1) => "1 borrado aprobado: se aplica en la siguiente sincronización.".to_string(),
@@ -746,8 +747,8 @@ msg!(deletions_restored_already_flash(ref_name: &str) {
     Locale::En => "{ref_name} already exists at that commit: the record was only marked restored.",
 });
 msg!(restore_refused_no_record() {
-    Locale::Es => "ningún borrado de ese ref se puede restaurar (no hay, ya se restauró o venció).",
-    Locale::En => "no deletion of that ref can be restored (none, restored already or expired).",
+    Locale::Es => "ningún borrado de ese ref se puede restaurar (no hay, ya se restauró, venció o fue en un remoto anterior).",
+    Locale::En => "no deletion of that ref can be restored (none, restored already, expired or on a former remote).",
 });
 msg!(restore_refused_ref_exists(sha: &str) {
     Locale::Es => "ya existe un ref con ese nombre en {sha}; una restauración nunca lo sobrescribe: restáuralo con otro nombre.",

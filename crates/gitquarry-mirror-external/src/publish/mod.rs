@@ -358,7 +358,8 @@ pub async fn update(ctx: &AppContext, uid: &Uid, mirror: &PublishMirror, expecte
             new.expose(),
         )?;
     }
-    epoch::check_update(&stored, mirror, &log::get(ctx, uid, &mirror.id).await?)?;
+    let log = log::get(ctx, uid, &mirror.id).await?;
+    epoch::check_update(&stored, mirror, &log)?;
     let cas = publish_mirrors_collection(uid)
         .put(
             ctx.backend().as_ref(),
@@ -371,6 +372,9 @@ pub async fn update(ctx: &AppContext, uid: &Uid, mirror: &PublishMirror, expecte
     if cas == Cas::Ok {
         if mirror.filter_epoch != stored.filter_epoch {
             epoch::record_bump(ctx, uid, &mirror.id, stored.filter_epoch).await;
+        }
+        if mirror.remote_url != stored.remote_url && (log.last_error.is_some() || !log.ref_status.is_empty()) {
+            log::forget_status(ctx, uid, &mirror.id).await;
         }
         crate::domain::refresh_mirrors_enabled_index(ctx, uid).await?;
     }

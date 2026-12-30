@@ -120,11 +120,11 @@ pub(super) async fn allow_deletions_from_now_on(
     if !is_first_deleting_run(mirror, trigger) {
         return;
     }
-    let ready = access::update_mirror(
+    let ready = access::update_same_remote(
         ctx.backend().as_ref(),
         &ctx.cipher,
         uid,
-        &mirror.id,
+        mirror,
         "deletions_ready",
         |mirror| mirror.deletions_ready = true,
     )

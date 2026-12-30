@@ -26,7 +26,7 @@ use gitquarry_mirror_external::divergence::{DiffLimits, DivergenceRefused, Mirro
 use gitquarry_mirror_external::domain;
 use gitquarry_mirror_external::force::{
     ForceConfirmation, ForceDirection, ForcePreview, ForceRefused, ForceRequest, ForceRestoreRefused,
-    ForceRestoreRequest, ForcedOverwrite, ForcedStatus, apply_force, list_forced, preview_force,
+    ForceRestoreRequest, ForcedOverwrite, ForcedStatus, apply_force, list_forced, on_former_remote, preview_force,
     remote_recovery_command, restorable, restore_overwritten,
 };
 use gitquarry_wire::without_contents;
@@ -440,6 +440,8 @@ pub(super) fn render_records(
                                     }
                                 } @else if record.status == ForcedStatus::Restored {
                                     span class="muted" { (t::restored_label(locale, record.restored_by.as_deref().unwrap_or(""))) }
+                                } @else if on_former_remote(mirror, record) {
+                                    span class="muted" { (t::former_remote_label(locale)) }
                                 } @else if !restorable(mirror, record) {
                                     span class="muted" { (t::expired_label(locale)) }
                                 }
