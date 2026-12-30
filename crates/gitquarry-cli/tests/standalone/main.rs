@@ -235,6 +235,7 @@ mod windows_credentials_stay_on_this_machine {
     use super::*;
     use std::io::Write;
     use std::process::Stdio;
+    use std::time::Duration;
 
     /// Deletes the credential also when the test fails.
     struct Credential(keyring::Entry);
@@ -250,6 +251,19 @@ mod windows_credentials_stay_on_this_machine {
 
         fn persistence(&self) -> String {
             self.0.inner.get_attributes().unwrap()["persistence"].clone()
+        }
+
+        /// Fails unless it holds `token` and stays on this machine. Says what
+        /// is there now and a second later, which tells a credential that was
+        /// left as it was from one Windows still had to change.
+        #[track_caller]
+        fn assert_local(&self, token: &str, gq: &Output) {
+            let state = || (self.persistence(), self.0.get_password().unwrap());
+            let now = state();
+            if now != ("Local".to_string(), token.to_string()) {
+                std::thread::sleep(Duration::from_secs(1));
+                panic!("{now:?}, and a second later {:?}, after {gq:?}", state());
+            }
         }
     }
 
@@ -305,7 +319,7 @@ mod windows_credentials_stay_on_this_machine {
 
         let out = login(home.path(), &host, "gqpat_new");
         assert!(out.status.success(), "{out:?}");
-        assert_eq!(credential.persistence(), "Local");
+        credential.assert_local("gqpat_new", &out);
         let out = gq(home.path(), &["auth", "status", "--json"]);
         assert!(out.status.success(), "{out:?}");
 
@@ -326,23 +340,27 @@ mod windows_credentials_stay_on_this_machine {
         for _ in 0..2 {
             let out = gq(home.path(), &["auth", "status", "--json"]);
             assert!(out.status.success(), "{out:?}");
-            assert_eq!(credential.persistence(), "Local");
-            assert_eq!(credential.0.get_password().unwrap(), "gqpat_old");
+            credential.assert_local("gqpat_old", &out);
         }
     }
 
+    /// Several times: Windows was once seen to leave the credential roaming.
     #[test]
     fn login_replaces_a_roaming_one() {
         let home = tempfile::tempdir().unwrap();
         let host = whoami_server("gqpat_new");
         write_hosts(home.path(), &host);
         let credential = Credential::of(home.path(), &host);
-        credential.0.set_password("gqpat_old").unwrap();
 
-        let out = login(home.path(), &host, "gqpat_new");
-        assert!(out.status.success(), "{out:?}");
-        assert_eq!(credential.persistence(), "Local");
-        assert_eq!(credential.0.get_password().unwrap(), "gqpat_new");
+        for _ in 0..10 {
+            let _ = credential.0.delete_credential();
+            credential.0.set_password("gqpat_old").unwrap();
+            assert_eq!(credential.persistence(), "Enterprise");
+
+            let out = login(home.path(), &host, "gqpat_new");
+            assert!(out.status.success(), "{out:?}");
+            credential.assert_local("gqpat_new", &out);
+        }
     }
 
     #[test]

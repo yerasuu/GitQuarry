@@ -50,7 +50,7 @@ impl Item {
     }
 
     pub fn save(&self, token: &Token) -> Result<(), Reason> {
-        self.entry()?.set_password(token.expose()).map_err(|e| reason(&e))
+        write(&self.entry()?, token)
     }
 
     /// `None` when the keyring works but holds no such entry.
@@ -69,10 +69,69 @@ impl Item {
 
     /// Idempotent: an entry that is already gone is a success.
     pub fn delete(&self) -> Result<(), Reason> {
-        match self.entry()?.delete_credential() {
-            Ok(()) | Err(Error::NoEntry) => Ok(()),
-            Err(e) => Err(reason(&e)),
+        delete(&self.entry()?)
+    }
+}
+
+#[cfg(not(windows))]
+fn write(entry: &Entry, token: &Token) -> Result<(), Reason> {
+    entry.set_password(token.expose()).map_err(|e| reason(&e))
+}
+
+/// How often a write is tried before giving up on Windows keeping the
+/// credential on this machine.
+#[cfg(windows)]
+const WRITES: usize = 2;
+
+/// Fails rather than leave a credential that roams. Windows was once seen (on
+/// ARM) to accept a `Local` write over a roaming credential that still read as
+/// `Enterprise` afterwards. So a roaming one is deleted first, never written
+/// over, and what Windows kept is read back.
+#[cfg(windows)]
+fn write(entry: &Entry, token: &Token) -> Result<(), Reason> {
+    let mut why = String::new();
+    for _ in 0..WRITES {
+        match write_local(entry, token) {
+            Ok(true) => return Ok(()),
+            Ok(false) => why = "Windows didn't keep the token on this computer only".to_string(),
+            Err(e) => why = reason(&e),
         }
+    }
+    // The token of an earlier login may still be there, as it was.
+    if !matches!(
+        persistence(entry).as_ref().map(Option::as_deref),
+        Ok(None | Some("Local"))
+    ) {
+        delete(entry).map_err(|left| format!("{why}, and the token may still be there ({left}): revoke it"))?;
+    }
+    Err(why)
+}
+
+/// Whether Windows kept it as `Local`.
+#[cfg(windows)]
+fn write_local(entry: &Entry, token: &Token) -> keyring::Result<bool> {
+    if persistence(entry)?.as_deref() == Some("Enterprise") {
+        entry.delete_credential()?;
+    }
+    entry.set_password(token.expose())?;
+    Ok(persistence(entry)?.as_deref() == Some("Local"))
+}
+
+/// `Local`, `Enterprise` (roams) or `Session`; `None` when there is no such
+/// credential.
+#[cfg(windows)]
+fn persistence(entry: &Entry) -> keyring::Result<Option<String>> {
+    match entry.inner.get_attributes() {
+        Ok(mut attributes) => Ok(attributes.remove("persistence")),
+        Err(Error::NoEntry) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn delete(entry: &Entry) -> Result<(), Reason> {
+    match entry.delete_credential() {
+        Ok(()) | Err(Error::NoEntry) => Ok(()),
+        Err(e) => Err(reason(&e)),
     }
 }
 
@@ -81,22 +140,26 @@ impl Item {
 /// credential stays as it was and the next read tries again.
 #[cfg(windows)]
 fn stop_roaming(entry: &Entry) {
-    let rewritten = entry.inner.get_attributes().and_then(|attributes| {
-        if attributes.get("persistence").is_none_or(|kind| kind != "Enterprise") {
-            return Ok(());
+    let rewrite = || {
+        for _ in 0..WRITES {
+            if persistence(entry)?.as_deref() != Some("Enterprise") {
+                return Ok(true);
+            }
+            // Writes back what is stored now, not the token read before, so a
+            // logout or a login of another `gq` in between isn't undone.
+            entry.inner.update_attributes(&HashMap::new())?;
         }
-        // Writes back what is stored now, not the token read before, so a
-        // logout or a login of another `gq` in between isn't undone.
-        entry.inner.update_attributes(&HashMap::new())
-    });
-    match rewritten {
-        Ok(()) | Err(Error::NoEntry) => {}
-        Err(e) => crate::output::note(&format!(
-            "note: the token in Credential Manager may be copied to other computers of your domain, \
-             and gq can't change that ({}); log out and in again",
-            reason(&e)
-        )),
-    }
+        Ok(persistence(entry)?.as_deref() != Some("Enterprise"))
+    };
+    let why = match rewrite() {
+        Ok(true) | Err(Error::NoEntry) => return,
+        Ok(false) => "Windows keeps it that way".to_string(),
+        Err(e) => reason(&e),
+    };
+    crate::output::note(&format!(
+        "note: the token in Credential Manager may be copied to other computers of your domain, \
+         and gq can't change that ({why}); log out and in again"
+    ));
 }
 
 /// Only the platform's own message is quoted: other variants carry the bytes
