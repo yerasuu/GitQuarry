@@ -9,8 +9,16 @@ reads, searches and edits repos, merge requests and releases without a local
 clone. It is built to be driven by AI agents as much as by people: every
 command takes `--json`, lists are small and paged, errors carry a stable code
 and a hint, and it never prompts unless stdin is a terminal. It is a thin HTTP
-client (no server crate linked in) and is not part of the server image yet;
-build it with `cargo build --release -p gitquarry-cli` (binary `target/release/gq`).
+client (no server crate linked in) and is not part of the server image yet.
+
+Each release has it ready to run: in `gitquarry-X.Y.Z-<target>.tar.gz` for Linux,
+next to the server, and alone in `gq-X.Y.Z-<target>.tar.gz` for macOS
+(`aarch64-apple-darwin`, `x86_64-apple-darwin`) and Windows
+(`x86_64-pc-windows-msvc`). Check a download against the release's `SHA256SUMS`,
+or with `gh attestation verify FILE --repo yerasuu/GitQuarry`; the macOS and
+Windows binaries carry no Apple or Microsoft signature, so the system may warn
+the first time. To build it instead: `cargo build --release -p gitquarry-cli`
+(binary `target/release/gq`).
 
 ```sh
 # Mint an API token on /_account/pat, where "gq (command line)" fills the form in, or on the server with
@@ -77,7 +85,13 @@ that host. `--token-store` (or `GQ_TOKEN_STORE`) says where login puts it:
 |---|---|
 | `auto` (default) | The system keyring; the hosts file when there is none, with a note saying why |
 | `keyring` | The system keyring; fails when it can't be used, storing nothing |
-| `file` | The hosts file, in plain text; the keyring isn't contacted for the new token |
+| `file` | The hosts file, in plain text; the keyring isn't contacted for the new token. Refused on Windows |
+
+On Windows the token is only ever kept in Credential Manager: `gq` can't check
+there who else can read a file. `auto` fails instead of falling back to the
+hosts file, and a token found in that file is refused until you log in again
+(revoke it if others could read it). Where Credential Manager is out of reach,
+as in some remote sessions, set `GQ_TOKEN`.
 
 The keyring is the Secret Service on Linux (GNOME Keyring, KWallet, KeePassXC),
 the Keychain on macOS and Credential Manager on Windows. Servers and CI rarely
@@ -86,7 +100,9 @@ the attempt, and any wait for an unlock prompt. Login prints where the token
 went (`token_store` and `note` with `--json`), and `gq auth status` where the
 one in use came from: `env`, `keyring` or `file`.
 
-The hosts file is `$XDG_CONFIG_HOME/gq/hosts.toml` (`~/.config/gq/hosts.toml`):
+The hosts file is `$XDG_CONFIG_HOME/gq/hosts.toml`; without that variable,
+`~/.config/gq/hosts.toml` on Linux and macOS and `%APPDATA%\gq\hosts.toml` on
+Windows:
 
 ```toml
 # Written by gq. May hold API tokens: keep it mode 0600.
@@ -109,9 +125,9 @@ is locked or out of reach. Keyring entries belong to one hosts file: move that
 file, or point `XDG_CONFIG_HOME` elsewhere, and you have to log in again. A `gq`
 from before the keyring can't read a file with `store` in it.
 
-`gq` writes the file 0600 in a 0700 directory and refuses to read it when group or
-others can. There is no `--token` flag, so a token never lands in shell
-history or a process listing, and `gq` never prints it (`--verbose` traces
+On Linux and macOS `gq` writes the file 0600 in a 0700 directory and refuses to
+read it when group or others can. There is no `--token` flag, so a token never
+lands in shell history or a process listing, and `gq` never prints it (`--verbose` traces
 method, URL and status only). `http://` is refused except to `localhost`,
 `127.0.0.1` and `::1` unless `--allow-http`; redirects are followed only within
 the same origin.

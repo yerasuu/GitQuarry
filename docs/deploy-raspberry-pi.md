@@ -191,8 +191,8 @@ start Docker after `time-sync.target` (drop-in for `docker.service`:
 ## Release pipeline
 
 `.github/workflows/release.yml`, on a `vX.Y.Z` tag push. A `workflow_dispatch`
-run is a dry run: it runs `verify`, `image-dry-run` and `binaries` only, with
-no environment, no secret and no push.
+run is a dry run: it runs `verify`, `vendor`, `image-dry-run`, `binaries`, `gq` and
+`reproducible` only, with no environment, no secret and no push.
 
 | Job | Runs on | What it protects |
 |---|---|---|
@@ -206,8 +206,9 @@ no environment, no secret and no push.
 | `sbom` | amd64 | SPDX SBOM per platform image (syft via `anchore/sbom-action`), attested on GitHub against the platform digest, attached to the release. |
 | `scan` | amd64 | Grype (`anchore/scan-action`) over each SBOM, SARIF to the Security tab. Informational only: never fails and nothing waits for it. |
 | `binaries` | native, in the Dockerfile's builder image | Tarballs linked against bookworm's glibc, hardened and checked. |
-| `reproducible` | native, in the Dockerfile's builder image | Builds the binaries again and fails on a sha256 different from the tarballs'. `latest` and the GitHub release wait for it. |
-| `release` | amd64 | Waits for `smoke`, `sbom` and `binaries`; `SHA256SUMS` over every asset, provenance attestation for every asset, the GitHub release with the tag-changelog as notes. |
+| `gq` | macOS (Apple silicon and Intel) and Windows x86-64 | `gq` alone, from the same vendored sources, run once and packed as `gq-X.Y.Z-<target>.tar.gz`. Not built a second time by `reproducible`, nor signed with an Apple or Microsoft certificate. |
+| `reproducible` | native, in the Dockerfile's builder image | Builds the Linux binaries again and fails on a sha256 different from the tarballs'. `latest` and the GitHub release wait for it. |
+| `release` | amd64 | Waits for `smoke`, `sbom`, `binaries`, `gq` and `reproducible`; `SHA256SUMS` over every asset, provenance attestation for every asset, the GitHub release with the tag-changelog as notes. |
 
 A failed smoke test leaves `X.Y.Z` published on Docker Hub, but `latest` and
 the GitHub release stay where they were: fix forward with a new patch version,

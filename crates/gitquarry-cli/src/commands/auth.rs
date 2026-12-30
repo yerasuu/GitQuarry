@@ -22,6 +22,7 @@ The token is checked against /_api/v1/whoami before it is stored.
 It goes to the system keyring, or to hosts.toml in plain text (mode 0600) when
 there is none, as on most servers and in CI; the output says which. Log in again
 to move a token from the file to the keyring, or back with --token-store file.
+On Windows it goes to Credential Manager only, or login fails.
 
 What to give it (the names of the permissions on that page):
   contents:read, merge_requests:read, issues:read     look at them
@@ -72,6 +73,7 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
 }
 
 async fn login(with_token: bool, token_store: StoreChoice, ctx: &Ctx) -> Result<()> {
+    token_store.check_supported()?;
     if !with_token {
         return Err(Error::usage("gq auth login needs --with-token and the token on stdin")
             .with_hint("gq auth login --host https://git.example.com --with-token < token.txt"));
