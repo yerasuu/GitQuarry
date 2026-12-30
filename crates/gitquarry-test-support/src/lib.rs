@@ -453,3 +453,14 @@ pub async fn token_made_as_admin(
     }
     made
 }
+
+/// Stores the token `uid` with the ceiling on `repo` that no token is given now:
+/// `guest`, as tokens up to 0.8.0 could have.
+pub async fn stored_as_guest(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, repo: &Uid) {
+    let (token, etag) = PersonalAccessToken::get(backend, cipher, uid.as_str()).await.unwrap();
+    let mut token = token.unwrap();
+    let guest = gitquarry_core::auth::entities::Permission::Guest;
+    token.scopes.insert(repo.clone(), guest);
+    let stored = token.put(backend, cipher, etag.as_deref()).await.unwrap();
+    assert_eq!(stored, Cas::Ok);
+}

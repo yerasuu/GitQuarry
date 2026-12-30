@@ -62,6 +62,9 @@ pub(super) async fn refusal(
     if outranks_owner(ctx, before, after).await? {
         return Ok(Some(GrantError::OwnerNotAdmin));
     }
+    if gives_nothing(before, after) {
+        return Ok(Some(GrantError::RepoCeiling));
+    }
     let had = |place: &Uid| before.and_then(|before| before.namespaces.get(place)).copied();
     let count = after.namespaces.len();
     if count > MAX_PLACES_PER_TOKEN && before.is_none_or(|before| before.namespaces.len() < count) {
@@ -87,6 +90,14 @@ pub(super) async fn refusal(
     Ok(confined_in_place(ctx, before, after)
         .await?
         .then_some(GrantError::PathRepoInPlace))
+}
+
+/// Whether `after` names a repo with a ceiling that lets it read nothing there,
+/// where `before` didn't already: older tokens may, and can still be edited.
+fn gives_nothing(before: Option<&PersonalAccessToken>, after: &PersonalAccessToken) -> bool {
+    let had = |repo: &Uid| before.and_then(|before| before.scopes.get(repo));
+    let mut repos = after.scopes.iter();
+    repos.any(|(repo, ceiling)| *ceiling < Permission::Reporter && had(repo) != Some(ceiling))
 }
 
 /// Whether `after` has a permission over the instance that `before` didn't, or at a

@@ -185,8 +185,8 @@ msg!(repos_placeholder() {
     Locale::En => "alice/proj:developer, team/web:reporter",
 });
 msg!(repos_hint() {
-    Locale::Es => "Formato: propietario/repositorio:permiso, separados por comas. El permiso es guest, reporter, developer, maintainer u owner, y es lo máximo que el token puede hacer ahí. Para un repositorio que también esté en la lista, vale lo escrito aquí.",
-    Locale::En => "Format: owner/repo:permission, separated by commas. The permission is guest, reporter, developer, maintainer or owner, and is the most the token may do there. For a repo also set in the list, what is written here counts.",
+    Locale::Es => "Formato: propietario/repositorio:permiso, separados por comas. El permiso es reporter, developer, maintainer u owner, y es lo máximo que el token puede hacer ahí. Para un repositorio que también esté en la lista, vale lo escrito aquí.",
+    Locale::En => "Format: owner/repo:permission, separated by commas. The permission is reporter, developer, maintainer or owner, and is the most the token may do there. For a repo also set in the list, what is written here counts.",
 });
 msg!(expires_days_placeholder() { Locale::Es => "días (a medida)", Locale::En => "days (custom)" });
 msg!(expires_days_label() { Locale::Es => "duración a medida, en días", Locale::En => "custom lifetime in days" });
@@ -500,8 +500,8 @@ msg!(invalid_entry(entry: &str) {
     Locale::En => "repositories: invalid entry: {entry}. The format is owner/repo:permission, e.g. alice/proj:developer.",
 });
 msg!(invalid_permission(permission: &str) {
-    Locale::Es => "repositorios: permiso no válido: {permission}. Tiene que ser guest, reporter, developer, maintainer u owner.",
-    Locale::En => "repositories: invalid permission: {permission}. It has to be guest, reporter, developer, maintainer or owner.",
+    Locale::Es => "repositorios: permiso no válido: {permission}. Tiene que ser reporter, developer, maintainer u owner.",
+    Locale::En => "repositories: invalid permission: {permission}. It has to be reporter, developer, maintainer or owner.",
 });
 msg!(no_wildcard() {
     Locale::Es => "repositorios: un token de acceso personal no puede abarcar todos los repositorios. Nómbralos uno a uno, como propietario/repositorio:permiso.",
@@ -612,6 +612,10 @@ msg!(place_count(max: usize) {
 msg!(place_ceiling() {
     Locale::Es => "el permiso sobre un grupo o espacio personal es como mínimo reporter.",
     Locale::En => "the permission on a group or personal namespace is reporter at least.",
+});
+msg!(repo_ceiling() {
+    Locale::Es => "repositorios: el permiso sobre un repositorio es como mínimo reporter.",
+    Locale::En => "repositories: the permission on a repo is reporter at least.",
 });
 msg!(lower_inside() {
     Locale::Es => "un subgrupo no puede llevar un permiso menor que el del grupo que lo contiene, si el token nombra los dos.",

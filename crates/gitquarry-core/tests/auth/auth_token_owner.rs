@@ -119,3 +119,32 @@ async fn only_the_token_of_an_instance_admin_gets_permissions_over_the_instance(
     env.edit(&held.uid, to(Subject::Issues, Level::Read)).await.unwrap();
     assert!(!env.stored(&held.uid).await.api.unwrap().administers_instance());
 }
+
+/// Naming a repo as `guest` opened nothing there, and read as if it did.
+#[tokio::test]
+async fn no_token_gets_a_repo_as_guest_and_one_that_has_it_keeps_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path()).await;
+    let guest = Permission::Guest;
+    let refused = why(env.make(older(ApiScope::RepoRead), guest).await);
+    assert!(matches!(refused, GrantError::RepoCeiling), "{refused}");
+    let git = pat::create(&env.ctx, &env.alice, "git", env.named(guest), Lifetime::Default).await;
+    let refused = why(git);
+    assert!(matches!(refused, GrantError::RepoCeiling), "{refused}");
+
+    let made = env.make(older(ApiScope::RepoRead), Permission::Reporter).await;
+    let (token, _) = made.unwrap().unwrap();
+    let to_guest = || Edit {
+        label: Some("renamed".to_string()),
+        repos: Some(env.named(guest)),
+        ..Edit::default()
+    };
+    let refused = env.edit(&token.uid, to_guest()).await;
+    assert!(matches!(refused, Err(EditError::Grant(GrantError::RepoCeiling))));
+
+    let backend = env.ctx.backend();
+    gitquarry_test_support::stored_as_guest(backend.as_ref(), &env.ctx.cipher, &token.uid, &env.app).await;
+    env.edit(&token.uid, to_guest()).await.unwrap();
+    let kept = env.stored(&token.uid).await;
+    assert_eq!((kept.label.as_str(), kept.scopes), ("renamed", env.named(guest)));
+}

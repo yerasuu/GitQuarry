@@ -375,7 +375,7 @@ impl Fixture {
             scopes: scopes.iter().copied().collect(),
             ..ApiGrant::default()
         };
-        let repos = BTreeMap::from([(self.repo.clone(), ceiling)]);
+        let repos = BTreeMap::from([(self.repo.clone(), ceiling.max(Permission::Reporter))]);
         let (token, secret) = gitquarry_test_support::token_made_as_admin(
             &self.ctx,
             &self.owner,
@@ -388,6 +388,9 @@ impl Fixture {
         .unwrap()
         .unwrap();
         let backend = self.ctx.backend();
+        if ceiling == Permission::Guest {
+            gitquarry_test_support::stored_as_guest(backend.as_ref(), &self.ctx.cipher, &token.uid, &self.repo).await;
+        }
         if self.form != Form::Made {
             gitquarry_test_support::stored_by_names(backend.as_ref(), &self.ctx.cipher, &token.uid, scopes).await;
         }

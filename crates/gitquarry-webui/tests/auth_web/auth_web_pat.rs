@@ -246,7 +246,7 @@ async fn a_refusal_names_the_field_and_its_format() {
         (
             "scopes",
             "alice/proj:boss",
-            &["repositories: invalid permission: boss.", "guest, reporter, developer"],
+            &["repositories: invalid permission: boss.", "be reporter, developer"],
         ),
         (
             "scopes",

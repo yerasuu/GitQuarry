@@ -59,7 +59,7 @@ more, an API token, for gq, /_api/v1 and /_packages:
 
 --repo names a repo the account can open and the most the token may do in
 it: reporter to read, developer to read and write, maintainer or owner for
-its settings too (guest gives nothing yet). A git token needs at least one,
+its settings too. A git token needs at least one,
 and so do the repo and tracker scopes; the others need none. No scope or
 permission gives more than the account itself has.
 

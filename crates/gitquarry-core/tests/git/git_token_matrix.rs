@@ -139,16 +139,21 @@ async fn a_git_token_reaches_each_endpoint_up_to_its_ceiling() {
     .into_iter()
     .enumerate()
     {
-        let (_, secret) = pat::create(
+        let (token, secret) = pat::create(
             &server.ctx,
             &server.alice,
             "laptop",
-            server.repos(ceiling),
+            server.repos(ceiling.max(Permission::Reporter)),
             Lifetime::Default,
         )
         .await
         .unwrap()
         .unwrap();
+        if ceiling == Permission::Guest {
+            let backend = server.ctx.backend();
+            gitquarry_test_support::stored_as_guest(backend.as_ref(), &server.ctx.cipher, &token.uid, &server.repo)
+                .await;
+        }
         let answers = server.answers(&secret, [127, 0, 1, n as u8 + 1]).await;
         for ((method, path, _, needed), status) in ENDPOINTS.into_iter().zip(answers) {
             let said = format!("{ceiling:?} {method} {path}: {status}");

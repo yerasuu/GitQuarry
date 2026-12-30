@@ -106,6 +106,8 @@ pub enum GrantError {
     },
     /// A ceiling that lets the token read nothing in a place.
     PlaceCeiling,
+    /// The same on a repo.
+    RepoCeiling,
     /// A group with a lower ceiling than one it is inside.
     LowerInside,
     /// A path list for a repo in a place of the token's, which opens all of it.
@@ -131,6 +133,7 @@ impl fmt::Display for GrantError {
             ),
             GrantError::PlaceCount { max } => write!(f, "a token names at most {max} groups and namespaces"),
             GrantError::PlaceCeiling => write!(f, "the ceiling on a group or namespace is reporter at least"),
+            GrantError::RepoCeiling => write!(f, "the ceiling on a repo is reporter at least"),
             GrantError::LowerInside => write!(
                 f,
                 "a group inside another one the token names can't have a lower ceiling than that one"

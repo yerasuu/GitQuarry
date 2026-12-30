@@ -35,6 +35,9 @@ authentication on can use its tokens this way; its password is refused.
 git clone https://alice@git.example.com/alice/proj.git   # paste the token as the password
 ```
 
+A ceiling on a repo is `reporter` at least: `guest` opened nothing and is refused in a
+new token or an edit. A token that already has one keeps it, and it still opens nothing.
+
 ### Merging
 
 Merging a merge request, a dry run included, needs `repo:merge` or
