@@ -5,8 +5,8 @@
 //!
 //! Entry names are the inverted millisecond timestamp plus a random suffix,
 //! so the ascending order a LIST returns is newest first and a page resumes
-//! from a name. Create-only like the trail it shadows; the entries go when
-//! the token is revoked ([`clear`]), since nothing else can read them.
+//! from a name. Create-only like the trail it shadows; once the token is
+//! gone they are only kept archived ([`clear`]), since nothing else reads them.
 
 use super::INDEX_PREFIX;
 use crate::crypto::Cipher;
@@ -89,14 +89,16 @@ pub async fn get(backend: &dyn Backend, cipher: &Cipher, token_uid: &Uid, name: 
     Ok(events(token_uid).get(backend, cipher, name).await?.0)
 }
 
-/// Best-effort: an entry left behind belongs to a token uid that is never
-/// reused, so nothing can read it again. For the same reason no copy is archived.
+/// Takes the trail of a deleted token out of the way, each entry archived: it is
+/// the only record of the `Idempotency-Key` of each write and, for those from
+/// before the instance-wide trail named the token, of which one made them.
+/// Best-effort: an entry left behind belongs to a token uid that is never reused.
 pub async fn clear(backend: &dyn Backend, cipher: &Cipher, token_uid: &Uid) {
     let index = events(token_uid);
     let Ok(names) = index.list_names(backend).await else {
         return;
     };
     for name in names {
-        let _ = index.delete_without_archive(backend, cipher, &name).await;
+        let _ = index.delete(backend, cipher, &name).await;
     }
 }

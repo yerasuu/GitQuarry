@@ -122,9 +122,10 @@ gitquarry fsck --archived-credentials [--bucket NAME] [--apply]
 Counts the copies per collection, never their contents. `--apply` forgets
 them and counts again; exit 1 if any is left.
 
-Revoking a personal access token also left copies of its index entries, which
-hold no secret: which user it was of and which repos it made. Revocations no
-longer leave them, and the ones from before go with their own command:
+Revoking a personal or federation access token also left copies of its index
+entries, which hold no secret: which user it was of and, for a personal one,
+which repos it made. Taking a repo off a token left one too. Neither does any
+longer, and the ones from before go with their own command:
 
 ```
 gitquarry fsck --revoked-token-copies [--bucket NAME] [--apply]
@@ -138,13 +139,15 @@ the record of that token's deletion:
 
 - `.conf/index/pat-owner/<user uid>/.history/<token uid>/`
 - `.conf/index/pat-created/<token uid>/.history/<repo uid>/`
+- `.conf/index/token-owner/<username>/.history/<token uid>/` (federation)
 
 Anything else in there is listed and left alone. If a record of a deleted token
 is damaged, the command stops with an error and deletes nothing. It is refused
 on a backup's replica. Don't run it with `--apply` while a backup is being
 restored into the bucket.
 
-The copies of a revoked token's own audit trail
+A personal access token's own audit trail is archived when the token is revoked
+or, 90 days after it expired, deleted. Those copies
 (`.conf/index/pat-audit/<token uid>/.history/`) are counted and never deleted:
 they are the only place with the `Idempotency-Key` of each write and, for writes
 from before the audit log named the token, with which token made them.

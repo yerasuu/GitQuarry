@@ -16,7 +16,7 @@ mod places;
 mod room;
 mod trail;
 
-pub use archived::{ArchivedTraces, CopiesPurged, RevokedToken, Skipped};
+pub use archived::{ArchivedTraces, CopiesPurged, RevokedToken, Skipped, TokenKind};
 pub(crate) use edit::path_covers;
 pub use edit::{
     Edit, EditError, EditOutcome, Edited, EditedBy, TokenRefusal, Widening, covers, covers_with_groups, edit,

@@ -161,8 +161,8 @@ only, never contents. --apply forgets them and counts again: exit 1 if any
 copy is left.
 
 With --revoked-token-copies it lists the sealed copies the storage archived of
-the index entries of personal access tokens revoked by earlier versions: whose
-each token was, and which repos it made. --apply deletes them, notes it in the
+the index entries of personal and federation access tokens revoked by earlier
+versions: whose each token was, and which repos it made. --apply deletes them, notes it in the
 audit log and looks again: exit 1 if any is left. Refused on a backup's
 replica. It never deletes those of a token that exists, nor what doesn't open,
 isn't named as expected or is of a token with no record of its deletion, which
