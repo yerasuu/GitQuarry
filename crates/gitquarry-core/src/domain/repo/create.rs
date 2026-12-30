@@ -97,9 +97,8 @@ async fn create_counted(
         ctx,
         &resolved,
         &config,
-        &Manifest::default(),
         gitquarry_i18n::Locale::DEFAULT,
-        std::future::ready(Ok(())),
+        std::future::ready(Ok(Manifest::default())),
     )
     .await?;
     Ok(stored.then_some(resolved))

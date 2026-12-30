@@ -4,16 +4,16 @@ use crate::crypto::Cipher;
 use crate::maintenance::lfs::plaintext_len;
 use crate::migrations;
 use anyhow::{Context, Result};
-use futures::stream::{self, StreamExt};
 use gitquarry_wire::time::unix_secs;
 use gitquarry_wire::without_contents;
 use s3db::ErrorKind;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::Path;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use tracing::warn;
 
+mod copy_contents;
 mod pack_catalog;
 mod release_trash;
 mod repo_store;
@@ -192,11 +192,6 @@ impl ReleaseMeta {
         self.updated_at = Some(now);
     }
 }
-/// How many objects [`Remote::copy_contents_to`] re-encrypts at once. Bounded,
-/// not all-at-once: a repo with thousands of small objects (many old packs)
-/// shouldn't open that many simultaneous connections to the backend.
-const COPY_CONCURRENCY: usize = 8;
-
 #[derive(Debug, Clone)]
 pub struct Remote {
     backend: Arc<dyn Backend>,
@@ -423,143 +418,6 @@ impl Remote {
     /// true if the repo already exists in the bucket (has a manifest).
     pub async fn exists(&self) -> Result<bool> {
         self.store().exists().await
-    }
-
-    /// Copies the objects under this repo's prefix to `dest`'s prefix,
-    /// preserving each object's suffix (`refs.json` stays `refs.json`,
-    /// `objects/pack/x.pack` stays `objects/pack/x.pack`, just under the new
-    /// prefix). Downloads, decrypts, re-encrypts, and re-uploads each one —
-    /// NOT a server-side copy: [`crate::crypto::Cipher::seal`]/
-    /// [`crate::crypto::Cipher::seal_stream`] both bind each object's
-    /// ciphertext to its own key as AAD (specifically so
-    /// ciphertext can't be replayed under a different key), so a raw
-    /// same-bytes copy under a new prefix would leave every object
-    /// undecryptable at its new key forever — `open` failing with "data
-    /// was modified/moved from a different key" is that mismatch, not a
-    /// corrupt bucket. Doesn't touch the source.
-    ///
-    /// Only the objects whose suffix `inherited` accepts reach `dest`. Even if
-    /// it accepts them, `refs.json` and `config.json` are left to the caller:
-    /// they are what makes `dest` a repo and whose it is, and the source's own
-    /// would make it a live second copy of the source until they were
-    /// rewritten. A caller that will store the source's manifest must
-    /// have read it before this call, or a push in between leaves it naming a
-    /// pack that wasn't copied.
-    ///
-    /// Writes `packs.json` last (decision #588), so `dest` never holds a
-    /// catalog without the packs it had when the copy started.
-    pub async fn copy_contents_to(&self, dest: &Remote, inherited: impl Fn(&str) -> bool) -> Result<()> {
-        let src_prefix = self.key("");
-        let keys = list_all_keys(self.backend.as_ref(), &src_prefix).await?;
-        let mut stages = [Vec::new(), Vec::new()];
-        for src_key in &keys {
-            let Some(suffix) = src_key.strip_prefix(&src_prefix) else {
-                continue;
-            };
-            if suffix.is_empty() || suffix.ends_with('/') {
-                // A zero-byte "folder" placeholder some S3 consoles create
-                // when browsing/creating a path (key ends in `/`, at any
-                // depth — `gitquarry/`, `gitquarry/.conf/`, ...) — gitquarry
-                // never writes one of these, and at least one provider
-                // rejects a `PutObject` whose key ends in `/` outright. Not
-                // real repo data either way, so it's dropped rather than
-                // carried over.
-                continue;
-            }
-            if matches!(suffix, MANIFEST_SUFFIX | REPO_CONFIG_SUFFIX) || !inherited(suffix) {
-                continue;
-            }
-            let stage = usize::from(suffix == PACK_CATALOG_SUFFIX);
-            stages[stage].push((src_key.as_str(), dest.key(suffix)));
-        }
-        for pairs in &stages {
-            // Every copy already started ends before a failure is returned: an
-            // upload dropped half-way can still land after the caller has
-            // removed what was copied.
-            let failure = OnceLock::new();
-            stream::iter(pairs)
-                .for_each_concurrent(Some(COPY_CONCURRENCY), |(src_key, dest_key)| {
-                    let failure = &failure;
-                    async move {
-                        if failure.get().is_none()
-                            && let Err(e) = self.reencrypt_object(src_key, dest, dest_key).await
-                        {
-                            // Only the first one is reported.
-                            let _ = failure.set(e);
-                        }
-                    }
-                })
-                .await;
-            if let Some(e) = failure.into_inner() {
-                return Err(e);
-            }
-        }
-        Ok(())
-    }
-
-    /// Downloads `src_key` (this repo's own — decrypted with `self.cipher`,
-    /// `src_key` as AAD) and re-uploads it to `dest_key` on `dest`
-    /// (re-encrypted with `dest.cipher`, `dest_key` as AAD — in practice
-    /// always the same [`crate::crypto::Cipher`] instance, since one
-    /// process only ever has one, but going through `dest`'s own field
-    /// rather than `self`'s keeps this correct if that ever stops being
-    /// true).
-    ///
-    /// Every object under a repo's prefix goes through here — not just
-    /// packs/LFS/release-assets (sealed with [`Cipher::seal_stream`]), but
-    /// also `refs.json`/`config.json`/every small JSON entity (sealed with
-    /// the plain, single-shot [`Cipher::seal`]) — and the two formats
-    /// aren't interchangeable: `open_stream`ing a plain-`seal`ed object (or
-    /// vice versa) fails outright ("not a gitquarry stream"), it doesn't
-    /// silently produce garbage. [`Cipher::is_stream_sealed`] picks the
-    /// matching pair per-object from its own first few bytes, so this one
-    /// method still handles anything under the prefix without the caller
-    /// (`copy_contents_to`/`delete_all` — this is the only one that actually
-    /// decrypts) needing to know each key's format ahead of time. The
-    /// initial download still goes through a scratch tempfile either way
-    /// (via `Backend::get_stream`), so a multi-gigabyte pack never gets
-    /// fully buffered just to peek its header.
-    async fn reencrypt_object(&self, src_key: &str, dest: &Remote, dest_key: &str) -> Result<()> {
-        let ciphertext_tmp = tempfile::Builder::new()
-            .prefix(".gitquarry-tmp-")
-            .tempfile()
-            .context("creating temp file for re-encryption")?
-            .into_temp_path();
-        self.backend.get_stream(src_key, &ciphertext_tmp).await?;
-
-        let mut header = [0u8; 8];
-        let header_len = {
-            use tokio::io::AsyncReadExt;
-            let mut f = tokio::fs::File::open(&ciphertext_tmp)
-                .await
-                .with_context(|| format!("reopening downloaded {src_key}"))?;
-            f.read(&mut header)
-                .await
-                .with_context(|| format!("peeking downloaded {src_key}"))?
-        };
-
-        if Cipher::is_stream_sealed(&header[..header_len]) {
-            let plaintext_tmp = tempfile::Builder::new()
-                .prefix(".gitquarry-tmp-")
-                .tempfile()
-                .context("creating temp file for re-encryption")?
-                .into_temp_path();
-            self.cipher
-                .open_stream(src_key, &ciphertext_tmp, &plaintext_tmp)
-                .await?;
-            seal_and_upload(dest.backend.as_ref(), dest_key, &dest.cipher, &plaintext_tmp).await?;
-        } else {
-            let sealed = tokio::fs::read(&ciphertext_tmp)
-                .await
-                .with_context(|| format!("reading downloaded {src_key}"))?;
-            let plaintext = self.cipher.open(src_key, &sealed)?;
-            let resealed = dest
-                .cipher
-                .seal(dest_key, &plaintext, crate::crypto::CompressionStrategy::None)?;
-            // `Conflict`: an earlier attempt at this copy already left it there.
-            let _ = dest.backend.put_cas(dest_key, resealed, None).await?;
-        }
-        Ok(())
     }
 
     /// Deletes every object under this repo's prefix — manifest, config,

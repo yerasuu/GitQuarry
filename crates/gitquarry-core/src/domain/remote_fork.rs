@@ -180,11 +180,11 @@ async fn seed_counted(
         dest.remote
             .upload_pack(&pack.base_name, &pack.pack_path, &pack.idx_path)
             .await?;
-        match guard {
-            Some(guard) => guard.check().await,
-            None => Ok(()),
+        if let Some(guard) = guard {
+            guard.check().await?;
         }
+        Ok(manifest)
     };
-    let stored = super::new_repo::store(ctx, &dest, &new_config, &manifest, locale, upload).await?;
+    let stored = super::new_repo::store(ctx, &dest, &new_config, locale, upload).await?;
     Ok(stored.then_some(dest))
 }

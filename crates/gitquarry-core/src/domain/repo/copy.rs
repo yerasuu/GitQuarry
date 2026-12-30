@@ -5,7 +5,7 @@ use crate::app::{AppContext, ResolvedRepo};
 use crate::owner_quota::{self, HeldRoom};
 use crate::repo_quota;
 use crate::storage::entities::{OwnerRef, RepoConfig};
-use crate::storage::remote::{Manifest, PACK_CATALOG_SUFFIX, PublishedReleases};
+use crate::storage::remote::{PACK_CATALOG_SUFFIX, PublishedReleases};
 use crate::storage::uid::Uid;
 use crate::storage::{self};
 use anyhow::{Result, bail};
@@ -62,14 +62,13 @@ pub(in crate::domain) const INHERITED_BY_A_COPY: [&str; 4] =
 async fn store_copy(
     ctx: &AppContext,
     source: &ResolvedRepo,
-    source_manifest: &Manifest,
     releases: PublishedReleases,
     dest: &ResolvedRepo,
     new_config: &RepoConfig,
     locale: gitquarry_i18n::Locale,
 ) -> Result<bool> {
     let copy = async {
-        source
+        let manifest = source
             .remote
             .copy_contents_to(&dest.remote, |suffix| {
                 INHERITED_BY_A_COPY.iter().any(|prefix| suffix.starts_with(prefix)) || releases.lists_asset(suffix)
@@ -77,9 +76,10 @@ async fn store_copy(
             .await?;
         dest.remote.put_copied_releases(releases).await?;
         // The copy may have taken hours, and it is the manifest that shows it.
-        source.remote.check_guard().await
+        source.remote.check_guard().await?;
+        Ok(manifest)
     };
-    new_repo::store(ctx, dest, new_config, source_manifest, locale, copy).await
+    new_repo::store(ctx, dest, new_config, locale, copy).await
 }
 
 /// The config of `source` that a copy starts from, past every cache: the copy
@@ -99,13 +99,14 @@ async fn config_to_copy(source: &ResolvedRepo, locale: gitquarry_i18n::Locale) -
     Ok(config)
 }
 
-/// The manifest a copy of `source` gets, read before its objects are listed
-/// (see `Remote::copy_contents_to`).
-async fn manifest_to_copy(source: &ResolvedRepo, locale: gitquarry_i18n::Locale) -> Result<Manifest> {
+/// # Errors
+///
+/// `source` has no manifest, or the bucket can't be asked.
+async fn ensure_has_manifest(source: &ResolvedRepo, locale: gitquarry_i18n::Locale) -> Result<()> {
     if !source.remote.exists().await? {
         bail!("{}", gitquarry_i18n::shared::repo::copy_seems_to_have_failed(locale));
     }
-    source.remote.store().get_manifest_uncached().await
+    Ok(())
 }
 
 /// Duplicates `source` into a brand-new repo under `dest_owner`, uid and
@@ -168,7 +169,7 @@ async fn fork_counted(
     let source_config = config_to_copy(source, locale).await?;
     let releases = source.remote.published_releases().await?;
     let _room = hold_copy_room(ctx, &source_config, &releases, &dest_owner).await?;
-    let manifest = manifest_to_copy(source, locale).await?;
+    ensure_has_manifest(source, locale).await?;
     let Some(dest) = ctx.create_repo(dest_full_name).await? else {
         return Ok(None);
     };
@@ -224,7 +225,7 @@ async fn fork_counted(
         issue_priorities: source_config.issue_priorities.clone(),
         issue_kinds: source_config.issue_kinds.clone(),
     };
-    if !store_copy(ctx, source, &manifest, releases, &dest, &new_config, locale).await? {
+    if !store_copy(ctx, source, releases, &dest, &new_config, locale).await? {
         return Ok(None);
     }
     bump_fork_count(ctx, &source.uid).await;
@@ -303,7 +304,7 @@ async fn from_template_counted(
     }
     let releases = source.remote.published_releases().await?;
     let _room = hold_copy_room(ctx, &source_config, &releases, &dest_owner).await?;
-    let manifest = manifest_to_copy(source, locale).await?;
+    ensure_has_manifest(source, locale).await?;
     let Some(dest) = ctx.create_repo(dest_full_name).await? else {
         return Ok(None);
     };
@@ -349,7 +350,7 @@ async fn from_template_counted(
         issue_priorities: source_config.issue_priorities.clone(),
         issue_kinds: source_config.issue_kinds.clone(),
     };
-    if !store_copy(ctx, source, &manifest, releases, &dest, &new_config, locale).await? {
+    if !store_copy(ctx, source, releases, &dest, &new_config, locale).await? {
         return Ok(None);
     }
     Ok(Some(dest))

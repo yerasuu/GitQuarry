@@ -11,6 +11,7 @@ mod domain_repo_batch;
 mod domain_repo_batch_grants;
 mod domain_repo_copy_contents;
 mod domain_repo_copy_quota;
+mod domain_repo_copy_repacked;
 mod domain_repo_count_quota;
 mod domain_repo_create_from_template;
 mod domain_repo_create_leftovers;

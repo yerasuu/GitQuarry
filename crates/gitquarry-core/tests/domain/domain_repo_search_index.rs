@@ -84,6 +84,30 @@ async fn re_indexing_at_the_same_head_is_a_noop() {
     assert_eq!(etag_after_first, etag_after_second);
 }
 
+/// As in a fork that got the index of a push made while it was copied.
+#[tokio::test]
+async fn an_index_of_a_commit_the_repo_lacks_is_built_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let uid = repo(&ctx, "team/proj").await.uid;
+    let gone = Work::new().await;
+    gone.commit(&[("gone.txt", "gone\n")], "add gone.txt").await;
+    update_search_index(&ctx, &uid, &gone.git_dir()).await;
+
+    let work = Work::new().await;
+    let head = work.commit(&[("a.txt", "hello\n")], "add a.txt").await;
+    update_search_index(&ctx, &uid, &work.git_dir()).await;
+
+    let (index, _etag) = get_search_index(ctx.backend().as_ref(), &ctx.cipher, &uid)
+        .await
+        .unwrap();
+    let index = index.unwrap();
+    assert_eq!(index.last_indexed_sha, Some(head));
+    assert_eq!(index.files, ["a.txt"]);
+    let subjects: Vec<_> = index.commits.iter().map(|commit| commit.subject.as_str()).collect();
+    assert_eq!(subjects, ["add a.txt"]);
+}
+
 #[tokio::test]
 async fn empty_repo_is_left_unindexed() {
     let dir = tempfile::tempdir().unwrap();

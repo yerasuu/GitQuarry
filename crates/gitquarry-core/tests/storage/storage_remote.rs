@@ -1,8 +1,9 @@
 use gitquarry_core::storage::remote::*;
+use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{Backend, Cas};
 use gitquarry_test_support::interrupted::{Before, Interrupted};
 use gitquarry_test_support::undeletable::Undeletable;
-use gitquarry_test_support::{backend, cipher};
+use gitquarry_test_support::{backend, cipher, repo_config};
 use s3db::{CacheConfig, CachedBackend};
 use std::sync::Arc;
 
@@ -347,6 +348,7 @@ async fn copy_contents_to_reencrypts_a_pack_into_a_new_prefix() {
     let backend = backend(bucket_dir.path());
     let src_remote = test_remote(&backend, "repos/alice/proj");
     let dest_remote = test_remote(&backend, "repos/bob/proj");
+    let _ = src_remote.put_manifest(&Manifest::default(), None).await.unwrap();
 
     let src_dir = tempfile::tempdir().unwrap();
     let pack_path = src_dir.path().join("pack-xyz.pack");
@@ -374,11 +376,18 @@ async fn copy_contents_to_reencrypts_a_pack_into_a_new_prefix() {
 async fn copy_contents_to_reencrypts_both_formats_and_leaves_the_identity_behind() {
     let bucket_dir = tempfile::tempdir().unwrap();
     let backend = backend(bucket_dir.path());
-    let src_remote = test_remote(&backend, "repos/alice/proj");
-    let dest_remote = test_remote(&backend, "repos/bob/proj");
+    let src_remote = test_remote(&backend, "repos/alice");
+    let dest_remote = test_remote(&backend, "repos/bob");
     let _ = src_remote.put_manifest(&Manifest::default(), None).await.unwrap();
-    let small = |remote: &str, name: &str| format!("repos/{remote}/proj/{name}");
-    for name in [".conf/config.json", "issues/1/meta.json", "mirrors/m1.json"] {
+    let small = |remote: &str, name: &str| format!("repos/{remote}/{name}");
+    repo_config(
+        backend.as_ref(),
+        &cipher(),
+        &Uid::from("alice".to_string()),
+        "alice/proj",
+    )
+    .await;
+    for name in ["issues/1/meta.json", "mirrors/m1.json"] {
         let key = small("alice", name);
         let sealed = cipher()
             .seal(&key, b"{}", gitquarry_core::crypto::CompressionStrategy::None)
@@ -399,7 +408,7 @@ async fn copy_contents_to_reencrypts_both_formats_and_leaves_the_identity_behind
         .unwrap();
 
     let mut copied: Vec<String> = backend
-        .list_prefix("repos/bob/proj/")
+        .list_prefix("repos/bob/")
         .await
         .unwrap()
         .into_iter()
