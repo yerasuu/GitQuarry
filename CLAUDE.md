@@ -138,6 +138,11 @@ integrated, its remote directory goes (`scripts/rtx.sh clean <name>`).
   batched at the end.
 - Never `Co-Authored-By: Claude` or any AI mention.
   Caught by: `ai-attribution` (scans commit messages).
+- Into `develop`, by how many commits the branch adds:
+  - One: rebase the branch on `develop` and fast-forward.
+  - More than one: merge the branch as it is, with a signed merge commit (`git merge --no-ff -S <branch>`, subject
+    `Merge <branch>`), so that the history shows where it left and where it came back. No rebase. Conflicts are solved
+    in the merge commit, and what had them is checked again on the result.
 
 ## Worktrees
 
