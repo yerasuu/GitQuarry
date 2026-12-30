@@ -530,7 +530,7 @@ Every resource answer starts with the same fields:
 | `url` | Its absolute API URL, from the request's `Host`, with the scheme the client used (see [operations.md](operations.md) for what a proxy must send) |
 | `created_at`, `updated_at` | RFC 3339 UTC, `null` where not recorded (a repo made before 0.7.0, a release's `updated_at`) |
 | `permission` | The lower of the token owner's permission and the token's ceiling; `null` when the token doesn't cover the repo |
-| `can` | What this token may do on it: `read`, `write` (commit, merge requests, releases), `admin` (settings). Merging isn't in it: a merge request's `can_merge` says so |
+| `can` | What this token may do on it: `read`, `write` (commit, merge requests, releases; on a repo itself, only with `contents:write`), `admin` (settings). Merging isn't in it: a merge request's `can_merge` says so |
 
 A `GET` of a resource answers a strong `ETag`. A `PATCH` or `DELETE` takes
 `If-Match` with it to apply only to that version:

@@ -11,7 +11,7 @@ use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain;
 use gitquarry_core::auth::domain::pat::Lifetime;
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, User};
-use gitquarry_core::auth::token_permissions::CreateIn;
+use gitquarry_core::auth::token_permissions::{CreateIn, Level, Subject};
 use gitquarry_core::storage::entities::{RepoConfig, Visibility};
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_i18n::Locale;
@@ -381,6 +381,42 @@ async fn can_lists_what_the_lower_of_owner_and_token_allows() {
             "`can` matches what PATCH allows: {}",
             patch.body
         );
+    }
+}
+
+/// `settings:write` runs the repo, which puts `permission` at `owner`, and says
+/// nothing of writing its code.
+#[tokio::test]
+async fn can_has_no_write_without_contents_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path());
+    let alice = account(&env.ctx, "alice", None).await;
+    let proj = env.repo("alice/proj", Visibility::Private).await;
+
+    let cases = [
+        (Level::Read, serde_json::json!(["read", "admin"])),
+        (Level::Write, serde_json::json!(["read", "write", "admin"])),
+    ];
+    for (contents, can) in cases {
+        let grant = ApiGrant {
+            permissions: BTreeMap::from([(Subject::Contents, contents), (Subject::Settings, Level::Write)]),
+            ..ApiGrant::default()
+        };
+        let repos = BTreeMap::from([(proj.clone(), Permission::Owner)]);
+        let secret = domain::pat::create_api(&env.ctx, &alice.uid, "agent", repos, grant, Lifetime::Default)
+            .await
+            .unwrap()
+            .unwrap()
+            .1;
+        let bearer = format!("Bearer {secret}");
+        let page = env.get(&repo_uri(&proj), &bearer).await;
+        assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+        assert_eq!(json(&page)["permission"], "owner");
+        assert_eq!(json(&page)["can"], can, "{contents:?}");
+        let listed = json(&env.get("/_api/v1/repos", &bearer).await);
+        assert_eq!(listed["items"][0]["can"], can, "the list says the same");
+        let found = json(&env.get("/_api/v1/search?q=proj&type=repos", &bearer).await);
+        assert_eq!(found["items"][0]["can"], can, "{found}");
     }
 }
 

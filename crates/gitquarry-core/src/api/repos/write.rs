@@ -207,7 +207,7 @@ async fn run_create(ctx: &AppContext, principal: &ApiPrincipal, headers: &Header
                 repo_quota::exempt_if(user.is_admin, repo_quota::check(ctx, &full_name))
                     .await
                     .map_err(|e| create_error(&e))?;
-                let body = repo_resource(ctx, headers, None, &full_name, &config, None, None);
+                let body = repo_resource(ctx, headers, None, &full_name, &config, None, (principal, None));
                 return Ok(Json(body).into_response());
             }
             let made = domain::repo::create(
@@ -226,7 +226,15 @@ async fn run_create(ctx: &AppContext, principal: &ApiPrincipal, headers: &Header
             audit::record(ctx, principal, "repo.create", &resolved.uid, &full_name, None).await;
             let config = stored_config(&resolved).await?;
             let permission = permission_on_new(ctx, principal, &resolved.uid, &full_name).await?;
-            let body = repo_resource(ctx, headers, Some(&resolved.uid), &full_name, &config, None, permission);
+            let body = repo_resource(
+                ctx,
+                headers,
+                Some(&resolved.uid),
+                &full_name,
+                &config,
+                None,
+                (principal, permission),
+            );
             Ok(created(&resolved.uid, body))
         })
         .await
@@ -353,7 +361,7 @@ async fn run_fork(
                     ..Default::default()
                 };
                 let branch = default_branch(&source_resolved.remote).await?;
-                let body = repo_resource(ctx, headers, None, &dest, &config, branch, None);
+                let body = repo_resource(ctx, headers, None, &dest, &config, branch, (principal, None));
                 return Ok(Json(body).into_response());
             }
             let guard = fork_guard(ctx, principal, &source_resolved.uid, namespace, &owner);
@@ -393,7 +401,15 @@ async fn run_fork(
             let config = stored_config(&resolved).await?;
             let branch = default_branch(&resolved.remote).await?;
             let permission = permission_on_new(ctx, principal, &resolved.uid, &dest).await?;
-            let body = repo_resource(ctx, headers, Some(&resolved.uid), &dest, &config, branch, permission);
+            let body = repo_resource(
+                ctx,
+                headers,
+                Some(&resolved.uid),
+                &dest,
+                &config,
+                branch,
+                (principal, permission),
+            );
             Ok(created(&resolved.uid, body))
         })
         .await
@@ -471,7 +487,7 @@ pub(in crate::api) async fn update(
                     &full_name,
                     &current,
                     branch.clone(),
-                    Some(permission),
+                    (principal, Some(permission)),
                 );
                 if_match.check(&now.etag()?)?;
             }
@@ -520,7 +536,7 @@ pub(in crate::api) async fn update(
                 &full_name,
                 &config,
                 branch,
-                Some(permission),
+                (principal, Some(permission)),
             );
             match mode {
                 Mode::Apply => updated.tagged(StatusCode::OK),

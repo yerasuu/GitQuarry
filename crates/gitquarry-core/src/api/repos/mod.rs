@@ -21,6 +21,7 @@ use super::error::{ApiError, ErrorCode};
 use super::resource::{Id, Operation, Resource, Stamps};
 use crate::app::{AppContext, ResolvedRepo};
 use crate::auth::entities::Permission;
+use crate::auth::token_permissions::{Level, Subject};
 use crate::client_url;
 use crate::storage::entities::{RepoConfig, Visibility};
 use crate::storage::remote::Remote;
@@ -61,7 +62,9 @@ struct Urls {
 /// One repo as every endpoint here answers it. `uid` is `None` only for a
 /// dry run of a create or fork. The envelope's stamps are the config's:
 /// `null` for a repo that predates them and in a dry run, and `updated_at`
-/// moves on every write of the repo's config, pushes included.
+/// moves on every write of the repo's config, pushes included. `can` has `write`
+/// only with `contents:write`: `settings:write` alone puts `permission` above what
+/// writing the code asks.
 fn repo_resource(
     ctx: &AppContext,
     headers: &HeaderMap,
@@ -69,7 +72,7 @@ fn repo_resource(
     full_name: &str,
     config: &RepoConfig,
     default_branch: Option<String>,
-    permission: Option<Permission>,
+    (principal, permission): (&ApiPrincipal, Option<Permission>),
 ) -> Resource<RepoBody> {
     let (namespace, name) = match full_name.rsplit_once('/') {
         Some((ns, name)) => (Some(ns.to_string()), name.to_string()),
@@ -91,7 +94,11 @@ fn repo_resource(
         created: config.created_at.map(format_unix_secs),
         updated: config.updated_at.map(format_unix_secs),
     };
-    Resource::new(headers, id, stamps, permission, body)
+    let mut resource = Resource::new(headers, id, stamps, permission, body);
+    if !principal.may(Subject::Contents, Level::Write) {
+        resource.without_write();
+    }
+    resource
 }
 
 /// The repo's path under [`super::PREFIX`].
@@ -149,6 +156,7 @@ impl Target {
     /// The repo as `GET /repos/{uid}` answers it, at `permission`.
     pub(in crate::api) async fn resource(
         &self,
+        principal: &ApiPrincipal,
         ctx: &AppContext,
         headers: &HeaderMap,
         permission: Permission,
@@ -161,7 +169,7 @@ impl Target {
             &self.full_name,
             &self.config,
             branch,
-            Some(permission),
+            (principal, Some(permission)),
         ))
     }
 }

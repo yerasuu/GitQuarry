@@ -124,6 +124,12 @@ impl<T: Serialize> Resource<T> {
         }
     }
 
+    /// Takes `write` out of `can`, for a resource whose `permission` is a tier
+    /// that says more than the token may write.
+    pub(in crate::api) fn without_write(&mut self) {
+        self.can.retain(|op| !matches!(op, Operation::Write));
+    }
+
     fn encode(&self) -> Result<(Vec<u8>, String), ApiError> {
         let bytes = serde_json::to_vec(self).map_err(|e| ApiError::internal(&anyhow::Error::new(e)))?;
         let digest = Sha256::digest(&bytes);

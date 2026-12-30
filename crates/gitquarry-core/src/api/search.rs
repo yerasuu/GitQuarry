@@ -307,7 +307,7 @@ pub(super) async fn search(
             principal.require_whole_repo(&target.resolved.uid, "its merge requests and commits span")?;
         }
         let uid = target.resolved.uid.clone();
-        let found = hits(&ctx, &headers, &query, scan, target, permission).await?;
+        let found = hits(&ctx, &principal, &headers, &query, scan, target, permission).await?;
         let skip = start.map_or(0, |p| p.skip);
         unreadable = found.unreadable;
         next = take(found.items, skip, page.limit(), &mut items).map(|skip| Position { repo: uid, skip });
@@ -398,13 +398,14 @@ async fn readable_hits(
     if scan.spans_tree() && principal.confined_to(uid).is_some() {
         return Ok(all(Vec::new()));
     }
-    hits(ctx, headers, query, scan, target, permission).await
+    hits(ctx, principal, headers, query, scan, target, permission).await
 }
 
 /// The hits in `target`, which the token may read whole when `scan` spans
 /// the tree.
 async fn hits(
     ctx: &AppContext,
+    principal: &ApiPrincipal,
     headers: &HeaderMap,
     query: &Query,
     scan: Scan,
@@ -421,7 +422,9 @@ async fn hits(
             if !matches_repo(target.config(), &query.q) {
                 return Ok(all(Vec::new()));
             }
-            Ok(all(vec![Hit::Repo(target.resource(ctx, headers, permission).await?)]))
+            Ok(all(vec![Hit::Repo(
+                target.resource(principal, ctx, headers, permission).await?,
+            )]))
         }
         Scan::Merges => {
             let repo = RepoRef::of(headers, &target);

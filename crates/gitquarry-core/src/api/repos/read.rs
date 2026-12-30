@@ -136,7 +136,7 @@ pub(in crate::api) async fn list(
             &config.full_name,
             &config,
             branch,
-            permission,
+            (&principal, permission),
         ));
     }
     let next_cursor = match (more, last) {
@@ -210,7 +210,7 @@ pub(in crate::api) async fn view(
 ) -> Result<Response, ApiError> {
     let (target, permission) = repo(&ctx, &principal, Area::Repo, uid, Operation::Read).await?;
     target
-        .resource(&ctx, &headers, permission)
+        .resource(&principal, &ctx, &headers, permission)
         .await?
         .tagged(StatusCode::OK)
 }
