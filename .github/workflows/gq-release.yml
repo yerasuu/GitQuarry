@@ -1,0 +1,254 @@
+name: gq-release
+
+# The `gq` client's half of a release, apart from release.yml (server and
+# image) so that a failure in one never holds back the other. A `vX.Y.Z` tag
+# push builds `gq` for Linux, macOS and Windows, builds each a second time,
+# and adds the tarballs and their `gq-SHA256SUMS` to the tag's GitHub release
+# (scripts/ensure-release.sh: either workflow may create it).
+#
+# A workflow_dispatch is a dry run: builds and comparisons only. No
+# environment and no secret beyond the run's own token, in `release`.
+# Every build is offline, from the dependency sources the `vendor` job writes.
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+
+# No default grant: each job names the token permissions it needs.
+permissions: {}
+
+concurrency:
+  group: gq-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      publish: ${{ steps.v.outputs.publish }}
+      stable: ${{ steps.v.outputs.stable }}
+      epoch: ${{ steps.v.outputs.epoch }}
+      builder_image: ${{ steps.toolchain.outputs.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: toolchain
+        run: |
+          set -eu
+          image=$(scripts/check-toolchain.sh --image)
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+      - id: v
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: scripts/release-version.sh >> "$GITHUB_OUTPUT"
+
+  vendor:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    container: ${{ needs.verify.outputs.builder_image }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Not a release asset: release.yml publishes the vendor archive.
+      - name: Vendor the dependencies
+        run: |
+          set -eu
+          scripts/vendor.sh target/vendor-bundle
+          tar -C target/vendor-bundle -czf vendor.tar.gz .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vendor
+          path: vendor.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
+  # Linux builds in the builder image of deploy/Dockerfile, for bookworm's
+  # glibc (2.36, what Raspberry Pi OS and Debian stable have). macOS and
+  # Windows build on the runner with the toolchain Cargo.toml names.
+  binaries:
+    needs: [verify, vendor]
+    strategy:
+      fail-fast: false
+      matrix:
+        include: &targets
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            container: true
+            tar: tar
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            container: true
+            tar: tar
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            tar: gtar
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            tar: gtar
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc
+            tar: tar
+            exe: .exe
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    # An empty name runs the job on the runner itself.
+    container: ${{ matrix.container && needs.verify.outputs.builder_image || '' }}
+    defaults:
+      run:
+        shell: bash
+    permissions:
+      contents: read
+    env:
+      TARGET: ${{ matrix.target }}
+      EXE: ${{ matrix.exe }}
+      # aws-lc's assembly without installing NASM on the x86-64 Windows runner.
+      AWS_LC_SYS_PREBUILT_NASM: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the toolchain
+        if: ${{ !matrix.container }}
+        run: |
+          set -eu
+          RUST_VERSION=$(scripts/check-toolchain.sh --version)
+          rustup toolchain install "$RUST_VERSION" --profile minimal --target "$TARGET"
+          rustup default "$RUST_VERSION"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: vendor
+          path: target
+      - name: Unpack the vendored dependencies
+        run: mkdir target/vendor-bundle && tar -xzf target/vendor.tar.gz -C target/vendor-bundle
+      # No build cache: what is published is compiled from these sources only.
+      - name: Build
+        env:
+          SOURCE_DATE_EPOCH: ${{ needs.verify.outputs.epoch }}
+        run: scripts/release-build.sh --vendor target/vendor-bundle -p gitquarry-cli --target "$TARGET"
+      - name: Check the hardening
+        if: ${{ matrix.container }}
+        run: scripts/check-hardening.sh "target/$TARGET/release/gq"
+      - name: Check that it runs
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -eu
+          said=$("target/$TARGET/release/gq$EXE" --version)
+          [ "$said" = "gq $VERSION" ] || { echo "gq says '$said', expected 'gq $VERSION'" >&2; exit 1; }
+      - name: Package
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          EPOCH: ${{ needs.verify.outputs.epoch }}
+          TAR: ${{ matrix.tar }}
+        run: |
+          set -eu
+          name="gq-$VERSION-$TARGET"
+          mkdir -p "dist/$name"
+          cp "target/$TARGET/release/gq$EXE" LICENSE README.md "dist/$name/"
+          "$TAR" --sort=name --mtime="@$EPOCH" --owner=0 --group=0 --numeric-owner \
+            -C dist -czf "dist/$name.tar.gz" "$name"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gq-${{ matrix.target }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: ${{ needs.verify.outputs.publish == 'true' && 1 || 7 }}
+
+  # In `release`'s needs: what cannot be built twice to the same bytes is not
+  # published. Same runners and environment as `binaries`.
+  reproducible:
+    needs: [verify, vendor, binaries]
+    strategy:
+      fail-fast: false
+      matrix:
+        include: *targets
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    container: ${{ matrix.container && needs.verify.outputs.builder_image || '' }}
+    defaults:
+      run:
+        shell: bash
+    permissions:
+      contents: read
+    env:
+      TARGET: ${{ matrix.target }}
+      AWS_LC_SYS_PREBUILT_NASM: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the toolchain
+        if: ${{ !matrix.container }}
+        run: |
+          set -eu
+          RUST_VERSION=$(scripts/check-toolchain.sh --version)
+          rustup toolchain install "$RUST_VERSION" --profile minimal --target "$TARGET"
+          rustup default "$RUST_VERSION"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: vendor
+          path: target
+      - name: Unpack the vendored dependencies
+        run: mkdir target/vendor-bundle && tar -xzf target/vendor.tar.gz -C target/vendor-bundle
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: gq-${{ matrix.target }}
+          path: target/published
+      - name: Build again and compare
+        env:
+          SOURCE_DATE_EPOCH: ${{ needs.verify.outputs.epoch }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -eu
+          tar -xzf "target/published/gq-$VERSION-$TARGET.tar.gz" -C target/published
+          scripts/check-reproducible.sh --against "target/published/gq-$VERSION-$TARGET" \
+            --vendor target/vendor-bundle -p gitquarry-cli --target "$TARGET"
+
+  release:
+    if: needs.verify.outputs.publish == 'true'
+    needs: [verify, binaries, reproducible]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          pattern: gq-*
+          merge-multiple: true
+      # Its own name: release.yml's SHA256SUMS goes to the same release.
+      - name: Checksums
+        working-directory: dist
+        run: |
+          sha256sum ./gq-*.tar.gz | sed 's# \./# #' > gq-SHA256SUMS
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/gq-*.tar.gz
+      - name: Add to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          STABLE: ${{ needs.verify.outputs.stable }}
+        run: |
+          set -eu
+          scripts/ensure-release.sh "$TAG"
+          # --clobber replaces only same-named files, all `gq-`: what lets a
+          # re-run of this job finish a half-done upload.
+          gh release upload "$TAG" --clobber dist/gq-*.tar.gz dist/gq-SHA256SUMS
