@@ -173,10 +173,15 @@ async fn a_token_gives_another_what_it_covers_and_the_audit_names_it() {
             "token={} owner={} widened=true by=token:{} ",
             agent.uid, env.alice, giver.uid
         ),
-        "scopes: repo:read -> repo:write".to_string(),
+        "permissions: contents:read,merge_requests:read,releases:read -> \
+         contents:write,merge_requests:write,releases:write,fork:write; "
+            .to_string(),
         format!("repo {two}: none -> reporter"),
     ] {
         assert!(detail.contains(&part), "no {part:?} in {detail}");
+    }
+    for older in ["scopes", "repo:read", "repo:write"] {
+        assert!(!detail.contains(older), "{older:?} in {detail}");
     }
     assert!(
         !detail.contains(&giver.secret) && !detail.contains(&stored.token_hash),

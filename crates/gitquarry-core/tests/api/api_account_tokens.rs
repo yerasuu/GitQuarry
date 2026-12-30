@@ -640,7 +640,11 @@ async fn an_edit_narrows_each_field_at_once_and_is_audited() {
         ("alice", agent.uid.as_str())
     );
     let detail = edit.detail.as_deref().unwrap();
-    for part in ["widened=false", r#""agent" -> "reader""#, "repo:write -> repo:read"] {
+    for part in [
+        "widened=false",
+        r#""agent" -> "reader""#,
+        "fork:write -> contents:read,",
+    ] {
         assert!(detail.contains(part), "no {part} in {detail}");
     }
 }

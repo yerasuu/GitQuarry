@@ -15,7 +15,9 @@ use super::{
 use crate::app::AppContext;
 use crate::auth::access;
 use crate::auth::entities::{ApiGrant, Permission, PersonalAccessToken};
-use crate::auth::token_permissions::{CreateIn, Level, Permissions, Reach, Subject, Within, newly_unavailable};
+use crate::auth::token_permissions::{
+    CreateIn, Level, Permissions, Reach, Subject, Within, newly_unavailable, permission_name,
+};
 use crate::storage::Cas;
 use crate::storage::audit::format_unix_secs;
 use crate::storage::uid::Uid;
@@ -148,9 +150,14 @@ impl Edited {
         if before.label != after.label {
             changes.push(format!("label: {:?} -> {:?}", before.label, after.label));
         }
-        let (had, has) = (scopes(before), scopes(after));
-        if had != has {
-            changes.push(format!("scopes: {had} -> {has}"));
+        let held = |token: &PersonalAccessToken| {
+            let grant = token.api.as_ref().map(ApiGrant::translated).unwrap_or_default();
+            grant_fields(&grant, Uid::to_string)
+        };
+        for ((field, had), (_, has)) in held(before).into_iter().zip(held(after)) {
+            if had != has {
+                changes.push(format!("{field}: {had} -> {has}"));
+            }
         }
         let repos: BTreeSet<_> = before.scopes.keys().chain(after.scopes.keys()).collect();
         for repo in repos {
@@ -170,10 +177,6 @@ impl Edited {
                 changes.push(format!("namespace {place}: {had} -> {has}"));
             }
         }
-        let anywhere = owner::creates_anywhere(before);
-        if anywhere && !owner::creates_anywhere(after) {
-            changes.push("create_in: instance -> none".to_string());
-        }
         if before.expires_at != after.expires_at {
             let stamp = |token: &PersonalAccessToken| token.expires_at.clone().unwrap_or_else(|| "never".to_string());
             changes.push(format!("expires_at: {} -> {}", stamp(before), stamp(after)));
@@ -186,9 +189,45 @@ impl Edited {
     }
 }
 
-/// Empty for a git token.
-fn scopes(token: &PersonalAccessToken) -> String {
-    token.api.as_ref().map(ApiGrant::described).unwrap_or_default()
+/// All of `grant` but its paths, which go with their repo, by the names of
+/// [`CATALOGUE`](crate::auth::token_permissions::CATALOGUE) whichever way it is
+/// stored. `name` says how a group or a personal namespace is told.
+pub(super) fn grant_fields(grant: &ApiGrant, name: impl Fn(&Uid) -> String) -> [(&'static str, String); 5] {
+    let grant = grant.translated();
+    // Exhaustive on purpose: a new field has to be judged here for whether it is told.
+    let ApiGrant {
+        // Empty once translated.
+        scopes: _,
+        permissions,
+        paths: _,
+        create_in,
+        packages_in,
+        groups,
+        adds_created,
+    } = grant.as_ref();
+    let permissions: Vec<_> = permissions
+        .iter()
+        .map(|(&subject, &level)| permission_name(subject, level))
+        .collect();
+    let listed = |uids: &BTreeSet<Uid>| format!("[{}]", uids.iter().map(&name).collect::<Vec<_>>().join(", "));
+    let within = |within: &Option<Within>| match within {
+        None => "none".to_string(),
+        Some(Within::Own) => "own".to_string(),
+        Some(Within::Listed(uids)) => listed(uids),
+    };
+    let create_in = match create_in {
+        None => "none".to_string(),
+        Some(CreateIn::Instance) => "instance".to_string(),
+        Some(CreateIn::Own) => "own".to_string(),
+        Some(CreateIn::Listed(uids)) => listed(uids),
+    };
+    [
+        ("permissions", permissions.join(",")),
+        ("create_in", create_in),
+        ("adds_created", adds_created.to_string()),
+        ("packages_in", within(packages_in)),
+        ("groups_in", within(groups)),
+    ]
 }
 
 /// `None` when the whole repo is open to the token.
