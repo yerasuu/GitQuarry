@@ -4,7 +4,7 @@
 use super::catalogue::resource;
 use super::form::{PERMISSION, PatForm};
 use gitquarry_core::auth::entities::Permission;
-use gitquarry_core::auth::token_permissions::CATALOGUE;
+use gitquarry_core::auth::token_permissions::{CATALOGUE, TokenUse, USES};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Preset {
@@ -47,38 +47,24 @@ impl Preset {
         Preset::ALL.into_iter().find(|preset| preset.as_str() == name)
     }
 
-    /// The most its repos need; `None` for a use that needs none.
-    pub(super) fn access(self) -> Option<Permission> {
-        match self {
-            Preset::Ci | Preset::Review => Some(Permission::Reporter),
-            Preset::Clone | Preset::Gq | Preset::Release => Some(Permission::Developer),
-            Preset::Create | Preset::Agent | Preset::Packages => None,
-        }
+    /// What it stands for, which `gitquarry token create --use` shares.
+    fn of(self) -> Option<&'static TokenUse> {
+        USES.iter().find(|used| used.name == self.as_str())
     }
 
-    /// The permissions of its API token, or none for a git one. `gq mcp`
-    /// refuses a sensitive one or one over an account, so the one for `gq` has
-    /// none of those.
-    fn permissions(self) -> &'static [&'static str] {
-        match self {
-            Preset::Clone | Preset::Ci => &[],
-            Preset::Gq => &["contents:write", "merge_requests:write", "issues:write"],
-            Preset::Create => &["repo:create"],
-            Preset::Agent => &["repo:create", "contents:write", "issues:write"],
-            Preset::Packages => &["packages:write"],
-            Preset::Review => &["contents:read", "merge_requests:write"],
-            Preset::Release => &["contents:read", "releases:write"],
-        }
+    /// The most its repos need; `None` for a use that needs none.
+    pub(super) fn access(self) -> Option<Permission> {
+        self.of().and_then(|used| used.access)
     }
 
     pub(super) fn form(self) -> PatForm {
-        let permissions = self.permissions();
+        let permissions = self.of().map_or(&[][..], |used| used.permissions);
         let mut form = PatForm::default();
         form.set_kind(!permissions.is_empty());
         for entry in CATALOGUE.iter().filter(|entry| permissions.contains(&entry.name)) {
             form.set(PERMISSION, resource(entry), entry.name);
         }
-        if self == Preset::Agent {
+        if self.of().is_some_and(|used| used.adds_created) {
             form.set_adds_created();
         }
         form

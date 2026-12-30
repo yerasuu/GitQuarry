@@ -222,6 +222,52 @@ pub const CATALOGUE: &[Entry] = {
     ]
 };
 
+/// A use a token is usually made for. None says where the token holds
+/// anything: that is for whoever makes it to answer.
+#[derive(Debug, Clone, Copy)]
+pub struct TokenUse {
+    pub name: &'static str,
+    /// Names of [`CATALOGUE`]; none for a git token.
+    pub permissions: &'static [&'static str],
+    /// The most its repos need; `None` for a use that needs none.
+    pub access: Option<Permission>,
+    /// Whether it may add to itself the repos it makes.
+    pub adds_created: bool,
+}
+
+const fn token_use(name: &'static str, permissions: &'static [&'static str], access: Option<Permission>) -> TokenUse {
+    TokenUse {
+        name,
+        permissions,
+        access,
+        adds_created: false,
+    }
+}
+
+/// The uses `/_account/pat` and `gitquarry token create --use` offer. `gq mcp`
+/// refuses a sensitive permission or one over an account, so the one for `gq`
+/// has none of those.
+pub const USES: &[TokenUse] = {
+    use Permission::{Developer, Reporter};
+    &[
+        token_use("clone", &[], Some(Developer)),
+        token_use("ci", &[], Some(Reporter)),
+        token_use(
+            "gq",
+            &["contents:write", "merge_requests:write", "issues:write"],
+            Some(Developer),
+        ),
+        token_use("create", &["repo:create"], None),
+        TokenUse {
+            adds_created: true,
+            ..token_use("agent", &["repo:create", "contents:write", "issues:write"], None)
+        },
+        token_use("packages", &["packages:write"], None),
+        token_use("review", &["contents:read", "merge_requests:write"], Some(Reporter)),
+        token_use("release", &["contents:read", "releases:write"], Some(Developer)),
+    ]
+};
+
 /// What [`CATALOGUE`] calls a permission, for the audit trail; one it doesn't
 /// have still gets something to go by.
 pub(crate) fn permission_name(subject: Subject, level: Level) -> String {
