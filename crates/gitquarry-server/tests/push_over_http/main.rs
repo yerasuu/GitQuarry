@@ -10,6 +10,7 @@ mod lost_while_storing;
 mod mirror_push;
 mod refreshed_cache;
 mod refused_refs;
+mod repacked_meanwhile;
 
 use gitquarry_core::app::AppContext;
 use gitquarry_core::config::Config;

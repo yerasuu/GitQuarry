@@ -7,6 +7,7 @@
 //! [`open_bucket`], the bucket each config names, and [`open_module_cipher`],
 //! which refuses one written by a release this one can't read.
 
+mod absent;
 pub mod artifacts;
 mod bucket;
 mod child_env;

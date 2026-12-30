@@ -247,6 +247,9 @@ pub async fn stored_object_format(remote: &crate::storage::remote::Remote) -> Re
 /// behind; and the etag last, so that a write cut short matches none.
 const SYNC_MARKER: &str = ".gitquarry-synced-etag";
 
+/// Each sync past the first follows a write of the manifest during the one before.
+const SYNC_MAX_ATTEMPTS: u32 = 4;
+
 struct SyncMarker {
     etag: String,
     refused: Vec<git::RefusedRef>,
@@ -335,13 +338,36 @@ pub async fn sync_bare_repo_from_s3(
 }
 
 /// [`sync_bare_repo_from_s3`], with the manifest it brought the mirror to.
+///
+/// The manifest first read may be an old one, from the read cache or because
+/// another process wrote it since. Once a ref of it has moved, a repack drops
+/// the object it named, and no sync to that manifest can succeed any more. So a
+/// failure counts only against the manifest the bucket still holds.
 async fn sync_to_manifest(
     remote: &crate::storage::remote::Remote,
     bare_repo: &Path,
 ) -> Result<(Manifest, Vec<git::RefusedRef>)> {
-    let (manifest, etag) = remote.get_manifest().await?;
-    let refused = sync_to(remote, bare_repo, &manifest, etag).await?;
-    Ok((manifest, refused))
+    let (mut manifest, mut etag) = remote.get_manifest().await?;
+    let mut attempt = 1;
+    loop {
+        let failure = match sync_to(remote, bare_repo, &manifest, etag.clone()).await {
+            Ok(refused) => return Ok((manifest, refused)),
+            Err(e) => e,
+        };
+        if attempt == SYNC_MAX_ATTEMPTS {
+            return Err(failure);
+        }
+        let Ok((latest, latest_etag)) = remote.get_latest_manifest().await else {
+            return Err(failure);
+        };
+        // Without an etag the repo is gone, and an empty manifest would empty
+        // the mirror.
+        if latest_etag.is_none() || latest_etag == etag {
+            return Err(failure);
+        }
+        (manifest, etag) = (latest, latest_etag);
+        attempt += 1;
+    }
 }
 
 /// Brings the mirror to `manifest`, read with `etag`, and returns the refs git
@@ -372,12 +398,7 @@ async fn sync_to(
     // manifest, so the fast path above never skips a mirror that needs this.
     git::stale_locks::clear(bare_repo).await;
 
-    let local_packs = git::local_pack_names(bare_repo).await?;
-    let dest_dir = git::objects_pack_dir(bare_repo);
-    tokio::fs::create_dir_all(&dest_dir)
-        .await
-        .with_context(|| format!("creating {}", dest_dir.display()))?;
-    let remote_packs = remote.store().download_missing_packs(&dest_dir, &local_packs).await?;
+    let remote_packs = remote.store().download_missing_packs(bare_repo).await?;
 
     // Diffed against the manifest before writing anything, and applied in
     // one batched `git update-ref --stdin` call: this sync runs on every
@@ -404,9 +425,14 @@ async fn sync_to(
     }
 
     // After the refs: every object they name is in a listed pack, also those of
-    // the refused ones, so dropping the rest loses nothing.
+    // the refused ones, so dropping the rest loses nothing. Unless the manifest
+    // was written since it was read: a repack may have dropped by then what a ref
+    // of this one names, and the local pack is the last to have it. The sync to
+    // the newer manifest drops that pack.
     let listed: std::collections::HashSet<String> = remote_packs.into_iter().collect();
-    hygiene::prune_unlisted_packs(bare_repo, &listed).await?;
+    if !git::local_pack_names(bare_repo).await?.is_subset(&listed) && remote.get_latest_manifest().await?.1 == etag {
+        hygiene::prune_unlisted_packs(bare_repo, &listed).await?;
+    }
 
     // Best-effort: a failure to write the marker just means the next call
     // takes the slow path again instead of wrongly skipping a real sync. Not

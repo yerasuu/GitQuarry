@@ -72,7 +72,7 @@ async fn seed_on(root: &Path, engine: &str, extra: &str) -> PathBuf {
 }
 
 /// The binary, killed and reaped on drop so a failed assertion leaks no
-/// process.
+/// process, and its log is printed then.
 struct Server {
     child: Child,
     web_port: u16,
@@ -171,6 +171,10 @@ impl Drop for Server {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        // A client that got a 500 can't say why; only the server's log can.
+        if std::thread::panicking() {
+            eprintln!("the server's log:\n{}", self.log());
+        }
     }
 }
 

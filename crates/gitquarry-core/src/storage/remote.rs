@@ -7,6 +7,7 @@ use anyhow::{Context, Result};
 use futures::stream::{self, StreamExt};
 use gitquarry_wire::time::unix_secs;
 use gitquarry_wire::without_contents;
+use s3db::ErrorKind;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -665,6 +666,13 @@ impl Remote {
         self.store().download_pack(base_name, dest_dir).await
     }
 
+    /// Downloads into `bare_repo` every pack of the bucket it lacks, also if a
+    /// repack by another process replaces them meanwhile. The mirror's refs
+    /// stay as they are.
+    pub async fn download_missing_packs(&self, bare_repo: &Path) -> Result<()> {
+        self.store().download_missing_packs(bare_repo).await.map(|_listed| ())
+    }
+
     /// Downloads, decrypts (streaming, see
     /// [`crate::crypto::Cipher::open_stream`] — bounded memory regardless of
     /// `suffix`'s size), and writes to a temp file it renames at the end: a
@@ -1064,7 +1072,8 @@ const LOCAL_IO_RETRIES: u32 = 4;
 /// (the caller creates/owns that path — this only writes to it). The
 /// ciphertext itself only ever touches a scratch tempfile in the system
 /// temp dir, cleaned up once this returns — there's no local "final
-/// destination" for it to be renamed onto, unlike `plaintext_path`.
+/// destination" for it to be renamed onto, unlike `plaintext_path`. A `key`
+/// that isn't there fails at once.
 async fn fetch_decrypted(backend: &dyn Backend, key: &str, cipher: &Cipher, plaintext_path: &Path) -> Result<()> {
     let mut attempt = 0;
     loop {
@@ -1081,6 +1090,7 @@ async fn fetch_decrypted(backend: &dyn Backend, key: &str, cipher: &Cipher, plai
         .await;
         match result {
             Ok(()) => return Ok(()),
+            Err(e) if ErrorKind::of(&e) == ErrorKind::NotFound => return Err(e),
             Err(e) if attempt < LOCAL_IO_RETRIES => warn!(
                 attempt,
                 max_attempts = LOCAL_IO_RETRIES,

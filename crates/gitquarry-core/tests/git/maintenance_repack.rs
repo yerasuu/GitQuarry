@@ -566,3 +566,145 @@ async fn a_repack_leaves_an_index_whose_pack_a_later_listing_has() {
     assert!(backend.happened().await);
     assert!(indexes(&ctx, &repo).await.contains(&idx));
 }
+
+/// The name of the only pack of `repo` that has `sha`.
+async fn pack_with(repo: &ResolvedRepo, sha: &str) -> String {
+    for name in repo.remote.list_pack_names().await.unwrap() {
+        let copy = tempfile::tempdir().unwrap();
+        git::init_bare(copy.path(), git::ObjectFormat::Sha1).await.unwrap();
+        let packs = git::objects_pack_dir(copy.path());
+        repo.remote.download_pack(&name, &packs).await.unwrap();
+        if git::objects_complete(copy.path(), sha).await.unwrap() {
+            return name;
+        }
+    }
+    panic!("no pack has {sha}");
+}
+
+/// `repo` as another process sees it, one that runs `change` right before it
+/// downloads the pack that has `sha`.
+async fn seen_during(
+    ctx: &AppContext,
+    repo: &ResolvedRepo,
+    sha: &str,
+    change: impl Future<Output = ()> + Send + 'static,
+) -> (ResolvedRepo, Arc<Interrupted>) {
+    let pack = pack_with(repo, sha).await;
+    let bucket = Arc::new(Interrupted::new(
+        Arc::clone(&ctx.backend),
+        Before::Download,
+        format!("repos/{}/objects/pack/{pack}.idx", repo.uid),
+        change,
+    ));
+    let backend: Arc<dyn Backend> = bucket.clone();
+    let seen = ResolvedRepo {
+        remote: another(ctx, backend).remote_for_uid(&repo.uid),
+        uid: repo.uid.clone(),
+    };
+    (seen, bucket)
+}
+
+/// What `gitquarry repack` does beside a server. On a thread of its own, as the
+/// future of `repack_repo` can't be proved `Send`.
+async fn repack_all(ctx: AppContext, uid: Uid) {
+    let runtime = tokio::runtime::Handle::current();
+    let repack = move || {
+        runtime.block_on(repack_repo(
+            &ctx.backend,
+            &ctx.cipher,
+            &uid,
+            git::DEFAULT_MAX_PACK_SIZE_BYTES,
+            &Locks::default(),
+            nothing_kept,
+        ))
+    };
+    let outcome = tokio::task::spawn_blocking(repack).await.unwrap().unwrap();
+    assert!(matches!(outcome, RepackOutcome::Repacked { .. }), "{outcome:?}");
+}
+
+/// Another process on the bucket of `ctx`.
+fn another(ctx: &AppContext, backend: Arc<dyn Backend>) -> AppContext {
+    AppContext {
+        backend,
+        cipher: Arc::clone(&ctx.cipher),
+        ..gitquarry_test_support::ctx(&ctx.mirrors_root)
+    }
+}
+
+#[tokio::test]
+async fn a_repo_repacked_while_it_is_synced_is_synced_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let (repo, _work, head, _orphan) = two_packs(&ctx).await;
+    let repack = repack_all(another(&ctx, ctx.backend()), repo.uid.clone());
+    let (seen, bucket) = seen_during(&ctx, &repo, &head, repack).await;
+
+    let copy = tempfile::tempdir().unwrap();
+    fresh_copy(&seen, copy.path()).await;
+
+    assert!(bucket.happened().await);
+    assert!(git::objects_complete(copy.path(), &head).await.unwrap());
+    // Without what the first try downloaded.
+    mirror::sync_bare_repo_from_s3(&repo.remote, copy.path()).await.unwrap();
+    let packs = repo.remote.list_pack_names().await.unwrap();
+    assert_eq!(packs.len(), 1);
+    assert_eq!(
+        git::local_pack_names(copy.path()).await.unwrap(),
+        packs.into_iter().collect()
+    );
+}
+
+/// `main` moved to `to`, and then the objects only its old place reached dropped.
+async fn move_and_repack(ctx: AppContext, uid: Uid, to: String) {
+    let remote = ctx.remote_for_uid(&uid);
+    let (mut manifest, etag) = remote.get_manifest().await.unwrap();
+    manifest.refs.insert(MAIN.to_string(), to);
+    let written = remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
+    assert_eq!(written, storage::Cas::Ok);
+    repack_all(ctx, uid).await;
+}
+
+/// The object the ref named when the sync began is in no pack any more.
+#[tokio::test]
+async fn a_ref_moved_and_its_repo_repacked_during_a_sync_ends_where_it_was_moved() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let (repo, _work, head, orphan) = two_packs(&ctx).await;
+    let change = move_and_repack(another(&ctx, ctx.backend()), repo.uid.clone(), orphan.clone());
+    let (seen, bucket) = seen_during(&ctx, &repo, &head, change).await;
+
+    let copy = tempfile::tempdir().unwrap();
+    fresh_copy(&seen, copy.path()).await;
+
+    assert!(bucket.happened().await);
+    let main = gitquarry_test_support::git(copy.path(), &["rev-parse", MAIN]).await;
+    assert_eq!(main, orphan);
+    assert!(!git::objects_complete(copy.path(), &head).await.unwrap());
+}
+
+/// The cache still has the refs of before, which the mirror goes by, and the
+/// bucket has lost what they name.
+#[tokio::test]
+async fn a_mirror_synced_to_cached_refs_keeps_the_objects_they_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let (repo, _work, head, orphan) = two_packs(&ctx).await;
+    let copy = tempfile::tempdir().unwrap();
+    fresh_copy(&repo, copy.path()).await;
+    // One more write, or the mirror is known to be up to date.
+    let (manifest, etag) = repo.remote.get_manifest().await.unwrap();
+    let written = repo.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
+    assert_eq!(written, storage::Cas::Ok);
+    let cached = s3db::CachedBackend::new(Arc::clone(&ctx.backend), s3db::CacheConfig::default());
+    let cached = another(&ctx, Arc::new(cached)).remote_for_uid(&repo.uid);
+    assert_eq!(cached.get_manifest().await.unwrap().0.refs[MAIN], head);
+    move_and_repack(another(&ctx, ctx.backend()), repo.uid.clone(), orphan.clone()).await;
+
+    let main = async || gitquarry_test_support::git(copy.path(), &["rev-parse", MAIN]).await;
+    mirror::sync_bare_repo_from_s3(&cached, copy.path()).await.unwrap();
+    assert!(git::objects_complete(copy.path(), &main().await).await.unwrap());
+
+    mirror::sync_bare_repo_from_s3(&cached, copy.path()).await.unwrap();
+    assert_eq!(main().await, orphan);
+    assert!(!git::objects_complete(copy.path(), &head).await.unwrap());
+}
