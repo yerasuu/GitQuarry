@@ -217,7 +217,7 @@ pub(in crate::webui::repo) use handlers::parse_issue_numbers;
 pub(crate) use handlers::{
     handler_bulk_post, handler_close_post, handler_comment_delete_post, handler_comment_edit_post,
     handler_comment_post, handler_create_post, handler_edit_post, handler_field_post, handler_filter_delete_post,
-    handler_filter_save_post, handler_issues_suggest, handler_lock_post, handler_pin_post, handler_preview_post,
-    handler_related_post, handler_relations_post, handler_reopen_post, handler_subtask_add_post,
+    handler_filter_save_post, handler_issues_suggest, handler_link_add_post, handler_link_remove_post,
+    handler_lock_post, handler_pin_post, handler_preview_post, handler_reopen_post, handler_subtask_add_post,
     handler_subtask_create_post, handler_task_post, handler_transition_post, handler_users_suggest,
 };

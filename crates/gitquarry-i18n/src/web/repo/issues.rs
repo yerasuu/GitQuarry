@@ -176,10 +176,16 @@ pub fn estimate_points(locale: Locale, points: u32) -> String {
         (Locale::En, _) => format!("{points} points"),
     }
 }
-msg!(relations_heading() { Locale::Es => "jerarquía y dependencias", Locale::En => "hierarchy and dependencies" });
+msg!(relations_heading() { Locale::Es => "relaciones", Locale::En => "relations" });
+msg!(relation_kind_label() { Locale::Es => "tipo de vínculo", Locale::En => "link type" });
+msg!(relation_issue_label() { Locale::Es => "número de tarea", Locale::En => "task number" });
+msg!(relation_issue_placeholder() { Locale::Es => "#número", Locale::En => "#number" });
+msg!(relation_add_button() { Locale::Es => "añadir", Locale::En => "add" });
+msg!(relation_remove_button(number: u64) {
+    Locale::Es => "quitar el vínculo con #{number}",
+    Locale::En => "remove the link to #{number}",
+});
 msg!(parent_label() { Locale::Es => "tarea padre", Locale::En => "parent task" });
-msg!(parent_placeholder() { Locale::Es => "número de tarea, vacío para ninguna", Locale::En => "task number, empty for none" });
-msg!(issue_numbers_placeholder() { Locale::Es => "números de tarea separados por comas", Locale::En => "comma-separated task numbers" });
 msg!(estimate_placeholder() { Locale::Es => "puntos de 0 a 1000, vacío para ninguno", Locale::En => "0 to 1000 points, empty for none" });
 msg!(not_an_issue_number(raw: &str) {
     Locale::Es => "\"{raw}\" no es un número de tarea",
@@ -217,8 +223,6 @@ msg!(sidebar_no_labels_defined() {
     Locale::Es => "(el repo aún no define etiquetas)",
     Locale::En => "(this repo defines no labels yet)",
 });
-msg!(sidebar_relations_none() { Locale::Es => "(sin relaciones)", Locale::En => "(no relations)" });
-msg!(sidebar_edit_relations() { Locale::Es => "editar relaciones", Locale::En => "edit relations" });
 msg!(assignees_picker_hint() {
     Locale::Es => "usuarios separados por comas; vacío para dejar sin asignar",
     Locale::En => "comma-separated usernames; empty for unassigned",

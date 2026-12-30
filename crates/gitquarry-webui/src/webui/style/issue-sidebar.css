@@ -46,11 +46,16 @@ details.dropdown.issue-more summary::after { content: none; }
 .details-toggle-input, .details-toggle-btn { display: none; }
 .relations, .subtasks { border: 1px solid var(--border); border-radius: var(--radius); }
 .relations { list-style: none; margin: 0 0 0.6rem; padding: 0 0.6rem; }
-.relation { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.4rem; padding: 0.4rem 0;
+.relation { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; padding: 0.4rem 0;
             border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.relation-title { flex: 1 1 10rem; min-width: 0; }
+.relation-remove { margin: 0; }
+.relation-add form { display: flex; flex: 1; flex-wrap: wrap; align-items: center; gap: 0.4rem; margin: 0; }
+/* The vendored sheet makes selects and text inputs full width. */
+.relation-add select, .relation-add input { width: auto; max-width: 100%; box-sizing: border-box; }
+#content .relation-add input[name="other"] { flex: 1 1 8rem; min-width: 0; max-width: none; }
 .relation-kind { flex: 0 0 8rem; color: var(--muted); font-size: var(--fs-sm); }
-.relations-edit > summary, .comment-edit > summary, .event-run > summary { cursor: pointer; }
-.relations-edit > summary { color: var(--accent); }
+.comment-edit > summary, .event-run > summary { cursor: pointer; }
 .activity-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 1rem; border-bottom: 1px solid var(--border); }
 .activity-head h3.subhead { border-bottom: none; }
 .activity-head a { color: var(--fg2); padding-bottom: 0.2rem; }

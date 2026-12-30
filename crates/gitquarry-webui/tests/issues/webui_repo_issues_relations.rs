@@ -1,10 +1,10 @@
 #![cfg(feature = "tracker")]
-//! An issue's parent, dependencies and estimate on the issue page, driven
-//! through `webui::router` against a real tracker and core.
+//! An issue's links and estimate on the issue page, and the forms that add and
+//! remove them, driven through `webui::router` against a real tracker and core.
 
 use axum::http::StatusCode;
 use gitquarry_i18n::Locale;
-use gitquarry_test_support::{Session, TrackerFixture, tracker_fixture};
+use gitquarry_test_support::{Page, Session, TrackerFixture, post_form, tracker_fixture};
 use gitquarry_tracker::domain::issue::{self, RelationsEdit};
 use std::sync::Arc;
 
@@ -112,6 +112,7 @@ async fn the_blocked_banner_follows_the_blockers_state() {
         blocker.contains(r#"<li class="relation relation-blocks">"#),
         "{blocker}"
     );
+    assert!(html.contains(r#"<li class="relation relation-blocked-by">"#), "{html}");
 
     let _ = issue::close(&f.tracker, &f.target, n[0], "tester", Locale::En)
         .await
@@ -119,7 +120,10 @@ async fn the_blocked_banner_follows_the_blockers_state() {
     let html = detail(&f, n[1]).await;
     assert!(!html.contains(r#"id="issue-blocked""#), "{html}");
     assert!(
-        html.contains(&format!(r#"#{} Blocker</a> <span class="badge">closed</span>"#, n[0])),
+        html.contains(&format!(
+            r#"#{} Blocker</a></span><span class="badge">closed</span>"#,
+            n[0]
+        )),
         "{html}"
     );
 }
@@ -135,126 +139,325 @@ async fn stored(f: &TrackerFixture, number: u64) -> gitquarry_tracker::storage::
     issue::get(&f.tracker, &f.target, number).await.unwrap().unwrap()
 }
 
+async fn link(app: &axum::Router, session: &Session, action: &str, number: u64, kind: &str, other: &str) -> Page {
+    let number = number.to_string();
+    let fields = [
+        ("repo", "team/proj"),
+        ("number", &number),
+        ("kind", kind),
+        ("other", other),
+    ];
+    session
+        .post(app, &format!("/_issues/relations/{action}"), &fields)
+        .await
+}
+
+async fn page_of(app: &axum::Router, session: &Session, number: u64) -> String {
+    session
+        .get(app, &format!("/team/proj?view=issue&number={number}"))
+        .await
+        .body
+}
+
+/// The markup between the section's heading and its end.
+fn section(html: &str) -> &str {
+    let (_, rest) = html
+        .split_once(r#"<section class="issue-relations">"#)
+        .unwrap_or_else(|| panic!("{html}"));
+    rest.split_once("</section>").unwrap().0
+}
+
+fn assert_done(page: &Page, number: u64) {
+    assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
+    assert_eq!(
+        page.location(),
+        format!("/team/proj?view=issue&number={number}#issue-relations")
+    );
+}
+
 #[tokio::test]
-async fn the_author_saves_the_relations_form_and_sees_it_prefilled() {
+async fn the_author_adds_and_removes_each_kind_of_link_one_at_a_time() {
     let f = tracker_fixture(&[]).await;
-    let n = issues(&f, &["Epic", "Blocker", "Mine"]).await;
+    let n = issues(&f, &["Epic", "Blocker", "Blocked", "Cousin", "Mine", "Second blocker"]).await;
+    let [epic, blocker, blocked, cousin, mine, second] = n[..] else {
+        unreachable!()
+    };
+    let none = RelationsEdit {
+        actor: "alice",
+        parent: None,
+        blocks: &[],
+        blocked_by: &[],
+        estimate: Some(3),
+        is_moderator: true,
+    };
+    relate(&f, mine, none).await;
     let (app, alice) = login(&f, "alice").await;
-    let number = n[2].to_string();
-    let parent = format!("#{}", n[0]);
-    let blocked_by = format!(" #{} ", n[1]);
 
-    let page = alice
-        .post(
-            &app,
-            "/_issues/relations",
-            &[
-                ("repo", "team/proj"),
-                ("number", &number),
-                ("parent", &parent),
-                ("blocked_by", &blocked_by),
-                ("blocks", ""),
-                ("estimate", "3"),
-            ],
-        )
-        .await;
-    assert!(page.status.is_redirection(), "{}: {}", page.status, page.body);
-    let mine = stored(&f, n[2]).await;
-    assert_eq!(mine.parent, Some(n[0]));
-    assert_eq!(mine.blocked_by, vec![n[1]]);
-    assert_eq!(mine.estimate, Some(3));
-    assert_eq!(stored(&f, n[1]).await.blocks, vec![n[2]]);
+    let added = [
+        ("parent", format!("#{epic}")),
+        ("blocked_by", format!(" #{blocker} ")),
+        ("blocked_by", second.to_string()),
+        ("blocks", blocked.to_string()),
+        ("related", cousin.to_string()),
+    ];
+    for (kind, other) in &added {
+        assert_done(&link(&app, &alice, "add", mine, kind, other).await, mine);
+    }
+    let meta = stored(&f, mine).await;
+    assert_eq!(meta.parent, Some(epic));
+    assert_eq!(meta.blocked_by, [blocker, second]);
+    assert_eq!(meta.blocks, [blocked]);
+    assert_eq!(meta.estimate, Some(3));
+    assert_eq!(related(&f, mine).await, [cousin]);
+    assert_eq!(stored(&f, blocker).await.blocks, [mine]);
 
-    let html = Session::get_as(
+    // Adding what is already there changes nothing.
+    assert_done(
+        &link(&app, &alice, "add", mine, "blocks", &blocked.to_string()).await,
+        mine,
+    );
+    assert_eq!(stored(&f, mine).await.blocks, [blocked]);
+
+    assert_done(
+        &link(&app, &alice, "remove", mine, "blocked_by", &blocker.to_string()).await,
+        mine,
+    );
+    let meta = stored(&f, mine).await;
+    assert_eq!((meta.parent, meta.estimate), (Some(epic), Some(3)));
+    assert_eq!(meta.blocked_by, [second]);
+    assert_eq!(meta.blocks, [blocked]);
+    assert!(stored(&f, blocker).await.blocks.is_empty());
+
+    for (kind, other) in [
+        ("blocked_by", second),
+        ("blocks", blocked),
+        ("parent", epic),
+        ("related", cousin),
+    ] {
+        assert_done(
+            &link(&app, &alice, "remove", mine, kind, &other.to_string()).await,
+            mine,
+        );
+    }
+    let meta = stored(&f, mine).await;
+    assert_eq!((meta.parent, meta.estimate), (None, Some(3)));
+    assert!(meta.blocked_by.is_empty() && meta.blocks.is_empty());
+    assert!(related(&f, mine).await.is_empty());
+}
+
+#[tokio::test]
+async fn one_section_lists_a_row_per_link_and_a_single_add_form() {
+    let f = tracker_fixture(&[]).await;
+    let n = issues(&f, &["Epic <script>x</script>", "Blocker", "Blocked", "Cousin", "Mine"]).await;
+    let [epic, blocker, blocked, cousin, mine] = n[..] else {
+        unreachable!()
+    };
+    let (app, alice) = login(&f, "alice").await;
+    for (kind, other) in [
+        ("related", cousin),
+        ("blocks", blocked),
+        ("blocked_by", blocker),
+        ("parent", epic),
+    ] {
+        assert_done(&link(&app, &alice, "add", mine, kind, &other.to_string()).await, mine);
+    }
+
+    let html = page_of(&app, &alice, mine).await;
+    assert_eq!(
+        html.matches(r#"<section class="issue-relations">"#).count(),
+        1,
+        "{html}"
+    );
+    let section = section(&html);
+    assert!(section.contains(r#"id="issue-relations">relations</h3>"#), "{section}");
+    let rows: Vec<&str> = section.split(r#"<li class="relation "#).skip(1).collect();
+    let expected = [
+        ("parent", "parent", "parent task", epic),
+        ("blocked-by", "blocked_by", "blocked by", blocker),
+        ("blocks", "blocks", "blocks", blocked),
+        ("related", "related", "related to", cousin),
+    ];
+    assert_eq!(rows.len(), expected.len() + 1, "{section}");
+    for (row, (class, kind, label, other)) in rows.iter().zip(expected) {
+        assert!(row.starts_with(&format!("relation-{class}\">")), "{row}");
+        assert!(
+            row.contains(&format!(r#"<span class="relation-kind">{label}</span>"#)),
+            "{row}"
+        );
+        assert!(row.contains(&format!("number={other}\">#{other} ")), "{row}");
+        assert!(row.contains(r#"<span class="badge ok">open</span>"#), "{row}");
+        assert!(
+            row.contains(r#"<form method="post" action="/_issues/relations/remove" class="relation-remove">"#),
+            "{row}"
+        );
+        assert!(row.contains(r#"name="csrf" value=""#), "{row}");
+        assert!(
+            row.contains(&format!(
+                r#"<input type="hidden" name="kind" value="{kind}"><input type="hidden" name="other" value="{other}">"#
+            )),
+            "{row}"
+        );
+        assert!(
+            row.contains(&format!(r#"title="remove the link to #{other}"><svg"#)),
+            "{row}"
+        );
+        assert!(
+            row.contains(&format!(r#"<span class="sr-only">remove the link to #{other}</span>"#)),
+            "{row}"
+        );
+    }
+    assert!(rows[0].contains("Epic &lt;script&gt;x&lt;/script&gt;"), "{}", rows[0]);
+    assert!(!html.contains("<script>x"), "{html}");
+
+    let add = rows[expected.len()];
+    assert!(add.starts_with(r#"relation-add">"#), "{add}");
+    assert!(add.contains(r#"action="/_issues/relations/add""#), "{add}");
+    assert!(add.contains(r#"name="csrf" value=""#), "{add}");
+    assert!(
+        add.contains(r#"<label class="sr-only" for="relation-add-kind">"#),
+        "{add}"
+    );
+    assert!(
+        add.contains(r#"<label class="sr-only" for="relation-add-issue">"#),
+        "{add}"
+    );
+    assert!(
+        add.contains(concat!(
+            r#"<select id="relation-add-kind" name="kind">"#,
+            r#"<option value="blocked_by">blocked by</option>"#,
+            r#"<option value="blocks">blocks</option>"#,
+            r#"<option value="related">related to</option>"#,
+            r#"<option value="parent">parent task</option></select>"#,
+        )),
+        "{add}"
+    );
+    assert!(
+        add.contains(r##"name="other" size="12" required placeholder="#number""##),
+        "{add}"
+    );
+    assert_eq!(section.matches(r#"action="/_issues/relations/add""#).count(), 1);
+
+    let spanish = Session::get_as(
         &app,
-        &format!("/team/proj?view=issue&number={}", n[2]),
-        Some(alice.cookie.as_str()),
+        &format!("/team/proj?view=issue&number={mine}"),
+        Some(&format!("{}; locale=es", alice.cookie)),
     )
     .await
     .body;
-    assert!(html.contains(r#"action="/_issues/relations""#), "{html}");
-    assert!(
-        html.contains(&format!(r#"name="parent" size="10" value="{}""#, n[0])),
-        "{html}"
-    );
-    assert!(
-        html.contains(&format!(r#"name="blocked_by" size="40" value="{}""#, n[1])),
-        "{html}"
-    );
-    assert!(html.contains(r#"value="3""#), "{html}");
-
-    // Cleared again with blank fields.
-    let page = alice
-        .post(
-            &app,
-            "/_issues/relations",
-            &[("repo", "team/proj"), ("number", &number)],
-        )
-        .await;
-    assert!(page.status.is_redirection(), "{}: {}", page.status, page.body);
-    let mine = stored(&f, n[2]).await;
-    assert_eq!((mine.parent, mine.blocked_by.len(), mine.estimate), (None, 0, None));
-    assert!(stored(&f, n[1]).await.blocks.is_empty());
+    for text in [
+        ">relaciones</h3>",
+        ">tipo de vínculo</label>",
+        ">número de tarea</label>",
+        r##"placeholder="#número""##,
+        ">añadir</button>",
+        ">bloqueado por</option>",
+    ] {
+        assert!(spanish.contains(text), "{text}: {spanish}");
+    }
+    assert!(spanish.contains(&format!("quitar el vínculo con #{epic}")), "{spanish}");
 }
 
 #[tokio::test]
 async fn a_bad_number_or_a_tracker_refusal_goes_back_and_writes_nothing() {
     let f = tracker_fixture(&[]).await;
     let n = issues(&f, &["Mine"]).await;
+    let mine = n[0];
     let (app, alice) = login(&f, "alice").await;
-    let number = n[0].to_string();
+    let own = mine.to_string();
 
-    for (field, value) in [
-        ("blocks", "1, two"),
-        ("estimate", "lots"),
-        ("parent", &number),
-        ("estimate", "1001"),
+    for (kind, other) in [
+        ("blocks", "two"),
+        ("parent", &own),
+        ("related", "99"),
+        ("blocked_by", "99"),
     ] {
-        let page = alice
-            .post(
-                &app,
-                "/_issues/relations",
-                &[("repo", "team/proj"), ("number", &number), (field, value)],
-            )
-            .await;
-        assert_eq!(page.status, StatusCode::SEE_OTHER, "{field}={value}: {}", page.body);
+        let page = link(&app, &alice, "add", mine, kind, other).await;
+        assert_eq!(page.status, StatusCode::SEE_OTHER, "{kind}={other}: {}", page.body);
         let cookies = format!("{}; {}", alice.cookie, page.cookie("gq_kept"));
         let back = Session::get_as(&app, page.location(), Some(&cookies)).await;
+        let section = section(&back.body);
+        assert!(section.contains(&format!(r#"value="{other}""#)), "{kind}: {section}");
         assert!(
-            back.body.contains(&format!(r#"value="{value}""#)),
-            "{field}: {}",
-            back.body
+            section.contains(&format!(r#"<option value="{kind}" selected>"#)),
+            "{kind}: {section}"
         );
     }
-    let mine = stored(&f, n[0]).await;
-    assert_eq!((mine.parent, mine.blocks.len(), mine.estimate), (None, 0, None));
+    let meta = stored(&f, mine).await;
+    assert_eq!((meta.parent, meta.blocks.len(), meta.blocked_by.len()), (None, 0, 0));
+    assert!(related(&f, mine).await.is_empty());
+
+    let unknown = link(&app, &alice, "add", mine, "child", "1").await;
+    assert_eq!(unknown.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", unknown.body);
 }
 
 #[tokio::test]
-async fn someone_who_cannot_edit_the_issue_gets_a_403_and_no_form() {
+async fn removing_from_a_page_rendered_before_the_parent_changed_keeps_the_new_one() {
     let f = tracker_fixture(&[]).await;
-    let n = issues(&f, &["Epic", "Mine"]).await;
-    let (app, bob) = login(&f, "bob").await;
-    let number = n[1].to_string();
-    let parent = n[0].to_string();
+    let n = issues(&f, &["Old", "New", "Mine"]).await;
+    let (app, alice) = login(&f, "alice").await;
+    for parent in [n[0], n[1]] {
+        assert_done(
+            &link(&app, &alice, "add", n[2], "parent", &parent.to_string()).await,
+            n[2],
+        );
+    }
+    assert_done(
+        &link(&app, &alice, "remove", n[2], "parent", &n[0].to_string()).await,
+        n[2],
+    );
+    assert_eq!(stored(&f, n[2]).await.parent, Some(n[1]));
+}
 
-    let html = Session::get_as(
-        &app,
-        &format!("/team/proj?view=issue&number={}", n[1]),
-        Some(bob.cookie.as_str()),
-    )
-    .await
-    .body;
-    assert!(!html.contains(r#"action="/_issues/relations""#), "{html}");
-    let page = bob
-        .post(
-            &app,
-            "/_issues/relations",
-            &[("repo", "team/proj"), ("number", &number), ("parent", &parent)],
-        )
-        .await;
-    assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.body);
-    assert_eq!(stored(&f, n[1]).await.parent, None);
+#[tokio::test]
+async fn someone_who_cannot_edit_the_issue_gets_a_403_and_no_forms() {
+    let f = tracker_fixture(&[]).await;
+    let n = issues(&f, &["Epic", "Mine", "Loose"]).await;
+    let none = RelationsEdit {
+        actor: "alice",
+        parent: Some(n[0]),
+        blocks: &[],
+        blocked_by: &[],
+        estimate: None,
+        is_moderator: true,
+    };
+    relate(&f, n[1], none).await;
+    let (app, bob) = login(&f, "bob").await;
+
+    let html = page_of(&app, &bob, n[1]).await;
+    assert!(section(&html).contains("relation relation-parent"), "{html}");
+    assert!(!html.contains("/_issues/relations/"), "{html}");
+    // Nothing to show and nothing to do.
+    let loose = page_of(&app, &bob, n[2]).await;
+    assert!(!loose.contains(r#"class="issue-relations""#), "{loose}");
+
+    for (action, kind) in [("add", "blocks"), ("add", "related"), ("remove", "parent")] {
+        let page = link(&app, &bob, action, n[1], kind, &n[0].to_string()).await;
+        assert_eq!(page.status, StatusCode::FORBIDDEN, "{action} {kind}: {}", page.body);
+    }
+
+    let (_, alice) = login(&f, "alice").await;
+    let number = n[1].to_string();
+    let other = n[0].to_string();
+    let fields = [
+        ("repo", "team/proj"),
+        ("number", &number),
+        ("kind", "parent"),
+        ("other", &other),
+    ];
+    for action in ["add", "remove"] {
+        let path = format!("/_issues/relations/{action}");
+        let forged = post_form(&app, &path, Some(&alice.cookie), &fields).await;
+        assert_eq!(forged.status, StatusCode::BAD_REQUEST, "{action}: {}", forged.body);
+        let anonymous = post_form(&app, &path, None, &fields).await;
+        assert!(
+            anonymous.location().starts_with("/_login"),
+            "{action}: {}",
+            anonymous.body
+        );
+    }
+    let meta = stored(&f, n[1]).await;
+    assert_eq!((meta.parent, meta.blocks.len()), (Some(n[0]), 0));
+    assert!(related(&f, n[1]).await.is_empty());
 }
 
 #[tokio::test]
@@ -366,52 +569,6 @@ async fn related(f: &TrackerFixture, number: u64) -> Vec<u64> {
 }
 
 #[tokio::test]
-async fn the_related_form_saves_only_what_its_reader_changed() {
-    let f = tracker_fixture(&[]).await;
-    let n = issues(&f, &["Mine", "First", "Second", "Meanwhile"]).await;
-    let (app, alice) = login(&f, "alice").await;
-    let number = n[0].to_string();
-    let save = |related: String, was: String| {
-        let fields = [
-            ("repo", "team/proj".to_string()),
-            ("number", number.clone()),
-            ("related", related),
-            ("was", was),
-        ];
-        let (app, alice) = (&app, &alice);
-        async move {
-            let fields: Vec<(&str, &str)> = fields.iter().map(|(k, v)| (*k, v.as_str())).collect();
-            alice.post(app, "/_issues/related", &fields).await
-        }
-    };
-
-    let page = save(format!("#{}", n[1]), String::new()).await;
-    assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
-    let html = detail(&f, n[1]).await;
-    assert!(html.contains(r#"<li class="relation relation-related">"#), "{html}");
-    assert!(
-        html.contains(&format!(r#"#{} Mine</a> <span class="badge ok">open</span>"#, n[0])),
-        "{html}"
-    );
-
-    // A page rendered now, saved after another link was made.
-    let was = n[1].to_string();
-    let page = save(format!("{}, {}", n[1], n[3]), was.clone()).await;
-    assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
-    let page = save(n[2].to_string(), was).await;
-    assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
-    assert_eq!(related(&f, n[0]).await, [n[2], n[3]]);
-    assert!(related(&f, n[1]).await.is_empty());
-
-    let page = save(n[0].to_string(), String::new()).await;
-    assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
-    let page = save("two".to_string(), String::new()).await;
-    assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
-    assert!(page.cookie("gq_kept").contains("related=two"));
-    assert_eq!(related(&f, n[0]).await, [n[2], n[3]]);
-}
-
-#[tokio::test]
 async fn below_developer_only_ones_own_issues_are_related() {
     let f = tracker_fixture(&[]).await;
     let theirs = issues(&f, &["Theirs"]).await[0];
@@ -421,9 +578,7 @@ async fn below_developer_only_ones_own_issues_are_related() {
         .number;
     let (app, bob) = login(&f, "bob").await;
     for (number, other) in [(theirs, mine), (mine, theirs)] {
-        let (number, other) = (number.to_string(), other.to_string());
-        let fields = [("repo", "team/proj"), ("number", &number), ("related", &other)];
-        let page = bob.post(&app, "/_issues/related", &fields).await;
+        let page = link(&app, &bob, "add", number, "related", &other.to_string()).await;
         assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.body);
     }
     assert!(related(&f, mine).await.is_empty());

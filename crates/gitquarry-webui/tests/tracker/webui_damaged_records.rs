@@ -156,10 +156,10 @@ async fn issue_and_merge_request_pages_warn_of_a_damaged_issue() {
     }
 }
 
-/// The relations form posts whole lists, so one without the damaged issue
+/// The tracker takes whole lists, so an edit built without the damaged issue
 /// would unlink it (#930).
 #[tokio::test]
-async fn the_relations_form_keeps_the_link_to_a_damaged_issue() {
+async fn a_link_to_a_damaged_issue_keeps_its_row_and_no_change_drops_it() {
     let f = tracker_fixture(&[]).await;
     let (one, two, three) = (
         file(&f, "One", "").await,
@@ -188,9 +188,23 @@ async fn the_relations_form_keeps_the_link_to_a_damaged_issue() {
     let session = login_developer(&f).await;
 
     let html = view(&f, &format!("view=issue&number={one}"), Some(&session.cookie)).await;
-    let field = html.split(r#"name="blocked_by""#).nth(1).unwrap();
-    let value = field.split(r#"value=""#).nth(1).unwrap().split('"').next().unwrap();
-    assert_eq!(value, format!("{three}, {two}"));
+    let row =
+        |number: u64| format!(r#"name="kind" value="blocked_by"><input type="hidden" name="other" value="{number}">"#);
+    assert!(html.contains(&row(two)) && html.contains(&row(three)), "{html}");
+
+    let (number, other) = (one.to_string(), three.to_string());
+    let fields = [
+        ("repo", "team/proj"),
+        ("number", &number),
+        ("kind", "blocked_by"),
+        ("other", &other),
+    ];
+    let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
+    let page = session.post(&app, "/_issues/relations/remove", &fields).await;
+    // The tracker writes no dependency around an issue it can't read.
+    assert_eq!(page.status, StatusCode::INTERNAL_SERVER_ERROR, "{}", page.body);
+    let stored = issue::get(&f.tracker, &f.target, one).await.unwrap().unwrap();
+    assert_eq!(stored.blocked_by, [two, three]);
 }
 
 /// One damaged issue behind a card took the whole board down (#931).

@@ -234,16 +234,16 @@ fn tracker_routes(router: Router<Arc<AppContext>>, ctx: &Arc<AppContext>) -> Rou
         .route("/_issues/task", axum::routing::post(repo::issues::handler_task_post))
         .route("/_issues/field", axum::routing::post(repo::issues::handler_field_post))
         .route(
-            "/_issues/relations",
-            axum::routing::post(repo::issues::handler_relations_post),
+            "/_issues/relations/add",
+            axum::routing::post(repo::issues::handler_link_add_post),
+        )
+        .route(
+            "/_issues/relations/remove",
+            axum::routing::post(repo::issues::handler_link_remove_post),
         )
         .route(
             "/_merges/issues/{*repo}",
             get(repo::merges::handler_mutation_get).post(repo::merges::handler_linked_issues_post),
-        )
-        .route(
-            "/_issues/related",
-            axum::routing::post(repo::issues::handler_related_post),
         )
         .route(
             "/_issues/subtasks",

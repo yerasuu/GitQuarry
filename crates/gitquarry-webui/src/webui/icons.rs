@@ -44,6 +44,10 @@ pub fn trash() -> Html {
     stroked("M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4M6.5 7v4M9.5 7v4")
 }
 
+pub fn cross() -> Html {
+    stroked("M4 4l8 8M12 4l-8 8")
+}
+
 pub fn folder() -> Html {
     svg(html! {
         path fill="currentColor" d="M1.75 4.25c0-.69.56-1.25 1.25-1.25h3l1.25 1.5h5.75c.69 0 1.25.56 1.25 1.25v6.5c0 .69-.56 1.25-1.25 1.25h-10c-.69 0-1.25-.56-1.25-1.25z" {}

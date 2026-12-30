@@ -255,8 +255,13 @@ async fn post_blocks_other(f: &TrackerFixture, who: &str, perm: Permission) -> S
     let page = session
         .post(
             &app,
-            "/_issues/relations",
-            &[("repo", "team/proj"), ("number", "1"), ("blocks", "#2")],
+            "/_issues/relations/add",
+            &[
+                ("repo", "team/proj"),
+                ("number", "1"),
+                ("kind", "blocks"),
+                ("other", "#2"),
+            ],
         )
         .await;
     page.status
@@ -287,6 +292,26 @@ async fn a_developer_links_an_issue_someone_else_opened_and_its_timeline_names_t
     let events = issue::events::list(&f.tracker, &f.target, 2).await.unwrap().events;
     let actors: Vec<_> = events.iter().map(|(_id, event)| event.actor.as_deref()).collect();
     assert_eq!(actors, [Some("carol")]);
+}
+
+#[tokio::test]
+async fn the_author_below_developer_cannot_remove_the_link_to_someone_elses_issue() {
+    let f = tracker_fixture(&[]).await;
+    assert_eq!(
+        post_blocks_other(&f, "carol", Permission::Developer).await,
+        StatusCode::SEE_OTHER
+    );
+    let (app, dave) = session_as(&f, "dave", Some(Permission::Reporter)).await;
+    let fields = [
+        ("repo", "team/proj"),
+        ("number", "1"),
+        ("kind", "blocks"),
+        ("other", "2"),
+    ];
+    let page = dave.post(&app, "/_issues/relations/remove", &fields).await;
+    assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.body);
+    let theirs = issue::get(&f.tracker, &f.target, 2).await.unwrap().unwrap();
+    assert_eq!(theirs.blocked_by, [1]);
 }
 
 // ---- issue comments: edit is author-only, delete adds the Developer override ----
