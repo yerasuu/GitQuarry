@@ -1,14 +1,18 @@
 //! `gitquarry token` by the names of the permissions: what each flag gives, what
 //! it refuses, and `renew`.
 
-use crate::instance::Instance;
+use crate::instance::{Instance, Server};
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::entities::PersonalAccessToken;
 use gitquarry_core::auth::token_permissions::{CATALOGUE, USES};
 use gitquarry_core::domain::repo;
+use gitquarry_core::storage::audit;
 use gitquarry_core::storage::entities::Visibility;
+use gitquarry_test_support::module_process::free_port;
 use gitquarry_test_support::namespaces::{group_of, set_role};
+use gitquarry_test_support::{expired_days_ago, git_tokens};
+use std::time::{Duration, Instant};
 
 /// `bob` is a developer of `team`, which `root`, an instance admin, owns and
 /// which holds `team/web`; `ops` is a group he is not in.
@@ -338,4 +342,35 @@ fn help_names_every_permission_and_use_there_is() {
     for used in USES {
         assert!(help.contains(&format!("  {} ", used.name)), "{}", used.name);
     }
+}
+
+#[tokio::test]
+async fn a_server_deletes_at_its_start_what_expired_long_ago() {
+    let env = Env::new().await;
+    let (bob, _) = access::get_user(env.ctx.backend().as_ref(), &env.ctx.cipher, "bob")
+        .await
+        .unwrap();
+    let bob = bob.unwrap().uid;
+    let web = env.ctx.resolve_repo("team/web").await.unwrap().unwrap().uid;
+    let tokens = git_tokens(&env.ctx, &bob, &web, 2).await;
+    let [old, recent] = tokens.as_slice() else {
+        panic!("two tokens");
+    };
+    expired_days_ago(&env.ctx, &old.uid, 90).await;
+    expired_days_ago(&env.ctx, &recent.uid, 89).await;
+    let _server = Server::start(&env.instance, free_port());
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let audited = loop {
+        let ctx = env.instance.ctx().await;
+        let trail = audit::list_recent(&ctx.backend(), &ctx.cipher).await.unwrap();
+        if let Some(entry) = trail.into_iter().find(|entry| entry.action == "pat.expire") {
+            break entry;
+        }
+        assert!(Instant::now() < deadline, "the server never deleted it");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    assert_eq!(audited.target, old.uid.as_str());
+    let list = env.ok("token list --user bob");
+    assert!(!list.contains(old.uid.as_str()), "{list}");
+    assert!(list.contains(recent.uid.as_str()), "{list}");
 }

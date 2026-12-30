@@ -840,6 +840,8 @@ pub async fn run(rest: &[String]) -> Result<()> {
         .spawn_periodic(deleted_repo_sweep::run_periodic_sweep(Arc::clone(&ctx)));
     ctx.shutdown
         .spawn_periodic(gitquarry_core::api::idempotency::run_periodic_sweep(Arc::clone(&ctx)));
+    ctx.shutdown
+        .spawn_periodic(gitquarry_core::auth::domain::pat::run_periodic_sweep(Arc::clone(&ctx)));
     ctx.shutdown.spawn_periodic(webhook_engine.run());
     if let Some(spool) = spool {
         ctx.shutdown

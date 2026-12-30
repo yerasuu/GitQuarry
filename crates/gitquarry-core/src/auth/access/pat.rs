@@ -191,8 +191,32 @@ pub(crate) async fn read_every_token_of(
     cipher: &Cipher,
     owner_uid: &Uid,
 ) -> Result<Vec<PersonalAccessToken>> {
+    let mut tokens = read_every_token(backend, cipher).await?;
+    tokens.retain(|token| token.owner_uid == *owner_uid);
+    Ok(tokens)
+}
+
+/// Every token there is, whoever owns it, without the damaged ones.
+///
+/// # Errors
+///
+/// As [`read_every_token_of`].
+pub(crate) async fn read_every_token(backend: &dyn Backend, cipher: &Cipher) -> Result<Vec<PersonalAccessToken>> {
     let names = PersonalAccessToken::COLLECTION.list_names(backend).await?;
-    let mut tokens = super::read_records("token", names, Undecodable::Skip, |uid| async move {
+    read_tokens(backend, cipher, names).await
+}
+
+/// Those of the tokens `uids` that exist and aren't damaged.
+///
+/// # Errors
+///
+/// One can't be fetched.
+pub(crate) async fn read_tokens(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    uids: Vec<String>,
+) -> Result<Vec<PersonalAccessToken>> {
+    let read = super::read_records("token", uids, Undecodable::Skip, |uid| async move {
         match get_pat(backend, cipher, &uid).await {
             Err(e) if ErrorKind::of(&e) == ErrorKind::Corrupt => {
                 tracing::warn!(token = uid, error = %without_contents(&e), "a damaged token is left out");
@@ -201,10 +225,8 @@ pub(crate) async fn read_every_token_of(
             read => read,
         }
     })
-    .await?
-    .items;
-    tokens.retain(|token| token.owner_uid == *owner_uid);
-    Ok(tokens)
+    .await?;
+    Ok(read.items)
 }
 
 pub async fn get_pat(backend: &dyn Backend, cipher: &Cipher, uid: &str) -> Result<Option<PersonalAccessToken>> {

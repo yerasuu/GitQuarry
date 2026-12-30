@@ -30,8 +30,9 @@ don't repeat each other's periodic work. Before a scheduled backup, and before
 syncing or publishing a repo's mirrors (in the background or before a clone),
 a server takes a lease in the bucket: `.conf/leases/backup/WRITER-LEASE.json`
 or `.conf/leases/mirror-sync/<uid>/WRITER-LEASE.json`. The other server finds
-it and leaves that backup or that repo alone until its next check. The holder
-renews the lease every 40 seconds and deletes it when done; if it is killed,
+it and leaves that backup or that repo alone until its next check. Deleting
+long-expired tokens takes `.conf/leases/expired-tokens/WRITER-LEASE.json` the
+same way. The holder renews the lease every 40 seconds and deletes it when done; if it is killed,
 the lease expires two minutes after its last renewal and the work is anybody's
 again. A backup that was cut still waits its interval, as before. "Sync now"
 and "publish now", a forced sync and its restore, on the web or by command,
@@ -143,7 +144,7 @@ shorter than the unready phase; the blue/green compose file has the labels.
 | `gitquarry token create --user NAME --label TEXT [--repo OWNER/NAME:PERMISSION]... [--group NAMESPACE:PERMISSION]... [--permission RESOURCE:LEVEL]... [--use USE] [--path OWNER/NAME:PATH]... [--create-in NAMESPACE]... [--add-created] [--packages-in NAMESPACE]... [--packages-anywhere] [--groups-in GROUP]... [--groups-anywhere] [--expires-days N \| --no-expiry] (--out FILE \| --copy \| --show)` | Create an access token for an account, with the rules of `/_account/pat`: an API token if it has a `--permission`, a git token if not; `--use` fills in the permissions of a usual one. The token is given out [only this once](#where-a-command-puts-a-secret). `gitquarry token --help` lists the [permissions](api.md#what-a-token-may-do) and uses, with an example of each. A `packages:*` permission needs `--packages-in` or `--packages-anywhere`, and a `groups:*` one `--groups-in` or `--groups-anywhere` |
 | `gitquarry token edit UID --user NAME [--label TEXT] [--repo OWNER/NAME:PERMISSION]... [--group NAMESPACE:PERMISSION]... [--add-group NAMESPACE:PERMISSION]... [--permission RESOURCE:LEVEL]... [--remove-permission RESOURCE:LEVEL]... [--path OWNER/NAME:PATH]... [--whole-repo OWNER/NAME]... [--create-in NAMESPACE]... [--add-created] [--packages-in NAMESPACE]... [--packages-anywhere] [--groups-in GROUP]... [--groups-anywhere] [--expires-days N \| --no-expiry] [--yes]` | Change an account's access token and keep its secret. What isn't given stays; `--repo`, `--group` and `--permission` replace the whole list, `--path` a repo's own paths, and `--remove-permission` takes a resource off, both its levels. An edit that gives the token more is only printed, unless `--yes` is there. Audited as `pat.edit` |
 | `gitquarry token renew UID --user NAME [--expires-days N]` | Renew an account's access token within its [limits](api.md#lifetime): never past its maximum, nor the date an earlier edit cut it to, never once expired, and not the `admin_*` token of somebody who isn't an instance admin any more. Audited as `pat.renew` |
-| `gitquarry token list --user NAME` / `token revoke UID --user NAME` | An account's access tokens (never their secrets): permissions, repos, where each creates repos (`any`, `own` or the namespaces), which packages and groups it reaches (`own` or the namespaces) and the groups and namespaces whose repos it covers; or revoke one |
+| `gitquarry token list --user NAME` / `token revoke UID --user NAME` | An account's access tokens (never their secrets): permissions, repos, where each creates repos (`any`, `own` or the namespaces), which packages and groups it reaches (`own` or the namespaces) and the groups and namespaces whose repos it covers; or revoke one. Expired ones stay in the list for 90 days, and then the server deletes them (checked at startup and every 6 hours) and audits each as `pat.expire` |
 | `gitquarry federation peer list\|add\|remove\|access\|rate-limit\|ban\|unban ...`, `sister request\|end NAME`, `token create\|list\|revoke ...` | What `/_peers` and `/_account/tokens` do; `token create` needs [`--out`, `--copy` or `--show`](#where-a-command-puts-a-secret); `gitquarry federation --help` has the arguments, and [federation-concept.md](federation-concept.md) the meaning |
 | `gitquarry settings show\|footer\|network\|mirrors-cache\|external-mirrors\|oidc\|backup ...` | Show or change what `/_settings` does. Only what is given changes, `''` clears a value, and the OIDC client secret comes from a terminal, stdin or a file. Audited as `settings.<section>` with the names of the fields given |
 | `gitquarry user list\|show\|password\|ssh-key\|gpg-key\|passkey\|2fa\|sessions\|email\|admin\|moderator\|quota\|permission ...` | Manage an account that exists, as `/_users` and the account's own pages do: `gitquarry user --help` has the arguments. `2fa start`, `2fa confirm` and `2fa recovery-codes` need [`--out`, `--copy` or `--show`](#where-a-command-puts-a-secret). A passkey is made by a browser, so it can only be listed and removed. `admin set NAME off` also [revokes](api.md#lifetime) their tokens with any `admin_*` permission or that create repos in any namespace (`repo:admin` included); run it again if it says that some are left |
@@ -273,8 +274,8 @@ run one after upgrading.
 
 Nor does a server on a marked bucket sync external mirrors on its own, before a
 clone or in the background: their remotes are the ones the source still syncs.
-Publish mirrors don't run either, and nothing past its retention is purged from
-the release trash or from the records of deleted and overwritten refs. "Sync
+Publish mirrors don't run either, long-expired tokens stay, and nothing past
+its retention is purged from the release trash or from the records of deleted and overwritten refs. "Sync
 now" and "publish now" still work, and reach the real remote. Both mirror pages
 of a repo's settings say so while the mark is there.
 

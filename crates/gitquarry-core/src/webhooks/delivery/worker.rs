@@ -23,9 +23,6 @@ use tokio::task::JoinSet;
 /// Compare-and-swap attempts on one record before giving up for this pass.
 const CAS_ATTEMPTS: u32 = 5;
 
-/// Who the audit log names for what delivery does on its own.
-const SYSTEM_ACTOR: &str = "system";
-
 /// How soon a repo is looked at again after a pass that couldn't finish
 /// with it (a bucket error).
 const RETRY_PASS_AFTER: Duration = Duration::from_secs(5);
@@ -417,7 +414,7 @@ async fn record_disabled(inner: &Inner, uid: &Uid, hook_id: &WebhookId) {
     audit::record(
         backend.as_ref(),
         &ctx.cipher,
-        SYSTEM_ACTOR,
+        audit::SYSTEM_ACTOR,
         "webhook.disabled",
         &target,
         Some(format!("webhook {hook_id}: {DISABLED_REASON}")),

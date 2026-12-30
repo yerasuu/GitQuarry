@@ -220,6 +220,9 @@ expire unless revoked. The maximum reaches it the next time it is renewed, or
 edited to last another time or to get more access. A renewal can then bring its
 expiry forward, and is refused once the maximum has passed since it was created.
 
+An expired token stays listed for 90 days. Then the server deletes it and says so
+in the audit log (`pat.expire`, by `system`).
+
 On the server, `gitquarry token renew UID --user NAME` renews any account's token,
 under the same maxima and limits as below.
 

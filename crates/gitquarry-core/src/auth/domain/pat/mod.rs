@@ -9,6 +9,7 @@
 //! same convention federation's own `domain::token::create` follows.
 
 mod edit;
+mod expired;
 mod owner;
 mod places;
 mod trail;
@@ -19,6 +20,7 @@ pub use edit::{
     edit_confirmed, preview_edit,
 };
 use edit::{hold_to, lasts_longer};
+pub use expired::{EXPIRED_KEPT_DAYS, run_periodic_sweep, sweep_expired};
 pub use places::{MAX_PLACES_PER_TOKEN, Selection, candidate_repos, place_name, place_named};
 pub use trail::{record_created, record_edited, record_renewed, record_revoked};
 
@@ -1011,25 +1013,41 @@ pub(in crate::auth) async fn revoke_administering(
         if !owner::reaches_instance(&token, promoting) {
             continue;
         }
-        match delete(ctx, &token).await {
+        match delete_confirmed(ctx, &token).await {
             Ok(()) => revoked.push(token),
-            Err(e) => {
-                // A bucket can delete it and lose the answer: no retry would find it to audit.
-                let left = access::get_pat(ctx.latest_backend().as_ref(), &ctx.cipher, token.uid.as_str()).await;
-                if matches!(left, Ok(None)) {
-                    revoked.push(token);
-                } else {
-                    kept = Some(e.context(format!("token {}", token.uid)));
-                }
-            }
+            Err(e) => kept = Some(e.context(format!("token {}", token.uid))),
         }
     }
-    if revoked.len() > before
-        && let Err(e) = forget_revoked(ctx.backend().as_ref(), &ctx.cipher).await
-    {
-        tracing::warn!(target: "gitquarry_core::pat", error = %without_contents(&e), "archived copies of revoked tokens not purged");
+    if revoked.len() > before {
+        try_forget_revoked(ctx).await;
     }
     kept.map_or(Ok(()), Err)
+}
+
+/// [`forget_revoked`] for whoever has nobody to tell that it failed: the copies
+/// open nothing, and the next one retries.
+async fn try_forget_revoked(ctx: &AppContext) {
+    if let Err(e) = forget_revoked(ctx.backend().as_ref(), &ctx.cipher).await {
+        tracing::warn!(target: "gitquarry_core::pat", error = %without_contents(&e), "archived copies of deleted tokens not purged");
+    }
+}
+
+/// [`delete`], also telling a token that is gone from one that is still there when
+/// the bucket deleted it and its answer was lost: no retry would find it to audit.
+///
+/// # Errors
+///
+/// It may still be stored.
+async fn delete_confirmed(ctx: &AppContext, token: &PersonalAccessToken) -> Result<()> {
+    let Err(e) = delete(ctx, token).await else {
+        return Ok(());
+    };
+    let left = access::get_pat(ctx.latest_backend().as_ref(), &ctx.cipher, token.uid.as_str()).await;
+    if !matches!(left, Ok(None)) {
+        return Err(e);
+    }
+    forget_traces(ctx, token).await;
+    Ok(())
 }
 
 /// Deletes `token`, which stops opening anything with that, and what is kept about
@@ -1043,12 +1061,17 @@ async fn delete(ctx: &AppContext, token: &PersonalAccessToken) -> Result<()> {
         .delete(ctx.backend().as_ref(), &ctx.cipher, token.uid.as_str())
         .await
         .context("couldn't delete the token, it is still active")?;
+    forget_traces(ctx, token).await;
+    Ok(())
+}
+
+/// Best-effort: what is left about a deleted `token` opens nothing.
+async fn forget_traces(ctx: &AppContext, token: &PersonalAccessToken) {
     // Found again by the archived copy.
     let _ = token.release_token_hash(ctx.backend().as_ref(), &ctx.cipher).await;
     access::remove_owner_index(ctx.backend().as_ref(), &ctx.cipher, &token.owner_uid, &token.uid).await;
     access::clear_created_repos(ctx.backend().as_ref(), &ctx.cipher, &token.uid).await;
     token_audit::clear(ctx.backend().as_ref(), &ctx.cipher, &token.uid).await;
-    Ok(())
 }
 
 impl HashedToken for PersonalAccessToken {

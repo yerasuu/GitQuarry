@@ -1,8 +1,8 @@
-//! What the instance-wide audit trail says of a token made, edited, renewed or
-//! revoked, whichever surface it was done through: who confirmed it and all the
-//! token can do from then on, or could until revoked, since the token itself may
-//! be gone, or say something else, by the time somebody reads it. Never the
-//! secret nor its hash.
+//! What the instance-wide audit trail says of a token made, edited, renewed,
+//! revoked or deleted once expired, whichever surface it was done through: who
+//! confirmed it and all the token can do from then on, or could until revoked,
+//! since the token itself may be gone, or say something else, by the time
+//! somebody reads it. Never the secret nor its hash.
 
 use super::edit::{Edited, EditedBy, grant_fields, repo_access};
 use crate::app::AppContext;
@@ -39,6 +39,13 @@ pub async fn record_renewed(ctx: &AppContext, actor: &str, renewed: &Edited, by:
 pub async fn record_revoked(ctx: &AppContext, actor: &str, token: &PersonalAccessToken, by: EditedBy<'_>) {
     let head = format!("token={} owner={} by={by}", token.uid, token.owner_uid);
     record(ctx, actor, "pat.revoke", token, head).await;
+}
+
+/// The `pat.expire` entry of `token` as it was before the sweep of expired tokens
+/// ([`super::sweep_expired`]) deleted it, as [`record_created`].
+pub(super) async fn record_expired(ctx: &AppContext, token: &PersonalAccessToken) {
+    let head = format!("token={} owner={} by=sweep", token.uid, token.owner_uid);
+    record(ctx, audit::SYSTEM_ACTOR, "pat.expire", token, head).await;
 }
 
 async fn record_change(ctx: &AppContext, actor: &str, action: &str, edited: &Edited, by: EditedBy<'_>) {
