@@ -104,9 +104,9 @@
 .pat-form:not(:has(select[name="permission:groups"] option:checked:not([value=""]))) > .pat-groups { display: none; }
 .pat-places:not(:has(select option:checked:not([value=""]))) .pat-future { display: none; }
 .pat-form:has(input[name="kind"][value="git"]:checked) .pat-auto { display: none; }
-.pat-permission { display: grid; grid-template-columns: minmax(0, 16rem) minmax(0, 1fr); gap: .5em var(--gap); padding: .4em 0; border-bottom: 1px solid var(--border); }
+.pat-permission { display: grid; grid-template-columns: minmax(0, 20rem) minmax(0, 1fr); gap: .5em var(--gap); padding: .4em 0; border-bottom: 1px solid var(--border); }
 .pat-permission label { display: flex; align-items: center; justify-content: space-between; gap: .5em; }
-#content form.pat-form .pat-permission select { width: auto; flex: none; }
+#content form.pat-form .pat-permission select { width: 11em; flex: none; }
 .pat-permission ul, .pat-boxes { margin: 0; padding: 0; list-style: none; }
 @media (max-width: 800px) { .pat-permission { grid-template-columns: minmax(0, 1fr); } }
 .pat-risk { padding: 0 .4em; border: 1px solid currentColor; border-radius: var(--radius); color: var(--warn-600, var(--accent)); font-size: .85em; font-weight: 600; }
