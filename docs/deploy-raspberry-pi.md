@@ -237,7 +237,7 @@ the above at run time: a failure in either leaves the other publishing. Its
 | Job | Runs on | What it protects |
 |---|---|---|
 | `verify`, `vendor` | amd64 | As above (`scripts/release-version.sh`, `scripts/vendor.sh`); the vendor archive is not published by this workflow. |
-| `binaries` | native for Linux (builder image), macOS and Windows x86-64 | `gq` alone, offline from the vendored sources, run once and packed as `gq-X.Y.Z-<target>.tar.gz`; the Linux ones are hardening-checked. |
+| `binaries` | native for Linux (builder image), macOS and Windows, x86-64 and arm64 | `gq` alone, offline from the vendored sources, run once and packed as `gq-X.Y.Z-<target>.tar.gz`; the Linux ones are hardening-checked. |
 | `reproducible` | the same runners | Builds each target again and fails on a sha256 different from the tarball's. |
 | `release` | amd64 | `gq-SHA256SUMS`, provenance attestation per tarball, then adds them to the GitHub release. No Apple or Microsoft signature. |
 
@@ -247,7 +247,7 @@ Windows compilers come with the runner image and aren't pinned: if the image
 changes between `binaries` and `reproducible`, re-run all jobs.
 
 `ci.yml` checks the server and `gq-ci.yml` checks `gq` (Linux, macOS, Windows
-x86-64); `gq-ci.yml` skips changes that only touch documentation, so
+x86-64 and arm64); `gq-ci.yml` skips changes that only touch documentation, so
 don't make it a required check.
 
 ### Hardened build

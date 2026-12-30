@@ -14,7 +14,7 @@ client (no server crate linked in) and is not part of the server image yet.
 Each release has it ready to run, in `gq-X.Y.Z-<target>.tar.gz` for Linux
 (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`), macOS
 (`aarch64-apple-darwin`, `x86_64-apple-darwin`) and Windows
-(`x86_64-pc-windows-msvc`). The server's tarballs
+(`x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc`). The server's tarballs
 don't carry it. To build it instead: `cargo build --release -p gitquarry-cli`
 (binary `target/release/gq`).
 

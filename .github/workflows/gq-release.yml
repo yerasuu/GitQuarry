@@ -100,6 +100,10 @@ jobs:
             target: x86_64-pc-windows-msvc
             tar: tar
             exe: .exe
+          - runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            tar: tar
+            exe: .exe
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     # An empty name runs the job on the runner itself.
