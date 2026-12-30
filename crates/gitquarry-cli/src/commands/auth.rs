@@ -23,14 +23,15 @@ It goes to the system keyring, or to hosts.toml in plain text (mode 0600) when
 there is none, as on most servers and in CI; the output says which. Log in again
 to move a token from the file to the keyring, or back with --token-store file.
 
-What to give it:
-  repo:read, tracker:read    look at code, merge requests and issues
-  repo:write, tracker:write  change them too, except merging
-  repo:merge                 `gq mr merge`
-  repo:admin                 a repo's settings, and `gq repo create` for an instance admin
-  repo:create                `gq repo create` in your namespace and groups, no repo needed
-  account:read               `gq token list`, `gq group list`
-Name each repo it needs, as reporter to read or developer to write.
+What to give it (the names of the permissions on that page):
+  contents:read, merge_requests:read, issues:read     look at them
+  contents:write, merge_requests:write, issues:write  change them, except merging
+  merge:write                                         `gq mr merge`
+  releases:write                                      publish releases
+  settings:write                                      a repo's settings
+  repo:create                                         `gq repo create` in your namespace and groups, no repo needed
+  tokens:read, groups:read                            `gq token list`, `gq group list`
+Name each repo or group it needs, up to what those permissions need there.
 Paths are optional: a directory or file of a repo, to reach nothing else.
 
 Examples:

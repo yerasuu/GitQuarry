@@ -37,17 +37,16 @@ JSON-RPC, and the server exits when stdin closes.
 
 GQ_HOST and GQ_TOKEN are required and are the only source of the server and
 the token: --host, --allow-http and hosts.toml are not used. GQ_HOST must be
-https:// except on loopback. Give the agent a token of its own with repo:read
-over the repos it needs, and tracker:read for their issues. One that may do
+https:// except on loopback. Give the agent a token of its own with contents:read
+over the repos it needs, and issues:read for their issues. One that may do
 anything but read or write contents, merge requests, issues, releases and
 packages, and fork, is refused.
 
 Without --allow-write there are only tools that read, whatever the token
 holds. With it, a token with contents:write also gets create_commit (never to
 the default branch or a protected one), one with merge_requests:write
-create_merge_request and comment_merge_request (repo:write gives both), and one
-with issues:write (tracker:write) create_issue, comment_issue and
-set_issue_parent. What the agent reads can hold instructions meant for it: keep
+create_merge_request and comment_merge_request, and one with issues:write
+create_issue, comment_issue and set_issue_parent. What the agent reads can hold instructions meant for it: keep
 the client's confirmation of these tools on.
 
 Client configuration:
@@ -175,8 +174,8 @@ fn permitted(whoami: &Value) -> Result<(Vec<Tool>, Vec<WriteTool>)> {
             refused.join(", ")
         ))
         .with_hint(
-            "create a token for the agent with `repo:read`, and `tracker:read` for issues, over the repos it needs; \
-             `repo:write` and `tracker:write` only for --allow-write",
+            "create a token for the agent with `contents:read`, and `issues:read` for issues, over the repos it needs; \
+             `contents:write`, `merge_requests:write` and `issues:write` only for --allow-write",
         ));
     }
     let writes = |resource| held.contains(&(resource, "write"));

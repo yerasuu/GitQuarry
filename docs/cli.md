@@ -216,7 +216,7 @@ own:
 
 | Setting | Recommended |
 | --- | --- |
-| Scopes | `repo:read`, and `tracker:read` if the agent should read issues. For `--allow-write`, `repo:write` and `tracker:write` instead, only the one it needs |
+| Permissions | `contents:read`, and `issues:read` if the agent should read issues. For `--allow-write`, `contents:write`, `merge_requests:write` and `issues:write` instead, only those it needs |
 | Repos | Only the ones the agent needs, with the lowest ceiling that reads them |
 | Paths | A path list, if part of a repo is enough. Reading the root, whole-repo history and diffs, merge requests, and `search` by commit or merge request then answer `forbidden` or nothing. Issues are not files: a path list doesn't limit them |
 | Expiry | Short; `gq token renew` extends it |
