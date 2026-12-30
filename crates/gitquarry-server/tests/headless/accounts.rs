@@ -9,7 +9,7 @@ use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::settings;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_test_support::PASSWORD;
-use gitquarry_test_support::namespaces::group_of;
+use gitquarry_test_support::namespaces::{group_of, set_role};
 
 async fn audit_entries(instance: &Instance) -> Vec<AuditEntry> {
     let ctx = instance.ctx().await;
@@ -341,7 +341,10 @@ async fn a_token_that_only_creates_repos_is_made_without_one() {
         rows
     };
     let table = list();
-    assert!(table.lines().next().unwrap().ends_with("\tcreates_in"), "{table}");
+    assert!(
+        table.lines().next().unwrap().ends_with("\tcreates_in\tpackages_in"),
+        "{table}"
+    );
     let made = rows(&table);
     assert_eq!((made[0][3].as_str(), made[0][8].as_str()), ("repo:create", "own"));
     let mut places: Vec<_> = made[1][8].split(',').collect();
@@ -377,6 +380,81 @@ async fn a_token_that_only_creates_repos_is_made_without_one() {
     assert!(error.contains("--yes"), "{error}");
     instance.ok(&[&edit[..], &["--create-in", "team"]].concat(), "");
     assert_eq!(rows(&list())[1][8], "team");
+}
+
+#[tokio::test]
+async fn a_packages_token_is_told_whose_packages_it_reaches() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::new(dir.path(), "");
+    instance.ok(&["init"], "");
+    instance.ok(&["admin", "create", "root"], "pw");
+    let ctx = instance.ctx().await;
+    gitquarry_test_support::user(&ctx, "bob", false).await;
+    let (root, _) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, "root")
+        .await
+        .unwrap();
+    let root = root.unwrap().uid;
+    let team = group_of(&ctx, &root, "team", None).await;
+    set_role(&ctx, &team, "bob", Some("developer")).await;
+    group_of(&ctx, &root, "ops", None).await;
+
+    let line = |line: &str| line.split(' ').map(str::to_string).collect::<Vec<_>>();
+    let create = |rest: &str| line(&format!("token create --user bob --show --label t --scope {rest}"));
+    let ok = |args: Vec<String>| instance.ok(&args.iter().map(String::as_str).collect::<Vec<_>>(), "");
+    let refused = |args: Vec<String>| instance.refused(&args.iter().map(String::as_str).collect::<Vec<_>>(), "");
+    let rows = || {
+        let table = ok(line("token list --user bob"));
+        let row = |line: &str| line.split('\t').map(str::to_string).collect::<Vec<_>>();
+        table.lines().skip(1).map(row).collect::<Vec<_>>()
+    };
+
+    for (rest, why) in [
+        (
+            "packages:write",
+            "needs --packages-in NAMESPACE, or --packages-anywhere",
+        ),
+        (
+            "packages:write --packages-in team --packages-anywhere",
+            "one and not the other",
+        ),
+        (
+            "packages:read --packages-in ops",
+            "'bob' is in no namespace called 'ops'",
+        ),
+        (
+            "packages:read --packages-in none",
+            "'bob' is in no namespace called 'none'",
+        ),
+        (
+            "packages:read --packages-in root",
+            "'bob' is in no namespace called 'root'",
+        ),
+        ("account:read --packages-in team", "need --scope packages:read"),
+        ("account:read --packages-anywhere", "need --scope packages:read"),
+    ] {
+        let error = refused(create(rest));
+        assert!(error.contains(why), "{rest}: {error}");
+    }
+    assert!(rows().is_empty());
+
+    ok(create("packages:write --packages-in team --packages-in bob"));
+    let made = rows().remove(0);
+    let mut places: Vec<_> = made[9].split(',').collect();
+    places.sort_unstable();
+    assert_eq!((made[3].as_str(), places), ("packages:write", vec!["bob", "team"]));
+
+    let edit = |rest: &str| {
+        line(&format!(
+            "token edit {} --user bob --scope packages:write {rest}",
+            made[0]
+        ))
+    };
+    ok(edit("--packages-in team"));
+    assert_eq!(rows()[0][9], "team");
+    let error = refused(edit("--packages-anywhere"));
+    assert!(error.contains("--yes"), "{error}");
+    ok(edit("--packages-anywhere --yes"));
+    assert_eq!(rows()[0][9], "own");
 }
 
 #[tokio::test]

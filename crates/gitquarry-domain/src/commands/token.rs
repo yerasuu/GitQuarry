@@ -9,7 +9,7 @@ use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::pat::{self, Edit, EditOutcome, EditedBy, Lifetime, Widening};
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, PersonalAccessToken, User};
-use gitquarry_core::auth::token_permissions::{CreateIn, Permissions, Reach};
+use gitquarry_core::auth::token_permissions::{CreateIn, Permissions, Reach, Within};
 use gitquarry_core::domain;
 use gitquarry_core::storage::entities::{OwnerRef, Visibility};
 use gitquarry_core::storage::settings;
@@ -22,11 +22,13 @@ usage:
   gitquarry token create --user NAME --label TEXT [--repo OWNER/NAME:PERMISSION]...
                          [--scope SCOPE]... [--path OWNER/NAME:PATH]...
                          [--create-in NAMESPACE]... [--add-created]
+                         [--packages-in NAMESPACE]... [--packages-anywhere]
                          [--expires-days N | --no-expiry] [--bucket NAME]
                          (--out FILE | --copy | --show)
   gitquarry token edit UID --user NAME [--label TEXT] [--repo OWNER/NAME:PERMISSION]...
                        [--scope SCOPE]... [--path OWNER/NAME:PATH]...
                        [--create-in NAMESPACE]... [--add-created]
+                       [--packages-in NAMESPACE]... [--packages-anywhere]
                        [--whole-repo OWNER/NAME]... [--expires-days N | --no-expiry]
                        [--yes] [--bucket NAME]
   gitquarry token list --user NAME [--bucket NAME]
@@ -50,8 +52,8 @@ more, an API token, for gq, /_api/v1 and /_packages:
                   it owns, and nothing else: not even read the ones it creates
   tracker:read    read issues, the board and milestones
   tracker:write   that, and create, edit, comment on and move issues
-  packages:read   download packages of the account's namespace and groups
-  packages:write  that, and publish them
+  packages:read   download packages, in the namespaces told below
+  packages:write  that, and publish and delete them
   account:read    read the account's profile, tokens (no secret) and groups
   account:write   that, and change the profile and tokens, not the groups
   admin:read      read every user, group and token, while an instance admin
@@ -73,6 +75,11 @@ all of them count, those to come included. --add-created lets the token add the
 repos it creates to itself ('gq token add-repo'), to use its other scopes on
 them; with both, those scopes need no --repo.
 
+--packages-in keeps the packages scopes to one of those namespaces, by name:
+the account's own, or a group it is a member of with those inside it. Repeat it
+for more. --packages-anywhere holds them over all of them instead, those to come
+included. A packages scope needs one or the other.
+
 A token lives 90 days unless told otherwise, or 30 with repo:admin,
 repo:create, admin:read or admin:write, and never longer than `[api]` allows:
 max_token_lifetime_days (365), max_sensitive_token_lifetime_days (90) with
@@ -81,7 +88,8 @@ admin:write. --no-expiry needs the first set to 0, and none of those scopes.
 
 `edit` changes what is given and leaves the rest. Any --repo, or any --scope,
 takes the place of all the token has, so --create-in and --add-created are
-given again with --scope repo:create. --path takes the place of a repo's own
+given again with --scope repo:create, and --packages-in or --packages-anywhere
+with a packages scope. --path takes the place of a repo's own
 paths, and --whole-repo lifts them. --expires-days counts from now, up to the
 same maxima, and never goes past max_token_lifetime_days after the token was
 created. A token that already lasts longer than its maximum keeps its expiry
@@ -107,8 +115,9 @@ Examples (each `create` also takes --out FILE, --copy or --show):
   an agent that creates its own repos and works on them
     gitquarry token create --user alice --label agent --scope repo:create \\
       --scope repo:write --add-created
-  publish packages
-    gitquarry token create --user alice --label npm --scope packages:write
+  publish one group's packages
+    gitquarry token create --user alice --label npm --scope packages:write \\
+      --packages-in team
   leave a token reading only one repo, for a week
     gitquarry token edit UID --user alice --repo alice/proj:reporter \\
       --expires-days 7";
@@ -122,6 +131,8 @@ struct Args {
     paths: Vec<String>,
     create_in: Vec<String>,
     add_created: bool,
+    packages_in: Vec<String>,
+    packages_anywhere: bool,
     whole_repos: Vec<String>,
     lifetime: Option<Lifetime>,
     uid: Option<String>,
@@ -154,6 +165,8 @@ fn parse(command: &str, rest: &[String]) -> Result<Args> {
             "--path" if sets => args.paths.push(value()?),
             "--create-in" if sets => args.create_in.push(value()?),
             "--add-created" if sets => args.add_created = true,
+            "--packages-in" if sets => args.packages_in.push(value()?),
+            "--packages-anywhere" if sets => args.packages_anywhere = true,
             "--scope" if sets => {
                 args.scopes.insert(parse_scope(&value()?)?);
             }
@@ -278,19 +291,53 @@ async fn named_paths(ctx: &AppContext, user: &User, entries: &[String]) -> Resul
     Ok(paths)
 }
 
-/// What `--scope`, `--create-in` and `--add-created` ask for; `None` without any
-/// scope.
+/// Where `--packages-in` and `--packages-anywhere` hold a packages scope; `None`
+/// without one.
+async fn packages_in(ctx: &AppContext, user: &User, args: &Args) -> Result<Option<Within>> {
+    let scoped = [ApiScope::PackagesRead, ApiScope::PackagesWrite]
+        .iter()
+        .any(|scope| args.scopes.contains(scope));
+    let named = !args.packages_in.is_empty();
+    ensure!(
+        scoped || !(named || args.packages_anywhere),
+        "--packages-in and --packages-anywhere need --scope packages:read or packages:write"
+    );
+    if !scoped {
+        return Ok(None);
+    }
+    ensure!(
+        named != args.packages_anywhere,
+        "a packages scope needs --packages-in NAMESPACE, or --packages-anywhere for every namespace of the account, \
+         one and not the other"
+    );
+    if args.packages_anywhere {
+        return Ok(Some(Within::Own));
+    }
+    let mut places = BTreeSet::new();
+    for namespace in &args.packages_in {
+        let uid = pat::place_named(ctx, user, namespace)
+            .await?
+            .with_context(|| format!("'{}' is in no namespace called '{namespace}'", user.username))?;
+        places.insert(uid);
+    }
+    Ok(Some(Within::Listed(places)))
+}
+
+/// What `--scope` and the flags that say where one is held ask for; `None`
+/// without any scope.
 async fn permissions(ctx: &AppContext, user: &User, args: &Args) -> Result<Option<Permissions>> {
     let creates = args.scopes.contains(&ApiScope::RepoCreate);
     ensure!(
         creates || (args.create_in.is_empty() && !args.add_created),
         "--create-in and --add-created need --scope repo:create"
     );
+    let packages_in = packages_in(ctx, user, args).await?;
     if args.scopes.is_empty() {
         return Ok(None);
     }
     let mut permissions = Permissions::from(args.scopes.clone());
     permissions.adds_created |= args.add_created;
+    permissions.packages_in = packages_in;
     if !args.create_in.is_empty() {
         let mut places = BTreeSet::new();
         for namespace in &args.create_in {
@@ -357,16 +404,31 @@ async fn withdraw(ctx: &AppContext, user: &User, token: &PersonalAccessToken, ca
 }
 
 /// Where `token` creates repos, for the table: `any`, `own` or the namespaces it
-/// is kept to, one that is gone by its uid.
+/// is kept to.
 async fn creates_in(ctx: &AppContext, token: &PersonalAccessToken) -> Result<String> {
-    let backend = ctx.backend();
     let reach = token.api.as_ref().map(Reach::from).unwrap_or_default();
-    let places = match reach.create_in() {
-        None => return Ok("-".to_string()),
-        Some(CreateIn::Instance) => return Ok("any".to_string()),
-        Some(CreateIn::Own) => return Ok("own".to_string()),
-        Some(CreateIn::Listed(places)) => places,
-    };
+    match reach.create_in() {
+        None => Ok("-".to_string()),
+        Some(CreateIn::Instance) => Ok("any".to_string()),
+        Some(CreateIn::Own) => Ok("own".to_string()),
+        Some(CreateIn::Listed(places)) => names_of(ctx, token, places).await,
+    }
+}
+
+/// Whose packages `token` reaches, for the table: `own` or the namespaces it is
+/// kept to.
+async fn packages_of(ctx: &AppContext, token: &PersonalAccessToken) -> Result<String> {
+    let reach = token.api.as_ref().map(Reach::from).unwrap_or_default();
+    match reach.packages_in() {
+        None => Ok("-".to_string()),
+        Some(Within::Own) => Ok("own".to_string()),
+        Some(Within::Listed(places)) => names_of(ctx, token, places).await,
+    }
+}
+
+/// The names of `places`, one that is gone by its uid.
+async fn names_of(ctx: &AppContext, token: &PersonalAccessToken, places: &BTreeSet<Uid>) -> Result<String> {
+    let backend = ctx.backend();
     let mut names = Vec::with_capacity(places.len());
     for uid in places {
         let name = if *uid == token.owner_uid {
@@ -384,7 +446,7 @@ async fn creates_in(ctx: &AppContext, token: &PersonalAccessToken) -> Result<Str
 async fn list(ctx: &AppContext, user: &User) -> Result<()> {
     let backend = ctx.backend();
     let tokens = access::list_tokens_for_owner(backend.as_ref(), &ctx.cipher, &user.uid).await?;
-    println!("uid\tkind\tlabel\tscopes\trepos\tcreated\texpires\tlast_used\tcreates_in"); // stdout: the table is the CLI's answer
+    println!("uid\tkind\tlabel\tscopes\trepos\tcreated\texpires\tlast_used\tcreates_in\tpackages_in"); // stdout: the table is the CLI's answer
     for token in tokens {
         let mut repos = Vec::with_capacity(token.scopes.len());
         for (uid, permission) in &token.scopes {
@@ -400,7 +462,7 @@ async fn list(ctx: &AppContext, user: &User) -> Result<()> {
         let stamp = |at: &Option<String>| at.clone().unwrap_or_else(|| "never".to_string());
         // stdout, not tracing, because the table is the CLI's answer
         println!(
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             token.uid,
             if scopes.is_some() { "api" } else { "git" },
             token.label,
@@ -414,6 +476,7 @@ async fn list(ctx: &AppContext, user: &User) -> Result<()> {
             stamp(&token.expires_at),
             stamp(&token.last_used_at),
             creates_in(ctx, &token).await?,
+            packages_of(ctx, &token).await?,
         );
     }
     Ok(())
