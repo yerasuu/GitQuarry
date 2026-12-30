@@ -1,5 +1,6 @@
 //! How long an expired token is kept, and what is left of it afterwards.
 
+use super::auth_token_copies::archived_requests;
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::pat::sweep_expired;
@@ -38,13 +39,15 @@ impl Env {
     }
 
     /// Every key under `.conf/` that names `token` or the hash of its secret, but for
-    /// the records s3db keeps of every delete, which hold a time and nothing deleted.
+    /// its archived trail and the records s3db keeps of every delete, which hold a
+    /// time and nothing deleted.
     async fn left_of(&self, token: &PersonalAccessToken) -> Vec<String> {
         let mut keys = list_all_keys(self.ctx.latest_backend().as_ref(), ".conf/")
             .await
             .unwrap();
         keys.retain(|key| key.contains(token.uid.as_str()) || key.contains(&token.token_hash));
-        keys.retain(|key| !key.contains("/.deleted/"));
+        let archived_trail = format!(".conf/index/pat-audit/{}/.history/", token.uid);
+        keys.retain(|key| !key.contains("/.deleted/") && !key.starts_with(&archived_trail));
         keys
     }
 
@@ -80,6 +83,7 @@ async fn the_sweep_deletes_what_expired_ninety_days_ago_and_nothing_newer() {
     }
     let event = TokenEvent {
         action: "contents.commit".to_string(),
+        request_id: Some("only-here".to_string()),
         ..TokenEvent::default()
     };
     token_audit::record(env.ctx.backend().as_ref(), &env.ctx.cipher, &old.uid, event).await;
@@ -91,6 +95,7 @@ async fn the_sweep_deletes_what_expired_ninety_days_ago_and_nothing_newer() {
     assert_eq!(env.listed().await, BTreeSet::from(kept));
     let left = env.left_of(old).await;
     assert!(left.is_empty(), "{left:?}");
+    assert_eq!(archived_requests(&env.ctx, &old.uid).await, ["only-here"]);
     let trail = env.expirations().await;
     let [entry] = trail.as_slice() else {
         panic!("{trail:?}");

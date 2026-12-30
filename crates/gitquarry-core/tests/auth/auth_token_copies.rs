@@ -24,6 +24,19 @@ fn index(kind: &str, scope: &Uid) -> Collection {
     Collection::new_owned(format!(".conf/index/{kind}/{scope}")).without_history()
 }
 
+/// The `Idempotency-Key` of each event archived of the trail of `token`.
+pub(crate) async fn archived_requests(ctx: &AppContext, token: &Uid) -> Vec<String> {
+    let (backend, trail) = (ctx.latest_backend(), index("pat-audit", token));
+    let mut requests = Vec::new();
+    for name in trail.list_deleted_names(backend.as_ref()).await.unwrap() {
+        for version in trail.list_versions(backend.as_ref(), &name).await.unwrap() {
+            let event = trail.get_version::<TokenEvent>(backend.as_ref(), &ctx.cipher, &name, &version);
+            requests.extend(event.await.unwrap().unwrap().request_id);
+        }
+    }
+    requests
+}
+
 impl Env {
     async fn new(dir: &Path) -> Env {
         let ctx = gitquarry_test_support::ctx(dir);
@@ -334,4 +347,39 @@ async fn a_time_left_without_its_copy_goes_too() {
     assert_eq!(found.copies(), 2);
     let _ = found.purge(env.backend(), &env.ctx.cipher, "root").await.unwrap();
     assert!(!env.keys().await.iter().any(|key| is_index_copy_of(key, &gone)));
+}
+
+/// What is in it is nowhere else (#1515).
+#[tokio::test]
+async fn revoking_a_token_archives_its_trail_and_none_of_its_index_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path()).await;
+    let token = git_tokens(&env.ctx, &env.alice, &env.app, 1).await.remove(0);
+    let created = index("pat-created", &token.uid);
+    let put = created.put(env.backend(), &env.ctx.cipher, env.app.as_str(), &(), None);
+    assert_eq!(put.await.unwrap(), Cas::Ok);
+    for request in ["first", "second"] {
+        let event = TokenEvent {
+            action: "contents.commit".to_string(),
+            request_id: Some(request.to_string()),
+            ..TokenEvent::default()
+        };
+        token_audit::record(env.backend(), &env.ctx.cipher, &token.uid, event).await;
+    }
+
+    pat::revoke(&env.ctx, &env.alice, token.uid.as_str(), false)
+        .await
+        .unwrap();
+
+    let (live, _) = token_audit::page_names(env.backend(), &token.uid, None, 10)
+        .await
+        .unwrap();
+    assert!(live.is_empty(), "{live:?}");
+    let mut requests = archived_requests(&env.ctx, &token.uid).await;
+    requests.sort();
+    assert_eq!(requests, ["first", "second"]);
+    let keys = env.keys().await;
+    assert!(!keys.iter().any(|key| is_index_copy_of(key, &token.uid)), "{keys:?}");
+    let found = env.find().await;
+    assert_eq!((found.copies(), found.trail_events), (0, 2));
 }

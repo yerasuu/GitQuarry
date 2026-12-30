@@ -58,7 +58,7 @@ pub enum Class {
     /// gets its own retention instead of the replica's never-prune rule —
     /// and each API token's copy of its own events,
     /// `.conf/index/pat-audit/<token_uid>/*` (`storage::token_audit`), which
-    /// that retention does not reach: it is pruned by revoking the token.
+    /// that retention does not reach: revoking the token archives it.
     Audit,
     /// Caches and indexes that can be regenerated from the classes above:
     /// per-repo search and issue indexes, the commit-signature cache, and

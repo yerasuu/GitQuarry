@@ -144,7 +144,8 @@ is damaged, the command stops with an error and deletes nothing. It is refused
 on a backup's replica. Don't run it with `--apply` while a backup is being
 restored into the bucket.
 
-The copies of a revoked token's own audit trail
+A personal access token's own audit trail is archived when the token is revoked
+or, 90 days after it expired, deleted. Those copies
 (`.conf/index/pat-audit/<token uid>/.history/`) are counted and never deleted:
 they are the only place with the `Idempotency-Key` of each write and, for writes
 from before the audit log named the token, with which token made them.
