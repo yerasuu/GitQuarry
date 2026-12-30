@@ -9,11 +9,16 @@
 //! No username in the URL: always the logged-in session's own tokens,
 //! resolved server-side, same as every other `/_account/*` section — see
 //! `crate::webui::account_settings_page`'s own doc comment.
+//!
+//! [`authorize`] is the page that approves `gq auth login --web`, and
+//! [`handover`] what `gq` itself calls.
 
+pub(crate) mod authorize;
 mod catalogue;
 mod draft;
 mod editing;
 mod form;
+pub(crate) mod handover;
 mod places;
 mod plan;
 mod presets;

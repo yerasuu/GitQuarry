@@ -33,7 +33,7 @@ pub(super) fn shown(value: &str) -> Option<&str> {
 /// 90 days where the maximum allows them, then the maximum itself or, with
 /// none, no expiry, then a custom number of days, which always wins over the
 /// choice. `form`'s own choice is selected again.
-fn lifetime_field(form: &PatForm, max: Option<u32>, unset: &str, hint: &str, locale: Locale) -> Html {
+pub(super) fn lifetime_field(form: &PatForm, max: Option<u32>, unset: &str, hint: &str, locale: Locale) -> Html {
     let presets = [30, DEFAULT_LIFETIME_DAYS];
     html! {
         (field(Some("pat-lifetime"), &t::lifetime_label(locale), Some(hint), html! {
@@ -61,7 +61,7 @@ fn lifetime_field(form: &PatForm, max: Option<u32>, unset: &str, hint: &str, loc
 
 /// What leaving the lifetime of a new token alone gives it. Which default
 /// applies depends on the permissions chosen.
-fn default_lifetime(maxima: Maxima, locale: Locale) -> String {
+pub(super) fn default_lifetime(maxima: Maxima, locale: Locale) -> String {
     let default = maxima
         .any
         .map_or(DEFAULT_LIFETIME_DAYS, |max| max.min(DEFAULT_LIFETIME_DAYS));
@@ -159,7 +159,7 @@ impl Page<'_> {
     }
 
     /// Where the viewer confirms who they are; `hint` says what for.
-    fn identity(&self, hint: &str) -> Html {
+    pub(super) fn identity(&self, hint: &str) -> Html {
         let (locale, means) = (self.locale, self.means);
         if means.secret {
             return field(
@@ -186,7 +186,7 @@ impl Page<'_> {
         )
     }
 
-    fn label(&self) -> Html {
+    pub(super) fn label(&self) -> Html {
         let locale = self.locale;
         field(
             Some("pat-label"),
@@ -198,11 +198,11 @@ impl Page<'_> {
         )
     }
 
-    fn admin_warning(&self) -> Html {
+    pub(super) fn admin_warning(&self) -> Html {
         html! { p class="alert alert-warn wide admin-scopes-warning api-only" { (t::admin_scopes_warning(self.locale)) } }
     }
 
-    fn preview_button(&self) -> Html {
+    pub(super) fn preview_button(&self) -> Html {
         html! {
             button type="submit" name="preview" value="page" class="secondary" data-pat-preview { (t::preview_button(self.locale)) }
         }

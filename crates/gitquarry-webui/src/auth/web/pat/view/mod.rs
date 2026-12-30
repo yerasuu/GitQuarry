@@ -2,12 +2,14 @@
 //! `style/pat.js` adds (the filter, more path rows, the summary as one types)
 //! is marked with `data-pat-*`.
 
+mod authorize;
 mod forms;
 mod permissions;
 mod selection;
 mod tokens;
 mod words;
 
+pub(super) use authorize::{Asking, ended};
 pub(super) use words::{permission_sentence, risk_badge, risk_words, tier_words};
 
 use super::Shown;

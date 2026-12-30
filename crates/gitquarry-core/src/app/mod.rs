@@ -109,6 +109,8 @@ pub struct AppContext {
     /// Failed-password-login tracker for `auth::web::login`'s local password
     /// form — see [`LoginAttempts`].
     pub login_attempts: LoginAttempts,
+    /// See [`crate::auth::gq_login`].
+    pub gq_logins: crate::auth::gq_login::GqLogins,
     /// Limits the nonexistent accounts one account may name — see
     /// [`crate::auth::username_lookups`].
     pub username_lookups: crate::auth::username_lookups::UsernameLookups,

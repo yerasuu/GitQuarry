@@ -198,7 +198,7 @@ pub(crate) use theme_pref::{effective_theme, handler_toggle_theme};
 
 use anyhow::{Context, Result};
 use axum::Router;
-use axum::extract::State;
+use axum::extract::{DefaultBodyLimit, State};
 use axum::response::Response;
 use axum::routing::{get, post};
 use axum::serve::ListenerExt;
@@ -471,7 +471,7 @@ fn license_routes() -> Router<Arc<AppContext>> {
 /// The browsing UI: every page, the web login, account and settings forms and
 /// what they load. Left out of [`router`] by `[web] enabled = false`, all but
 /// [`license_routes`], so a new route belongs here only if a browser is its
-/// one client.
+/// one client, or if it is of no use without one, as `gq auth login --web`.
 fn page_routes(ctx: &Arc<AppContext>) -> Router<Arc<AppContext>> {
     let app = Router::new()
         .merge(asset_routes())
@@ -573,6 +573,21 @@ fn page_routes(ctx: &Arc<AppContext>) -> Router<Arc<AppContext>> {
         .route(
             "/_account/pat",
             get(crate::auth::web::pat::handler_pat_get).post(crate::auth::web::pat::handler_pat_post),
+        )
+        .route(
+            "/_account/pat/authorize",
+            get(crate::auth::web::pat::authorize::handler_authorize_get)
+                .post(crate::auth::web::pat::authorize::handler_authorize_post),
+        )
+        .route(
+            "/_login/gq",
+            post(crate::auth::web::pat::handover::handler_start)
+                .layer(DefaultBodyLimit::max(crate::auth::web::pat::handover::MAX_BODY_BYTES)),
+        )
+        .route(
+            "/_login/gq/token",
+            post(crate::auth::web::pat::handover::handler_token)
+                .layer(DefaultBodyLimit::max(crate::auth::web::pat::handover::MAX_BODY_BYTES)),
         )
         .route(
             "/_account/favorites",
