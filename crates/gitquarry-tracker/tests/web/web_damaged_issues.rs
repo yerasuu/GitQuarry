@@ -314,7 +314,7 @@ async fn a_partly_built_marker_that_does_not_decrypt_is_left_in_place() {
     assert_eq!(around(&state, &target, 1).await, json!([[], [2], [], [3], 1]));
 }
 
-fn relations_of_one<'a>(parent: Option<u64>, blocked_by: &'a [u64]) -> RelationsEdit<'a> {
+fn relations_of_one(parent: Option<u64>, blocked_by: &[u64]) -> RelationsEdit<'_> {
     RelationsEdit {
         actor: "alice",
         is_moderator: true,
