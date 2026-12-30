@@ -7,6 +7,7 @@
 //! that takes the request and never replies holds the caller forever, and
 //! with it the caller's locks and every later pass of a periodic sweep.
 
+use crate::absent::AbsentIsFinal;
 use crate::driver::build_driver;
 use anyhow::{Context, Result, bail};
 use s3db::{AtomicBackend, Backend, BackendConfig, Cas, DeleteOutcome, ListPage, RangeBackend};
@@ -44,7 +45,8 @@ struct DeadlineBackend {
 /// instead of waiting for good. An upload is given the time its size needs, and
 /// a download goes on for as long as it keeps moving. Every binary opens its
 /// bucket here: s3db's own `build_backend` only bounds connecting, and its
-/// [`Backend::delete_cas`] fails on MinIO and R2.
+/// [`Backend::delete_cas`] fails on MinIO and R2. A read that finds no object
+/// is no sign of a bucket in trouble here, see [`AbsentIsFinal`].
 ///
 /// A local driver answers `as_any` as the `s3db` type it is, to be told apart
 /// by it, and has no deadline: a local disk has no peer that can go silent.
@@ -55,10 +57,11 @@ struct DeadlineBackend {
 /// asked of the bucket yet.
 pub fn open_bucket(cfg: &BackendConfig) -> Result<Arc<dyn Backend>> {
     let driver = build_driver(cfg)?;
-    Ok(match cfg {
+    let bounded = match cfg {
         BackendConfig::Local(_) => driver,
         _ => Arc::new(DeadlineBackend { inner: driver }),
-    })
+    };
+    Ok(Arc::new(AbsentIsFinal(bounded)))
 }
 
 async fn within<T>(limit: Duration, what: &str, key: &str, call: impl Future<Output = Result<T>>) -> Result<T> {

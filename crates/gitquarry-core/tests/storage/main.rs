@@ -10,6 +10,7 @@ mod migrations_compat;
 mod migrations_live_writes;
 mod migrations_phases;
 mod migrations_reader_floor;
+mod missing_objects;
 mod release_data;
 mod release_trash;
 mod release_trash_race;
