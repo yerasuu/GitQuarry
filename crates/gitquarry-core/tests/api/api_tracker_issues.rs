@@ -482,6 +482,57 @@ async fn a_dry_run_checks_the_names_an_issue_is_given_as_the_write_does() {
     }
 }
 
+/// Filing took only title, body, priority, kind and parent (#1432).
+#[tokio::test]
+async fn an_issue_is_filed_with_all_its_fields_or_not_at_all() {
+    let fx = fixture(true).await;
+    let alice = fx.token("alice", &[ApiScope::TrackerWrite]).await;
+    let resolved = fx.ctx.resolve_repo("alice/proj").await.unwrap().unwrap();
+    let _ = gitquarry_core::domain::repo::set_labels(&fx.ctx, &resolved, "bug:#ff0000")
+        .await
+        .unwrap();
+    let link = fx.ctx.tracker.as_ref().unwrap();
+    for title in ["open", "closed"] {
+        gitquarry_core::tracker_client::create_milestone(link, &fx.repo, title, "", "", "")
+            .await
+            .unwrap();
+    }
+    gitquarry_core::tracker_client::close_milestone(link, &fx.repo, 2)
+        .await
+        .unwrap();
+
+    let many = |count: usize| (0..count).map(|i| format!("n{i}")).collect::<Vec<_>>();
+    for input in [
+        json!({ "title": "x", "labels": ["bug", "nope"] }),
+        json!({ "title": "x", "labels": many(33) }),
+        json!({ "title": "x", "assignees": ["eve"] }),
+        json!({ "title": "x", "assignees": many(17) }),
+        json!({ "title": "x", "milestone": 9 }),
+        json!({ "title": "x", "milestone": 2 }),
+        json!({ "title": "x", "estimate": 1001 }),
+    ] {
+        let dry = fx.post("/issues?dry_run=true", &alice, input.clone()).await;
+        let refused = fx.post("/issues", &alice, input.clone()).await;
+        assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{input}: {}", refused.body);
+        assert_eq!(dry.status, refused.status, "{input}: {}", dry.body);
+    }
+    assert!(numbers(&fx.get("/issues", &alice).await).is_empty());
+
+    let input = json!({
+        "title": "x", "labels": [" bug", "bug"], "assignees": ["bob", "bob"], "milestone": 1, "estimate": 5,
+    });
+    let dry = fx.post("/issues?dry_run=true", &alice, input.clone()).await;
+    let written = fx.post("/issues", &alice, input).await;
+    assert_eq!(written.status, StatusCode::CREATED, "{}", written.body);
+    let (dry, written) = (json(&dry), json(&written));
+    for field in ["labels", "assignees", "milestone", "estimate"] {
+        assert_eq!(dry[field], written[field], "{field}: {dry}");
+    }
+    assert_eq!(written["labels"], json!(["bug"]));
+    assert_eq!(written["assignees"], json!(["bob"]));
+    assert_eq!((&written["milestone"], &written["estimate"]), (&json!(1), &json!(5)));
+}
+
 /// The levels of the default kinds hold for an edit through the API as for one
 /// in the web, and a dry run foresees the refusal, word for word.
 #[tokio::test]

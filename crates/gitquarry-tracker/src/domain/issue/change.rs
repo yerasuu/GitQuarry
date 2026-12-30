@@ -5,7 +5,7 @@
 //! writes it back under one CAS, so it never overwrites a concurrent edit
 //! of the issue's other fields with a stale copy.
 
-use super::relations::{MAX_ESTIMATE, check_reparent};
+use super::relations::check_reparent;
 use super::{IssueFields, index, move_milestone_counts, validate_fields, workflow_states};
 use crate::domain::DomainError;
 use crate::i18n;
@@ -15,7 +15,7 @@ use crate::storage::milestones::{self, MilestoneStatus};
 use anyhow::{Result, bail};
 use gitquarry_i18n::Locale;
 use gitquarry_wire::time::now_stamp;
-use gitquarry_wire::tracker::{MAX_ISSUE_ASSIGNEES, MAX_ISSUE_LABELS};
+use gitquarry_wire::tracker::{MAX_ISSUE_ASSIGNEES, MAX_ISSUE_ESTIMATE, MAX_ISSUE_LABELS};
 use s3db::Cas;
 
 #[derive(Debug, Clone, Copy)]
@@ -98,8 +98,11 @@ pub async fn change(
             }
             None
         }
-        IssueChange::SetEstimate(Some(points)) if points > MAX_ESTIMATE => {
-            bail!(DomainError::Invalid(i18n::estimate_out_of_range(locale, MAX_ESTIMATE)));
+        IssueChange::SetEstimate(Some(points)) if points > MAX_ISSUE_ESTIMATE => {
+            bail!(DomainError::Invalid(i18n::estimate_out_of_range(
+                locale,
+                MAX_ISSUE_ESTIMATE
+            )));
         }
         IssueChange::RemoveLabel(_)
         | IssueChange::SetAssignee(_)
@@ -263,7 +266,7 @@ pub async fn change(
     Ok(cas)
 }
 
-async fn require_assignable(
+pub(super) async fn require_assignable(
     state: &TrackerState,
     target: &TrackerTarget,
     held: &[String],

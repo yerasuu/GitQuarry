@@ -4,7 +4,7 @@
 use super::fields::{FieldChoices, IssueField};
 use super::status_label;
 use crate::webui::flash::kept;
-use crate::webui::{PreEscaped, repo_link};
+use crate::webui::{PreEscaped, repo_link, url_encode};
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::issues as t;
 use gitquarry_wire::tracker::{IssueRefDto, IssueRelationsDto, IssueStatus, IssueSummary};
@@ -131,6 +131,9 @@ impl Subtasks<'_> {
                 (self.choices.select_under(self.issue.kind.as_deref(), locale))
                 input type="text" name="title" size="40" value=[kept("title")] required aria-label=(t::subtask_title_label(locale)) placeholder=(t::subtask_title_label(locale));
                 button type="submit" { (t::subtask_create_button(locale)) }
+                a id="subtask-all-fields" href=(format!("/{}?view=new_issue&parent={}", url_encode(self.repo_name), self.issue.number)) {
+                    (t::create_with_all_fields_link(locale))
+                }
             },
         )
     }

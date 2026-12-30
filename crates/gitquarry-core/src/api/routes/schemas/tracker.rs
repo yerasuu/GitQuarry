@@ -64,6 +64,10 @@ pub(super) fn tracker() -> Vec<(&'static str, Value)> {
                 "minimum": 1,
                 "description": "The issue of this repo to file it under; `null` for none. One that doesn't exist, or whose kind's level isn't above the new issue's, is refused and nothing is filed.",
             },
+            "labels": { "type": "array", "items": text(), "description": "Of the repo's labels; one it doesn't have files nothing." },
+            "assignees": { "type": "array", "items": text(), "description": "Usernames of accounts with access to the repo; any other files nothing." },
+            "milestone": { "type": ["integer", "null"], "minimum": 1, "description": "An open milestone of the repo; `null` for none." },
+            "estimate": { "type": ["integer", "null"], "minimum": 0, "maximum": 1000, "description": "Story points; `null` for none." },
         }),
     );
     let update = input(

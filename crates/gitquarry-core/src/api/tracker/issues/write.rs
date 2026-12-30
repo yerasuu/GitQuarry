@@ -15,7 +15,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use gitquarry_i18n::Locale;
 use gitquarry_wire::tracker::{
-    CloseReasonDto, CreateIssueRequest, EditIssueRequest, IssueStatus, IssueSummary, ParentChange,
+    CloseReasonDto, CreateIssueRequest, EditIssueRequest, IssueStatus, IssueSummary, MAX_ISSUE_ESTIMATE, ParentChange,
 };
 use serde::Deserialize;
 use std::sync::Arc;
@@ -58,20 +58,53 @@ fn parent(value: Option<u64>) -> Result<Option<u64>, ApiError> {
     Ok(value)
 }
 
+fn check_name(field: &str, name: &str) -> Result<(), ApiError> {
+    if name.trim().is_empty()
+        || name.len() > MAX_NAME_LEN
+        || name.contains(',')
+        || name.contains(|c: char| c.is_control())
+    {
+        return Err(ApiError::new(
+            ErrorCode::InvalidParameter,
+            format!("`{field}`: `{name}` is not a name"),
+        ));
+    }
+    Ok(())
+}
+
+/// `names`, each checked to be one name and kept once, as the tracker files
+/// them.
+fn names(field: &str, names: Vec<String>) -> Result<Vec<String>, ApiError> {
+    let mut kept = Vec::with_capacity(names.len());
+    for name in names {
+        check_name(field, &name)?;
+        // As an edit, which the tracker trims.
+        let name = name.trim().to_string();
+        if !kept.contains(&name) {
+            kept.push(name);
+        }
+    }
+    Ok(kept)
+}
+
+/// A milestone's number, `None` for none.
+fn milestone(value: Option<u64>) -> Result<Option<u64>, ApiError> {
+    if value == Some(0) {
+        return Err(ApiError::new(
+            ErrorCode::InvalidParameter,
+            "`milestone` must be a milestone's number, from 1",
+        ));
+    }
+    Ok(value)
+}
+
 /// `names` as the comma-separated field [`EditIssueRequest`] takes, each
 /// checked to be one name; `current` when not given.
 fn csv(field: &str, names: Option<Vec<String>>, current: &[String]) -> Result<String, ApiError> {
     let Some(names) = names else {
         return Ok(current.join(","));
     };
-    if let Some(bad) = names.iter().find(|n| {
-        n.trim().is_empty() || n.len() > MAX_NAME_LEN || n.contains(',') || n.contains(|c: char| c.is_control())
-    }) {
-        return Err(ApiError::new(
-            ErrorCode::InvalidParameter,
-            format!("`{field}`: `{bad}` is not a name"),
-        ));
-    }
+    names.iter().try_for_each(|name| check_name(field, name))?;
     Ok(names.join(","))
 }
 
@@ -84,6 +117,13 @@ pub(super) struct CreateInput {
     priority: Option<String>,
     kind: Option<String>,
     parent: Option<u64>,
+    #[serde(default)]
+    labels: Vec<String>,
+    /// Usernames.
+    #[serde(default)]
+    assignees: Vec<String>,
+    milestone: Option<u64>,
+    estimate: Option<u32>,
 }
 
 /// `POST /_api/v1/repos/{uid}/issues`: files an issue as the token's owner.
@@ -126,6 +166,14 @@ pub(super) async fn create_issue(
     } = w;
     let title = validate::validate_issue_title(&input.title).map_err(|e| invalid("title", &e))?;
     text("body", &input.body)?;
+    let labels = names("labels", input.labels)?;
+    let assignees = names("assignees", input.assignees)?;
+    if input.estimate.is_some_and(|points| points > MAX_ISSUE_ESTIMATE) {
+        return Err(ApiError::new(
+            ErrorCode::InvalidParameter,
+            format!("`estimate` must be from 0 to {MAX_ISSUE_ESTIMATE}"),
+        ));
+    }
     let req = CreateIssueRequest {
         title,
         body: input.body,
@@ -133,6 +181,10 @@ pub(super) async fn create_issue(
         priority: choice("priority", input.priority)?,
         kind: choice("kind", input.kind)?,
         parent: parent(input.parent)?,
+        labels,
+        assignees,
+        milestone: milestone(input.milestone)?,
+        estimate: input.estimate,
     };
     if mode == Mode::DryRun {
         let preview = IssueSummary {
@@ -142,9 +194,13 @@ pub(super) async fn create_issue(
             priority: req.priority,
             kind: req.kind,
             parent: req.parent,
+            labels: req.labels,
+            assignees: req.assignees,
+            milestone: req.milestone,
+            estimate: req.estimate,
             ..IssueSummary::default()
         };
-        check_create(gate, &preview, earlier).await?;
+        check_create(ctx, gate, &preview, earlier).await?;
         earlier.filed.push(preview.clone());
         return Ok(Json(gate.issue(headers, preview)).into_response());
     }
@@ -247,14 +303,8 @@ pub(super) async fn edit_issue(
     }
     let labels_csv = csv("labels", input.labels, &issue.labels)?;
     let assignees_csv = csv("assignees", input.assignees, &issue.assignees)?;
-    if let Some(milestone) = input.milestone {
-        if milestone == Some(0) {
-            return Err(ApiError::new(
-                ErrorCode::InvalidParameter,
-                "`milestone` must be a milestone's number, from 1",
-            ));
-        }
-        issue.milestone = milestone;
+    if let Some(number) = input.milestone {
+        issue.milestone = milestone(number)?;
     }
     if let Some(priority) = input.priority {
         issue.priority = choice("priority", priority)?;

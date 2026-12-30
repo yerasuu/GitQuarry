@@ -15,6 +15,9 @@ pub const MAX_ISSUE_LABELS: usize = 32;
 /// can make.
 pub const MAX_ISSUE_ASSIGNEES: usize = 16;
 
+/// Most story points an issue can be estimated at.
+pub const MAX_ISSUE_ESTIMATE: u32 = 1000;
+
 /// How far any walk up an issue's chain of parents goes, and so how deep a
 /// parent may already sit when an issue is put under it.
 pub const MAX_ISSUE_PARENT_DEPTH: usize = 32;
@@ -309,7 +312,9 @@ pub struct IssueCommentDto {
     pub version: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Everything an issue is filed with, in one write: all of it is accepted or
+/// nothing is filed.
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct CreateIssueRequest {
     pub title: String,
     pub body: String,
@@ -320,6 +325,14 @@ pub struct CreateIssueRequest {
     pub kind: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assignees: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub milestone: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate: Option<u32>,
 }
 
 /// `POST /_internal/issues/{number}/close`: the same already-decided

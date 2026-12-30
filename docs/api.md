@@ -568,7 +568,7 @@ request field can name another one.
 | Request | What it does |
 | --- | --- |
 | `GET /_api/v1/repos/{uid}/tracker` | Whether the tracker answers, and the token's `permission` and `can` (`read`, `write`) there (`issues:read`) |
-| `GET`, `POST /_api/v1/repos/{uid}/issues` | List issues (`?q=`, `?status=`), file one `{title, body, priority, kind, parent}` (below) |
+| `GET`, `POST /_api/v1/repos/{uid}/issues` | List issues (`?q=`, `?status=`), file one `{title, body, priority, kind, parent, labels, assignees, milestone, estimate}`, all but `title` optional and filed in one write (below) |
 | `GET`, `PATCH /_api/v1/repos/{uid}/issues/{number}` | One issue; edit its title, body, labels, assignees, milestone, priority, kind and parent (below) |
 | `GET /_api/v1/repos/{uid}/issues/kinds` | The repo's issue kinds, `{"kinds": [{id, name, level}]}` (`issues:read`) |
 | `POST /_api/v1/repos/{uid}/issues/{number}/{close,reopen}` | Close or reopen it |

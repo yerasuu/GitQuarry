@@ -75,19 +75,22 @@ impl<'a> FieldChoices<'a> {
         self.kinds_under(parent).next().is_some()
     }
 
-    /// The kinds that may hang under an issue of kind `parent`, as a `<select>`
-    /// named `kind`. Starts on the highest level below the parent's, or on
-    /// "none" when the parent has no level.
-    pub(super) fn select_under(&self, parent: Option<&str>, locale: Locale) -> Html {
+    /// The highest level below `parent`'s; `None` when `parent` has no level.
+    pub(super) fn default_under<'b>(&'b self, parent: Option<&'b str>) -> Option<&'b str> {
         let parent_has_level = self
             .kinds
             .iter()
             .any(|kind| Some(kind.id.as_str()) == parent && kind.level.is_some());
-        let selected = self
-            .kinds_under(parent)
+        self.kinds_under(parent)
             .filter(|kind| parent_has_level && kind.level.is_some())
             .min_by_key(|kind| kind.level)
-            .map(|kind| kind.id.as_str());
+            .map(|kind| kind.id.as_str())
+    }
+
+    /// The kinds that may hang under an issue of kind `parent`, as a `<select>`
+    /// named `kind`, starting on [`Self::default_under`] or "none".
+    pub(super) fn select_under(&self, parent: Option<&str>, locale: Locale) -> Html {
+        let selected = self.default_under(parent);
         html! {
             select name="kind" aria-label=(t::kind_label(locale)) {
                 option value="" selected[selected.is_none()] { (t::no_choice_option(locale)) }

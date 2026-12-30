@@ -25,6 +25,7 @@ async fn file(
         author: "alice",
         fields: IssueFields { priority: None, kind },
         parent,
+        ..NewIssue::default()
     };
     create_issue(state, target, new, Locale::En).await
 }

@@ -57,6 +57,13 @@ msg!(new_issue_button() { Locale::Es => "nueva tarea", Locale::En => "new task" 
 msg!(title_label() { Locale::Es => "título", Locale::En => "title" });
 msg!(body_label() { Locale::Es => "descripción", Locale::En => "description" });
 msg!(create_issue_button() { Locale::Es => "crear tarea", Locale::En => "create task" });
+msg!(create_another_button() { Locale::Es => "crear y añadir otra", Locale::En => "create and add another" });
+msg!(create_with_all_fields_link() { Locale::Es => "con todos los campos", Locale::En => "with all fields" });
+msg!(assign_me_label() { Locale::Es => "asignármela", Locale::En => "assign to me" });
+msg!(issue_created_notice(number: u64) {
+    Locale::Es => "creada la tarea #{number}",
+    Locale::En => "created task #{number}",
+});
 
 msg!(opened_by_prefix() { Locale::Es => "abierta por ", Locale::En => "opened by " });
 msg!(closed_by_prefix() { Locale::Es => "cerrada por ", Locale::En => "closed by " });

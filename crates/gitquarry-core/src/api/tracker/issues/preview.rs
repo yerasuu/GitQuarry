@@ -216,9 +216,15 @@ fn unnumbered_level_refused(child: &IssueSummary, parent: u64, parent_kind: &str
 /// # Errors
 ///
 /// `invalid_parameter` for the first one found; a failed read of the repo's
-/// config or of an issue above.
-pub(super) async fn check_create(gate: &Gate<'_>, issue: &IssueSummary, earlier: &Previewed) -> Result<(), ApiError> {
+/// config, an account, the milestone or an issue above.
+pub(super) async fn check_create(
+    ctx: &AppContext,
+    gate: &Gate<'_>,
+    issue: &IssueSummary,
+    earlier: &Previewed,
+) -> Result<(), ApiError> {
     let nothing = IssueSummary::default();
+    check_names(ctx, gate, issue, &nothing).await?;
     check_choices(gate, issue, &nothing).await?;
     check_parent(gate, issue, &nothing, earlier).await?;
     let (Some(kind), Some(number)) = (&issue.kind, issue.parent) else {
@@ -252,6 +258,19 @@ pub(super) async fn check_edit(
     issue: &IssueSummary,
     current: &IssueSummary,
     earlier: &Previewed,
+) -> Result<(), ApiError> {
+    check_names(ctx, gate, issue, current).await?;
+    check_parent(gate, issue, current, earlier).await?;
+    check_choices(gate, issue, current).await?;
+    check_levels(gate, issue, current, earlier).await
+}
+
+/// The labels, assignees and milestone of [`check_edit`].
+async fn check_names(
+    ctx: &AppContext,
+    gate: &Gate<'_>,
+    issue: &IssueSummary,
+    current: &IssueSummary,
 ) -> Result<(), ApiError> {
     if issue.labels.len() > MAX_ISSUE_LABELS {
         return Err(refused(format!("too many labels (max {MAX_ISSUE_LABELS})")));
@@ -293,7 +312,5 @@ pub(super) async fn check_edit(
             milestone.number,
         )));
     }
-    check_parent(gate, issue, current, earlier).await?;
-    check_choices(gate, issue, current).await?;
-    check_levels(gate, issue, current, earlier).await
+    Ok(())
 }

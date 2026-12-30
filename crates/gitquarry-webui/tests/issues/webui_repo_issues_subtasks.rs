@@ -17,6 +17,7 @@ async fn file(f: &TrackerFixture, title: &str, author: &str, kind: Option<&str>,
         author,
         fields: IssueFields { priority: None, kind },
         parent,
+        ..NewIssue::default()
     };
     issue::create_issue(&f.tracker, &f.target, new, Locale::En)
         .await

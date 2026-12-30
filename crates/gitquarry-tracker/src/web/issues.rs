@@ -174,6 +174,10 @@ pub(super) async fn handler_issue_create(
             kind: req.kind.as_deref(),
         },
         parent: req.parent,
+        labels: &req.labels,
+        assignees: &req.assignees,
+        milestone: req.milestone,
+        estimate: req.estimate,
     };
     match issue::create_issue(&state, &target, new, API_LOCALE).await {
         Ok(issue) => Json(issue_summary(issue, &states)).into_response(),

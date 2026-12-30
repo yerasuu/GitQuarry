@@ -81,7 +81,20 @@ details.dropdown.issue-more summary::after { content: none; }
                            margin-left: 0.6rem; padding-left: 0.8rem; }
 .issue-event p { margin: 0.2rem 0; }
 .event-run .issue-event { border-left: none; margin-left: 0; }
+/* New-issue page: the buttons sit under the text, not under the taller side
+   column, so they have an area of their own. */
+.issue-new { grid-template-areas: "head head" "main side" "buttons side"; grid-template-rows: auto auto 1fr; }
+.issue-new-buttons { grid-area: buttons; display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 0.4rem 0; }
+.issue-new .field { max-width: none; }
+.issue-new fieldset.field { border: none; padding: 0; margin-inline: 0; min-width: 0; }
+.issue-new .issue-title-input, .issue-new .issue-sidebar select, .issue-new .issue-sidebar input:not([type="checkbox"]),
+#content .issue-new textarea { width: 100%; max-width: none; box-sizing: border-box; }
+.issue-check { display: flex; align-items: center; gap: 0.4rem; font-weight: normal; }
+#content .issue-new .issue-title-input { margin-top: 0; }
+
 @media (max-width: 900px) {
+  /* Title and text first: the fields are optional here. */
+  .issue-layout.issue-new { grid-template-areas: "head" "main" "side" "buttons"; grid-template-rows: auto; }
   /* A single `minmax(0, …)` track: the subtask form's inputs are wider than a
      phone and would otherwise size the column. */
   .issue-layout { grid-template-columns: minmax(0, 1fr); grid-template-areas: "head" "side" "main"; }

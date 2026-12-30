@@ -64,6 +64,7 @@ pub(crate) async fn handler_subtask_create_post(
         title: form.title,
         body: String::new(),
         actor: me.username,
+        ..CreateIssueRequest::default()
     };
     let issue = tracker_client::create_issue(tracker, &resolved.uid, &request)
         .await

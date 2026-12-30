@@ -11,9 +11,7 @@
 //! this crate (`docs/tracker-binary-split-concept.md`).
 
 use crate::auth::web::login;
-use crate::webui::PreEscaped;
-use crate::webui::repo::composer;
-use crate::webui::{AppError, csrf_field, url_encode};
+use crate::webui::AppError;
 use axum::http::HeaderMap;
 use detail::render_issue_actions;
 pub(in crate::webui::repo) use fields::{FieldChoices, IssueField};
@@ -23,14 +21,13 @@ use gitquarry_core::storage::entities::RepoConfig;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::issues as t;
 use gitquarry_wire::tracker::{IssueStatus, IssueSummary};
-use maud::{Html, html};
 use subtasks::open_children;
-use templates::NewIssueTemplates;
 
 mod detail;
 mod fields;
 mod linked_merges;
 mod list;
+mod new;
 mod saved_filters;
 mod shortcuts;
 mod sidebar;
@@ -41,6 +38,8 @@ mod when;
 pub(in crate::webui::repo) use detail::render_mentioned_in;
 pub use detail::{IssueView, render_issue_detail};
 pub use list::{IssueListQuery, render_issues_list};
+pub(in crate::webui::repo) use new::default_kind_under;
+pub use new::{NewIssueDraft, NewIssuePage, open_milestones, render_new_issue_form};
 
 fn tracker_unavailable(locale: Locale) -> AppError {
     AppError::service_unavailable(anyhow::anyhow!(
@@ -79,90 +78,6 @@ fn status_badge_class(status: IssueStatus) -> &'static str {
         IssueStatus::Open => "badge ok",
         IssueStatus::Closed => "badge",
     }
-}
-
-/// A GET form (linkable/bookmarkable, unlike the settings tab's POST
-/// forms) — same shape as `pulls::render_new_pull_form`, minus the
-/// branch-picking fields an issue has no use for.
-/// `templates` carries `ISSUE_TEMPLATE.md`'s content from the repo's default
-/// branch, if the file exists, and the `.gitquarry/ISSUE_TEMPLATE/*.md`
-/// choices with the one picked: either pre-fills the body textarea (the picked
-/// one also the title), editable/clearable before submit like any other
-/// pre-filled form field, never enforced at the handler.
-/// `draft` is the submitted values to redisplay after a rejected
-/// `POST /_issues` (empty title, unknown priority, ...) — all empty for the
-/// plain GET landing, same shape `template` already prefilled `body` with
-/// before the form could fail. `error`, if `Some`, is that rejection's
-/// message.
-pub fn render_new_issue_form(
-    repo_name: &str,
-    templates: &NewIssueTemplates<'_>,
-    draft: &NewIssueDraft<'_>,
-    config: &RepoConfig,
-    error: Option<&str>,
-    headers: &HeaderMap,
-    locale: Locale,
-) -> Html {
-    let NewIssueDraft {
-        title,
-        body,
-        priority,
-        kind,
-    } = *draft;
-    let choices = FieldChoices::new(config);
-    let prefill = templates
-        .selected
-        .map(|t| t.body.as_str())
-        .or(templates.legacy)
-        .unwrap_or("");
-    let title = match (title.is_empty(), templates.selected.and_then(|t| t.title.as_deref())) {
-        (true, Some(prefix)) => prefix,
-        _ => title,
-    };
-    html! {
-        h2 class="tracker-title" { (t::new_issue_heading(locale)) }
-        @if !templates.list.is_empty() {
-            p id="issue-template-select" {
-                (t::issue_template_label(locale))
-                @for template in templates.list {
-                    " "
-                    a id=(format!("issue-template-{}", template.id))
-                        class=(if templates.selected.is_some_and(|s| s.id == template.id) { "btn active" } else { "btn" })
-                        href=(format!("/{}?view=new_issue&template={}", url_encode(repo_name), url_encode(&template.id)))
-                        title=[template.about.as_deref()] { (template.name) }
-                }
-            }
-        }
-        @if let Some(msg) = error {
-            p class="alert alert-err" role="alert" { (msg) }
-        }
-        form method="post" action="/_issues" {
-            (PreEscaped(csrf_field(headers)))
-            input type="hidden" name="repo" value=(repo_name);
-            div class="field" {
-                label for="issue-title" { (t::title_label(locale)) }
-                input id="issue-title" name="title" size="40" value=(title);
-            }
-            div class="field" {
-                label for="issue-body" { (t::body_label(locale)) }
-                (composer::composer_textarea("issue-body", "body", repo_name, if body.is_empty() { prefill } else { body }))
-            }
-            (choices.select(IssueField::Priority, "issue", priority, locale))
-            (choices.select(IssueField::Kind, "issue", kind, locale))
-            p { button type="submit" { (t::create_issue_button(locale)) } }
-        }
-        (shortcuts::help_panel(repo_name, shortcuts::Shortcuts { new: true, search: false, edit: false }, locale))
-        (composer::composer_script(locale))
-    }
-}
-
-/// What the new-issue form shows filled in.
-#[derive(Default, Clone, Copy)]
-pub struct NewIssueDraft<'a> {
-    pub title: &'a str,
-    pub body: &'a str,
-    pub priority: Option<&'a str>,
-    pub kind: Option<&'a str>,
 }
 
 /// `true` if the current session can edit/close/reopen this issue: its own

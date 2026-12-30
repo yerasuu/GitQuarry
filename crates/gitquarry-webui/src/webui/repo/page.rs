@@ -11,7 +11,8 @@ use super::commit::render_commit;
 use super::compare::render_compare;
 #[cfg(feature = "tracker")]
 use super::issues::{
-    IssueListQuery, IssueView, NewIssueDraft, render_issue_detail, render_issues_list, render_new_issue_form,
+    IssueListQuery, IssueView, NewIssueDraft, NewIssuePage, default_kind_under, open_milestones, render_issue_detail,
+    render_issues_list, render_new_issue_form,
 };
 use super::log::render_log;
 use super::merges::{NewMergeFormValues, render_merge_detail, render_merges_list, render_new_merge_form};
@@ -429,20 +430,39 @@ async fn render_tracker_view_inner(view: &str, a: RepoViewArgs<'_>) -> Result<St
                 .filter(|id| super::issues::templates::valid_id(id))
                 .and_then(|id| templates.list.iter().find(|t| t.id == *id));
             let (config, _etag) = a.resolved.remote.get_repo_config().await?;
-            Ok(render_new_issue_form(
-                a.name,
-                &super::issues::templates::NewIssueTemplates {
+            let (milestones, unreadable_milestones) = open_milestones(a.ctx, a.resolved).await?;
+            let param = |name: &str| a.params.get(name).map(String::as_str).filter(|v| !v.is_empty());
+            let parent = param("parent").and_then(|raw| raw.parse::<u64>().ok());
+            let mut kind = param("kind").map(str::to_string);
+            if kind.is_none()
+                && let (Some(number), Some(tracker)) = (parent, &a.ctx.tracker)
+                // Only picks what the form starts on: the parent is checked when
+                // it is filed.
+                && let Ok(Some(parent)) = crate::webui::tracker_client::get_issue(tracker, &a.resolved.uid, number).await
+            {
+                kind = default_kind_under(&config, parent.kind.as_deref());
+            }
+            let parent = parent.map(|n| n.to_string()).unwrap_or_default();
+            let page = NewIssuePage {
+                repo_name: a.name,
+                templates: &super::issues::templates::NewIssueTemplates {
                     legacy: templates.legacy.as_deref(),
                     list: &templates.list,
                     selected,
                 },
-                &NewIssueDraft::default(),
-                &config,
-                None,
-                a.headers,
-                a.locale,
-            )
-            .into_string())
+                draft: NewIssueDraft {
+                    kind: kind.as_deref(),
+                    parent: &parent,
+                    milestone: param("milestone").and_then(|raw| raw.parse().ok()),
+                    ..NewIssueDraft::default()
+                },
+                config: &config,
+                milestones: &milestones,
+                unreadable_milestones,
+                logged_in: login::current_user(a.ctx, a.headers).await.is_some(),
+                error: None,
+            };
+            Ok(render_new_issue_form(&page, a.headers, a.locale).into_string())
         }
         "milestone" => {
             let number = require_number(a.params, a.locale)?;

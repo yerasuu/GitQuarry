@@ -9,7 +9,7 @@ use crate::storage::issues::{self, IssueMeta};
 use anyhow::{Result, bail};
 use gitquarry_i18n::Locale;
 use gitquarry_wire::time::now_stamp;
-use gitquarry_wire::tracker::MAX_ISSUE_PARENT_DEPTH;
+use gitquarry_wire::tracker::{MAX_ISSUE_ESTIMATE, MAX_ISSUE_PARENT_DEPTH};
 use gitquarry_wire::without_contents;
 use s3db::Cas;
 use std::collections::hash_map::Entry;
@@ -26,8 +26,6 @@ pub(super) use view::{issue_ref, with_around};
 /// Per list. Every entry is a link on two issue pages and a mirror write
 /// when saved, so the cap bounds both.
 const MAX_DEPENDENCIES: usize = 50;
-
-pub(super) const MAX_ESTIMATE: u32 = 1000;
 
 /// Same bound as the issue counter's (`storage::issues`).
 const MIRROR_MAX_RETRIES: u32 = 8;
@@ -468,8 +466,11 @@ pub async fn edit_relations(
     edit: RelationsEdit<'_>,
     locale: Locale,
 ) -> Result<Cas> {
-    if edit.estimate.is_some_and(|points| points > MAX_ESTIMATE) {
-        bail!(DomainError::Invalid(i18n::estimate_out_of_range(locale, MAX_ESTIMATE)));
+    if edit.estimate.is_some_and(|points| points > MAX_ISSUE_ESTIMATE) {
+        bail!(DomainError::Invalid(i18n::estimate_out_of_range(
+            locale,
+            MAX_ISSUE_ESTIMATE
+        )));
     }
     if edit.parent == Some(number) {
         bail!(DomainError::Invalid(i18n::relation_to_itself(locale)));

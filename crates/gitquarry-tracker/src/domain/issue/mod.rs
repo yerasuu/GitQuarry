@@ -13,7 +13,9 @@ use crate::storage::milestones::{self, MilestoneStatus};
 use anyhow::{Context, Result, bail};
 use gitquarry_i18n::Locale;
 use gitquarry_wire::time::now_stamp;
-use gitquarry_wire::tracker::{IssueFieldIdsInUse, MAX_ISSUE_ASSIGNEES, MAX_ISSUE_LABELS, ParentChange, WorkflowState};
+use gitquarry_wire::tracker::{
+    IssueFieldIdsInUse, MAX_ISSUE_ASSIGNEES, MAX_ISSUE_ESTIMATE, MAX_ISSUE_LABELS, ParentChange, WorkflowState,
+};
 use s3db::Cas;
 use std::collections::BTreeSet;
 
@@ -152,11 +154,12 @@ pub async fn create_with_fields(
         body,
         author,
         fields,
-        parent: None,
+        ..NewIssue::default()
     };
     create_issue(state, target, new, locale).await
 }
 
+#[derive(Default)]
 pub struct NewIssue<'a> {
     pub title: &'a str,
     pub body: &'a str,
@@ -164,13 +167,24 @@ pub struct NewIssue<'a> {
     pub fields: IssueFields<'a>,
     /// An issue of the same repo, whose kind's level must allow the new one's.
     pub parent: Option<u64>,
+    /// Each one of the repo's labels; a repeated one counts once.
+    pub labels: &'a [String],
+    /// Each an account that can be assigned on the repo; a repeated one counts
+    /// once.
+    pub assignees: &'a [String],
+    /// An open milestone of the repo.
+    pub milestone: Option<u64>,
+    /// Story points, at most [`MAX_ISSUE_ESTIMATE`].
+    pub estimate: Option<u32>,
 }
 
 /// # Errors
 ///
 /// An invalid title or body, a priority or kind id outside the repo's
-/// effective sets, a parent that doesn't exist or that the levels don't allow
-/// (nothing is written then), or a failed core or storage call.
+/// effective sets, a parent that doesn't exist or that the levels don't allow,
+/// an unknown label, account or milestone, a closed milestone, too many labels
+/// or assignees, an estimate out of range (nothing is written then), or a
+/// failed core or storage call.
 pub async fn create_issue(
     state: &TrackerState,
     target: &TrackerTarget,
@@ -180,6 +194,26 @@ pub async fn create_issue(
     let title = validate_issue_title(new.title)?;
     validate_body(new.body)?;
     let (priority, kind) = validate_fields(state, target, new.fields, None, locale).await?;
+    if new.estimate.is_some_and(|points| points > MAX_ISSUE_ESTIMATE) {
+        bail!(DomainError::Invalid(i18n::estimate_out_of_range(
+            locale,
+            MAX_ISSUE_ESTIMATE
+        )));
+    }
+    check_counts(new.labels.len(), new.assignees.len())?;
+    let labels = known_labels(state, target, new.labels.iter().map(String::as_str), locale).await?;
+    let mut assignees: Vec<String> = Vec::with_capacity(new.assignees.len());
+    for username in new.assignees {
+        if !assignees.contains(username) {
+            change::require_assignable(state, target, &[], username, locale).await?;
+            assignees.push(username.clone());
+        }
+    }
+    if let Some(number) = new.milestone
+        && find_milestone(state, target, number, locale).await?.status == MilestoneStatus::Closed
+    {
+        bail!(DomainError::Invalid(i18n::milestone_closed(locale, number)));
+    }
     let states = workflow_states(state, target).await?;
     let initial = first_state(&states, false)?;
     let stamp = now_stamp();
@@ -191,6 +225,10 @@ pub async fn create_issue(
         parent: new.parent,
         priority,
         kind,
+        labels,
+        assignees,
+        milestone: new.milestone,
+        estimate: new.estimate,
         created_at: stamp.clone(),
         updated_at: stamp,
         ..IssueMeta::default()
@@ -212,6 +250,9 @@ pub async fn create_issue(
         index::finish(state, target, marker, &[issue.number]).await;
     }
     created?;
+    if let Some(milestone) = issue.milestone {
+        crate::domain::milestone::bump_counts(state, target, milestone, 1, 0).await;
+    }
     state
         .core
         .push_event(&gitquarry_wire::tracker::TrackerEvent {
@@ -305,6 +346,59 @@ pub async fn field_ids_in_use(state: &TrackerState, target: &TrackerTarget) -> R
     Ok(in_use)
 }
 
+fn check_counts(labels: usize, assignees: usize) -> Result<()> {
+    if labels > MAX_ISSUE_LABELS {
+        bail!(DomainError::Invalid(format!(
+            "too many labels (max {MAX_ISSUE_LABELS})"
+        )));
+    }
+    if assignees > MAX_ISSUE_ASSIGNEES {
+        bail!(DomainError::Invalid(format!(
+            "too many assignees (max {MAX_ISSUE_ASSIGNEES})"
+        )));
+    }
+    Ok(())
+}
+
+/// `names`, each once and in order, all of them labels of the repo. Core is
+/// only asked for those when there is a name to check.
+async fn known_labels(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    names: impl ExactSizeIterator<Item = &str>,
+    locale: Locale,
+) -> Result<Vec<String>> {
+    let mut labels: Vec<String> = Vec::with_capacity(names.len());
+    if names.len() == 0 {
+        return Ok(labels);
+    }
+    let known = state.core.repo_labels(target.uid.as_str()).await?;
+    let known: BTreeSet<&str> = known.iter().map(String::as_str).collect();
+    for name in names {
+        if !known.contains(name) {
+            bail!(DomainError::Invalid(i18n::unknown_label(locale, name)));
+        }
+        if !labels.iter().any(|label| label == name) {
+            labels.push(name.to_string());
+        }
+    }
+    Ok(labels)
+}
+
+async fn find_milestone(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    number: u64,
+    locale: Locale,
+) -> Result<milestones::MilestoneMeta> {
+    let (milestone, _etag) =
+        milestones::get_milestone(state.backend.as_ref(), &state.cipher, &target.uid, number).await?;
+    match milestone {
+        Some(milestone) => Ok(milestone),
+        None => bail!(DomainError::Invalid(i18n::milestone_not_found(locale, number))),
+    }
+}
+
 /// Bundled so [`edit`] doesn't cross clippy's `too_many_arguments`.
 /// `labels_csv`/`assignees_csv` are comma-separated free text.
 pub struct IssueEdit<'a> {
@@ -380,49 +474,17 @@ pub async fn edit_with_parent(
         .map(str::trim)
         .filter(|n| !n.is_empty())
         .collect();
-    if requested_labels.len() > MAX_ISSUE_LABELS {
-        bail!(DomainError::Invalid(format!(
-            "too many labels (max {MAX_ISSUE_LABELS})"
-        )));
-    }
     let requested_assignees: Vec<&str> = edit
         .assignees_csv
         .split(',')
         .map(str::trim)
         .filter(|n| !n.is_empty())
         .collect();
-    if requested_assignees.len() > MAX_ISSUE_ASSIGNEES {
-        bail!(DomainError::Invalid(format!(
-            "too many assignees (max {MAX_ISSUE_ASSIGNEES})"
-        )));
-    }
-    let mut labels = Vec::new();
-    if !requested_labels.is_empty() {
-        // Only fetched when there's actually something to validate against
-        // — unlike the in-process `target.remote.get_repo_config()` read
-        // this replaced, this is a real network round trip now.
-        let known_labels = state.core.repo_labels(target.uid.as_str()).await?;
-        let known_labels: std::collections::BTreeSet<&str> = known_labels.iter().map(String::as_str).collect();
-        for name in requested_labels {
-            if !known_labels.contains(name) {
-                bail!(DomainError::Invalid(i18n::unknown_label(locale, name)));
-            }
-            labels.push(name.to_string());
-        }
-    }
+    check_counts(requested_labels.len(), requested_assignees.len())?;
+    let labels = known_labels(state, target, requested_labels.into_iter(), locale).await?;
 
     let requested_milestone = match edit.milestone {
-        Some(milestone_number) => {
-            let (milestone, _etag) =
-                milestones::get_milestone(state.backend.as_ref(), &state.cipher, &target.uid, milestone_number).await?;
-            let Some(milestone) = milestone else {
-                bail!(DomainError::Invalid(i18n::milestone_not_found(
-                    locale,
-                    milestone_number
-                )));
-            };
-            Some(milestone)
-        }
+        Some(number) => Some(find_milestone(state, target, number, locale).await?),
         None => None,
     };
 

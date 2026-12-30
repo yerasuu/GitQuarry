@@ -48,6 +48,14 @@ pub fn cross() -> Html {
     stroked("M4 4l8 8M12 4l-8 8")
 }
 
+pub fn check() -> Html {
+    stroked("M3 8.5 6.5 12 13 4.5")
+}
+
+pub fn plus() -> Html {
+    stroked("M8 3v10M3 8h10")
+}
+
 pub fn folder() -> Html {
     svg(html! {
         path fill="currentColor" d="M1.75 4.25c0-.69.56-1.25 1.25-1.25h3l1.25 1.5h5.75c.69 0 1.25.56 1.25 1.25v6.5c0 .69-.56 1.25-1.25 1.25h-10c-.69 0-1.25-.56-1.25-1.25z" {}

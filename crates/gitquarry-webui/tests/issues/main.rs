@@ -7,6 +7,7 @@ mod webui_repo_issue_templates;
 mod webui_repo_issues;
 mod webui_repo_issues_bulk;
 mod webui_repo_issues_conflict;
+mod webui_repo_issues_create;
 mod webui_repo_issues_field;
 mod webui_repo_issues_fields;
 mod webui_repo_issues_filter;
