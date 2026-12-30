@@ -865,24 +865,65 @@ async fn a_deleted_repo_gets_no_overwrite_of_the_forge_put_back() {
 }
 
 #[tokio::test]
-async fn a_mirror_disabled_while_a_force_uploads_does_not_overwrite_the_forge() {
-    let f = Fixture::new().await;
-    let mut disabled = f.mirror.clone();
-    disabled.enabled = false;
+async fn a_mirror_disabled_while_a_force_uploads_overwrites_neither_side() {
+    for direction in [ForceDirection::LocalWins, ForceDirection::RemoteWins] {
+        let f = Fixture::new().await;
+        let mut disabled = f.mirror.clone();
+        disabled.enabled = false;
+        let elsewhere = ctx(&f._root.path().join("elsewhere"));
+
+        let forced = forced_during(&f, direction, |there| async move {
+            let elsewhere = AppContext {
+                backend: there.backend,
+                cipher: there.cipher,
+                ..elsewhere
+            };
+            crate::store(&elsewhere, &there.repo, &disabled).await;
+        })
+        .await;
+
+        assert_eq!(force_refused(forced), ForceRefused::MirrorChanged, "{direction:?}");
+    }
+}
+
+/// A sweep's run of `f`'s mirror on a server where `change` to the stored mirror
+/// lands right before the first `call` under `prefix`.
+async fn synced_while_edited(f: &Fixture, call: Before, prefix: String, change: fn(&mut ExternalMirror)) {
     let elsewhere = ctx(&f._root.path().join("elsewhere"));
+    let there = AppContext {
+        backend: f.ctx.backend(),
+        cipher: Arc::clone(&f.ctx.cipher),
+        ..elsewhere
+    };
+    let repo = there.resolve_repo("alice/forced").await.unwrap().unwrap();
+    let mut changed = f.stored_mirror().await;
+    change(&mut changed);
+    let racing = Arc::new(Interrupted::new(f.ctx.backend(), call, prefix, async move {
+        crate::store(&there, &repo, &changed).await;
+    }));
+    let server = AppContext {
+        backend: racing.clone(),
+        ..ctx(&f._root.path().join("server"))
+    };
+    let repo = server.resolve_repo("alice/forced").await.unwrap().unwrap();
+    sync_mirror_once(&server, &repo, &f.mirror, SyncTrigger::Sweep)
+        .await
+        .unwrap();
+    assert!(racing.happened().await);
+}
 
-    let forced = forced_during(&f, ForceDirection::LocalWins, |there| async move {
-        let elsewhere = AppContext {
-            backend: there.backend,
-            cipher: there.cipher,
-            ..elsewhere
-        };
-        crate::store(&elsewhere, &there.repo, &disabled).await;
-    })
-    .await;
+#[tokio::test]
+async fn a_mirror_disabled_while_a_sync_uploads_pulls_nothing() {
+    let f = Fixture::new().await;
+    let local_work = f.local_work.path().to_string_lossy().into_owned();
+    git(&f.remote_work, &["fetch", "-q", &local_work, &f.local]).await;
+    git(&f.remote_work, &["reset", "-q", "--hard", &f.local]).await;
+    f.remote_commit("ahead of this repo").await;
 
-    let refused = force_refused(forced).to_string();
-    assert!(refused.contains("the mirror was changed"), "{refused}");
+    let packs = format!("repos/{}/objects/pack/", f.repo.uid);
+    synced_while_edited(&f, Before::Upload, packs, |mirror| mirror.enabled = false).await;
+
+    assert_eq!(f.local_main().await.as_deref(), Some(f.local.as_str()));
 }
 
 /// As the page shows it, the mirror still pushes: that was turned off since.

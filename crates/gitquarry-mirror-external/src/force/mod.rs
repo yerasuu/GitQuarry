@@ -672,7 +672,7 @@ async fn force_local(
         expected: Some(wanted.overwritten_sha.clone()),
         unless_head: !confirm_head,
     };
-    let persisted = persist_pulled_refs(ctx, resolved, workspace.git_dir(), &[moved], None)
+    let persisted = persist_pulled_refs(ctx, resolved, mirror, workspace.git_dir(), &[moved], None)
         .await
         .pop();
     // A purge that listed the repo before the record was written doesn't
@@ -703,6 +703,7 @@ async fn force_local(
     if now.as_deref() == Some(wanted.overwritten_sha.as_str()) {
         // Which of these it was, for a caller that asks for the confirmation.
         still_allowed(resolved, ref_name, confirm_head).await?;
+        same_mirror(ctx, resolved, mirror).await?;
         Err(anyhow::anyhow!(error))
     } else {
         Err(DivergenceRefused::Moved(Side::Local).into())

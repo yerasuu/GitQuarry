@@ -3,6 +3,8 @@
 //! one object holding every ref of the repo, so a write per ref would upload
 //! it, growing, once for each.
 
+use crate::access::ExternalMirror;
+use crate::archived::MirrorWrites;
 use crate::ref_state::encoded_len;
 use anyhow::{Result, bail};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
@@ -49,8 +51,9 @@ type Outcome = Result<Persisted, String>;
 /// The bucket is the source of truth: a ref moved only in the served mirror
 /// is undone by the next `AppContext::open_mirror`. The caller must hold the
 /// objects of every sha in `git_dir` and have applied the repo's own policy.
-/// Whether the repo is archived and the ref protected is asked again right before
-/// the write, since fetching and uploading may have taken minutes.
+/// Whether the repo is archived, the ref protected and `mirror` still as the run
+/// read it is asked again right before the write, since fetching and uploading
+/// may have taken minutes.
 ///
 /// A ref that can't be written alone is left out and the rest still land: one
 /// that no longer holds its `expected`, one whose name can't coexist with
@@ -65,12 +68,21 @@ type Outcome = Result<Persisted, String>;
 pub(crate) async fn persist_pulled_refs(
     ctx: &AppContext,
     resolved: &ResolvedRepo,
+    mirror: &ExternalMirror,
     git_dir: &Path,
     pulled: &[PulledRef],
     default_branch: Option<&str>,
 ) -> Vec<Outcome> {
     let mut settled = vec![None; pulled.len()];
-    let rest = match write_unsettled(ctx, resolved, git_dir, pulled, default_branch, &mut settled).await {
+    let rest = match write_unsettled(
+        MirrorWrites { ctx, resolved, mirror },
+        git_dir,
+        pulled,
+        default_branch,
+        &mut settled,
+    )
+    .await
+    {
         Ok(()) => Ok(Persisted::Written),
         Err(e) => {
             warn!(repo = %resolved.uid, refs = pulled.len(), error = %without_contents(&e), "couldn't persist pulled refs");
@@ -85,13 +97,13 @@ pub(crate) async fn persist_pulled_refs(
 
 /// Leaves `None` in `settled` for the refs the returned result is about.
 async fn write_unsettled(
-    ctx: &AppContext,
-    resolved: &ResolvedRepo,
+    writes: MirrorWrites<'_>,
     git_dir: &Path,
     pulled: &[PulledRef],
     default_branch: Option<&str>,
     settled: &mut [Option<Outcome>],
 ) -> Result<()> {
+    let MirrorWrites { ctx, resolved, .. } = writes;
     let mut tried = false;
     let mut uploaded = BTreeSet::new();
     for attempt in 1..=MANIFEST_CAS_MAX_RETRIES {
@@ -190,6 +202,11 @@ async fn write_unsettled(
             }
             refused?;
             continue;
+        }
+        if let Err(refused) = writes.same_mirror().await {
+            // Nothing will name the pack.
+            resolved.remote.discard_if_purged(&uploaded).await?;
+            return Err(refused.into());
         }
         match resolved.remote.put_manifest(&manifest, etag.as_deref()).await? {
             Cas::Ok => {

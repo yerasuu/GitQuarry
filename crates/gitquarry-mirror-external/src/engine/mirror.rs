@@ -52,7 +52,7 @@ async fn apply_pulls(
         return Vec::new();
     }
     let mut results = Vec::with_capacity(pulls.len());
-    let outcomes = persist_pulled_refs(ctx, resolved, bare_repo, pulls, default_branch).await;
+    let outcomes = persist_pulled_refs(ctx, resolved, mirror, bare_repo, pulls, default_branch).await;
     for (pull, outcome) in pulls.iter().zip(outcomes) {
         let PulledRef {
             ref_name,
