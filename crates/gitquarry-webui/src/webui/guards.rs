@@ -53,6 +53,19 @@ pub(crate) enum Tier {
     Settings,
     /// Who may delete the repo or hand it over.
     Ownership,
+    /// An instance admin's alone.
+    Instance,
+}
+
+/// In what state a repo still takes a write.
+#[derive(Clone, Copy)]
+pub(crate) enum While {
+    /// Neither archived nor deleted.
+    Writable,
+    /// Archived or not: its settings change all the same.
+    Kept,
+    /// Deleted too, for what is written over the config it was decided on.
+    Stored,
 }
 
 /// `resolved` for a write of `me`'s to what the repo holds, which takes `tier`:
@@ -66,13 +79,25 @@ pub(crate) fn guarded(
     resolved: ResolvedRepo,
     tier: Tier,
 ) -> ResolvedRepo {
+    guarded_while(ctx, headers, me, resolved, tier, While::Writable)
+}
+
+/// [`guarded`] for a write that a repo in the state `lasting` takes.
+pub(crate) fn guarded_while(
+    ctx: &Arc<AppContext>,
+    headers: &HeaderMap,
+    me: &User,
+    resolved: ResolvedRepo,
+    tier: Tier,
+    lasting: While,
+) -> ResolvedRepo {
     let uid = resolved.uid.clone();
     let guard = session_guard(ctx, headers, me, move |ctx, me| {
         let uid = uid.clone();
         async move {
             let config = ctx.remote_for_uid(&uid).find_repo_config().await?;
             let (config, _etag) = config
-                .filter(|(config, _etag)| config.deleted_at.is_none())
+                .filter(|(config, _etag)| config.deleted_at.is_none() || matches!(lasting, While::Stored))
                 .ok_or(AccessLost::Repo)?;
             let (backend, cipher, name) = (ctx.backend(), &ctx.cipher, &config.full_name);
             let allowed = match tier {
@@ -86,11 +111,12 @@ pub(crate) fn guarded(
                 Tier::Ownership => {
                     access::can_manage_repo_members_for(backend.as_ref(), cipher, &me.username, name).await?
                 }
+                Tier::Instance => me.is_admin,
             };
             if !allowed {
                 return Err(AccessLost::Permission.into());
             }
-            if config.archived {
+            if config.archived && matches!(lasting, While::Writable) {
                 return Err(AccessLost::Archived.into());
             }
             Ok(())

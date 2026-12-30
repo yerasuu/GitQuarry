@@ -163,7 +163,8 @@ pub(super) async fn save_mirror(
                 Ok(confirmed) => confirmed,
                 Err(message) => return Ok(FlashOutcome::Invalid(message)),
             };
-            let created = domain::create(ctx, &resolved.uid, mirror).await;
+            let create = domain::create(ctx, &resolved.uid, mirror);
+            let created = ctx.while_allowed(resolved.remote.write_guard(), create).await?;
             let refused = created.as_ref().is_err_and(|e| e.is::<Unwritten>());
             confirmed.give_back_if(ctx, refused).await;
             let created = match created {
@@ -206,7 +207,8 @@ pub(super) async fn save_mirror(
                 Ok(confirmed) => confirmed,
                 Err(message) => return Ok(FlashOutcome::Invalid(message)),
             };
-            let updated = domain::update(ctx, &resolved.uid, &mirror, &form.mirror_etag).await;
+            let update = domain::update(ctx, &resolved.uid, &mirror, &form.mirror_etag);
+            let updated = ctx.while_allowed(resolved.remote.write_guard(), update).await?;
             let unwritten = match &updated {
                 Ok(cas) => *cas == Cas::Conflict,
                 Err(e) => e.is::<Unwritten>() || e.is::<domain::HostChangedTokenRequired>(),

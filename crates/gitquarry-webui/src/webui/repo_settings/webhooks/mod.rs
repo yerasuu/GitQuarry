@@ -50,7 +50,7 @@ pub(super) async fn save_webhook(
     actor: &str,
     locale: Locale,
 ) -> Result<(FlashOutcome, Option<ShownSecret>), AppError> {
-    let uid = &resolved.uid;
+    let (uid, guard) = (&resolved.uid, resolved.remote.write_guard());
     let confirmed = if form.action == "delete_webhook" {
         reauth::Confirmed::default()
     } else {
@@ -66,7 +66,8 @@ pub(super) async fn save_webhook(
             secret: secret_choice(&form.webhook_secret),
             created_by: actor,
         };
-        return match webhook::create(ctx, uid, new, &SystemResolver).await {
+        let create = webhook::create(ctx, uid, new, &SystemResolver);
+        return match ctx.while_allowed(guard, create).await? {
             Ok(issued) => {
                 audit(ctx, actor, "webhook.create", name, &issued.webhook).await;
                 Ok((FlashOutcome::Ok(t::created(locale)), shown(issued)))
@@ -103,7 +104,8 @@ pub(super) async fn save_webhook(
                 events: events(form),
                 active: !form.webhook_active.is_empty(),
             };
-            match webhook::update(ctx, uid, &id, changes, &SystemResolver).await {
+            let update = webhook::update(ctx, uid, &id, changes, &SystemResolver);
+            match ctx.while_allowed(guard, update).await? {
                 Ok(hook) => {
                     audit(ctx, actor, "webhook.update", name, &hook).await;
                     Ok((FlashOutcome::Ok(t::updated(locale)), None))
@@ -114,7 +116,10 @@ pub(super) async fn save_webhook(
                 }
             }
         }
-        "rotate_webhook_secret" => match webhook::rotate_secret(ctx, uid, &id, SecretChoice::Generate).await {
+        "rotate_webhook_secret" => match ctx
+            .while_allowed(guard, webhook::rotate_secret(ctx, uid, &id, SecretChoice::Generate))
+            .await?
+        {
             Ok(issued) => {
                 audit(ctx, actor, "webhook.rotate_secret", name, &issued.webhook).await;
                 Ok((FlashOutcome::Ok(t::rotated(locale)), shown(issued)))
@@ -128,7 +133,7 @@ pub(super) async fn save_webhook(
                 refused(e, locale)
             }
         },
-        "delete_webhook" => match webhook::delete(ctx, uid, &id).await {
+        "delete_webhook" => match ctx.while_allowed(guard, webhook::delete(ctx, uid, &id)).await? {
             Ok(hook) => {
                 audit(ctx, actor, "webhook.delete", name, &hook).await;
                 Ok((FlashOutcome::Ok(t::removed(locale)), None))

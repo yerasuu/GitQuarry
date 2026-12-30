@@ -10,7 +10,7 @@
 //! it is also confirmed by the admin asking for it ([`super::reauth`]).
 
 use super::{login, reauth};
-use crate::settings::web::require_admin;
+use crate::settings::web::{admin_guard, require_admin};
 use crate::webui::PreEscaped;
 use crate::webui::repo::components::unreadable_notice;
 use crate::webui::{
@@ -279,7 +279,9 @@ pub(crate) async fn handler_users_post(
         Ok(confirmed) => {
             by = confirmed.by();
             let mut unwritten = false;
-            let applied = apply_users_action(&ctx, &form, locale, &mut unwritten, &mut revocations, &mut revoked).await;
+            let guard = admin_guard(&ctx, &headers).await?;
+            let apply = apply_users_action(&ctx, &form, locale, &mut unwritten, &mut revocations, &mut revoked);
+            let applied = ctx.while_allowed(guard.as_ref(), apply).await?;
             let unwritten = unwritten || matches!(applied, Ok(Ok(Cas::Conflict)));
             confirmed.give_back_if(&ctx, unwritten).await;
             applied

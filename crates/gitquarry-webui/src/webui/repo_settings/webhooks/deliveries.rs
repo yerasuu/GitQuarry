@@ -76,18 +76,19 @@ pub(in super::super) async fn redeliver(
     form: &RepoConfForm,
     actor: &str,
     locale: Locale,
-) -> FlashOutcome {
+) -> Result<FlashOutcome, AppError> {
     let Ok(webhook_id) = form.webhook_id.parse::<WebhookId>() else {
-        return FlashOutcome::Invalid(t::unknown_webhook(locale));
+        return Ok(FlashOutcome::Invalid(t::unknown_webhook(locale)));
     };
     let Ok(delivery_id) = form.delivery_id.parse::<DeliveryId>() else {
-        return FlashOutcome::Invalid(t::unknown_delivery(locale));
+        return Ok(FlashOutcome::Invalid(t::unknown_delivery(locale)));
     };
     let confirmed = match reauth::confirm_access_change(ctx, headers, &form.reauth, locale).await {
         Ok(confirmed) => confirmed,
-        Err(message) => return FlashOutcome::Invalid(message),
+        Err(message) => return Ok(FlashOutcome::Invalid(message)),
     };
-    let queued = delivery::redeliver(ctx, &resolved.uid, &webhook_id, &delivery_id).await;
+    let queue = delivery::redeliver(ctx, &resolved.uid, &webhook_id, &delivery_id);
+    let queued = ctx.while_allowed(resolved.remote.write_guard(), queue).await?;
     // The other refusals may come once the webhook was marked as redelivered.
     let refused = matches!(
         queued,
@@ -105,7 +106,7 @@ pub(in super::super) async fn redeliver(
                 Some(format!("id={webhook_id} delivery={delivery_id}")),
             )
             .await;
-            return FlashOutcome::Ok(t::redelivery_queued(locale));
+            return Ok(FlashOutcome::Ok(t::redelivery_queued(locale)));
         }
         Err(RedeliverError::RateLimited { retry_after }) => {
             let secs = retry_after.as_secs() + u64::from(retry_after.subsec_nanos() > 0);
@@ -127,7 +128,7 @@ pub(in super::super) async fn redeliver(
             t::redelivery_failed(locale)
         }
     };
-    FlashOutcome::Invalid(message)
+    Ok(FlashOutcome::Invalid(message))
 }
 
 fn status_label(status: DeliveryStatus, locale: Locale) -> String {

@@ -70,7 +70,8 @@ pub(super) async fn save_conf(
         archived,
         is_template,
     };
-    let saved = domain::repo::set_conf_over(ctx, resolved, current, etag.as_deref(), patch).await;
+    let save = domain::repo::set_conf_over(ctx, resolved, current, etag.as_deref(), patch);
+    let saved = ctx.while_allowed(resolved.remote.write_guard(), save).await?;
     confirmed
         .give_back_if(ctx, matches!(saved, Ok((Cas::Conflict, _))))
         .await;

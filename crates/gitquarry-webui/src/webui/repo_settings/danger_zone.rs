@@ -49,7 +49,8 @@ pub(super) async fn delete_repo(
         Ok(confirmed) => confirmed,
         Err(message) => return Ok(Err(FlashOutcome::Invalid(message))),
     };
-    let deleted = gitquarry_core::domain::repo::delete_over(ctx, resolved, current, &etag).await;
+    let delete = gitquarry_core::domain::repo::delete_over(ctx, resolved, current, &etag);
+    let deleted = ctx.while_allowed(resolved.remote.write_guard(), delete).await?;
     confirmed.give_back_on_conflict(ctx, &deleted).await;
     match deleted? {
         Cas::Conflict => return Ok(Err(FlashOutcome::Conflict)),
@@ -96,7 +97,9 @@ pub(super) async fn purge_repo(
     };
     let plan = format!("uid={}", resolved.uid);
     audit("repo.purge.start", plan.clone()).await;
-    match gitquarry_core::domain::repo::purge_over(ctx, resolved, name, &etag).await {
+    let purge = gitquarry_core::domain::repo::purge_over(ctx, resolved, name, &etag);
+    let purged = ctx.while_allowed(resolved.remote.write_guard(), purge).await;
+    match purged.unwrap_or_else(|lost| Err(lost.into())) {
         Ok(Cas::Ok) => {
             audit("repo.purge", plan).await;
             Ok(Ok(()))
@@ -143,7 +146,8 @@ pub(super) async fn restore_repo(
         Ok(confirmed) => confirmed,
         Err(message) => return Ok(Err(FlashOutcome::Invalid(message))),
     };
-    let restored = gitquarry_core::domain::repo::restore_over(ctx, resolved, current, &etag).await;
+    let restore = gitquarry_core::domain::repo::restore_over(ctx, resolved, current, &etag);
+    let restored = ctx.while_allowed(resolved.remote.write_guard(), restore).await?;
     confirmed.give_back_on_conflict(ctx, &restored).await;
     match restored? {
         Cas::Conflict => return Ok(Err(FlashOutcome::Conflict)),

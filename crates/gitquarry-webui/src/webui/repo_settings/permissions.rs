@@ -6,14 +6,18 @@
 use super::{FlashOutcome, RepoConfForm};
 use crate::auth::web::reauth;
 use crate::webui::PreEscaped;
+use crate::webui::guards::session_guard;
 use crate::webui::{AppError, repo_link};
 use axum::http::HeaderMap;
+use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::user::check_named_user;
 use gitquarry_core::auth::entities::{Permission, User};
 use gitquarry_core::domain;
 use gitquarry_core::storage::Cas;
+use gitquarry_core::storage::remote::{AccessLost, WriteGuard};
 use maud::{Html, html};
+use std::sync::Arc;
 
 /// Sets (or clears) one user's explicit `Permission` for `name`, leaving
 /// every other repo in their `repos` map and every other user untouched —
@@ -24,9 +28,9 @@ use maud::{Html, html};
 /// Whoever does it confirms who they are, also to clear one: that may have been
 /// what kept the user below their default permission.
 pub(super) async fn save_perm(
-    ctx: &gitquarry_core::app::AppContext,
+    ctx: &Arc<AppContext>,
     headers: &HeaderMap,
-    resolved: &gitquarry_core::app::ResolvedRepo,
+    resolved: &ResolvedRepo,
     name: &str,
     form: &RepoConfForm,
     me: Option<&User>,
@@ -65,7 +69,9 @@ pub(super) async fn save_perm(
         Ok(confirmed) => confirmed,
         Err(message) => return Ok(FlashOutcome::Invalid(message)),
     };
-    let set = domain::repo::set_permission(ctx, &resolved.uid, &form.username, perm, locale).await;
+    let guard = me.map(|me| permission_guard(ctx, headers, me, resolved, &form.username));
+    let set = domain::repo::set_permission(ctx, &resolved.uid, &form.username, perm, locale);
+    let set = ctx.while_allowed(guard.as_ref(), set).await?;
     confirmed.give_back_on_conflict(ctx, &set).await;
     let cas = match set {
         Ok(cas) => cas,
@@ -88,15 +94,48 @@ pub(super) async fn save_perm(
     })
 }
 
+/// `resolved`'s own guard, and that `username` hasn't come to hold a tier that
+/// `me` may not change.
+fn permission_guard(
+    ctx: &Arc<AppContext>,
+    headers: &HeaderMap,
+    me: &User,
+    resolved: &ResolvedRepo,
+    username: &str,
+) -> WriteGuard {
+    let about = Arc::new((
+        resolved.remote.write_guard().cloned(),
+        resolved.uid.clone(),
+        username.to_owned(),
+    ));
+    session_guard(ctx, headers, me, move |ctx, me| {
+        let about = Arc::clone(&about);
+        async move {
+            let (repo_guard, uid, username) = about.as_ref();
+            if let Some(repo_guard) = repo_guard {
+                repo_guard.check().await?;
+            }
+            let (config, _etag) = ctx
+                .remote_for_uid(uid)
+                .find_repo_config()
+                .await?
+                .ok_or(AccessLost::Repo)?;
+            let (backend, repo) = (ctx.backend(), &config.full_name);
+            if holds_owner_managed_tier(&ctx, repo, username).await?
+                && !access::can_manage_repo_members_for(backend.as_ref(), &ctx.cipher, &me.username, repo).await?
+            {
+                return Err(AccessLost::Permission.into());
+            }
+            Ok(())
+        }
+    })
+}
+
 /// Whether `username` already holds `Maintainer`+ on `repo`, which only an
 /// `Owner` may change. `super::needs_owner_tier` only sees the *new* tier, so
 /// without this a `Maintainer` could demote or strip an `Owner` by submitting
 /// a lower one.
-async fn holds_owner_managed_tier(
-    ctx: &gitquarry_core::app::AppContext,
-    repo: &str,
-    username: &str,
-) -> Result<bool, AppError> {
+async fn holds_owner_managed_tier(ctx: &AppContext, repo: &str, username: &str) -> anyhow::Result<bool> {
     let current = access::effective_permission_for(ctx.backend().as_ref(), &ctx.cipher, username, repo).await?;
     Ok(current >= Some(Permission::Maintainer))
 }

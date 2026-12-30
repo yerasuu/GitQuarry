@@ -12,7 +12,7 @@ use gitquarry_core::storage::entities::RepoConfig;
 /// Whether `form`'s action needs `Owner`-tier authority (delete/transfer,
 /// or granting `Maintainer`+ to someone else) or just `Maintainer` (every
 /// other settings action, including granting a tier below `Maintainer`).
-pub(super) fn needs_owner_tier(form: &RepoConfForm) -> bool {
+fn needs_owner_tier(form: &RepoConfForm) -> bool {
     match form.action.as_str() {
         "delete_repo" | "restore_repo" | "move_repo" => true,
         // A mirror ships this repo's contents to a third party and stores a

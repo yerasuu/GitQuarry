@@ -103,7 +103,8 @@ pub(super) async fn save_publish_mirror(
                 Ok(confirmed) => confirmed,
                 Err(message) => return Ok((FlashOutcome::Invalid(message), None)),
             };
-            let created = publish::create(ctx, &resolved.uid, mirror).await;
+            let create = publish::create(ctx, &resolved.uid, mirror);
+            let created = ctx.while_allowed(resolved.remote.write_guard(), create).await?;
             let refused = created.as_ref().is_err_and(|e| e.is::<Unwritten>());
             confirmed.give_back_if(ctx, refused).await;
             match created {
@@ -133,7 +134,8 @@ pub(super) async fn save_publish_mirror(
             // The etag the browser loaded the form with, so an edit that
             // landed in between is a conflict rather than silently lost.
             let bumped = mirror.filter_epoch != existing_epoch;
-            let updated = publish::update(ctx, &resolved.uid, &mirror, &form.publish_mirror_etag).await;
+            let update = publish::update(ctx, &resolved.uid, &mirror, &form.publish_mirror_etag);
+            let updated = ctx.while_allowed(resolved.remote.write_guard(), update).await?;
             let unwritten = match &updated {
                 Ok(cas) => *cas == Cas::Conflict,
                 Err(e) => e.is::<Unwritten>() || e.is::<HostChangedTokenRequired>() || e.is::<EpochBumpRequired>(),
@@ -172,7 +174,8 @@ pub(super) async fn save_publish_mirror(
             {
                 return Err(AppError::not_found(anyhow::anyhow!("no such publish mirror")));
             }
-            let deleted = publish::delete(ctx, &resolved.uid, &form.publish_mirror_id).await;
+            let delete = publish::delete(ctx, &resolved.uid, &form.publish_mirror_id);
+            let deleted = ctx.while_allowed(resolved.remote.write_guard(), delete).await?;
             if deleted.as_ref().err().is_none_or(|e| e.is::<DeletedIncompletely>()) {
                 audit("publish_mirror.delete", form.publish_mirror_id.clone()).await;
             }

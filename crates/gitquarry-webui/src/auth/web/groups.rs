@@ -22,6 +22,7 @@
 
 use super::{login, reauth};
 use crate::webui::PreEscaped;
+use crate::webui::guards::session_guard;
 use crate::webui::repo::components::unreadable_notice;
 use crate::webui::{
     AppError, Flash, State_, admin_header, csrf_field, effective_locale, federation_ui_active, layout_for_viewer,
@@ -35,12 +36,14 @@ use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain;
 use gitquarry_core::auth::domain::group_lookup;
 use gitquarry_core::auth::entities::{Group, Permission, User};
+use gitquarry_core::storage::remote::{AccessLost, WriteGuard};
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{Cas, settings};
 use gitquarry_core::unwritten::Unwritten;
 use gitquarry_core::validate::validate_repo_description;
 use maud::{Html, html};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 const GROUPS_URL: &str = "/_groups";
 
@@ -313,7 +316,7 @@ pub(crate) async fn handler_groups_post(
 /// `?`) — those two classes are never something a retry on this same page
 /// can fix, so they keep the full-page treatment.
 async fn apply_groups_action(
-    ctx: &AppContext,
+    ctx: &Arc<AppContext>,
     headers: &HeaderMap,
     me: &User,
     form: &GroupsForm,
@@ -357,11 +360,12 @@ async fn apply_groups_action(
                 Ok(description) => description,
                 Err(e) => return Ok(Err(e.to_string())),
             };
-            let cas =
-                match domain::group::create(ctx, segment, description, me.uid.clone(), parent.as_ref(), locale).await {
-                    Ok(cas) => cas,
-                    Err(e) => return Ok(Err(e.to_string())),
-                };
+            let guard = group_guard(ctx, headers, me, parent.as_ref().map(|parent| parent.name.as_str()));
+            let create = domain::group::create(ctx, segment, description, me.uid.clone(), parent.as_ref(), locale);
+            let cas = match ctx.while_allowed(Some(&guard), create).await? {
+                Ok(cas) => cas,
+                Err(e) => return Ok(Err(e.to_string())),
+            };
             let path = full_group_path(&form.parent, &form.name);
             if let Some(cas) = cas {
                 return Ok(Ok(cas));
@@ -388,7 +392,9 @@ async fn apply_groups_action(
                 Ok(confirmed) => confirmed,
                 Err(message) => return Ok(Err(message)),
             };
-            if let Err(e) = domain::group::delete(ctx, &form.name, locale).await {
+            let guard = group_guard(ctx, headers, me, None);
+            let delete = domain::group::delete(ctx, &form.name, locale);
+            if let Err(e) = ctx.while_allowed(Some(&guard), delete).await? {
                 confirmed.give_back_if(ctx, e.is::<Unwritten>()).await;
                 return Ok(Err(e.to_string()));
             }
@@ -420,13 +426,9 @@ async fn apply_groups_action(
                 }
             };
             domain::group::set_storage_quota(&mut group, quota_bytes);
-            Ok(Ok(access::put_group(
-                ctx.backend().as_ref(),
-                &ctx.cipher,
-                &group,
-                etag.as_deref(),
-            )
-            .await?))
+            let guard = group_guard(ctx, headers, me, None);
+            let put = async { access::put_group(ctx.backend().as_ref(), &ctx.cipher, &group, etag.as_deref()).await };
+            Ok(Ok(ctx.while_allowed(Some(&guard), put).await??))
         }
         "set_description" | "set_member" | "remove_member" => {
             if !manages(ctx, me, &form.name).await? {
@@ -449,10 +451,14 @@ async fn apply_groups_action(
                 }
             };
             let etag = etag.as_deref();
-            let saved = match member {
-                Some(member) => domain::group::put_member_change(ctx, &group, etag, &member).await,
-                None => access::put_group(ctx.backend().as_ref(), &ctx.cipher, &group, etag).await,
+            let guard = group_guard(ctx, headers, me, Some(&form.name));
+            let put = async {
+                match member {
+                    Some(member) => domain::group::put_member_change(ctx, &group, etag, &member).await,
+                    None => access::put_group(ctx.backend().as_ref(), &ctx.cipher, &group, etag).await,
+                }
             };
+            let saved = ctx.while_allowed(Some(&guard), put).await?;
             confirmed.give_back_on_conflict(ctx, &saved).await;
             Ok(Ok(saved?))
         }
@@ -889,6 +895,26 @@ fn deleted_member_row(group_name: &str, uid: &Uid, perm: Permission, can_manage:
             }
         }
     }
+}
+
+/// That `me` still manages the group `managed`, or with `None` is still an admin,
+/// as a change of theirs is written.
+fn group_guard(ctx: &Arc<AppContext>, headers: &HeaderMap, me: &User, managed: Option<&str>) -> WriteGuard {
+    let managed = managed.map(str::to_owned);
+    session_guard(ctx, headers, me, move |ctx, me| {
+        let managed = managed.clone();
+        async move {
+            let allowed = match managed {
+                Some(name) => manages(&ctx, &me, &name).await?,
+                None => me.is_admin,
+            };
+            if allowed {
+                Ok(())
+            } else {
+                Err(AccessLost::Permission.into())
+            }
+        }
+    })
 }
 
 /// Whether `me` may manage the group called `name`, by the groups on the way to it. One
