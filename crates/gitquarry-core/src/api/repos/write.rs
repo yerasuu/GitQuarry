@@ -456,7 +456,8 @@ fn only_closes(body: &UpdateBody, current: &RepoConfig) -> Result<(), ApiError> 
 /// one ([`only_closes`]). Without `If-Match` it applies to
 /// the settings as this request read them; with one, only if the repo still
 /// answers that `ETag`. Either way a change landing in between is
-/// `edit_conflict`, never overwritten.
+/// `edit_conflict`, never overwritten, and whether the request may is asked
+/// again as it is stored.
 pub(in crate::api) async fn update(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
@@ -511,8 +512,11 @@ pub(in crate::api) async fn update(
                 ..Default::default()
             };
             if mode == Mode::Apply {
-                match domain::repo::set_conf_over(ctx, &resolved, current, config_etag.as_deref(), patch)
-                    .await
+                let guard = principal.settings_guard(ctx, Area::Repo, &resolved.uid);
+                let store = domain::repo::set_conf_over(ctx, &resolved, current, config_etag.as_deref(), patch);
+                match ctx
+                    .while_allowed(Some(&guard), store)
+                    .await?
                     .map_err(|e| ApiError::internal(&e))?
                 {
                     (Cas::Ok, Some(detail)) => {

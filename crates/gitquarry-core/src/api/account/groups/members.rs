@@ -5,7 +5,7 @@
 //! own, are left to `/_groups`, which confirms who asks. That also keeps every
 //! group an owner.
 
-use super::write::unchanged;
+use super::write::{Change, store_group, unchanged};
 use super::{Found, lookup};
 use crate::api::account::{PathUids, forbidden, invalid, require_any, users};
 use crate::api::audit;
@@ -64,7 +64,7 @@ async fn managed(ctx: &AppContext, principal: &ApiPrincipal, uids: &PathUids) ->
 
 /// Sets `user`'s tier to `role` in `found`'s group and answers the group.
 async fn set_role(
-    ctx: &AppContext,
+    ctx: &Arc<AppContext>,
     headers: &HeaderMap,
     principal: &ApiPrincipal,
     found: Found,
@@ -91,7 +91,12 @@ async fn set_role(
         }
     }
     let name = group.name.clone();
-    let response = super::write::store_group(ctx, headers, principal, found, group, Some(&user.uid), mode).await?;
+    let change = Change {
+        group,
+        member: Some(&user.uid),
+        allowed: Found::owned,
+    };
+    let response = store_group(ctx, headers, principal, found, change, mode).await?;
     if mode == Mode::Apply {
         let detail = Some(format!("{}: {}", user.username, permission_name(role)));
         audit::record_account(ctx, principal, "group.set_member", &name, detail).await;
@@ -208,8 +213,12 @@ pub(in crate::api) async fn remove_member(
             let mut group = found.group.clone();
             domain::drop_member(&mut group, &user_uid);
             let name = group.name.clone();
-            let member = Some(&user_uid);
-            let response = super::write::store_group(ctx, headers, principal, found, group, member, mode).await?;
+            let change = Change {
+                group,
+                member: Some(&user_uid),
+                allowed: Found::owned,
+            };
+            let response = store_group(ctx, headers, principal, found, change, mode).await?;
             if mode == Mode::Apply {
                 audit::record_account(ctx, principal, "group.remove_member", &name, Some(user_uid.to_string())).await;
             }

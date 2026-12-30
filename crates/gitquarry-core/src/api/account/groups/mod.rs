@@ -24,6 +24,7 @@ use crate::auth::access;
 use crate::auth::domain::{group as domain, group_lookup};
 use crate::auth::entities::{Group, Permission};
 use crate::auth::token_permissions::{Level, Subject, Within};
+use crate::storage::remote::WriteGuard;
 use crate::storage::uid::Uid;
 use crate::validate;
 use axum::Json;
@@ -210,6 +211,18 @@ async fn by_uid(ctx: &AppContext, principal: &ApiPrincipal, uid: Option<Uid>) ->
 /// The group the path's `group_uid` names.
 async fn lookup(ctx: &AppContext, principal: &ApiPrincipal, uids: &PathUids) -> Result<Found, ApiError> {
     by_uid(ctx, principal, uids.get("group_uid")).await
+}
+
+/// Who may make a change to a group.
+type Allowed = fn(&Found, &ApiPrincipal) -> bool;
+
+/// A guard that `allowed` still holds of the group `uid`.
+fn group_guard(ctx: &Arc<AppContext>, principal: &ApiPrincipal, uid: &Uid, allowed: Allowed) -> WriteGuard {
+    let uid = uid.clone();
+    principal.account_guard(ctx, move |ctx, principal| {
+        let uid = uid.clone();
+        async move { Ok(allowed(&by_uid(&ctx, &principal, Some(uid)).await?, &principal)) }
+    })
 }
 
 fn not_manager() -> ApiError {

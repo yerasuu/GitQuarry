@@ -1,4 +1,4 @@
-use super::{Found, Names, by_name, by_uid, group_resource, lookup, not_manager, path};
+use super::{Allowed, Found, Names, by_name, by_uid, group_guard, group_resource, lookup, not_manager, path};
 use crate::api::account::{PathUids, check_namespace, edit_conflict, forbidden, invalid, nullable, require_any};
 use crate::api::audit;
 use crate::api::auth::ApiPrincipal;
@@ -97,8 +97,16 @@ pub(in crate::api) async fn create_group(
                 let answer = group_resource(ctx, headers, principal, &preview, &chain, None, &mut names).await?;
                 return Ok(Json(answer).into_response());
             }
-            let created = domain::create(ctx, &body.name, description, me, parent_group, Locale::DEFAULT)
-                .await
+            let guard = match parent_group {
+                Some(parent) => group_guard(ctx, principal, &parent.uid, Found::manageable),
+                None => principal.account_guard(ctx, |_ctx, principal| async move {
+                    Ok(principal.may(Subject::AdminGroups, Level::Write))
+                }),
+            };
+            let create = domain::create(ctx, &body.name, description, me, parent_group, Locale::DEFAULT);
+            let created = ctx
+                .while_allowed(Some(&guard), create)
+                .await?
                 .map_err(|e| ApiError::internal(&e))?;
             if created.is_none() {
                 check_namespace(ctx, &name, taken(&name)).await?;
@@ -130,23 +138,34 @@ struct UpdateBody {
     storage_quota_bytes: Option<Option<u64>>,
 }
 
-/// Writes `group` over the version `found` read, and answers it. `member` is
-/// whose tier changed, if anyone's.
+/// A change to a group, ready to be stored.
+pub(super) struct Change<'a> {
+    pub(super) group: Group,
+    /// Whose tier changed, if anyone's.
+    pub(super) member: Option<&'a Uid>,
+    /// Who may make it, asked again as it is written.
+    pub(super) allowed: Allowed,
+}
+
+/// Writes `change` over the version `found` read, and answers the group.
 pub(super) async fn store_group(
-    ctx: &AppContext,
+    ctx: &Arc<AppContext>,
     headers: &HeaderMap,
     principal: &ApiPrincipal,
     found: Found,
-    group: Group,
-    member: Option<&Uid>,
+    Change { group, member, allowed }: Change<'_>,
     mode: Mode,
 ) -> Result<Response, ApiError> {
     if mode == Mode::Apply {
         let etag = found.etag.as_deref();
-        let stored = match member {
-            Some(member) => domain::put_member_change(ctx, &group, etag, member).await,
-            None => access::put_group(ctx.backend().as_ref(), &ctx.cipher, &group, etag).await,
+        let guard = group_guard(ctx, principal, &group.uid, allowed);
+        let store = async {
+            match member {
+                Some(member) => domain::put_member_change(ctx, &group, etag, member).await,
+                None => access::put_group(ctx.backend().as_ref(), &ctx.cipher, &group, etag).await,
+            }
         };
+        let stored = ctx.while_allowed(Some(&guard), store).await?;
         if stored.map_err(|e| ApiError::internal(&e))? == Cas::Conflict {
             return Err(edit_conflict("group"));
         }
@@ -219,7 +238,15 @@ pub(in crate::api) async fn update_group(
             if let Some(quota) = body.storage_quota_bytes {
                 domain::set_storage_quota(&mut group, quota);
             }
-            let response = store_group(ctx, headers, principal, found, group, None, mode).await?;
+            let change = Change {
+                group,
+                member: None,
+                allowed: match body.storage_quota_bytes {
+                    Some(_) => |_found, principal| principal.may(Subject::AdminGroups, Level::Write),
+                    None => Found::manageable,
+                },
+            };
+            let response = store_group(ctx, headers, principal, found, change, mode).await?;
             if mode == Mode::Apply {
                 if describes {
                     audit::record_account(ctx, principal, "group.set_description", &name, None).await;

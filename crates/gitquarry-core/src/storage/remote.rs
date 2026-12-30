@@ -238,6 +238,12 @@ impl Remote {
         }
     }
 
+    /// The guard of [`Self::guarded_by`], for a write about this repo that goes
+    /// elsewhere ([`crate::app::AppContext::while_allowed`]).
+    pub fn write_guard(&self) -> Option<&WriteGuard> {
+        self.guard.as_ref()
+    }
+
     /// # Errors
     ///
     /// As [`WriteGuard::check`].
