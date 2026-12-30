@@ -110,10 +110,10 @@ impl Toolbar<'_> {
         html! {
             div class="issue-actions-row" {
                 p id="issue-quick-filters" class="quick-filters" aria-label=(t::quick_filters_label(locale)) {
-                    a id="quick-assigned-to-me" class=(if assigned { "btn active" } else { "btn" })
+                    a id="quick-assigned-to-me" class=(if assigned { "btn active" } else { "btn secondary" })
                         aria-pressed=(assigned) href=(assigned_link) { (t::quick_assigned_to_me(locale)) }
                     " "
-                    a id="quick-created-by-me" class=(if created { "btn active" } else { "btn" })
+                    a id="quick-created-by-me" class=(if created { "btn active" } else { "btn secondary" })
                         aria-pressed=(created) href=(created_link) { (t::quick_created_by_me(locale)) }
                 }
                 a class="btn issue-new-link" href=(format!("/{}?view=new_issue", url_encode(repo_name))) { (t::new_issue_button(locale)) }

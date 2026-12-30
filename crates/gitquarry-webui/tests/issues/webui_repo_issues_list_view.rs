@@ -223,3 +223,20 @@ async fn the_list_reads_in_spanish() {
         assert!(html.contains(text), "{text}: {html}");
     }
 }
+
+#[tokio::test]
+async fn an_unapplied_quick_filter_does_not_look_like_an_applied_one() {
+    let f = tracker_fixture(&[]).await;
+    seed(&f, issue(1, "one")).await;
+    let cookie = developer(&f).await;
+
+    let off = page(&f, "", Some(&cookie)).await;
+    assert!(
+        off.contains(r#"id="quick-assigned-to-me" class="btn secondary""#),
+        "{off}"
+    );
+
+    let on = page(&f, "&q=assignee:me", Some(&cookie)).await;
+    assert!(on.contains(r#"id="quick-assigned-to-me" class="btn active""#), "{on}");
+    assert!(on.contains(r#"id="quick-created-by-me" class="btn secondary""#), "{on}");
+}
