@@ -20,8 +20,10 @@ use gitquarry_core::auth::token_permissions::{Permissions, Within};
 use gitquarry_core::auth::username_lookups::MISSES_PER_MINUTE;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_i18n::Locale;
+use gitquarry_test_support::counted::{Counted, damage};
 use gitquarry_test_support::namespaces::group_of;
-use gitquarry_test_support::{Page, Session, ctx, send, user};
+use gitquarry_test_support::{Page, Session, account, ctx, send, user};
+use s3db::Entity;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -912,10 +914,65 @@ async fn a_client_accepting_compression_gets_whole_bodies_over_a_real_connection
     }
 }
 
-/// A package URL names an account too, and answers differently for one that
-/// doesn't exist (CWE-204).
+/// Nor can another account: by the answer, by what is read for it, damaged or not, or by
+/// what artifacts hears (CWE-204, CWE-208).
 #[tokio::test]
-async fn naming_many_unknown_namespaces_ends_in_one_answer_for_every_name() {
+async fn another_account_answers_like_an_unknown_namespace_and_reads_as_much() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, app, mut rx) = wired(&dir.path().join("source"), 1 << 20).await;
+    let bob = account(&ctx, "bob", None).await.uid;
+    account(&ctx, "carol", None).await;
+    damage(&ctx, &User::COLLECTION.key("carol").unwrap()).await;
+    group_of(&ctx, &bob, "team", None).await;
+    let secret = token(&ctx, &[ApiScope::PackagesWrite]).await;
+    let session = Session::login(&app, "alice").await;
+    let credentials = [
+        (header::AUTHORIZATION, bearer(&secret)),
+        (header::COOKIE, session.cookie.clone()),
+    ];
+
+    for (method, rest) in [
+        ("GET", "raw/tool/1.0.0/tool.bin"),
+        ("PUT", "raw/tool/1.0.0/tool.bin"),
+        ("GET", "npm/left-pad"),
+        ("DELETE", "npm/left-pad/-rev/1-a"),
+    ] {
+        for (name, value) in &credentials {
+            // From a server that has read nothing yet, and once more after that.
+            let ask = async |namespace: &str| {
+                let root = tempfile::tempdir_in(dir.path()).unwrap();
+                let mut counted = Counted::over(&ctx, root.path()).await;
+                Arc::get_mut(&mut counted.ctx).unwrap().artifacts = ctx.artifacts.clone();
+                let app = gitquarry_webui::webui::router(Arc::clone(&counted.ctx));
+                let mut answers = Vec::new();
+                for _ in 0..2 {
+                    counted.reset();
+                    let request = Request::builder()
+                        .method(method)
+                        .uri(format!("/_packages/{namespace}/{rest}"))
+                        .header(header::HOST, "packages.example")
+                        .header(name, value)
+                        .body(Body::from("bytes"))
+                        .unwrap();
+                    let page = send(&app, request).await;
+                    answers.push((page.status, page.body, counted.reads().await));
+                }
+                answers
+            };
+            let unknown = ask("nope").await;
+            assert_eq!(unknown[0].0, StatusCode::NOT_FOUND, "{}", unknown[0].1);
+            for namespace in ["bob", "carol", "team"] {
+                assert_eq!(ask(namespace).await, unknown, "{method} {namespace}/{rest}, {name}");
+            }
+            assert_nothing_forwarded(&mut rx, "a namespace of others");
+        }
+    }
+}
+
+/// Another's account counts against the limit as a name nobody has, or the limit would
+/// tell them apart (CWE-204).
+#[tokio::test]
+async fn naming_many_namespaces_of_others_ends_in_one_answer_for_every_name() {
     let dir = tempfile::tempdir().unwrap();
     let (ctx, app, mut rx) = wired(dir.path(), 1 << 20).await;
     user(&ctx, "bob", false).await;
@@ -927,10 +984,8 @@ async fn naming_many_unknown_namespaces_ends_in_one_answer_for_every_name() {
             .unwrap();
         send(&app, request).await
     };
-    for i in 0..MISSES_PER_MINUTE {
-        assert_eq!(get("bob").await.status, StatusCode::CREATED);
-        received(&mut rx);
-        assert_eq!(get(&format!("ghost{i}")).await.status, StatusCode::NOT_FOUND);
+    for _ in 0..MISSES_PER_MINUTE {
+        assert_eq!(get("bob").await.status, StatusCode::NOT_FOUND);
     }
     let missing = get("ghost").await;
     assert_eq!(missing.status, StatusCode::TOO_MANY_REQUESTS, "{}", missing.body);

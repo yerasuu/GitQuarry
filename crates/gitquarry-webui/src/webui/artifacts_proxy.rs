@@ -32,13 +32,14 @@
 //! credentials exactly as `/_api/v1` does
 //! ([`gitquarry_core::api::auth::ApiPrincipal`]). Downloading needs
 //! `packages:read`, publishing and unpublishing `packages:write`; without
-//! them the answer is a 403, and in a namespace the token doesn't hold them over
-//! that of a name nobody has. The permission that applies is the lower of the
-//! token's and the owner's (kb #197, #233): the token's is checked here, the
-//! owner's by artifacts, which asks core about the namespace. Both are checked
-//! again once a publish's body is in. Basic credentials are not taken: a password
-//! sent on every package request would sit in `.npmrc` files, which is what tokens
-//! are for.
+//! them the answer is a 403. In a namespace the token doesn't hold them over,
+//! another user's and a group the caller isn't in, the answer is that of a name
+//! nobody has. The permission that applies is the lower of the token's and the
+//! owner's (kb #197, #233): the token's is checked here, the owner's by
+//! artifacts, which asks core about the namespace. Both are checked again once a
+//! publish's body is in. Basic credentials are not taken: a password sent on
+//! every package request would sit in `.npmrc` files, which is what tokens are
+//! for.
 //!
 //! Without `Authorization` the browser session counts, with the user's own
 //! permission. Publishing or deleting with a cookie can't be driven
@@ -448,21 +449,19 @@ fn idle_bounded(
     .fuse()
 }
 
-/// The owner `namespace` names, or `None` for a group `user` holds no role in and
-/// for a namespace `credential` doesn't reach, which have to look like, and count
-/// against the lookup limit as, a name nobody has. Being a global admin raises
-/// nothing over packages, so it doesn't here either.
+/// The owner `namespace` names, or `None` for another account, a group `user` holds no
+/// role in and a namespace `credential` doesn't reach. Those have to look like, take the
+/// reads of and count against the lookup limit as a name nobody has, so an account isn't
+/// even looked for: nobody has a role over the packages of another's. Being a global
+/// admin raises nothing over packages, so it doesn't here either.
 async fn visible_owner(
     ctx: &AppContext,
     user: &User,
     credential: &Credential,
     namespace: &str,
 ) -> anyhow::Result<Option<OwnerRef>> {
-    if let Some(account) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, namespace)
-        .await?
-        .0
-    {
-        let owner = OwnerRef::User(account.uid);
+    if namespace == user.username {
+        let owner = OwnerRef::User(user.uid.clone());
         return Ok(credential.reaches(ctx, &owner).await?.then_some(owner));
     }
     let chain = group_lookup::chain_at(ctx, namespace, false, |chain| {

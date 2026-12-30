@@ -9,12 +9,12 @@ use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::pat::{self, Lifetime, Selection};
 use gitquarry_core::auth::domain::user as accounts;
-use gitquarry_core::auth::entities::Permission;
+use gitquarry_core::auth::entities::{Group, Permission};
 use gitquarry_core::domain::repo;
 use gitquarry_core::storage::entities::RepoConfig;
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::counted::{Counted, damage};
-use gitquarry_test_support::namespaces::{group_of, move_repo, owned_repo, set_role};
+use gitquarry_test_support::namespaces::{group_of, lose_group, move_repo, owned_repo, set_role};
 use gitquarry_test_support::{PASSWORD, account, send, ssh_server, user};
 use russh::ChannelMsg;
 use russh::client::{self, Handler};
@@ -25,7 +25,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// Names under `other` that stand for a repo in some way, all private.
-const HIDDEN: [&str; 5] = ["hidden", "deleted", "damaged", "moved", "left"];
+const HIDDEN: [&str; 7] = ["hidden", "deleted", "damaged", "moved", "left", "ruined", "orphaned"];
 const NEVER: &str = "never";
 
 struct World {
@@ -49,7 +49,7 @@ async fn world() -> World {
         .unwrap()
         .uid;
     let other = group_of(&ctx, &alice, "other", None).await;
-    group_of(&ctx, &alice, "deep", Some(&other)).await;
+    let deep = group_of(&ctx, &alice, "deep", Some(&other)).await;
     let own = group_of(&ctx, &eve, "own", None).await;
     owned_repo(&ctx, "other/hidden").await;
     let left = owned_repo(&ctx, "other/left").await;
@@ -59,6 +59,18 @@ async fn world() -> World {
     damage(&ctx, &RepoConfig::COLLECTION.key(damaged.uid.as_str()).unwrap()).await;
     let moved = owned_repo(&ctx, "other/moved").await;
     move_repo(&ctx, &moved, "other/moved", "other/deep/now").await;
+    let ruined = owned_repo(&ctx, "other/ruined").await;
+    group_of(&ctx, &alice, "damaged", Some(&deep)).await;
+    move_repo(&ctx, &ruined, "other/ruined", "other/deep/damaged/now").await;
+    damage_group(&ctx, "other/deep/damaged").await;
+    let orphaned = owned_repo(&ctx, "other/orphaned").await;
+    let gone = group_of(&ctx, &alice, "gone", None).await;
+    let inner = group_of(&ctx, &alice, "inner", Some(&gone)).await;
+    group_of(&ctx, &alice, "most", Some(&inner)).await;
+    move_repo(&ctx, &orphaned, "other/orphaned", "gone/inner/most/now").await;
+    for group in ["gone/inner/most", "gone/inner", "gone"] {
+        lose_group(&ctx, group).await;
+    }
 
     let token = async |repos, namespaces| {
         let selection = Selection { repos, namespaces };
@@ -75,6 +87,10 @@ async fn world() -> World {
         placed,
         named,
     }
+}
+
+async fn damage_group(ctx: &AppContext, name: &str) {
+    damage(ctx, &Group::COLLECTION.key(name).unwrap()).await;
 }
 
 type Answer = (StatusCode, Option<String>, String, (usize, usize));
@@ -132,6 +148,30 @@ async fn http_answers_a_hidden_repo_as_a_missing_one_and_reads_as_much() {
             for name in HIDDEN {
                 let answer = ask(&world, name, endpoint, secret).await;
                 assert_eq!(answer, missing, "{name}, {who}, {endpoint}");
+            }
+        }
+    }
+}
+
+/// Any name in a damaged group fails for whoever sends a credential, one of a repo no
+/// sooner than another.
+#[tokio::test]
+async fn a_damaged_group_tells_no_hidden_repo_in_it_from_a_missing_one() {
+    let world = world().await;
+    damage_group(&world.ctx, "other").await;
+    let failure = StatusCode::INTERNAL_SERVER_ERROR;
+    for (secret, status) in [
+        (None, StatusCode::UNAUTHORIZED),
+        (Some("wrong"), failure),
+        (Some(PASSWORD), failure),
+        (Some(world.placed.as_str()), failure),
+        (Some(world.named.as_str()), failure),
+    ] {
+        for endpoint in ["info/refs?service=git-upload-pack", "git-receive-pack"] {
+            let missing = ask(&world, NEVER, endpoint, secret).await;
+            assert_eq!(missing[0].0, status, "{endpoint}");
+            for name in HIDDEN {
+                assert_eq!(ask(&world, name, endpoint, secret).await, missing, "{name}, {endpoint}");
             }
         }
     }

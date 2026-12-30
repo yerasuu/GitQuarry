@@ -7,7 +7,6 @@ use crate::app::AppContext;
 use crate::auth::entities::Permission;
 use crate::domain::repo_lookup::{Asker, NamedRepo, RepoLookup};
 use crate::storage::entities::Visibility;
-use crate::storage::uid::Uid;
 use anyhow::{Context, Result};
 use axum::body::Body;
 use axum::extract::Request;
@@ -31,14 +30,17 @@ pub(super) async fn refuse_missing(
     if kind == Kind::LfsBatch {
         read_capped(req.into_body(), MAX_LFS_BATCH_BYTES, "reading LFS batch body").await?;
     }
-    // The default uid is never a real repo's, so no token covers it.
-    let denial = match authenticate(ctx, &headers, client_key, &Uid::default()).await? {
+    let asker = unknown_asker(&headers);
+    if matches!(asker, Asker::Refused) {
+        lookup.check_asked_groups().await?;
+    }
+    let denial = match authenticate(ctx, lookup, &headers, client_key, None).await? {
         Ok(caller) => {
             lookup.refuse(Asker::User(caller.user())).await?;
             Denial::NotFound
         }
         Err(denial) => {
-            lookup.refuse(unknown_asker(&headers)).await?;
+            lookup.refuse(asker).await?;
             denial
         }
     };

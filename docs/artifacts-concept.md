@@ -121,8 +121,9 @@ formats with `DELETE /_api/v1/packages/<namespace>/<format>/<name>` and
   takes versions other members published, and can give the name away. The
   token still needs only `packages:write`, the highest `packages:*` scope. A
   package, version or namespace that doesn't exist and one the caller can't
-  read answer a delete with the same 404. A namespace the token doesn't reach
-  answers every request as one that doesn't exist. A user is `Owner`
+  read answer a delete with the same 404. A namespace the token doesn't reach,
+  another user's and a group the caller isn't in answer every request as one
+  that doesn't exist. A user is `Owner`
   of their own namespace; over a group, the highest role in its ancestor chain.
   There is no default-permission fallback and no admin bypass.
 - A package belongs to the namespace (a user or a group, `OwnerRef`), not to a
