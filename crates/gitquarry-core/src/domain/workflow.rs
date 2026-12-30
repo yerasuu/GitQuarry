@@ -41,7 +41,6 @@ pub fn format_states(states: &[WorkflowState]) -> String {
 /// is a deleted state, which is exactly what the in-use check guards.
 fn parse_states(raw: &str, locale: Locale) -> Result<Vec<WorkflowState>> {
     let mut states = Vec::new();
-    let mut seen = HashSet::new();
     for line in raw.lines().map(str::trim).filter(|l| !l.is_empty()) {
         let mut fields = line.split('|').map(str::trim);
         let (Some(id), Some(name), kind, None) = (fields.next(), fields.next(), fields.next(), fields.next()) else {
@@ -52,20 +51,35 @@ fn parse_states(raw: &str, locale: Locale) -> Result<Vec<WorkflowState>> {
             Some(TERMINAL_MARKER) => true,
             Some(_) => bail!(t::invalid_line(locale, line)),
         };
-        if crate::validate::validate_workflow_state_id(id).is_err() {
-            bail!(t::invalid_id(locale, id));
-        }
-        if name.is_empty() || name.len() > MAX_STATE_NAME_LEN || name.contains(char::is_control) {
-            bail!(t::invalid_name(locale, id));
-        }
-        if !seen.insert(id) {
-            bail!(t::duplicate_id(locale, id));
-        }
         states.push(WorkflowState {
             id: id.to_string(),
             name: name.to_string(),
             terminal,
         });
+    }
+    check_states(&states, locale)?;
+    Ok(states)
+}
+
+/// Whether `states` can be a repo's workflow, whatever its issues are in. A name
+/// is held to what the settings form gives back as it was: trimmed, on one line
+/// and without its separator.
+///
+/// # Errors
+///
+/// The first thing wrong, for whoever asked.
+pub(crate) fn check_states(states: &[WorkflowState], locale: Locale) -> Result<()> {
+    let mut seen = HashSet::new();
+    for WorkflowState { id, name, .. } in states {
+        if crate::validate::validate_workflow_state_id(id).is_err() {
+            bail!(t::invalid_id(locale, id));
+        }
+        if !super::issue_fields::is_entry_name(name, MAX_STATE_NAME_LEN) {
+            bail!(t::invalid_name(locale, id));
+        }
+        if !seen.insert(id) {
+            bail!(t::duplicate_id(locale, id));
+        }
     }
     if states.len() > MAX_WORKFLOW_STATES {
         bail!(t::too_many(locale, MAX_WORKFLOW_STATES));
@@ -73,7 +87,30 @@ fn parse_states(raw: &str, locale: Locale) -> Result<Vec<WorkflowState>> {
     if !states.iter().any(|s| s.terminal) || !states.iter().any(|s| !s.terminal) {
         bail!(t::needs_both_kinds(locale));
     }
-    Ok(states)
+    Ok(())
+}
+
+/// Whether `states` can take the place of `config`'s while issues are in `in_use`:
+/// those are neither dropped nor switched between terminal and non-terminal.
+///
+/// # Errors
+///
+/// The first state that can't, for whoever asked.
+pub(crate) fn check_states_kept(
+    config: &RepoConfig,
+    states: &[WorkflowState],
+    in_use: &BTreeSet<String>,
+    locale: Locale,
+) -> Result<()> {
+    let current = config.effective_workflow_states();
+    for current in current.iter().filter(|current| in_use.contains(&current.id)) {
+        match states.iter().find(|s| s.id == current.id) {
+            None => bail!(t::state_in_use(locale, &current.id)),
+            Some(s) if s.terminal != current.terminal => bail!(t::state_kind_in_use(locale, &current.id)),
+            Some(_) => {}
+        }
+    }
+    Ok(())
 }
 
 /// Which of the repo's states some issue is in, for [`set_states`]. Without a
@@ -120,16 +157,7 @@ pub async fn set_states(
 ) -> Result<(Cas, Vec<WorkflowState>)> {
     let states = parse_states(raw, locale)?;
     let (mut config, etag) = resolved.remote.get_repo_config().await?;
-    for current in config.effective_workflow_states().iter() {
-        if !in_use.contains(&current.id) {
-            continue;
-        }
-        match states.iter().find(|s| s.id == current.id) {
-            None => bail!(t::state_in_use(locale, &current.id)),
-            Some(s) if s.terminal != current.terminal => bail!(t::state_kind_in_use(locale, &current.id)),
-            Some(_) => {}
-        }
-    }
+    check_states_kept(&config, &states, in_use, locale)?;
     config.workflow_states = states;
     let cas = storage::settings::put_repo_config(
         ctx.backend().as_ref(),

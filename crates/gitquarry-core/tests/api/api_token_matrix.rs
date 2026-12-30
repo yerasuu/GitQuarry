@@ -201,6 +201,13 @@ const CASES: &[Case] = &[
     case("add_board_card", "/repos/{uid}/board/columns/0/cards", TRACKER_WRITE),
     case("move_board_card", "/repos/{uid}/board/cards/1/move", TRACKER_WRITE),
     case("remove_board_card", "/repos/{uid}/board/cards/1", TRACKER_WRITE),
+    // `tracker_settings:write` is newer than every scope too.
+    case("get_tracker_settings", "/repos/{uid}/tracker/settings", NONE),
+    case("update_tracker_settings", "/repos/{uid}/tracker/settings", NONE).body(r#"{"labels":[]}"#),
+    case("list_board_columns", "/repos/{uid}/board/columns", NONE),
+    case("add_board_column", "/repos/{uid}/board/columns", NONE).body(r#"{"name":"x"}"#),
+    case("update_board_column", "/repos/{uid}/board/columns/0", NONE).body(r#"{"name":"x"}"#),
+    case("remove_board_column", "/repos/{uid}/board/columns/0", NONE),
     case("delete_package", "/packages/{me}/npm/pad", PACKAGES_WRITE),
     case(
         "delete_package_version",

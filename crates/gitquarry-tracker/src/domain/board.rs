@@ -22,6 +22,7 @@ use crate::i18n;
 use crate::state::{TrackerState, TrackerTarget};
 use crate::storage::board::{self, Board, BoardCard, BoardColumn, CardRef};
 use anyhow::{Result, bail};
+use gitquarry_wire::tracker::{BoardColumnFields, PlacedBoardColumn};
 use s3db::Cas;
 
 /// A column header is one short line across a narrow board column.
@@ -110,17 +111,9 @@ pub async fn set_column_settings(
     wip_limit: Option<u32>,
     locale: gitquarry_i18n::Locale,
 ) -> Result<Cas> {
-    if wip_limit.is_some_and(|limit| !(1..=MAX_WIP_LIMIT).contains(&limit)) {
-        bail!(DomainError::Invalid(i18n::board_wip_limit_out_of_range(
-            locale,
-            MAX_WIP_LIMIT
-        )));
-    }
+    check_wip_limit(wip_limit, locale)?;
     if let Some(id) = bound_state {
-        let states = issue::workflow_states(state, target).await?;
-        if !states.iter().any(|s| s.id == id) {
-            bail!(DomainError::Invalid(i18n::unknown_workflow_state(locale, id)));
-        }
+        check_bound_state(state, target, id, locale).await?;
     }
     let (mut board, etag) = board::get_board(state.backend.as_ref(), &state.cipher, &target.uid).await?;
     let Some(column) = board.columns.get_mut(column_index) else {
@@ -186,6 +179,107 @@ pub async fn move_column_down(
     locale: gitquarry_i18n::Locale,
 ) -> Result<Cas> {
     swap_columns(state, target, column_index, 1, locale).await
+}
+
+fn check_wip_limit(limit: Option<u32>, locale: gitquarry_i18n::Locale) -> Result<()> {
+    if limit.is_some_and(|limit| !(1..=MAX_WIP_LIMIT).contains(&limit)) {
+        bail!(DomainError::Invalid(i18n::board_wip_limit_out_of_range(
+            locale,
+            MAX_WIP_LIMIT
+        )));
+    }
+    Ok(())
+}
+
+async fn check_bound_state(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    id: &str,
+    locale: gitquarry_i18n::Locale,
+) -> Result<()> {
+    let states = issue::workflow_states(state, target).await?;
+    if !states.iter().any(|s| s.id == id) {
+        bail!(DomainError::Invalid(i18n::unknown_workflow_state(locale, id)));
+    }
+    Ok(())
+}
+
+fn fields_of(column: &BoardColumn) -> BoardColumnFields {
+    BoardColumnFields {
+        name: column.name.clone(),
+        bound_state: column.bound_state.clone(),
+        wip_limit: column.wip_limit,
+    }
+}
+
+/// Makes `columns` the board's columns in one write, each with the cards of the
+/// one it was. What a column already was is not checked again, so one bound to a
+/// state since deleted doesn't keep the others from changing.
+///
+/// # Errors
+///
+/// [`DomainError::Conflict`] if the board's columns are not `expected`;
+/// [`DomainError::Invalid`] for a column left out that has cards, one named
+/// twice, too many, or a name, state or limit that can't be; a failed read or
+/// write.
+pub async fn replace_columns(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    expected: &[BoardColumnFields],
+    columns: Vec<PlacedBoardColumn>,
+    locale: gitquarry_i18n::Locale,
+) -> Result<Cas> {
+    let (mut board, etag) = board::get_board(state.backend.as_ref(), &state.cipher, &target.uid).await?;
+    if !board.columns.iter().map(fields_of).eq(expected.iter().cloned()) {
+        bail!(DomainError::Conflict(i18n::edit_conflict(locale)));
+    }
+    if columns.len() > MAX_COLUMNS.max(board.columns.len()) {
+        bail!(DomainError::Invalid(format!("too many columns (max {MAX_COLUMNS})")));
+    }
+    let mut left: Vec<Option<BoardColumn>> = board.columns.drain(..).map(Some).collect();
+    for PlacedBoardColumn { from, fields } in columns {
+        let was = match from {
+            Some(at) => {
+                let Some(was) = left.get_mut(at).and_then(Option::take) else {
+                    bail!(DomainError::Invalid("a column is missing or named twice".to_string()));
+                };
+                was
+            }
+            None => BoardColumn::default(),
+        };
+        let name = if from.is_some() && fields.name == was.name {
+            fields.name
+        } else {
+            validate_line("column name", &fields.name, MAX_COLUMN_NAME_BYTES)?
+        };
+        if fields.wip_limit != was.wip_limit {
+            check_wip_limit(fields.wip_limit, locale)?;
+        }
+        if let Some(id) = fields
+            .bound_state
+            .as_deref()
+            .filter(|_| fields.bound_state != was.bound_state)
+        {
+            check_bound_state(state, target, id, locale).await?;
+        }
+        board.columns.push(BoardColumn {
+            name,
+            cards: was.cards,
+            bound_state: fields.bound_state,
+            wip_limit: fields.wip_limit,
+        });
+    }
+    if left.iter().flatten().any(|column| !column.cards.is_empty()) {
+        bail!(DomainError::Invalid(i18n::board_column_not_empty(locale)));
+    }
+    board::put_board(
+        state.backend.as_ref(),
+        &state.cipher,
+        &target.uid,
+        &board,
+        etag.as_deref(),
+    )
+    .await
 }
 
 /// Refuses a non-empty column — see [`crate::storage::board::CardRef`]'s own

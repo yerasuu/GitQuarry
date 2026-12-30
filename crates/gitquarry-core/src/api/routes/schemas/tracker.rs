@@ -2,6 +2,9 @@ use super::{
     enveloped, input, object, or_null, partial_page, reference, text, text_or_null, texts, time, time_or_null,
     unreadable,
 };
+use crate::domain::issue_fields::MAX_ISSUE_CHOICES;
+use crate::domain::tracker_catalogues::{MAX_LABEL_NAME_LEN, MAX_LABELS};
+use crate::domain::workflow::MAX_WORKFLOW_STATES;
 use serde_json::{Value, json};
 
 pub(super) fn tracker() -> Vec<(&'static str, Value)> {
@@ -376,6 +379,96 @@ pub(super) fn tracker() -> Vec<(&'static str, Value)> {
                     "column": { "type": "integer", "minimum": 0, "description": "The destination column's `index`." },
                     "position": { "type": ["integer", "null"], "minimum": 0, "description": "Index in the destination once the card has left its place; past the end or absent appends." },
                 }),
+            ),
+        ),
+    ]
+}
+
+/// A list of a [`settings`] body: it takes the place of the whole one stored.
+fn entries(max: usize, required: &[&str], fields: Value) -> Value {
+    json!({ "type": "array", "maxItems": max, "items": input(required, fields) })
+}
+
+pub(super) fn settings() -> Vec<(&'static str, Value)> {
+    let id = json!({ "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,31}$", "description": "What an issue holds." });
+    let choice_name = json!({ "type": "string", "minLength": 1, "maxLength": 32 });
+    let level = json!({ "type": ["integer", "null"], "minimum": 1, "maximum": 16, "description": "Its place in the hierarchy, 1 the highest; `null` nests anywhere." });
+    let terminal = json!({ "type": "boolean", "description": "Whether an issue in it is closed." });
+    let column = |name: Value, extra: Option<(&str, Value)>| {
+        let mut fields = json!({
+            "name": name,
+            "bound_state": { "type": ["string", "null"], "description": "One of the repo's states, which an issue takes on entering the column; `null` for none." },
+            "wip_limit": { "type": ["integer", "null"], "minimum": 1, "maximum": 999, "description": "How many cards it should hold at most; it refuses none. `null` for no limit." },
+        });
+        if let Some((field, schema)) = extra {
+            fields[field] = schema;
+        }
+        fields
+    };
+    let column_name = json!({ "type": "string", "minLength": 1, "maxLength": 64 });
+    vec![
+        (
+            "TrackerSettings",
+            enveloped(json!({
+                "labels": { "type": "array", "items": object(json!({ "name": text(), "color": text() })), "description": "By name." },
+                "states": {
+                    "type": "array",
+                    "items": object(json!({ "id": id, "name": text(), "terminal": terminal })),
+                    "description": "The workflow, in order.",
+                },
+                "priorities": {
+                    "type": "array",
+                    "items": object(json!({ "id": id, "name": text() })),
+                    "description": "In order, the highest first.",
+                },
+                "kinds": { "type": "array", "items": object(json!({ "id": id, "name": text(), "level": level })) },
+            })),
+        ),
+        (
+            "TrackerSettingsUpdate",
+            input(
+                &[],
+                json!({
+                    "labels": entries(MAX_LABELS, &["name", "color"], json!({
+                        "name": { "type": "string", "minLength": 1, "maxLength": MAX_LABEL_NAME_LEN, "description": "With no comma." },
+                        "color": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+                    })),
+                    "states": entries(MAX_WORKFLOW_STATES, &["id", "name", "terminal"], json!({
+                        "id": id,
+                        "name": { "type": "string", "minLength": 1, "maxLength": 64, "description": "With no `|`, as in priorities and kinds." },
+                        "terminal": terminal,
+                    })),
+                    "priorities": entries(MAX_ISSUE_CHOICES, &["id", "name"], json!({ "id": id, "name": choice_name })),
+                    "kinds": entries(MAX_ISSUE_CHOICES, &["id", "name"], json!({ "id": id, "name": choice_name, "level": level })),
+                }),
+            ),
+        ),
+        (
+            "BoardColumns",
+            enveloped(json!({
+                "columns": {
+                    "type": "array",
+                    "items": object(json!({
+                        "index": { "type": "integer", "minimum": 0, "description": "Its position, which `column` in a path takes." },
+                        "name": text(),
+                        "bound_state": { "type": ["string", "null"], "description": "The workflow state an issue takes on entering the column; may name one the repo has since deleted, which leaves the column unbound." },
+                        "wip_limit": { "type": ["integer", "null"], "minimum": 0 },
+                    })),
+                },
+            })),
+        ),
+        ("BoardColumnCreate", input(&["name"], column(column_name.clone(), None))),
+        (
+            "BoardColumnUpdate",
+            input(
+                &[],
+                column(
+                    column_name,
+                    Some((
+                        "position",
+                        json!({ "type": ["integer", "null"], "minimum": 0, "description": "Where it goes, with its cards, once out of its place; past the end is the last one. Absent leaves it there." }),
+                    )),
+                ),
             ),
         ),
     ]

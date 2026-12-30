@@ -20,8 +20,8 @@ msg!(invalid_id(id: &str) {
     Locale::En => "invalid id (a-z, 0-9 and '-', max 32, and not \"none\"): {id}",
 });
 msg!(invalid_name(id: &str) {
-    Locale::Es => "nombre inválido para \"{id}\" (vacío, demasiado largo o con caracteres de control)",
-    Locale::En => "invalid name for \"{id}\" (empty, too long, or with control characters)",
+    Locale::Es => "nombre inválido para \"{id}\" (vacío, demasiado largo, con espacios alrededor, \"|\" o caracteres de control)",
+    Locale::En => "invalid name for \"{id}\" (empty, too long, or with spaces around it, \"|\" or control characters)",
 });
 msg!(duplicate_id(id: &str) {
     Locale::Es => "el id \"{id}\" aparece más de una vez",

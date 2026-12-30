@@ -141,8 +141,8 @@ impl Fixture {
         json(&page)["number"].as_u64().unwrap()
     }
 
-    /// Replaces the starting columns with `names`; the API doesn't manage
-    /// columns.
+    /// Replaces the starting columns with `names`, without the permission the API
+    /// asks for that.
     async fn columns(&self, names: &[&str]) {
         blank_board(&self.ctx, &self.repo).await;
         let link = self.ctx.tracker.as_ref().unwrap();

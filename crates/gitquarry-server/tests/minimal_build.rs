@@ -15,7 +15,8 @@ fn features_of_core(args: &[&str]) -> String {
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let tree = String::from_utf8(out.stdout).unwrap();
     let line = tree.lines().find(|line| line.starts_with("gitquarry-core ")).unwrap();
-    line.to_string()
+    // Without the package, which names the directory the workspace is in.
+    line.rsplit_once('[').unwrap().1.to_string()
 }
 
 #[test]

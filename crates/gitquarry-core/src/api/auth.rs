@@ -76,6 +76,10 @@ pub enum Area {
     /// signatures and reviewers. Apart from [`Self::Repo`], whose permission only
     /// closes a repo, while whoever writes here can take a protection off.
     Rules,
+    /// Its tracker's labels, states, priorities, kinds and board columns. Apart
+    /// from [`Self::Tracker`], whose write files issues and never says what they
+    /// can be.
+    TrackerSettings,
     MergeRequests,
     /// Landing a merge request. Apart from [`Self::MergeRequests`], where
     /// writing reaches the tier merging asks for.
@@ -97,6 +101,9 @@ fn tier(reach: &Reach, area: Area) -> Option<Permission> {
         Area::Repo | Area::Contents => read_or(reach, Subject::Contents, writer),
         Area::Refs => reach.holds(Subject::Refs, Level::Write).then_some(writer),
         Area::Rules => reach.holds(Subject::Rules, Level::Write).then_some(Permission::Owner),
+        Area::TrackerSettings => reach
+            .holds(Subject::TrackerSettings, Level::Write)
+            .then_some(Permission::Maintainer),
         Area::MergeRequests => read_or(reach, Subject::MergeRequests, writer),
         Area::Merge => reach.holds(Subject::Merge, Level::Write).then_some(writer),
         Area::Releases => read_or(reach, Subject::Releases, writer),
@@ -453,7 +460,7 @@ impl ApiPrincipal {
     /// `resolved` for a write of this request that lands in `area` and touches
     /// `paths` (`""` for the whole repo): each publication asks again whether
     /// the request may make it, at [`Permission::Developer`], or at
-    /// [`Permission::Maintainer`] in [`Area::Rules`]. What it needs
+    /// [`Permission::Maintainer`] in [`Area::Rules`] and [`Area::TrackerSettings`]. What it needs
     /// packed and uploaded first can take hours.
     pub(super) fn guarded(
         &self,
@@ -540,7 +547,7 @@ impl ApiPrincipal {
 
     async fn check_write(&self, ctx: &AppContext, area: Area, uid: &Uid, paths: &[String]) -> Result<()> {
         let needed = match area {
-            Area::Rules => Permission::Maintainer,
+            Area::Rules | Area::TrackerSettings => Permission::Maintainer,
             Area::Repo
             | Area::Contents
             | Area::Refs

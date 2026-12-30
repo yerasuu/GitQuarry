@@ -36,8 +36,12 @@ pub fn sentence(locale: Locale, name: &str) -> String {
         (Locale::En, "rules:write") => {
             "Changes the default branch, topics, template, LFS, protections, signatures and reviewers; can take them off too."
         }
-        (Locale::Es, "tracker_settings:write") => "Cambia etiquetas, estados, prioridades, tipos y columnas.",
-        (Locale::En, "tracker_settings:write") => "Changes labels, states, priorities, kinds and columns.",
+        (Locale::Es, "tracker_settings:write") => {
+            "Cambia etiquetas, estados, prioridades, tipos y columnas; también puede quitarlos."
+        },
+        (Locale::En, "tracker_settings:write") => {
+            "Changes labels, states, priorities, kinds and columns; can remove them too."
+        },
         (Locale::Es, "webhooks:read") => "Lee los webhooks.",
         (Locale::En, "webhooks:read") => "Reads webhooks.",
         (Locale::Es, "webhooks:write") => "Además, los crea, cambia y borra.",

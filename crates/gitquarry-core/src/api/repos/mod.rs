@@ -139,7 +139,7 @@ pub(in crate::api) struct Target {
     pub(in crate::api) full_name: String,
     pub(in crate::api) resolved: ResolvedRepo,
     pub(in crate::api) config: RepoConfig,
-    config_etag: Option<String>,
+    pub(in crate::api) config_etag: Option<String>,
 }
 
 impl Target {

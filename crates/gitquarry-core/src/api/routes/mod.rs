@@ -106,7 +106,7 @@ enum Access {
     /// That permission on the token, and the other on the repo in the path: the
     /// lower of the token's ceiling there and its owner's own permission.
     Repo(&'static str, Permission),
-    /// [`Self::Repo`] with one on `issues`, answered through
+    /// [`Self::Repo`] with one on the tracker, answered through
     /// `gitquarry-tracker`, so it may also be `tracker_unavailable`.
     Tracker(&'static str, Permission),
     /// That permission on the token, and maintainer of the package's namespace on

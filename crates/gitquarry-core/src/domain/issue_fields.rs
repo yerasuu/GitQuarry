@@ -44,7 +44,6 @@ pub fn format_choices(choices: &[IssueChoice]) -> String {
 /// is a deleted entry, which is exactly what the in-use check guards.
 fn parse_choices(raw: &str, field: IssueField, locale: Locale) -> Result<Vec<IssueChoice>> {
     let mut choices = Vec::new();
-    let mut seen = HashSet::new();
     for line in raw.lines().map(str::trim).filter(|l| !l.is_empty()) {
         let mut fields = line.split('|').map(str::trim);
         let (id, name, level) = match (fields.next(), fields.next(), fields.next(), fields.next(), field) {
@@ -52,31 +51,80 @@ fn parse_choices(raw: &str, field: IssueField, locale: Locale) -> Result<Vec<Iss
             (Some(id), Some(name), Some(level), None, IssueField::Kind) => (id, name, Some(level)),
             _ => bail!(field.invalid_line_error(locale, line)),
         };
-        if crate::validate::validate_issue_choice_id(id).is_err() {
-            bail!(t::invalid_id(locale, id));
-        }
-        if name.is_empty() || name.len() > MAX_CHOICE_NAME_LEN || name.contains(char::is_control) {
-            bail!(t::invalid_name(locale, id));
-        }
         // The column left blank, as someone filling in a table would.
         let level = match level.filter(|level| !level.is_empty()).map(str::parse) {
             None => None,
-            Some(Ok(level)) if (1..=MAX_KIND_LEVEL).contains(&level) => Some(level),
-            Some(_) => bail!(t::invalid_level(locale, id, MAX_KIND_LEVEL)),
+            Some(Ok(level)) => Some(level),
+            Some(Err(_)) => bail!(t::invalid_level(locale, id, MAX_KIND_LEVEL)),
         };
-        if !seen.insert(id) {
-            bail!(t::duplicate_id(locale, id));
-        }
         choices.push(IssueChoice {
             id: id.to_string(),
             name: name.to_string(),
             level,
         });
     }
+    check_choices(&choices, locale)?;
+    Ok(choices)
+}
+
+/// Whether `name` is 1 to `max` bytes that the settings forms give back as they
+/// were: trimmed, on one line and without the `|` they split a line by.
+pub(super) fn is_entry_name(name: &str, max: usize) -> bool {
+    !name.is_empty() && name.len() <= max && name.trim() == name && !name.contains(|c: char| c == '|' || c.is_control())
+}
+
+/// Whether `choices` can be a repo's priorities or kinds, whatever its issues
+/// hold. A level on a priority isn't looked for.
+///
+/// # Errors
+///
+/// The first thing wrong, for whoever asked.
+pub(crate) fn check_choices(choices: &[IssueChoice], locale: Locale) -> Result<()> {
+    let mut seen = HashSet::new();
+    for IssueChoice { id, name, level } in choices {
+        if crate::validate::validate_issue_choice_id(id).is_err() {
+            bail!(t::invalid_id(locale, id));
+        }
+        if !is_entry_name(name, MAX_CHOICE_NAME_LEN) {
+            bail!(t::invalid_name(locale, id));
+        }
+        if level.is_some_and(|level| !(1..=MAX_KIND_LEVEL).contains(&level)) {
+            bail!(t::invalid_level(locale, id, MAX_KIND_LEVEL));
+        }
+        if !seen.insert(id) {
+            bail!(t::duplicate_id(locale, id));
+        }
+    }
     if choices.len() > MAX_ISSUE_CHOICES {
         bail!(t::too_many(locale, MAX_ISSUE_CHOICES));
     }
-    Ok(choices)
+    Ok(())
+}
+
+/// `config` with `choices` as its `field`, if every entry it has that is `in_use`
+/// is still there. None at all puts it back on the defaults, which are held to
+/// the same.
+///
+/// # Errors
+///
+/// The first entry that would go, for whoever asked.
+pub(crate) fn with_choices(
+    config: &RepoConfig,
+    field: IssueField,
+    choices: Vec<IssueChoice>,
+    in_use: &BTreeSet<String>,
+    locale: Locale,
+) -> Result<RepoConfig> {
+    let mut changed = config.clone();
+    *field.stored(&mut changed) = choices;
+    let (current, effective) = (field.effective(config), field.effective(&changed));
+    let missing = current
+        .iter()
+        .find(|c| in_use.contains(&c.id) && !effective.iter().any(|kept| kept.id == c.id));
+    if let Some(missing) = missing {
+        bail!(field.in_use_error(locale, &missing.id));
+    }
+    Ok(changed)
 }
 
 /// Which of the two lists a save replaces.
@@ -87,7 +135,7 @@ pub enum IssueField {
 }
 
 impl IssueField {
-    fn effective(self, config: &RepoConfig) -> std::borrow::Cow<'_, [IssueChoice]> {
+    pub(crate) fn effective(self, config: &RepoConfig) -> std::borrow::Cow<'_, [IssueChoice]> {
         match self {
             Self::Priority => config.effective_issue_priorities(),
             Self::Kind => config.effective_issue_kinds(),
@@ -166,18 +214,8 @@ pub async fn set_choices(
     locale: Locale,
 ) -> Result<(Cas, Vec<IssueChoice>)> {
     let choices = parse_choices(raw, field, locale)?;
-    let (mut config, etag) = resolved.remote.get_repo_config().await?;
-    let current: Vec<String> = field
-        .effective(&config)
-        .iter()
-        .filter(|c| in_use.contains(&c.id))
-        .map(|c| c.id.clone())
-        .collect();
-    *field.stored(&mut config) = choices;
-    let effective = field.effective(&config).into_owned();
-    if let Some(missing) = current.iter().find(|id| !effective.iter().any(|c| &c.id == *id)) {
-        bail!(field.in_use_error(locale, missing));
-    }
+    let (config, etag) = resolved.remote.get_repo_config().await?;
+    let config = with_choices(&config, field, choices, in_use, locale)?;
     let cas = storage::settings::put_repo_config(
         ctx.backend().as_ref(),
         resolved.uid.as_str(),
@@ -186,5 +224,5 @@ pub async fn set_choices(
         &ctx.cipher,
     )
     .await?;
-    Ok((cas, effective))
+    Ok((cas, field.effective(&config).into_owned()))
 }

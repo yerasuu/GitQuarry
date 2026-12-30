@@ -223,6 +223,12 @@ impl Server {
         self.writer_with(Subject::Rules).await
     }
 
+    /// [`Self::token_with`] `contents:write` over [`REPO`], that changes its labels,
+    /// states, priorities, kinds and board columns too.
+    pub async fn tracker_settings_token(&self) -> String {
+        self.writer_with(Subject::TrackerSettings).await
+    }
+
     async fn writer_with(&self, subject: Subject) -> String {
         let repo = self.ctx.resolve_repo(REPO).await.unwrap().unwrap().uid;
         let writer = ApiGrant {

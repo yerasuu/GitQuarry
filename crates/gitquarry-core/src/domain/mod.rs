@@ -24,6 +24,7 @@ pub mod repo_name_repair;
 pub mod repo_redirect;
 pub mod repo_select;
 pub mod server_settings;
+pub(crate) mod tracker_catalogues;
 pub mod unfinished_creation;
 pub mod webhook;
 pub mod workflow;

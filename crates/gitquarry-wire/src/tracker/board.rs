@@ -48,6 +48,32 @@ pub struct BoardColumnSettingsRequest {
     pub wip_limit: Option<u32>,
 }
 
+/// What a [`BoardColumnDto`] is but for its cards.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoardColumnFields {
+    pub name: String,
+    pub bound_state: Option<String>,
+    pub wip_limit: Option<u32>,
+}
+
+/// Replaces the board's columns in one write, however many of them change, are
+/// new, move or go.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReplaceBoardColumnsRequest {
+    /// The columns the change was decided on. A board that has others by now
+    /// refuses it: a column is known by its position alone.
+    pub expected: Vec<BoardColumnFields>,
+    pub columns: Vec<PlacedBoardColumn>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlacedBoardColumn {
+    /// The position in `expected` of the column this one was, whose cards it
+    /// keeps; `None` for a new one.
+    pub from: Option<usize>,
+    pub fields: BoardColumnFields,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AddBoardCardRequest {
     /// Recorded on the issue when the card moves it into a bound state.

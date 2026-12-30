@@ -5,7 +5,7 @@
 //! mints a card's id and doesn't say it. The board has no version of its
 //! own to take as `If-Match`: the tracker writes it whole and refuses a
 //! write that lost a race, which is `edit_conflict`. Columns are addressed
-//! by their position and are managed in the web UI, not here.
+//! by their position and managed in [`super::columns`].
 
 use super::issues::{NoFields, answer, edit_conflict, invalid, segment};
 use super::{Gate, tracker_error};
@@ -185,7 +185,7 @@ async fn index<S: Send + Sync>(parts: &mut Parts, state: &S, name: &str) -> Inde
 pub(in crate::api) struct ColumnIndex(Index);
 
 impl ColumnIndex {
-    fn get(self) -> Result<usize, ApiError> {
+    pub(super) fn get(self) -> Result<usize, ApiError> {
         self.0
             .0
             .and_then(|n| usize::try_from(n).ok())
@@ -218,7 +218,7 @@ impl<S: Send + Sync> FromRequestParts<S> for CardId {
     }
 }
 
-fn no_such_column() -> ApiError {
+pub(super) fn no_such_column() -> ApiError {
     ApiError::new(ErrorCode::NotFound, "no such column on this board")
         .with_hint("`GET /_api/v1/repos/{uid}/board` lists the columns by `index`")
 }

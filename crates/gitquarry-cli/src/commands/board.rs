@@ -1,18 +1,19 @@
-use super::Ctx;
-use crate::cli::{ConfirmArgs, RepoArg, WriteArgs, outcome};
+use super::tracker::{nothing_to_change, version};
+use super::{Ctx, insert};
+use crate::cli::{ConfirmArgs, IfMatchArgs, RepoArg, WriteArgs, outcome};
 use crate::client::Client;
 use crate::error::Result;
 use crate::output;
 use clap::{ArgGroup, Subcommand};
 use reqwest::{Method, Url};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Show the columns and their cards, in order
     #[command(after_help = "\
 Columns are addressed by their `index` (0 is the first), cards by their `id`, as this shows them.
-The API doesn't manage columns; the web UI does.
+`gq board columns` and the commands on a column need another permission, tracker_settings:write.
 
 Examples:
   gq board show -R team/api
@@ -87,6 +88,90 @@ Example:
         #[command(flatten)]
         write: WriteArgs,
     },
+    /// Show the columns without their cards (needs tracker_settings:write)
+    #[command(after_help = "Example:\n  gq board columns -R team/api --json")]
+    Columns {
+        #[command(flatten)]
+        repo: RepoArg,
+    },
+    /// Add a column after the last one (needs tracker_settings:write)
+    #[command(
+        after_help = "Example:\n  gq board add-column -R team/api --name \"In review\" --state review --wip-limit 3"
+    )]
+    AddColumn {
+        #[command(flatten)]
+        repo: RepoArg,
+        #[arg(long)]
+        name: String,
+        /// The workflow state, by id, an issue takes on entering the column
+        #[arg(long, value_name = "STATE")]
+        state: Option<String>,
+        /// How many cards it should hold at most; a hint, it refuses none
+        #[arg(long, value_name = "N")]
+        wip_limit: Option<u32>,
+        #[command(flatten)]
+        if_match: IfMatchArgs,
+        #[command(flatten)]
+        write: WriteArgs,
+    },
+    /// Rename, bind, limit or move a column (needs tracker_settings:write)
+    #[command(after_help = "\
+A column is addressed by its index, which changes when another moves or goes: pass --if-match with
+the `etag` of `gq board columns` to be sure it is the one you saw. Its cards move with it.
+
+Examples:
+  gq board edit-column -R team/api 2 --name Review --state review
+  gq board edit-column -R team/api 2 --position 0 --wip-limit \"\"")]
+    EditColumn {
+        #[command(flatten)]
+        repo: RepoArg,
+        /// The column's index
+        column: u64,
+        #[arg(long)]
+        name: Option<String>,
+        /// The workflow state, by id, an issue takes on entering the column; \"\" for none
+        #[arg(long, value_name = "STATE")]
+        state: Option<String>,
+        /// How many cards it should hold at most; \"\" for no limit
+        #[arg(long, value_name = "N", value_parser = wip_limit)]
+        wip_limit: Option<WipLimit>,
+        /// The index to move it to; past the end is the last one
+        #[arg(long, value_name = "INDEX")]
+        position: Option<u64>,
+        #[command(flatten)]
+        if_match: IfMatchArgs,
+        #[command(flatten)]
+        write: WriteArgs,
+    },
+    /// Remove a column without cards (asks first; --yes to skip; needs tracker_settings:write)
+    #[command(
+        after_help = "Examples:\n  gq board remove-column -R team/api 3 --dry-run\n  gq board remove-column -R team/api 3 --yes"
+    )]
+    RemoveColumn {
+        #[command(flatten)]
+        repo: RepoArg,
+        /// The column's index
+        column: u64,
+        #[command(flatten)]
+        confirm: ConfirmArgs,
+        #[command(flatten)]
+        if_match: IfMatchArgs,
+        #[command(flatten)]
+        write: WriteArgs,
+    },
+}
+
+/// What `--wip-limit` sets: `None` takes the limit off.
+#[derive(Debug, Clone, Copy)]
+pub struct WipLimit(Option<u32>);
+
+fn wip_limit(raw: &str) -> std::result::Result<WipLimit, String> {
+    if raw.is_empty() {
+        return Ok(WipLimit(None));
+    }
+    raw.parse()
+        .map(|limit| WipLimit(Some(limit)))
+        .map_err(|_| "a whole number, or \"\" for no limit".to_string())
 }
 
 async fn board_url(client: &Client, repo: &RepoArg, below: &[&str]) -> Result<Url> {
@@ -168,14 +253,106 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
                 )
             });
         }
+        Command::Columns { repo } => {
+            let url = board_url(&client, &repo, &["columns"]).await?;
+            ctx.out.show(&client.get_versioned(url).await?, describe_columns);
+        }
+        Command::AddColumn {
+            repo,
+            name,
+            state,
+            wip_limit,
+            if_match,
+            write,
+        } => {
+            let fields = json!({ "name": name, "bound_state": state, "wip_limit": wip_limit });
+            let url = board_url(&client, &repo, &["columns"]).await?;
+            let version = version(&if_match);
+            let answer = client
+                .write_matching(Method::POST, url, Some(&fields), &write, version.as_deref())
+                .await?;
+            ctx.out.show(&answer, |columns| {
+                let done = outcome(&write, "Added the column.", "Would add the column.");
+                format!("{done}\n{}", describe_columns(columns))
+            });
+        }
+        Command::EditColumn {
+            repo,
+            column,
+            name,
+            state,
+            wip_limit,
+            position,
+            if_match,
+            write,
+        } => {
+            let mut fields = Map::new();
+            insert(&mut fields, "name", name.map(Value::from));
+            let state = state.map(|state| if state.is_empty() { Value::Null } else { state.into() });
+            insert(&mut fields, "bound_state", state);
+            insert(&mut fields, "wip_limit", wip_limit.map(|WipLimit(limit)| json!(limit)));
+            insert(&mut fields, "position", position.map(Value::from));
+            if fields.is_empty() {
+                return Err(nothing_to_change("--name, --state, --wip-limit or --position"));
+            }
+            let url = board_url(&client, &repo, &["columns", &column.to_string()]).await?;
+            let version = version(&if_match);
+            let answer = client
+                .write_matching(
+                    Method::PATCH,
+                    url,
+                    Some(&Value::Object(fields)),
+                    &write,
+                    version.as_deref(),
+                )
+                .await?;
+            ctx.out.show(&answer, |columns| {
+                let done = outcome(&write, "Updated the column.", "Would update the column.");
+                format!("{done}\n{}", describe_columns(columns))
+            });
+        }
+        Command::RemoveColumn {
+            repo,
+            column,
+            confirm,
+            if_match,
+            write,
+        } => {
+            if !confirm.yes && !write.dry_run {
+                output::confirm(&format!("Remove column {column} from the board of {}", repo.repo))?;
+            }
+            let url = board_url(&client, &repo, &["columns", &column.to_string()]).await?;
+            let version = version(&if_match);
+            let answer = client
+                .write_matching(Method::DELETE, url, None, &write, version.as_deref())
+                .await?;
+            ctx.out.show(&answer, |columns| {
+                let done = outcome(&write, "Removed the column.", "Would remove the column.");
+                format!("{done}\n{}", describe_columns(columns))
+            });
+        }
     }
     Ok(())
+}
+
+fn describe_columns(body: &Value) -> String {
+    let rows: Vec<Vec<String>> = body["columns"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice)
+        .iter()
+        .map(|column| {
+            ["index", "name", "bound_state", "wip_limit"]
+                .map(|name| output::field(column, name))
+                .to_vec()
+        })
+        .collect();
+    output::table(&["INDEX", "NAME", "STATE", "LIMIT"], &rows)
 }
 
 fn describe(board: &Value) -> String {
     let columns = board["columns"].as_array().map_or(&[][..], Vec::as_slice);
     if columns.is_empty() {
-        return "No columns: the board is set up in the web UI.".to_string();
+        return "No columns: `gq board add-column` adds one.".to_string();
     }
     let mut out = Vec::new();
     for column in columns {

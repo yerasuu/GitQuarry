@@ -35,6 +35,21 @@ pub(super) async fn handler_board_add_column(
     }
 }
 
+pub(super) async fn handler_board_replace_columns(
+    State(state): State<Arc<TrackerState>>,
+    Query(params): Query<HashMap<String, String>>,
+    Json(req): Json<ReplaceBoardColumnsRequest>,
+) -> Response {
+    let target = match target_from(&params) {
+        Ok(t) => t,
+        Err(resp) => return *resp,
+    };
+    match domain_board::replace_columns(&state, &target, &req.expected, req.columns, API_LOCALE).await {
+        Ok(cas) => Json(cas == s3db::Cas::Ok).into_response(),
+        Err(e) => error_response(e),
+    }
+}
+
 pub(super) async fn handler_board_rename_column(
     State(state): State<Arc<TrackerState>>,
     Path(column_index): Path<usize>,

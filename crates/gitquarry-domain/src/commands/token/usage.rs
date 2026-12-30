@@ -42,6 +42,7 @@ includes `read`:
     fork:write                                 fork
     settings:write                             description, visibility, archived
     rules:write                                default branch, protections, reviewers, topics
+    tracker_settings:write                     labels, states, priorities, kinds, board columns
   held where told below
     repo:create                                create empty repos
     packages:read, packages:write              download; publish and delete
