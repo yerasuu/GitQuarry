@@ -34,7 +34,8 @@
 //! exist, which it deletes, see `token_entries`.
 //!
 //! `--archived-credentials` runs a different check instead, see
-//! `archived_credentials`. `--unfinished-repos` is another one, see
+//! `archived_credentials`, and so does `--revoked-token-copies`, see
+//! `revoked_token_copies`. `--unfinished-repos` is another one, see
 //! `unfinished_repos`.
 //!
 //! `--inherited-data` only reports, see `inherited_data`.
@@ -48,6 +49,7 @@ mod names;
 mod orphan_avatars;
 mod redirects;
 mod reservations;
+mod revoked_token_copies;
 mod sister_secrets;
 mod team_grants;
 mod token_entries;
@@ -79,6 +81,7 @@ const USAGE: &str = "\
 usage:
   gitquarry fsck [--bucket NAME] [--apply]
   gitquarry fsck --archived-credentials [--bucket NAME] [--apply]
+  gitquarry fsck --revoked-token-copies [--bucket NAME] [--apply]
   gitquarry fsck --unfinished-repos [--bucket NAME] [--apply]
   gitquarry fsck --inherited-data [--bucket NAME]
   gitquarry fsck --git [--repo NAME] [--tmp-dir PATH] [--timeout SECS] [--bucket NAME]
@@ -157,6 +160,15 @@ delete). Counts
 only, never contents. --apply forgets them and counts again: exit 1 if any
 copy is left.
 
+With --revoked-token-copies it lists the sealed copies the storage archived of
+the index entries of personal access tokens revoked by earlier versions: whose
+each token was, and which repos it made. --apply deletes them, notes it in the
+audit log and looks again: exit 1 if any is left. Refused on a backup's
+replica. It never deletes those of a token that exists, nor what doesn't open,
+isn't named as expected or is of a token with no record of its deletion, which
+it lists instead. The archived events of a revoked token's own audit trail are
+counted and kept, since part of what they say is nowhere else.
+
 With --unfinished-repos it lists what forks and other repo creations left
 under repos/<uid>/ when the server was killed before the repo existed: objects
 with no refs.json and no .conf/config.json, which no page or quota shows.
@@ -197,6 +209,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
     let mut bucket_arg: Option<String> = None;
     let mut apply = false;
     let mut archived_credentials = false;
+    let mut revoked_copies = false;
     let mut unfinished = false;
     let mut inherited = false;
     let mut git_check = false;
@@ -209,6 +222,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
             "--bucket" => bucket_arg = Some(it.next().cloned().context("--bucket needs a value")?),
             "--apply" => apply = true,
             "--archived-credentials" => archived_credentials = true,
+            "--revoked-token-copies" => revoked_copies = true,
             "--unfinished-repos" => unfinished = true,
             "--inherited-data" => inherited = true,
             "--git" => git_check = true,
@@ -249,6 +263,10 @@ pub async fn run(rest: &[String]) -> Result<()> {
         bail!("--inherited-data only reports, on its own: it doesn't combine with --apply or another check\n\n{USAGE}");
     }
 
+    if revoked_copies && (archived_credentials || git_check || unfinished || inherited) {
+        bail!("--revoked-token-copies doesn't combine with another check\n\n{USAGE}");
+    }
+
     let config_path = config::Config::resolve_path()?;
     let conf =
         config::Config::load_from(&config_path).with_context(|| format!("couldn't read {}", config_path.display()))?;
@@ -270,6 +288,13 @@ pub async fn run(rest: &[String]) -> Result<()> {
             timeout: std::time::Duration::from_secs(timeout_secs.unwrap_or(DEFAULT_GIT_TIMEOUT_SECS)),
         };
         return git::run(backend, cipher, repo_arg.as_deref(), &limits).await;
+    }
+    if revoked_copies {
+        // Never creates one: a bucket that isn't initialized has no tokens.
+        let cipher =
+            gitquarry_core::crypto::bootstrap::open_cipher(backend.as_ref(), bucket_cfg.passphrase.expose()).await?;
+        gitquarry_core::migrations::ensure_readable(backend.as_ref(), &cipher).await?;
+        return revoked_token_copies::run(backend.as_ref(), &cipher, apply).await;
     }
     if unfinished {
         // Never creates one: a bucket that isn't initialized has no leftovers.

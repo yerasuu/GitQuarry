@@ -33,7 +33,8 @@
 //! - `federation`: human-run, links and manages peers and federation tokens
 //!   without the web UI, see [`gitquarry::federation_command`].
 //! - `fsck`: human-run, checks for stray objects, with `--archived-credentials`
-//!   for archived copies of deleted credentials, or with `--unfinished-repos` for
+//!   for archived copies of deleted credentials, `--revoked-token-copies` for
+//!   those of the index entries of revoked tokens, or with `--unfinished-repos` for
 //!   what killed forks left; `--inherited-data` reports what copies took from
 //!   their source — see [`gitquarry_domain::commands::fsck`].
 //! - `repack`: human-run, consolidates a repo's packs, keeping the objects of

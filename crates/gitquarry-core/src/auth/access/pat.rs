@@ -56,7 +56,7 @@ pub fn hash_token(secret: &str) -> String {
     hex::encode(&Sha256::digest(secret.as_bytes()))
 }
 
-fn owner_index(owner_uid: &Uid) -> Collection {
+pub(crate) fn owner_index(owner_uid: &Uid) -> Collection {
     Collection::new_owned(format!("{INDEX_PREFIX}/pat-owner/{owner_uid}")).without_history()
 }
 
@@ -84,7 +84,7 @@ pub(crate) async fn remove_owner_index(backend: &dyn Backend, cipher: &Cipher, o
 /// uid and named by the repo's: the only repos `domain::pat::add_created_repos`
 /// lets a token add to its own scope. A token uid is never reused, so an
 /// entry a failed cleanup leaves behind can never vouch for another token.
-fn created_index(token_uid: &Uid) -> Collection {
+pub(crate) fn created_index(token_uid: &Uid) -> Collection {
     Collection::new_owned(format!("{INDEX_PREFIX}/pat-created/{token_uid}")).without_history()
 }
 

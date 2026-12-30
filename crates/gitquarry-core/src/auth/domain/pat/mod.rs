@@ -8,6 +8,7 @@
 //! resolved here — the caller (a web handler) resolves them to uids first,
 //! same convention federation's own `domain::token::create` follows.
 
+mod archived;
 mod edit;
 mod expired;
 mod owner;
@@ -15,6 +16,7 @@ mod places;
 mod room;
 mod trail;
 
+pub use archived::{ArchivedTraces, CopiesPurged, RevokedToken, Skipped};
 pub(crate) use edit::path_covers;
 pub use edit::{
     Edit, EditError, EditOutcome, Edited, EditedBy, TokenRefusal, Widening, covers, covers_with_groups, edit,

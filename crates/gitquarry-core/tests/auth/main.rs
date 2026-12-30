@@ -27,6 +27,7 @@ mod auth_domain_user_totp;
 mod auth_forget_history_race;
 mod auth_name_reuse;
 mod auth_reservations_race;
+mod auth_token_copies;
 mod auth_token_expiry;
 mod auth_token_form;
 mod auth_token_owner;

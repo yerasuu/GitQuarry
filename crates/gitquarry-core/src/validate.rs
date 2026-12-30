@@ -545,7 +545,7 @@ pub fn validate_owner_uid(uid: &str) -> Result<()> {
     Ok(())
 }
 
-fn is_minted_uid(uid: &str) -> bool {
+pub(crate) fn is_minted_uid(uid: &str) -> bool {
     uid.len() == 32 && uid.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 

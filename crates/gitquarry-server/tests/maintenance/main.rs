@@ -8,6 +8,7 @@ mod fsck_gpg_private_keys;
 mod fsck_inherited_data;
 mod fsck_orphan_avatars;
 mod fsck_reservations;
+mod fsck_revoked_token_copies;
 mod fsck_sister_secrets;
 mod fsck_team_grants;
 mod fsck_token_entries;
