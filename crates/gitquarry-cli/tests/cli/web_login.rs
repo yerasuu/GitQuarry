@@ -3,12 +3,8 @@
 
 use crate::server::{Run, Server, gq_command};
 use axum::Router;
-use axum::http::StatusCode;
-use axum::response::{Html, IntoResponse};
-use axum::routing::post;
 use gitquarry_core::auth::access;
 use gitquarry_test_support::{PASSWORD, Page, Session};
-use serde_json::{Value, json};
 use std::net::SocketAddr;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -216,8 +212,6 @@ async fn a_denied_login_stores_nothing() {
     assert_eq!(web.labels().await, ["cli"]);
 }
 
-/// Only on Linux, as `auth::without_a_keyring`.
-#[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_token_that_cannot_be_stored_is_revoked() {
     let web = Web::start().await;
@@ -228,67 +222,4 @@ async fn a_token_that_cannot_be_stored_is_revoked() {
     assert!(run.stderr.contains("revoked it"), "{}", run.stderr);
     assert!(!web.hosts().exists());
     assert_eq!(web.labels().await, ["cli"]);
-}
-
-/// `gq auth login --web` against a server that answers a new login with `answer`.
-async fn against(answer: impl IntoResponse + Clone + Send + Sync + 'static) -> Run {
-    let app = Router::new().route("/_login/gq", post(move || async move { answer }));
-    let url = serve(app).await;
-    let home = tempfile::tempdir().unwrap();
-    let args = ["auth", "login", "--web", "--no-browser", "--json", "--host", &url];
-    crate::server::run_gq(home.path(), &args, &[], None).await
-}
-
-/// The code goes into a terminal and into the arguments of another program.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_server_that_answers_anything_but_a_code_is_refused() {
-    let long = "A".repeat(33);
-    for (code, confirmation) in [
-        ("BCDF&calc", "WXYZ"),
-        ("BCDF\u{1b}[2J", "WXYZ"),
-        ("", "WXYZ"),
-        (long.as_str(), "WXYZ"),
-        ("BCDF-GHJK", "type your password"),
-    ] {
-        let body: Value = json!({ "code": code, "confirmation": confirmation, "expires_in": 600, "interval": 3 });
-        let run = against(axum::Json(body)).await;
-        run.exits(1);
-        assert_eq!(run.json()["error"]["code"], "invalid_response", "{code}");
-        assert!(!run.stderr.contains("Approve this login"), "{}", run.stderr);
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_server_without_the_browser_login_says_what_to_use_instead() {
-    let run = against((StatusCode::NOT_FOUND, Html("<h1>Not found</h1>"))).await;
-    assert_ne!(run.code, 0);
-    let hint = run.json()["error"]["hint"].to_string();
-    assert!(hint.contains("--with-token"), "{hint}");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn what_fills_the_page_in_goes_with_web_alone() {
-    let home = tempfile::tempdir().unwrap();
-    for args in [
-        &[
-            "auth",
-            "login",
-            "--host",
-            "https://git.example",
-            "--with-token",
-            "--web",
-        ][..],
-        &[
-            "auth",
-            "login",
-            "--host",
-            "https://git.example",
-            "--with-token",
-            "--use",
-            "gq",
-        ],
-        &["auth", "login", "--host", "https://git.example"],
-    ] {
-        crate::server::run_gq(home.path(), args, &[], None).await.exits(2);
-    }
 }

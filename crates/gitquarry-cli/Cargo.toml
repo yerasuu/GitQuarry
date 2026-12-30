@@ -40,8 +40,8 @@ keyring-core = { workspace = true }
 [dev-dependencies]
 tempfile = { workspace = true }
 
-# What tests/cli starts a real server with, which doesn't compile on Windows.
-[target.'cfg(unix)'.dev-dependencies]
+# What tests/cli starts a real server with, which runs on Linux only.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
 axum = { workspace = true }
 futures = { workspace = true }
 gitquarry-core = { workspace = true, features = ["default"] }

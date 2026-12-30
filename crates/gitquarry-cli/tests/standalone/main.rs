@@ -1,5 +1,10 @@
-//! `gq` with no server to talk to: the tests that also run on Windows, where
-//! the server the rest of the suite starts doesn't compile.
+//! `gq` with no GitQuarry server to talk to: the tests that also run on macOS
+//! and Windows, where the server the rest of the suite starts doesn't. What
+//! stands in for one here is [`http::serve`].
+
+mod http;
+mod proxy;
+mod web_login;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -14,13 +19,22 @@ fn gq(home: &Path, args: &[&str]) -> Output {
 /// `gq args` with `folders` as the only variables that say where its
 /// configuration is.
 fn gq_in(folders: &[(&str, &Path)], args: &[&str]) -> Output {
+    command(folders, args).output().unwrap()
+}
+
+fn command(folders: &[(&str, &Path)], args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_gq"));
     command.args(args).env_clear().envs(folders.iter().copied());
     // Windows' own libraries don't load without it.
     if let Some(root) = std::env::var_os("SystemRoot") {
         command.env("SystemRoot", root);
     }
-    command.output().unwrap()
+    command
+}
+
+/// The one JSON document `out` holds on its standard output.
+fn json(out: &Output) -> serde_json::Value {
+    serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("not one JSON document ({e}): {out:?}"))
 }
 
 /// A hosts file with a token for each of two servers.
@@ -30,17 +44,21 @@ fn logged_in() -> (TempDir, PathBuf) {
 
 /// The same with the hosts file under `base` of the temporary home.
 fn logged_in_under(base: &str) -> (TempDir, PathBuf) {
-    let home = tempfile::tempdir().unwrap();
-    let dir = home.path().join(base).join("gq");
-    std::fs::create_dir_all(&dir).unwrap();
-    let file = dir.join("hosts.toml");
-    std::fs::write(
-        &file,
+    hosts_file(
+        base,
         "default = \"https://one.example\"\n\n\
          [hosts.\"https://one.example\"]\ntoken = \"gqpat_one\"\nuser = \"alice\"\n\n\
          [hosts.\"https://two.example\"]\ntoken = \"gqpat_two\"\nuser = \"alice\"\n",
     )
-    .unwrap();
+}
+
+/// A private hosts file that says `content`, under `base` of a temporary home.
+fn hosts_file(base: &str, content: &str) -> (TempDir, PathBuf) {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join(base).join("gq");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("hosts.toml");
+    std::fs::write(&file, content).unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -119,6 +137,57 @@ fn without_any_config_folder_the_missing_variables_are_named() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn a_hosts_file_others_can_read_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let (home, file) = logged_in();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    let out = gq(home.path(), &["auth", "status", "--json"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(json(&out)["error"]["code"], "config");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("chmod 600"), "{out:?}");
+}
+
+/// The parser quotes the line it stops at, which here is a token's.
+#[test]
+fn a_broken_hosts_file_is_reported_without_its_tokens() {
+    for token in ["\"hunter2-marker", "8675309"] {
+        let content = format!("[hosts.\"https://git.example\"]\ntoken = {token}\n");
+        let (home, _file) = hosts_file("config", &content);
+
+        let out = gq(home.path(), &["auth", "status", "--json"]);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert_eq!(json(&out)["error"]["code"], "config");
+        let printed = format!("{out:?}");
+        assert!(!printed.contains(token.trim_matches('"')), "{printed}");
+        assert!(printed.contains("line 2"), "{printed}");
+    }
+}
+
+#[test]
+fn an_entry_with_a_token_that_says_keyring_is_refused_without_printing_it() {
+    let (home, _file) = hosts_file(
+        "config",
+        "default = \"https://git.example\"\n\n\
+         [hosts.\"https://git.example\"]\nstore = \"keyring\"\ntoken = \"hunter2-marker\"\n",
+    );
+
+    let out = gq(home.path(), &["auth", "status", "--json"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(json(&out)["error"]["code"], "config");
+    assert!(!format!("{out:?}").contains("hunter2-marker"), "{out:?}");
+}
+
+#[test]
+fn completion_prints_a_script() {
+    let home = tempfile::tempdir().unwrap();
+    let out = gq(home.path(), &["completion", "bash"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("gq"), "{out:?}");
+}
+
 /// `gq` can't check there who else can read the file.
 #[cfg(windows)]
 mod windows_keeps_tokens_out_of_the_hosts_file {
@@ -164,8 +233,7 @@ mod windows_keeps_tokens_out_of_the_hosts_file {
 #[cfg(windows)]
 mod windows_credentials_stay_on_this_machine {
     use super::*;
-    use std::io::{BufRead, BufReader, Write};
-    use std::net::TcpListener;
+    use std::io::Write;
     use std::process::Stdio;
 
     /// Deletes the credential also when the test fails.
@@ -194,32 +262,13 @@ mod windows_credentials_stay_on_this_machine {
     /// A server that answers every request as `/whoami` would for `token`,
     /// and 401 when it is sent any other.
     fn whoami_server(token: &'static str) -> String {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let mut stream = stream.unwrap();
-                let authorized = BufReader::new(&stream)
-                    .lines()
-                    .map(|line| line.unwrap())
-                    .take_while(|line| !line.is_empty())
-                    .filter(|line| line.contains(token))
-                    .count()
-                    > 0;
-                let (status, body) = if authorized {
-                    ("200 OK", r#"{"user":{"username":"alice"},"token":{}}"#)
-                } else {
-                    ("401 Unauthorized", "{}")
-                };
-                write!(
-                    stream,
-                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                    body.len()
-                )
-                .unwrap();
+        http::serve(move |head| {
+            if head.contains(token) {
+                ("200 OK", r#"{"user":{"username":"alice"},"token":{}}"#.to_string())
+            } else {
+                ("401 Unauthorized", "{}".to_string())
             }
-        });
-        url
+        })
     }
 
     fn login(home: &Path, host: &str, token: &str) -> Output {
