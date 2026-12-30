@@ -168,7 +168,7 @@ pub const CATALOGUE: &[Entry] = {
     &[
         entry("contents:read", Subject::Contents, Read, Some(Reporter), Normal),
         entry("contents:write", Subject::Contents, Write, Some(Developer), Normal),
-        entry("refs:write", Subject::Refs, Write, Some(Developer), Normal).unavailable(),
+        entry("refs:write", Subject::Refs, Write, Some(Developer), Normal),
         entry(
             "merge_requests:read",
             Subject::MergeRequests,

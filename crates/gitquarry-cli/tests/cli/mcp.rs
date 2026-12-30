@@ -694,6 +694,11 @@ async fn a_token_with_a_permission_no_tool_needs_is_refused_at_startup() {
         assert_eq!(run.stdout, "");
         assert!(run.stderr.contains(refused), "{}", run.stderr);
     }
+    let run = server
+        .gq_as(&server.refs_token().await, &["mcp", "--allow-write"])
+        .await;
+    run.exits(1);
+    assert!(run.stderr.contains("refs:write"), "{}", run.stderr);
 }
 
 #[tokio::test(flavor = "multi_thread")]

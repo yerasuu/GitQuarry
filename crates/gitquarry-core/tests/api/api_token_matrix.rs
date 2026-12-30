@@ -104,6 +104,11 @@ const CASES: &[Case] = &[
     case("create_commit", "/repos/{uid}/commits", REPO_WRITE),
     case("get_diff", "/repos/{uid}/diff?base=main", REPO_READ),
     case("search_code", "/repos/{uid}/search?q=x", REPO_READ),
+    // `refs:write` is newer than every scope, so none stands for it.
+    case("create_branch", "/repos/{uid}/branches", NONE).body(r#"{"name":"x","target":"main"}"#),
+    case("delete_branch", "/repos/{uid}/branches/x", NONE),
+    case("create_tag", "/repos/{uid}/tags", NONE).body(r#"{"name":"x","target":"main"}"#),
+    case("delete_tag", "/repos/{uid}/tags/x", NONE),
     case("search", "/search?type=repos&q=proj", REPO_READ),
     case("search", "/search?type=merges&q=x", REPO_READ),
     case("search", "/search?type=commits&q=x", REPO_READ),

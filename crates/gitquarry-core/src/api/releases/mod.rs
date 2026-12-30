@@ -158,7 +158,7 @@ impl Gate {
 
 /// `value` as one path segment: everything but RFC 3986's unreserved
 /// characters percent-encoded, `/` included.
-fn segment(value: &str) -> String {
+pub(in crate::api) fn segment(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for b in value.bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
@@ -171,7 +171,7 @@ fn segment(value: &str) -> String {
 }
 
 /// The decoded path capture `key`, `None` when the path can't be decoded.
-async fn capture<S: Send + Sync>(parts: &mut Parts, state: &S, key: &str) -> Option<String> {
+pub(in crate::api) async fn capture<S: Send + Sync>(parts: &mut Parts, state: &S, key: &str) -> Option<String> {
     let params = RawPathParams::from_request_parts(parts, state).await.ok()?;
     params
         .iter()

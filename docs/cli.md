@@ -71,6 +71,8 @@ gq auth status
 | `gq user create NAME` | Create a user (admin, `admin_users:write`). Nobody can sign in to a new one until an admin adds a password, a key or an email on `/_users`, where they may make it an instance admin too, and where they delete one |
 | `gq group list` / `view` / `create [--parent PATH]` / `edit` | Groups, by path; `groups:read` to read them, `groups:write` to create a subgroup or edit one of yours (see [Managing groups](api.md#managing-groups)), `admin_groups:write` for the rest. An admin deletes one on `/_groups` |
 | `gq group member add` / `edit` / `remove GROUP USER [--role ROLE]` | A group's members (its owners, with `groups:write`; `admin_groups:write` doesn't do it), up to `developer`: a maintainer or an owner is given, changed or removed on `/_groups` |
+| `gq branch create NAME --target REV` / `delete NAME [--sha SHA]` | Create a branch at a branch, tag or commit; delete one, never the default nor a protected one, with `--sha` only while it is still there. Both need `refs:write` (see [Branches and tags](api.md#branches-and-tags)) |
+| `gq tag create NAME --target REV` / `delete NAME [--sha SHA]` | The same for a lightweight tag; one with a release isn't deleted |
 | `gq mr list` / `view` / `diff` / `create` / `comment` / `review` / `edit` / `close` / `reopen` / `ready` / `draft` / `merge` | Merge requests, by number; `merge` needs a token with `merge:write`, not just `merge_requests:write` |
 | `gq mr issue list` / `add` / `remove MR ISSUE...` | The issues linked to a merge request; `add` takes `--close` or `--no-close`, which stands above a `closes #N` in the text (needs `issues:write` and `merge_requests:write`) |
 | `gq release list` / `view` / `create` / `edit` / `delete` | Releases, by tag |
@@ -92,7 +94,7 @@ gq auth status
 The repo is `-R/--repo namespace/name` (nested groups allowed), or `GQ_REPO`;
 `gq repo view|fork|edit` also take it as an argument, which can't be given
 together with `-R`. `gq repo`, `gq code`,
-`gq mr` and `gq release` look its uid up with `?full_name=` first, as
+`gq branch`, `gq tag`, `gq mr` and `gq release` look its uid up with `?full_name=` first, as
 `gq search --repo` does (which never reads `GQ_REPO`, so a search stays
 across repos unless asked). Every command has
 `--help` with examples.
@@ -208,7 +210,7 @@ and answers what it would do, changing nothing. `release asset upload
 --dry-run` sends no file, only its size as `?size=`, which the server checks
 against the 2 GiB cap. Each run sends a fresh
 `Idempotency-Key`; pass `--idempotency-key` to make a retry of the same write
-safe. `mr merge`, `release delete`, `release asset delete`, `issue comment delete`, `board remove-card`, `token revoke`,
+safe. `branch delete`, `tag delete`, `mr merge`, `release delete`, `release asset delete`, `issue comment delete`, `board remove-card`, `token revoke`,
 and `group member remove` ask y/N on a
 terminal and otherwise refuse with exit 2 unless `--yes`. A read answered
 429 with a short `Retry-After` is retried once.
@@ -299,7 +301,7 @@ own:
 At startup `gq mcp` asks the server what the token holds and refuses one with any
 [permission](api.md#what-a-token-may-do) but `contents`, `merge_requests`, `issues`, `releases` and
 `packages`, `read` or `write`, and `fork:write` (exit 1), with or without `--allow-write`:
-so the scopes `repo:admin`, `repo:create`, `repo:merge`, `account:*` and `admin:*`, and a permission newer than
+so `refs:write`, the scopes `repo:admin`, `repo:create`, `repo:merge`, `account:*` and `admin:*`, and a permission newer than
 this `gq`, are refused. The ones that write are accepted without that
 flag but no tool writes with them, and no tool uses `releases`, `fork` or `packages` at all. The
 server has to be of the same version as `gq` or newer. An agent

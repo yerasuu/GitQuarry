@@ -660,31 +660,15 @@ fn repo_gone() -> Refusal {
     Refusal::Policy("the repo is gone, rejecting pushes".to_string())
 }
 
-/// Lands `updates` in the bucket as a push does: checks that the repo
-/// has a config and isn't deleted, archived or over its owner's quota, that no protected
-/// branch/tag is force-pushed, moved, or deleted by a non-owner, that no
-/// tag with a release is deleted, that `require_signed_commits` holds and
-/// no blob is over `lfs_max_blob_size`, that no ref moved in S3 since
-/// `old` was read (avoids stomping a concurrent push from another host),
-/// and that git will take every ref once this returns ([`git_refusal`]);
-/// then uploads new packs, checks once more that the push may land,
-/// updates `refs.json` with CAS and does the size and "last push" accounting.
-/// `actor` is who pushes, `None` for an anonymous caller.
-///
-/// The one way a ref of a repo moves on behalf of a client: the
-/// `pre-receive` hook calls it for every git push, and the API's commit
-/// endpoint for each commit it makes.
-///
-/// # Errors
-///
-/// Storage and git failures; a refusal is `Ok(Err(_))`.
-pub(crate) async fn receive(
+/// Everything [`receive`] asks before it uploads anything. Answers the
+/// manifest `updates` passed against, with its etag; `None` when there are no
+/// updates.
+async fn gates(
     target: &PushTarget,
-    repository: Repository<'_>,
-    repo_uid: &str,
+    repository: &Repository<'_>,
     actor: Option<&str>,
     updates: &[RefUpdate],
-) -> Result<Result<(), Refusal>> {
+) -> Result<Result<Option<(Manifest, Option<String>)>, Refusal>> {
     let git_dir = repository.objects;
     let remote = &target.remote;
     let refuse = |message: String| Ok(Err(Refusal::Policy(message)));
@@ -707,7 +691,7 @@ pub(crate) async fn receive(
     }
 
     if updates.is_empty() {
-        return Ok(Ok(()));
+        return Ok(Ok(None));
     }
 
     let store = remote.store();
@@ -826,6 +810,57 @@ pub(crate) async fn receive(
             s3db::payload::MAX_OBJECT_BYTES,
         ));
     }
+
+    Ok(Ok(Some((manifest, etag))))
+}
+
+/// Whether [`receive`] would take `updates` as the repo is now, changing
+/// nothing in the bucket.
+///
+/// # Errors
+///
+/// As [`receive`].
+pub(crate) async fn check_push(
+    target: &PushTarget,
+    repository: Repository<'_>,
+    actor: Option<&str>,
+    updates: &[RefUpdate],
+) -> Result<Result<(), Refusal>> {
+    Ok(gates(target, &repository, actor, updates).await?.map(|_| ()))
+}
+
+/// Lands `updates` in the bucket as a push does: checks that the repo
+/// has a config and isn't deleted, archived or over its owner's quota, that no protected
+/// branch/tag is force-pushed, moved, or deleted by a non-owner, that no
+/// tag with a release is deleted, that `require_signed_commits` holds and
+/// no blob is over `lfs_max_blob_size`, that no ref moved in S3 since
+/// `old` was read (avoids stomping a concurrent push from another host),
+/// and that git will take every ref once this returns ([`git_refusal`]);
+/// then uploads new packs, checks once more that the push may land,
+/// updates `refs.json` with CAS and does the size and "last push" accounting.
+/// `actor` is who pushes, `None` for an anonymous caller.
+///
+/// The one way a ref of a repo moves on behalf of a client: the
+/// `pre-receive` hook calls it for every git push, and the API for each
+/// commit it makes and each branch or tag it creates or deletes.
+///
+/// # Errors
+///
+/// Storage and git failures; a refusal is `Ok(Err(_))`.
+pub(crate) async fn receive(
+    target: &PushTarget,
+    repository: Repository<'_>,
+    repo_uid: &str,
+    actor: Option<&str>,
+    updates: &[RefUpdate],
+) -> Result<Result<(), Refusal>> {
+    let git_dir = repository.objects;
+    let store = target.remote.store();
+    let (manifest, etag) = match gates(target, &repository, actor, updates).await? {
+        Ok(Some(read)) => read,
+        Ok(None) => return Ok(Ok(())),
+        Err(refusal) => return Ok(Err(refusal)),
+    };
 
     let mut uploaded = BTreeSet::new();
     let landed = land(target, git_dir, actor, (manifest.clone(), etag), updates, &mut uploaded).await;

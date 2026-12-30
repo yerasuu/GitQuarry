@@ -69,6 +69,9 @@ pub enum Area {
     /// The repo itself: that it is there, what it is called and its settings.
     Repo,
     Contents,
+    /// Its branches and tags as names: making and deleting them. Apart from
+    /// [`Self::Contents`], whose write moves a branch and never deletes one.
+    Refs,
     MergeRequests,
     /// Landing a merge request. Apart from [`Self::MergeRequests`], where
     /// writing reaches the tier merging asks for.
@@ -88,6 +91,7 @@ fn tier(reach: &Reach, area: Area) -> Option<Permission> {
     match area {
         Area::Repo if runs => Some(Permission::Owner),
         Area::Repo | Area::Contents => read_or(reach, Subject::Contents, writer),
+        Area::Refs => reach.holds(Subject::Refs, Level::Write).then_some(writer),
         Area::MergeRequests => read_or(reach, Subject::MergeRequests, writer),
         Area::Merge => reach.holds(Subject::Merge, Level::Write).then_some(writer),
         Area::Releases => read_or(reach, Subject::Releases, writer),

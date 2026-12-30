@@ -18,15 +18,16 @@ mod changes;
 use crate::api::audit;
 use crate::api::auth::{ApiPrincipal, Area};
 use crate::api::error::{ApiError, ErrorCode};
+use crate::api::landing;
 use crate::api::repos::{RepoUid, Target, repo};
 use crate::api::resource::{Id, Operation, Resource, Stamps};
 use crate::api::write::{Mode, WriteRequest};
-use crate::app::{AppContext, REQUEST_BACKEND, ResolvedRepo};
+use crate::app::AppContext;
 use crate::auth::entities::Permission;
 use crate::domain::merge_request::{git_date_now, merger_identity};
-use crate::events::{self, RepoEvent};
+use crate::events;
 use crate::git::{self, browse, tree_edit};
-use crate::mirror::{self, Landing, PushTarget, RefUpdate, Refusal, Repository};
+use crate::mirror::{self, Landing, RefUpdate, Repository};
 use crate::storage::remote::Manifest;
 use axum::Json;
 use axum::extract::State;
@@ -117,14 +118,6 @@ async fn check_branch(
                 )
             }
         }
-    }
-}
-
-fn refusal(refusal: Refusal, branch: &str) -> ApiError {
-    match refusal {
-        Refusal::Stale(_) => stale(branch),
-        Refusal::Policy(message) => ApiError::new(ErrorCode::Forbidden, message),
-        Refusal::Access(lost) => lost.into(),
     }
 }
 
@@ -239,19 +232,10 @@ async fn run_commit(
             } else {
                 request.base_sha.clone()
             };
-            // What this request has read is from before the tree was built: the
-            // branch may have been protected since.
-            let backend = ctx.latest_backend();
-            let latest = ResolvedRepo {
-                uid: resolved.uid.clone(),
-                remote: REQUEST_BACKEND.sync_scope(Arc::clone(&backend), || ctx.remote_for_uid(&resolved.uid)),
-            };
             let paths = request.paths().map(str::to_string).collect();
-            let push = PushTarget {
-                remote: principal.guarded(ctx, &latest, Area::Contents, paths).remote,
-                backend,
-                cipher: Arc::clone(&ctx.cipher),
-            };
+            // Its own look at the bucket: what this request has read is from before
+            // the tree was built, and the branch may have been protected since.
+            let push = landing::push_target(ctx, principal, &resolved.uid, Area::Contents, paths);
             let update = RefUpdate {
                 refname: refname.clone(),
                 old,
@@ -270,31 +254,18 @@ async fn run_commit(
             )
             .await
             .map_err(internal)?
-            .map_err(|r| refusal(r, &request.branch))?;
+            .map_err(|refusal| landing::refused(refusal, || stale(&request.branch)))?;
 
             if let Err(e) = mirror::take_pushed_head(work, git_dir).await {
                 tracing::warn!(error = %e, "api: couldn't hand the mirror a commit's new HEAD");
             }
             drop(quarantine);
-            if let Err(e) = mirror::resync_after_push(&mirror.remote, git_dir).await {
-                tracing::warn!(error = %e, "api: couldn't re-sync after a commit");
-            }
-            let (task_ctx, task_uid, task_path) = (Arc::clone(ctx), resolved.uid.clone(), mirror.path.clone());
-            ctx.shutdown.spawn(async move {
-                crate::domain::repo::update_primary_language(&task_ctx, &task_uid, &task_path).await;
-                crate::domain::repo::update_search_index(&task_ctx, &task_uid, &task_path).await;
-            });
-            let event = RepoEvent::Push {
-                repo_uid: resolved.uid.clone(),
-                refs: vec![events::RefUpdate {
-                    refname,
-                    old: (!request.create_branch).then(|| request.base_sha.clone()),
-                    new: Some(sha.clone()),
-                }],
-                pusher: Some(username.to_string()),
+            let moved = events::RefUpdate {
+                refname,
+                old: (!request.create_branch).then(|| request.base_sha.clone()),
+                new: Some(sha.clone()),
             };
-            let event_ctx = Arc::clone(ctx);
-            ctx.shutdown.spawn(async move { events::emit(&event_ctx, event) });
+            landing::landed(ctx, principal, &resolved.uid, &mirror, moved).await;
             audit::record(
                 ctx,
                 principal,

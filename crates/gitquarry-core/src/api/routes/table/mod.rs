@@ -4,6 +4,7 @@
 mod account;
 mod merges;
 mod packages;
+mod refs;
 mod releases;
 mod repos;
 mod search;
@@ -33,6 +34,7 @@ pub(in crate::api) fn routes() -> Vec<Route> {
     let mut routes = discovery_routes();
     routes.extend(repos::repo_routes());
     routes.extend(repos::code_routes());
+    routes.extend(refs::ref_routes());
     routes.extend(merges::merge_routes());
     routes.extend(releases::release_routes());
     routes.extend(tracker::tracker_routes());

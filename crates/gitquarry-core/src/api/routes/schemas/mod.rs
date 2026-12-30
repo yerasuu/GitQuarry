@@ -7,6 +7,7 @@ mod account;
 mod code;
 mod merges;
 mod packages;
+mod refs;
 mod releases;
 mod repos;
 mod search;
@@ -125,6 +126,7 @@ pub(super) fn all() -> Map<String, Value> {
         .chain(repos::repos())
         .chain(code::code())
         .chain(merges::merges())
+        .chain(refs::refs())
         .chain(releases::releases())
         .chain(tracker::tracker())
         .chain(packages::packages())
@@ -288,7 +290,7 @@ fn shared() -> Vec<(&'static str, Value)> {
             object(json!({
                 "uid": {
                     "type": ["string", "integer", "null"],
-                    "description": "The resource's uid; a merge request's number, a release's tag, a commit's sha. `null` only in a dry run of a create or a commit.",
+                    "description": "The resource's uid; a merge request's number, a release's tag, a branch's or tag's name, a commit's sha. `null` only in a dry run of a create or a commit.",
                 },
                 "url": { "type": ["string", "null"], "format": "uri", "description": "Its absolute API URL, from the request's `Host`." },
                 "created_at": time_or_null(),

@@ -34,6 +34,7 @@ than the account has: it only closes things off. The permissions, where `write`
 includes `read`:
   on the repos of --repo and --group
     contents:read, contents:write              code and history; commits
+    refs:write                                 create and delete branches and tags
     merge_requests:read, merge_requests:write  read; open, comment and review
     merge:write                                merge
     releases:read, releases:write              download; publish and delete

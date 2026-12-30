@@ -211,25 +211,36 @@ impl Server {
         self.granted(owner, grant).await
     }
 
+    /// [`Self::token_with`] `contents:write` over [`REPO`], that creates and
+    /// deletes its branches and tags too.
+    pub async fn refs_token(&self) -> String {
+        let repo = self.ctx.resolve_repo(REPO).await.unwrap().unwrap().uid;
+        let writer = ApiGrant {
+            scopes: [ApiScope::RepoWrite].into(),
+            ..ApiGrant::default()
+        };
+        let mut grant = writer.translated().into_owned();
+        grant.permissions.insert(Subject::Refs, Level::Write);
+        self.granted_over("alice", BTreeMap::from([(repo, Permission::Owner)]), grant)
+            .await
+    }
+
     async fn granted(&self, owner: &str, grant: ApiGrant) -> String {
+        self.granted_over(owner, BTreeMap::new(), grant).await
+    }
+
+    async fn granted_over(&self, owner: &str, repos: BTreeMap<Uid, Permission>, grant: ApiGrant) -> String {
         let owner = gitquarry_core::auth::access::get_user(self.ctx.backend().as_ref(), &self.ctx.cipher, owner)
             .await
             .unwrap()
             .0
             .unwrap()
             .uid;
-        gitquarry_core::auth::domain::pat::create_api(
-            &self.ctx,
-            &owner,
-            "cli",
-            BTreeMap::new(),
-            grant,
-            Lifetime::Default,
-        )
-        .await
-        .unwrap()
-        .unwrap()
-        .1
+        gitquarry_core::auth::domain::pat::create_api(&self.ctx, &owner, "cli", repos, grant, Lifetime::Default)
+            .await
+            .unwrap()
+            .unwrap()
+            .1
     }
 
     /// `gq args` against this server with `token` instead of [`Self::token`].

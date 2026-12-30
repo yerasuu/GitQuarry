@@ -10,6 +10,7 @@ pub mod issue;
 pub mod mcp;
 pub mod milestone;
 pub mod mr;
+pub mod refs;
 pub mod release;
 pub mod repo;
 pub mod search;
@@ -50,6 +51,8 @@ pub async fn run(cli: Cli, out: Output) -> Result<()> {
         Command::Auth(command) => auth::run(command, &ctx).await,
         Command::Repo(command) => repo::run(command, &ctx).await,
         Command::Code(command) => code::run(command, &ctx).await,
+        Command::Branch(command) => refs::branch(command, &ctx).await,
+        Command::Tag(command) => refs::tag(command, &ctx).await,
         Command::Mr(command) => mr::run(command, &ctx).await,
         Command::Release(command) => release::run(command, &ctx).await,
         Command::Search(args) => search::run(args, &ctx).await,
