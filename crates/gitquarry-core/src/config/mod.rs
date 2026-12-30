@@ -10,6 +10,7 @@ use gitquarry_wire::ipc::AcceptedTokens;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
 mod mirrors;
@@ -484,6 +485,14 @@ fn push_create_visibility() -> Visibility {
     Visibility::Private
 }
 
+/// `max_repos_per_account`, as `--set` and the environment give it when there is
+/// no file.
+#[derive(Deserialize)]
+struct MaxReposKey {
+    #[serde(default)]
+    max_repos_per_account: u32,
+}
+
 #[derive(Debug, Deserialize)]
 struct RawConfig {
     #[serde(default)]
@@ -526,6 +535,10 @@ struct RawConfig {
     /// it in. Private by default.
     #[serde(default = "push_create_visibility")]
     push_create_visibility: Visibility,
+    /// The most repos a user, or a top-level group with its subgroups, may
+    /// have ([`crate::repo_quota`]). `0`, the default, is no limit.
+    #[serde(default)]
+    max_repos_per_account: u32,
     /// Whether `X-Forwarded-For`'s last hop may be taken as the client
     /// address for rate limiting: anonymous git, failed logins and API
     /// credentials, and the client named to federation for its public
@@ -609,6 +622,7 @@ pub struct Config {
     maintenance: MaintenanceSection,
     default_bucket: Option<String>,
     push_create: Option<Visibility>,
+    max_repos_per_account: Option<NonZeroU32>,
     trust_forwarded_for: bool,
     shutdown_grace: Option<crate::shutdown::Grace>,
     shutdown_unready: Option<crate::shutdown::Unready>,
@@ -787,6 +801,7 @@ impl Config {
             maintenance: raw.maintenance,
             default_bucket: raw.default_bucket,
             push_create: raw.allow_push_create.then_some(raw.push_create_visibility),
+            max_repos_per_account: NonZeroU32::new(raw.max_repos_per_account),
             trust_forwarded_for: raw.trust_forwarded_for,
             shutdown_grace,
             shutdown_unready,
@@ -895,6 +910,26 @@ impl Config {
             .try_into()
             .context("invalid allow_push_create or push_create_visibility override")?;
         Ok(keys.allow_push_create.then_some(keys.push_create_visibility))
+    }
+
+    /// The most repos an account may have, `None` for no limit
+    /// ([`crate::repo_quota`]).
+    pub fn max_repos_per_account(&self) -> Option<NonZeroU32> {
+        self.max_repos_per_account
+    }
+
+    /// [`Config::max_repos_per_account`] as `--set` and the environment alone
+    /// give it, for the run whose setup wizard is still to write the config file.
+    ///
+    /// # Errors
+    ///
+    /// An override that can't be applied, or a value the key doesn't take.
+    pub fn max_repos_per_account_without_file() -> Result<Option<NonZeroU32>> {
+        let key: MaxReposKey = CONFIG_FILE
+            .overrides()?
+            .try_into()
+            .context("invalid max_repos_per_account override")?;
+        Ok(NonZeroU32::new(key.max_repos_per_account))
     }
 
     /// See `RawConfig::trust_forwarded_for`'s doc comment.

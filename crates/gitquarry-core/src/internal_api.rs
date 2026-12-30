@@ -29,6 +29,7 @@ use crate::crypto::Cipher;
 use crate::domain::merge_request;
 use crate::domain::remote_fork::{EmptySource, SeedFromRemote, seed_from_remote};
 use crate::owner_quota::OverQuota;
+use crate::repo_quota::{self, TooManyRepos};
 use crate::storage;
 use crate::storage::Backend;
 use crate::storage::entities::{OwnerRef, Visibility};
@@ -757,7 +758,7 @@ fn fork_rejected(reason: impl Into<String>) -> Response {
 /// What the user who asked for the fork is told. A fetch failure carries
 /// git's command line and stderr, the peer's address and local paths, so
 /// only this server being busy (with fetches or with copies), the repo being
-/// empty, the owner's quota and a lost namespace are passed on as they are.
+/// empty, the owner's quotas and a lost namespace are passed on as they are.
 fn fork_failure_reason(peer: &str, repo: &str, error: &anyhow::Error) -> String {
     if let Some(busy) = error
         .chain()
@@ -774,6 +775,9 @@ fn fork_failure_reason(peer: &str, repo: &str, error: &anyhow::Error) -> String 
     if let Some(over_quota) = error.downcast_ref::<OverQuota>() {
         return over_quota.to_string();
     }
+    if let Some(too_many) = error.downcast_ref::<TooManyRepos>() {
+        return too_many.to_string();
+    }
     if let Some(lost) = AccessLost::of(error) {
         return lost.to_string();
     }
@@ -781,7 +785,7 @@ fn fork_failure_reason(peer: &str, repo: &str, error: &anyhow::Error) -> String 
     "couldn't copy the repo from the peer, try again later".to_string()
 }
 
-/// Whether `acting_username` controls the namespace `dest_owner_kind`
+/// The user `acting_username`, if they control the namespace `dest_owner_kind`
 /// `dest_owner_uid` names — their own user uid, or a group they hold at
 /// least [`Permission::Owner`] on (anywhere in its ancestor chain, same bar
 /// [`access::can_manage_group`] applies everywhere else). Checked here,
@@ -794,25 +798,26 @@ async fn acting_user_controls_namespace(
     acting_username: &str,
     dest_owner_kind: &str,
     dest_owner_uid: &Uid,
-) -> Result<bool> {
+) -> Result<Option<User>> {
     let backend = ctx.latest_backend();
     let Some(acting_user) = access::get_user(backend.as_ref(), &ctx.cipher, acting_username)
         .await?
         .0
     else {
-        return Ok(false);
+        return Ok(None);
     };
-    match dest_owner_kind {
-        "user" => Ok(acting_user.is_admin || &acting_user.uid == dest_owner_uid),
+    let controls = match dest_owner_kind {
+        "user" => acting_user.is_admin || &acting_user.uid == dest_owner_uid,
         "group" => {
             let Some(group) = access::resolve_group_uid(backend.as_ref(), &ctx.cipher, dest_owner_uid).await? else {
-                return Ok(false);
+                return Ok(None);
             };
             let chain = access::ancestor_group_chain(backend.as_ref(), &ctx.cipher, &group.name).await?;
-            Ok(access::can_manage_group(Some(&acting_user), &chain))
+            access::can_manage_group(Some(&acting_user), &chain)
         }
-        _ => Ok(false),
-    }
+        _ => false,
+    };
+    Ok(controls.then_some(acting_user))
 }
 
 /// `POST /_internal/repos/fork-from-remote` — see `crate::domain::remote_fork`
@@ -839,13 +844,15 @@ pub async fn handler_fork_from_remote(State(ctx): State<Arc<AppContext>>, body: 
 }
 
 async fn fork_from_remote(ctx: &Arc<AppContext>, req: ForkFromRemoteRequest) -> Response {
-    match acting_user_controls_namespace(ctx, &req.acting_username, &req.dest_owner_kind, &req.dest_owner_uid).await {
-        Ok(true) => {}
-        Ok(false) => {
+    let controls =
+        acting_user_controls_namespace(ctx, &req.acting_username, &req.dest_owner_kind, &req.dest_owner_uid).await;
+    let acting_user = match controls {
+        Ok(Some(user)) => user,
+        Ok(None) => {
             return fork_rejected(format!("{} doesn't control that namespace", req.acting_username));
         }
         Err(e) => return internal_failure("checking a fork's destination", &e),
-    }
+    };
     let dest_owner = match req.dest_owner_kind.as_str() {
         "user" => OwnerRef::User(req.dest_owner_uid.clone()),
         "group" => OwnerRef::Group(req.dest_owner_uid.clone()),
@@ -862,8 +869,8 @@ async fn fork_from_remote(ctx: &Arc<AppContext>, req: ForkFromRemoteRequest) -> 
         async move {
             let (username, kind, uid) = asked.as_ref();
             match acting_user_controls_namespace(&ctx, username, kind, uid).await? {
-                true => Ok(()),
-                false => Err(AccessLost::Permission.into()),
+                Some(_) => Ok(()),
+                None => Err(AccessLost::Permission.into()),
             }
         }
     });
@@ -877,7 +884,8 @@ async fn fork_from_remote(ctx: &Arc<AppContext>, req: ForkFromRemoteRequest) -> 
         acting_username: &req.acting_username,
         guard: Some(guard),
     };
-    match seed_from_remote(ctx, seed, Locale::DEFAULT).await {
+    let seeded = seed_from_remote(ctx, seed, Locale::DEFAULT);
+    match repo_quota::exempt_if(acting_user.is_admin, seeded).await {
         Ok(Some(resolved)) => json_response(
             StatusCode::OK,
             &ForkOutcomeResponse {

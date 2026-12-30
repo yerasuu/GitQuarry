@@ -348,6 +348,10 @@ fn classify_index(rest: &str) -> Class {
     if rest.starts_with("instance-bans/") {
         return Class::Never;
     }
+    // The repo creations this bucket's servers have under way.
+    if rest.starts_with("repo-creations/") {
+        return Class::Never;
+    }
     if rest.starts_with("pat-audit/") {
         return Class::Audit;
     }

@@ -268,26 +268,35 @@ pub async fn repos_left_under(backend: &dyn Backend, cipher: &Cipher, namespace:
     let prefix = format!("{namespace}/");
     let names = claimed_repo_names(backend).await?;
     for name in names.iter().filter(|name| name.starts_with(&prefix)) {
-        let Some(uid) = repo_name_claim(backend, cipher, name)
-            .await?
-            .filter(|uid| !uid.is_empty())
-        else {
-            continue;
-        };
-        let left = match find_repo_config(backend, uid.as_str(), cipher).await? {
-            Some((config, _etag)) => config.full_name.is_empty() || config.full_name == *name,
-            // A repo that lost its config is still one; a claim that a purge or
-            // a failed creation left behind has no manifest either.
-            None => {
-                let manifest = format!("{}/{uid}/{}", super::REPOS_PREFIX, super::remote::MANIFEST_SUFFIX);
-                super::is_stored(backend, &manifest).await?
-            }
-        };
-        if left {
+        if claim_has_repo(backend, cipher, name).await? {
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+/// Whether the claim on `full_name` is of a repo called that, a soft-deleted one
+/// included, and not one that a purge, a failed creation or a move left behind.
+///
+/// # Errors
+///
+/// The claim or the repo couldn't be read.
+pub(crate) async fn claim_has_repo(backend: &dyn Backend, cipher: &Cipher, full_name: &str) -> Result<bool> {
+    let Some(uid) = repo_name_claim(backend, cipher, full_name)
+        .await?
+        .filter(|uid| !uid.is_empty())
+    else {
+        return Ok(false);
+    };
+    match find_repo_config(backend, uid.as_str(), cipher).await? {
+        Some((config, _etag)) => Ok(config.full_name.is_empty() || config.full_name == *full_name),
+        // A repo that lost its config is still one; a claim that a purge or
+        // a failed creation left behind has no manifest either.
+        None => {
+            let manifest = format!("{}/{uid}/{}", super::REPOS_PREFIX, super::remote::MANIFEST_SUFFIX);
+            super::is_stored(backend, &manifest).await
+        }
+    }
 }
 
 /// The repo names that have an entry in `index`, one of the base64 ones, sorted.

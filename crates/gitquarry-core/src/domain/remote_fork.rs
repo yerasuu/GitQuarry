@@ -14,6 +14,7 @@
 use crate::app::{AppContext, ResolvedRepo};
 use crate::auth::access;
 use crate::owner_quota::{self, OverQuota};
+use crate::repo_quota;
 use crate::storage::entities::{OwnerRef, PeerOrigin, RepoConfig, Visibility};
 use crate::storage::remote::{Manifest, WriteGuard};
 use anyhow::{Context, Result};
@@ -56,11 +57,20 @@ impl std::error::Error for EmptySource {}
 ///
 /// # Errors
 ///
-/// [`EmptySource`], [`OverQuota`],
+/// [`EmptySource`], [`OverQuota`], [`TooManyRepos`](crate::repo_quota::TooManyRepos),
 /// [`crate::copy_slots::TooManyCopies`], a failed fetch
 /// ([`AppContext::open_remote_mirror_at`]), or a failed write; what was
 /// written of the new repo is removed then, and its name is free again.
 pub async fn seed_from_remote(
+    ctx: &AppContext,
+    seed: SeedFromRemote<'_>,
+    locale: gitquarry_i18n::Locale,
+) -> Result<Option<ResolvedRepo>> {
+    repo_quota::within(ctx, seed.dest_full_name, Box::pin(seed_counted(ctx, seed, locale))).await
+}
+
+/// [`seed_from_remote`], once the repo counts for its account.
+async fn seed_counted(
     ctx: &AppContext,
     seed: SeedFromRemote<'_>,
     locale: gitquarry_i18n::Locale,

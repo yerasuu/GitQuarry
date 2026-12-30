@@ -332,6 +332,40 @@ async fn a_move_into_a_namespace_without_room_for_the_repo_is_refused() {
 }
 
 #[tokio::test]
+async fn a_move_to_a_group_with_all_the_repos_it_may_have_is_refused_but_for_an_admin() {
+    let mut gq = Instance::new().await;
+    group_owned_by(&gq, "acme", "alice").await;
+    let owner = gitquarry_core::domain::repo::resolve_owner_ref(&gq.ctx, "acme")
+        .await
+        .unwrap();
+    let private = gitquarry_core::storage::entities::Visibility::Private;
+    gitquarry_core::domain::repo::create(&gq.ctx, "acme/one", None, owner, None, private)
+        .await
+        .unwrap()
+        .unwrap();
+    gq.limit_repos(1);
+
+    let alice = gq.login("alice").await;
+    let page = move_to(&gq, &alice, "acme").await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert!(
+        [gitquarry_i18n::Locale::Es, gitquarry_i18n::Locale::En]
+            .into_iter()
+            .any(|locale| page
+                .body
+                .contains(&gitquarry_i18n::shared::repo::too_many_repos(locale, "acme", 1))),
+        "{}",
+        page.body
+    );
+    assert!(gq.ctx.resolve_repo("acme/proj").await.unwrap().is_none());
+
+    let root = gq.login("root").await;
+    let page = move_to(&gq, &root, "acme").await;
+    assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
+    assert!(gq.ctx.resolve_repo("acme/proj").await.unwrap().is_some());
+}
+
+#[tokio::test]
 async fn a_rename_inside_the_namespace_ignores_its_quota() {
     let gq = Instance::new().await;
     set_quota_and_size(&gq, "alice", 100, 500).await;

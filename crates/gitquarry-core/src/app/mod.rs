@@ -20,6 +20,7 @@ use anyhow::{Context, Result, bail};
 use gitquarry_wire::without_contents;
 pub use limits::{Attempt, GitRateLimiter, LoginAttempts, SuggestRateLimiter};
 pub use locks::Locks;
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -135,6 +136,9 @@ pub struct AppContext {
     /// `config::Config::push_create`: the visibility of a repo created by an
     /// ssh push to a name that doesn't exist, `None` where that is refused.
     pub push_create: Option<Visibility>,
+    /// `config::Config::max_repos_per_account`, `None` for no limit; see
+    /// [`crate::repo_quota`].
+    pub max_repos_per_account: Option<NonZeroU32>,
     /// `config::Config::trust_forwarded_for` — whether `git::http`'s
     /// anonymous rate limiter may key on `X-Forwarded-For` instead of the
     /// socket address. `false` by default; see that field for why it can't

@@ -533,6 +533,50 @@ async fn a_push_under_a_former_name_creates_a_repo_in_the_pusher_s_own_namespace
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_push_creates_no_repo_past_the_limit_but_for_an_admin() {
+    if !tools_available() {
+        return;
+    }
+    let server = Server::start_with(|ctx| {
+        ctx.push_create = Some(Visibility::Private);
+        ctx.max_repos_per_account = std::num::NonZeroU32::new(1);
+    })
+    .await;
+    let dora = server.add_user("dora", None).await;
+    let root = server.add_user("root", None).await;
+    let backend = server.ctx.backend();
+    let (account, etag) = access::get_user(backend.as_ref(), &server.ctx.cipher, "root")
+        .await
+        .unwrap();
+    let account = gitquarry_core::auth::entities::User {
+        is_admin: true,
+        ..account.unwrap()
+    };
+    let _ = access::put_user(backend.as_ref(), &server.ctx.cipher, &account, etag.as_deref())
+        .await
+        .unwrap();
+
+    for (key, name, created) in [
+        (&dora, "dora/one", true),
+        (&dora, "dora/two", false),
+        (&root, "root/one", true),
+        (&root, "root/two", true),
+    ] {
+        let out = server.exec(key, &format!("git-receive-pack '/{name}'")).await;
+        if created {
+            assert!(out.status.success(), "{name}: {}", stderr(&out));
+        } else {
+            assert_refused(&out);
+        }
+        assert_eq!(
+            server.ctx.resolve_repo(name).await.unwrap().is_some(),
+            created,
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_owner_s_push_under_a_former_name_is_refused_without_push_create() {
     if !tools_available() {
         return;

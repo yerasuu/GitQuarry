@@ -26,6 +26,7 @@ use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::group;
 use gitquarry_core::auth::entities::User;
 use gitquarry_core::domain;
+use gitquarry_core::repo_quota;
 use gitquarry_core::storage::entities::{OwnerRef, Visibility};
 use gitquarry_core::storage::remote::{AccessLost, WriteGuard};
 use gitquarry_core::storage::uid::Uid;
@@ -161,21 +162,35 @@ pub(crate) async fn handler_new_post(
     let shutdown = ctx.shutdown.clone();
     let created = shutdown
         .run_to_end({
-            let (ctx, username) = (Arc::clone(&ctx), me.username.clone());
+            let (ctx, me) = (Arc::clone(&ctx), me.clone());
             async move {
                 let display_name = Some(display_name);
-                let created = match source {
-                    None => domain::repo::create(&ctx, &name, display_name, Some(owner), description, visibility).await,
-                    Some(source) => {
-                        domain::repo::create_from_template(&ctx, &source, &name, display_name, owner, &username, locale)
+                let username = me.username.as_str();
+                let create = async {
+                    match source {
+                        None => {
+                            domain::repo::create(&ctx, &name, display_name, Some(owner), description, visibility).await
+                        }
+                        Some(source) => {
+                            domain::repo::create_from_template(
+                                &ctx,
+                                &source,
+                                &name,
+                                display_name,
+                                owner,
+                                username,
+                                locale,
+                            )
                             .await
+                        }
                     }
-                }?;
+                };
+                let created = repo_quota::exempt_if(me.is_admin, create).await?;
                 if created.is_some() {
                     gitquarry_core::storage::audit::record(
                         ctx.backend().as_ref(),
                         &ctx.cipher,
-                        &username,
+                        username,
                         "repo.create",
                         &name,
                         None,
@@ -190,8 +205,11 @@ pub(crate) async fn handler_new_post(
         Ok(Some(_)) => return Ok(Redirect::to(&location).into_response()),
         Ok(None) => "a repo with that name already exists.".to_string(),
         Err(e) if e.is::<AccessLost>() => return Err(e.into()),
-        Err(e) if from_template => super::fork::copy_refusal(&e, locale).unwrap_or_else(|| e.to_string()),
-        Err(e) => return Err(e.into()),
+        Err(e) => match super::fork::copy_refusal(&e, locale) {
+            Some(refusal) => refusal,
+            None if from_template => e.to_string(),
+            None => return Err(e.into()),
+        },
     };
     error_page(&ctx, &headers, &me, &refusal).await
 }

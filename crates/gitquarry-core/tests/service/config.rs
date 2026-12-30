@@ -491,6 +491,19 @@ fn rejects_a_push_create_visibility_that_does_not_exist() {
 }
 
 #[test]
+fn accounts_have_no_repo_limit_unless_one_above_zero_is_set() {
+    assert_eq!(load(ONE_BUCKET).unwrap().max_repos_per_account(), None);
+    for (value, expected) in [("0", None), ("25", std::num::NonZeroU32::new(25))] {
+        let config = load(&format!("max_repos_per_account = {value}\n{ONE_BUCKET}")).unwrap();
+        assert_eq!(config.max_repos_per_account(), expected, "{value}");
+    }
+    for value in ["-1", "\"many\"", "4294967296"] {
+        let err = load(&format!("max_repos_per_account = {value}\n{ONE_BUCKET}")).unwrap_err();
+        assert!(format!("{err:#}").contains("max_repos_per_account"), "{err:#}");
+    }
+}
+
+#[test]
 fn the_configuration_doc_example_loads_with_the_push_create_keys_at_top_level() {
     let doc = include_str!("../../../../docs/configuration.md");
     let example = doc

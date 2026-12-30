@@ -269,6 +269,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         web_enabled,
         ssh_hybrid_host_key,
         push_create,
+        max_repos_per_account,
         trust_forwarded_for,
         webhooks_cfg,
         mirrors_cfg,
@@ -286,6 +287,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         let web_enabled = conf.web().enabled;
         let ssh_hybrid_host_key = conf.ssh().hybrid_host_key;
         let push_create = conf.push_create();
+        let max_repos_per_account = conf.max_repos_per_account();
         let trust_forwarded_for = conf.trust_forwarded_for();
         let webhooks_cfg = conf.webhooks().clone();
         let mirrors_cfg = conf.mirrors().clone();
@@ -394,6 +396,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
                 web_enabled,
                 ssh_hybrid_host_key,
                 push_create,
+                max_repos_per_account,
                 trust_forwarded_for,
                 webhooks_cfg,
                 mirrors_cfg,
@@ -416,6 +419,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
                 web_enabled,
                 ssh_hybrid_host_key,
                 push_create,
+                max_repos_per_account,
                 trust_forwarded_for,
                 webhooks_cfg,
                 mirrors_cfg,
@@ -438,8 +442,9 @@ pub async fn run(rest: &[String]) -> Result<()> {
                 &format!("create it with a [buckets.<name>] section, then {INIT_THEN_ADMIN}"),
             ));
         }
-        // Both read before the wizard, so that a bad override stops the start.
+        // Read before the wizard, so that a bad override stops the start.
         let push_create = config::Config::push_create_without_file()?;
+        let max_repos_per_account = config::Config::max_repos_per_account_without_file()?;
         let ssh_hybrid_host_key = config::Config::ssh_without_file()?.hybrid_host_key;
         let web_bind = args.web_bind.clone().unwrap_or_else(|| DEFAULT_WEB_BIND.to_string());
         let mut signals = exit_on_signal.release().await?;
@@ -468,6 +473,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
             true,
             ssh_hybrid_host_key,
             push_create,
+            max_repos_per_account,
             false,
             Default::default(),
             config::MirrorsSection::default(),
@@ -703,6 +709,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         web_enabled,
         ssh_hybrid_host_key,
         push_create,
+        max_repos_per_account,
         trust_forwarded_for,
         webhooks: webhooks_cfg,
         mirror_pack_memory: mirrors_cfg.pack_max_memory(),

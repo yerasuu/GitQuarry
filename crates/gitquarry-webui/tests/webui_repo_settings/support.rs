@@ -62,6 +62,18 @@ impl Instance {
         self.app = gitquarry_webui::webui::router(Arc::clone(&self.ctx));
     }
 
+    /// From here on an account may have `limit` repos.
+    pub fn limit_repos(&mut self, limit: u32) {
+        let same_bucket = AppContext {
+            backend: Arc::clone(&self.ctx.backend),
+            cipher: Arc::clone(&self.ctx.cipher),
+            max_repos_per_account: std::num::NonZeroU32::new(limit),
+            ..gitquarry_test_support::ctx(&self._dir.path().join("limited"))
+        };
+        self.ctx = Arc::new(same_bucket);
+        self.app = gitquarry_webui::webui::router(Arc::clone(&self.ctx));
+    }
+
     /// From here on every write under `prefix` loses to another writer.
     pub fn contest_writes(&mut self, prefix: &str) {
         let same_bucket = AppContext {

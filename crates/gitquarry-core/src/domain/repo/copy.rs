@@ -3,6 +3,7 @@
 use super::super::new_repo;
 use crate::app::{AppContext, ResolvedRepo};
 use crate::owner_quota::{self, HeldRoom};
+use crate::repo_quota;
 use crate::storage::entities::{OwnerRef, RepoConfig};
 use crate::storage::remote::{Manifest, PACK_CATALOG_SUFFIX, PublishedReleases};
 use crate::storage::uid::Uid;
@@ -124,10 +125,32 @@ async fn manifest_to_copy(source: &ResolvedRepo, locale: gitquarry_i18n::Locale)
 ///
 /// # Errors
 ///
-/// [`crate::copy_slots::TooManyCopies`], [`OverQuota`](crate::owner_quota::OverQuota), or the source can't be
-/// read or a write failed; nothing of the fork is left then, and its name is
+/// [`TooManyRepos`](crate::repo_quota::TooManyRepos), [`crate::copy_slots::TooManyCopies`],
+/// [`OverQuota`](crate::owner_quota::OverQuota), or the source can't be read or a write failed; nothing of the fork is left then, and its name is
 /// free.
 pub async fn fork(
+    ctx: &AppContext,
+    source: &ResolvedRepo,
+    dest_full_name: &str,
+    dest_display_name: Option<String>,
+    dest_owner: OwnerRef,
+    acting_username: &str,
+    locale: gitquarry_i18n::Locale,
+) -> Result<Option<ResolvedRepo>> {
+    let copied = fork_counted(
+        ctx,
+        source,
+        dest_full_name,
+        dest_display_name,
+        dest_owner,
+        acting_username,
+        locale,
+    );
+    repo_quota::within(ctx, dest_full_name, Box::pin(copied)).await
+}
+
+/// [`fork`], once the repo counts for its account.
+async fn fork_counted(
     ctx: &AppContext,
     source: &ResolvedRepo,
     dest_full_name: &str,
@@ -238,8 +261,30 @@ async fn bump_fork_count(ctx: &AppContext, source_uid: &Uid) {
 /// starting point isn't what this is for (use [`fork`] instead). `None` if
 /// `dest_full_name` is already claimed by a live repo, or another create took
 /// it over during the copy. Takes a copy slot, asks the guard of `source`, is weighed against `dest_owner`'s
-/// quota, and leaves nothing behind when it fails, as [`fork`] does.
+/// quotas, and leaves nothing behind when it fails, as [`fork`] does.
 pub async fn create_from_template(
+    ctx: &AppContext,
+    source: &ResolvedRepo,
+    dest_full_name: &str,
+    dest_display_name: Option<String>,
+    dest_owner: OwnerRef,
+    acting_username: &str,
+    locale: gitquarry_i18n::Locale,
+) -> Result<Option<ResolvedRepo>> {
+    let copied = from_template_counted(
+        ctx,
+        source,
+        dest_full_name,
+        dest_display_name,
+        dest_owner,
+        acting_username,
+        locale,
+    );
+    repo_quota::within(ctx, dest_full_name, Box::pin(copied)).await
+}
+
+/// [`create_from_template`], once the repo counts for its account.
+async fn from_template_counted(
     ctx: &AppContext,
     source: &ResolvedRepo,
     dest_full_name: &str,

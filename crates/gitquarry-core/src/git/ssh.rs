@@ -450,7 +450,7 @@ impl ConnHandler {
         let permission = access::effective_permission_for_user(backend.as_ref(), &self.ctx.cipher, &user, &name)
             .await?
             .with_context(|| format!("no access to '{name}'"))?;
-        let username = user.username;
+        let (username, is_admin) = (user.username, user.is_admin);
         let required = required_permission(git_subcmd);
         if permission < required {
             let verb = if required == Permission::Developer {
@@ -490,7 +490,8 @@ impl ConnHandler {
                     Some((namespace, _)) => domain::repo::resolve_owner_ref(&self.ctx, namespace).await?,
                     None => None,
                 };
-                domain::repo::create(&self.ctx, &name, None, owner, None, visibility)
+                let created = domain::repo::create(&self.ctx, &name, None, owner, None, visibility);
+                crate::repo_quota::exempt_if(is_admin, created)
                     .await?
                     .with_context(|| format!("couldn't create '{name}'"))?
             }

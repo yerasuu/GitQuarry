@@ -77,9 +77,17 @@ struct Instance {
 impl Instance {
     /// An instance with a user `alice` owning the public repo `alice/web`.
     async fn new() -> Self {
+        Self::with_max_repos(0).await
+    }
+
+    /// [`Self::new`] with `limit` as its `max_repos_per_account`.
+    async fn with_max_repos(limit: u32) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let armed = Arc::new(AtomicBool::new(false));
-        let base = gitquarry_test_support::ctx(dir.path());
+        let base = AppContext {
+            max_repos_per_account: std::num::NonZeroU32::new(limit),
+            ..gitquarry_test_support::ctx(dir.path())
+        };
         let ctx = Arc::new(AppContext {
             backend: Arc::new(FlakyGroups {
                 inner: Arc::clone(&base.backend),
@@ -127,6 +135,25 @@ async fn storage_failure_resolving_the_namespace_is_a_server_error() {
     let gq = Instance::new().await;
     let page = gq.fork_into("nowhere", true).await;
     assert_eq!(page.status, StatusCode::INTERNAL_SERVER_ERROR, "{}", page.body);
+}
+
+fn refused_for_the_limit(page: &str, account: &str) -> bool {
+    [gitquarry_i18n::Locale::Es, gitquarry_i18n::Locale::En]
+        .into_iter()
+        .any(|locale| page.contains(&gitquarry_i18n::shared::repo::too_many_repos(locale, account, 1)))
+}
+
+#[tokio::test]
+async fn a_fork_or_a_new_repo_past_the_limit_is_a_form_error() {
+    let gq = Instance::with_max_repos(1).await;
+    let alice = Session::login(&gq.app, "alice").await;
+    for path in ["/_fork/alice/web", "/_new"] {
+        let fields = [("namespace", "alice"), ("name", "web2")];
+        let page = alice.post(&gq.app, path, &fields).await;
+        assert_eq!(page.status, StatusCode::OK, "{path}: {}", page.body);
+        assert!(refused_for_the_limit(&page.body, "alice"), "{path}: {}", page.body);
+    }
+    assert!(gq.ctx.resolve_repo("alice/web2").await.unwrap().is_none());
 }
 
 /// The form comes back with what was typed, so the fork can be sent again.

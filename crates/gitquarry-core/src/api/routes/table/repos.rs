@@ -89,7 +89,7 @@ pub(super) fn repo_routes() -> Vec<Route> {
                          and only while its owner is an instance admin. The token gets nothing on the repo, not \
                          even to read it, unless it is in a group or namespace the token already reaches: one \
                          whose `adds_created` is true adds it with `POST /_api/v1/tokens/self/repos`, by the uid \
-                         this answers.",
+                         this answers. Past the instance's limit of repos per account, `forbidden`.",
                     )
                     .needs(Held("repo:create"))
                     .body(Body::Json("RepoCreate")),
@@ -126,7 +126,8 @@ pub(super) fn repo_routes() -> Vec<Route> {
                     .doc(
                         "Fork a repo",
                         "Into the owner's namespace or a group they own. Needs read on the source and the \
-                         `contents:read` permission too; the fork is added to the token as a create's repo is.",
+                         `contents:read` permission too; the fork is added to the token as a create's repo is. \
+                         Past the namespace's storage quota or the instance's limit of repos per account, `forbidden`.",
                     )
                     .needs(Repo("fork:write", Reporter))
                     .body(Body::Json("RepoFork")),

@@ -257,6 +257,15 @@ msg!(
 );
 
 msg!(
+    /// `repo_quota::TooManyRepos`, for a repo created in or moved to
+    /// `account`, a user or a top-level group.
+    too_many_repos(account: &str, limit: u32) {
+        Locale::Es => "'{account}' ha llegado al límite de {limit} repos por usuario o grupo principal de esta instancia (cuentan los de sus subgrupos, los que se están creando y los eliminados que aún no se han purgado)",
+        Locale::En => "'{account}' has reached this instance's limit of {limit} repos per user or top-level group (those in its subgroups, being created, or deleted and not purged yet all count)",
+    }
+);
+
+msg!(
     /// `copy_slots::TooManyCopies`: a fork or a repo from a template waited
     /// for its turn and didn't get one.
     too_many_copies() {

@@ -121,6 +121,7 @@ pub fn ctx(root: &Path) -> AppContext {
         web_enabled: true,
         ssh_hybrid_host_key: true,
         push_create: None,
+        max_repos_per_account: None,
         trust_forwarded_for: false,
         webhooks: Default::default(),
         mirror_asset_trust: Default::default(),

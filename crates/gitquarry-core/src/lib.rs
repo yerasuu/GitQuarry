@@ -29,6 +29,7 @@ pub mod names_in_creation;
 pub mod owner_quota;
 pub mod peer_guard;
 pub mod readiness;
+pub mod repo_quota;
 pub mod shutdown;
 pub mod storage;
 pub mod tracker_api;

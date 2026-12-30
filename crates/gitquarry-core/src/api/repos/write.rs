@@ -12,6 +12,7 @@ use crate::auth::token_permissions::{CreateIn, Level, Subject};
 use crate::copy_slots::TooManyCopies;
 use crate::domain;
 use crate::owner_quota::OverQuota;
+use crate::repo_quota::{self, TooManyRepos};
 use crate::storage::Cas;
 use crate::storage::entities::{OwnerRef, RepoConfig, Visibility};
 use crate::storage::remote::{AccessLost, WriteGuard};
@@ -41,11 +42,19 @@ fn already_exists(full_name: &str) -> ApiError {
     .with_hint("pick another `name`")
 }
 
+fn create_error(e: &anyhow::Error) -> ApiError {
+    match e.downcast_ref::<TooManyRepos>() {
+        Some(refused) => ApiError::new(ErrorCode::Forbidden, refused.to_string())
+            .with_hint("use another namespace you own, or ask an admin to purge deleted repos or raise the limit"),
+        None => ApiError::internal(e),
+    }
+}
+
 fn copy_error(e: &anyhow::Error) -> ApiError {
     match e.downcast_ref::<OverQuota>() {
         Some(refused) => ApiError::new(ErrorCode::Forbidden, refused.to_string())
             .with_hint("free space in that namespace, fork into another one, or ask an admin for a larger quota"),
-        None => ApiError::internal(e),
+        None => create_error(e),
     }
 }
 
@@ -195,20 +204,24 @@ async fn run_create(ctx: &AppContext, principal: &ApiPrincipal, headers: &Header
                 if taken(ctx, &full_name).await? {
                     return Err(already_exists(&full_name));
                 }
+                repo_quota::exempt_if(user.is_admin, repo_quota::check(ctx, &full_name))
+                    .await
+                    .map_err(|e| create_error(&e))?;
                 let body = repo_resource(ctx, headers, None, &full_name, &config, None, None);
                 return Ok(Json(body).into_response());
             }
-            let resolved = domain::repo::create(
+            let made = domain::repo::create(
                 ctx,
                 &full_name,
                 config.display_name.clone(),
                 Some(owner),
                 config.description.clone(),
                 config.visibility,
-            )
-            .await
-            .map_err(|e| ApiError::internal(&e))?
-            .ok_or_else(|| already_exists(&full_name))?;
+            );
+            let resolved = repo_quota::exempt_if(user.is_admin, made)
+                .await
+                .map_err(|e| create_error(&e))?
+                .ok_or_else(|| already_exists(&full_name))?;
             record_provenance(ctx, principal, &resolved.uid).await;
             audit::record(ctx, principal, "repo.create", &resolved.uid, &full_name, None).await;
             let config = stored_config(&resolved).await?;
@@ -324,6 +337,9 @@ async fn run_fork(
                 if taken(ctx, &dest).await? {
                     return Err(already_exists(&dest));
                 }
+                repo_quota::exempt_if(user.is_admin, repo_quota::check(ctx, &dest))
+                    .await
+                    .map_err(|e| copy_error(&e))?;
                 let releases = source_resolved
                     .remote
                     .published_releases()
@@ -347,7 +363,7 @@ async fn run_fork(
                 uid: source_resolved.uid,
                 remote: source_resolved.remote.guarded_by(guard),
             };
-            let forked = domain::repo::fork(
+            let copy = domain::repo::fork(
                 ctx,
                 &source_resolved,
                 &dest,
@@ -355,8 +371,8 @@ async fn run_fork(
                 owner,
                 &user.username,
                 Locale::DEFAULT,
-            )
-            .await;
+            );
+            let forked = repo_quota::exempt_if(user.is_admin, copy).await;
             let resolved = match forked {
                 Ok(forked) => forked.ok_or_else(|| already_exists(&dest))?,
                 Err(e) => {

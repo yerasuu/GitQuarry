@@ -402,6 +402,7 @@ pub(crate) async fn open(bucket: Option<String>, mirrors_root: &std::path::Path)
         web_enabled: false,
         ssh_hybrid_host_key: false,
         push_create: None,
+        max_repos_per_account: None,
         trust_forwarded_for: false,
         webhooks: Default::default(),
         mirror_asset_trust: Default::default(),

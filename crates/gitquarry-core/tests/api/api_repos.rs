@@ -11,6 +11,7 @@ use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain;
 use gitquarry_core::auth::domain::pat::Lifetime;
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, User};
+use gitquarry_core::auth::token_permissions::CreateIn;
 use gitquarry_core::storage::entities::{RepoConfig, Visibility};
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_i18n::Locale;
@@ -1069,6 +1070,47 @@ async fn a_fork_over_the_owners_quota_is_forbidden_in_a_dry_run_too() {
         assert!(refused.body.contains("quota"), "{uri}: {}", refused.body);
     }
     assert!(!env.exists("alice/copy").await);
+}
+
+#[tokio::test]
+async fn a_create_or_fork_past_the_repo_limit_is_forbidden_in_a_dry_run_too_but_for_an_admin() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env {
+        ctx: Arc::new(AppContext {
+            max_repos_per_account: std::num::NonZeroU32::new(1),
+            ..gitquarry_test_support::ctx(dir.path())
+        }),
+    };
+    let root = env.admin("root").await;
+    let alice = account(&env.ctx, "alice", None).await;
+    let seed = env.repo("alice/seed", Visibility::Private).await;
+    let held = BTreeMap::from([(seed.clone(), Permission::Owner)]);
+    let grant = ApiGrant {
+        scopes: BTreeSet::from([ApiScope::RepoCreate]),
+        create_in: Some(CreateIn::Own),
+        ..ApiGrant::default()
+    };
+    let secret = domain::pat::create_api(&env.ctx, &alice.uid, "maker", BTreeMap::new(), grant, Lifetime::Default);
+    let creates = format!("Bearer {}", secret.await.unwrap().unwrap().1);
+    let forks = env.token(&alice.uid, WRITE, held).await;
+    let body = Some(r#"{"name":"more"}"#);
+
+    for (uri, bearer) in [("/_api/v1/repos".to_string(), &creates), (fork_uri(&seed), &forks)] {
+        for uri in [format!("{uri}?dry_run=true"), uri] {
+            let refused = env.call(Method::POST, &uri, bearer, body, None).await;
+            assert_eq!(refused.status, StatusCode::FORBIDDEN, "{uri}: {}", refused.body);
+            assert_eq!(code(&refused), "forbidden", "{uri}");
+            assert!(refused.body.contains("limit of 1 repos"), "{uri}: {}", refused.body);
+        }
+    }
+    assert!(!env.exists("alice/more").await);
+
+    let bearer = env.token(&root.uid, ADMIN, env.seed("root").await).await;
+    for uri in ["/_api/v1/repos?dry_run=true", "/_api/v1/repos"] {
+        let page = env.call(Method::POST, uri, &bearer, body, None).await;
+        assert!(page.status.is_success(), "{uri}: {}", page.body);
+    }
+    assert!(env.exists("root/more").await);
 }
 
 #[tokio::test]

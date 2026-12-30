@@ -9,6 +9,7 @@ use gitquarry_core::auth::entities::User;
 use gitquarry_core::domain;
 use gitquarry_core::domain::repo_batch::{self, BatchAction, ItemOutcome};
 use gitquarry_core::domain::repo_select::Selector;
+use gitquarry_core::repo_quota;
 use gitquarry_core::storage::audit;
 use gitquarry_core::unwritten::Unwritten;
 use gitquarry_core::validate;
@@ -123,7 +124,7 @@ pub(super) async fn move_repo(
         Ok(confirmed) => confirmed,
         Err(message) => return Ok(Err(message)),
     };
-    let renamed = domain::repo::rename(
+    let rename = domain::repo::rename(
         ctx,
         resolved,
         name,
@@ -131,8 +132,8 @@ pub(super) async fn move_repo(
         new_owner,
         Some(new_display_name),
         locale,
-    )
-    .await;
+    );
+    let renamed = repo_quota::exempt_if(me.is_none_or(|me| me.is_admin), rename).await;
     let audited = match &renamed {
         Ok(renamed) => renamed.clone(),
         Err(e) => domain::repo::MoveUnsettled::of(e).map(|moved| format!("{new_name}{}", moved.audit_note())),

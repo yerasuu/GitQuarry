@@ -28,6 +28,7 @@ use gitquarry_core::auth::entities::User;
 use gitquarry_core::copy_slots::TooManyCopies;
 use gitquarry_core::domain;
 use gitquarry_core::owner_quota::OverQuota;
+use gitquarry_core::repo_quota::{self, TooManyRepos};
 use gitquarry_core::storage::entities::OwnerRef;
 use gitquarry_core::storage::remote::{AccessLost, WriteGuard};
 use gitquarry_core::storage::uid::Uid;
@@ -134,11 +135,14 @@ pub(super) fn copy_guard(
     })
 }
 
-/// What to tell whoever asked for a copy that was refused before it started,
-/// `None` for a failure.
+/// What to tell whoever asked for a repo or a copy that was refused before it
+/// started, `None` for a failure.
 pub(super) fn copy_refusal(e: &anyhow::Error, locale: gitquarry_i18n::Locale) -> Option<String> {
     if let Some(busy) = e.downcast_ref::<TooManyCopies>() {
         return Some(busy.message(locale));
+    }
+    if let Some(full) = e.downcast_ref::<TooManyRepos>() {
+        return Some(full.message(locale));
     }
     e.downcast_ref::<OverQuota>().map(|full| full.message(locale))
 }
@@ -285,23 +289,23 @@ pub(crate) async fn handler_fork_post(
     let shutdown = ctx.shutdown.clone();
     let forked = shutdown
         .run_to_end({
-            let (ctx, username, source, dest) = (Arc::clone(&ctx), me.username.clone(), source.clone(), dest.clone());
+            let (ctx, me, source, dest) = (Arc::clone(&ctx), me.clone(), source.clone(), dest.clone());
             async move {
-                let forked = domain::repo::fork(
+                let copy = domain::repo::fork(
                     &ctx,
                     &source_resolved,
                     &dest,
                     Some(dest_display_name),
                     dest_owner,
-                    &username,
+                    &me.username,
                     locale,
-                )
-                .await?;
+                );
+                let forked = repo_quota::exempt_if(me.is_admin, copy).await?;
                 if forked.is_some() {
                     gitquarry_core::storage::audit::record(
                         ctx.backend().as_ref(),
                         &ctx.cipher,
-                        &username,
+                        &me.username,
                         "repo.fork",
                         &dest,
                         Some(source),

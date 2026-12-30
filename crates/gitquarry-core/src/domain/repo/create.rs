@@ -4,6 +4,7 @@ use super::super::new_repo;
 use super::rename::move_back;
 use crate::app::{AppContext, ResolvedRepo};
 use crate::crypto::Cipher;
+use crate::repo_quota;
 use crate::storage::entities::{OwnerRef, RepoConfig, Visibility};
 use crate::storage::remote::{Manifest, Remote};
 use crate::storage::uid::Uid;
@@ -52,10 +53,23 @@ pub fn new_repo_name(namespace: &str, name: &str, locale: gitquarry_i18n::Locale
 ///
 /// # Errors
 ///
-/// A write failed, the config's included: without it a private repo would be
-/// a public one with no owner. Nothing of the repo is left then, and its name
-/// is free.
+/// [`TooManyRepos`](crate::repo_quota::TooManyRepos), or a write failed, the
+/// config's included: without it a private repo would be a public one with no
+/// owner. Nothing of the repo is left then, and its name is free.
 pub async fn create(
+    ctx: &AppContext,
+    full_name: &str,
+    display_name: Option<String>,
+    owner: Option<OwnerRef>,
+    description: Option<String>,
+    visibility: Visibility,
+) -> Result<Option<ResolvedRepo>> {
+    let created = create_counted(ctx, full_name, display_name, owner, description, visibility);
+    repo_quota::within(ctx, full_name, Box::pin(created)).await
+}
+
+/// [`create`], once the repo counts for its account.
+async fn create_counted(
     ctx: &AppContext,
     full_name: &str,
     display_name: Option<String>,

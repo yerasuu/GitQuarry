@@ -122,6 +122,12 @@ fn webhook_deliveries_and_their_queues_are_never_copied() {
     }
 }
 
+/// Restored, they would count repos nobody is creating against an account.
+#[test]
+fn the_repo_creations_under_way_are_never_copied() {
+    assert_eq!(classify(".conf/index/repo-creations/alice.json"), Class::Never);
+}
+
 /// A copy could call an instance open next to the peer record that bans it.
 #[test]
 fn which_instances_are_banned_is_worked_out_again_and_never_copied() {

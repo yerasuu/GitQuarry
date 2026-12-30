@@ -3,6 +3,7 @@
 use crate::app::{AppContext, ResolvedRepo};
 use crate::crypto::Cipher;
 use crate::owner_quota::{self, HeldRoom, OverQuota};
+use crate::repo_quota::{self, TooManyRepos};
 use crate::storage::entities::{OwnerRef, RepoConfig};
 use crate::storage::uid::Uid;
 use crate::storage::{self, Backend, Cas};
@@ -22,8 +23,8 @@ use gitquarry_wire::without_contents;
 /// a live repo; `Err` if this call lost the race to a concurrent edit of the
 /// repo's own config (the name claim is rolled back in that case, unless the
 /// edit was a move to that same name), the repo is soft-deleted or claimed by
-/// a purge, or it doesn't fit in the new owner's storage quota (in `locale`,
-/// see [`MoveOverQuota`]). `Err` too if the repo did move but its new name
+/// a purge, or it doesn't fit in the new owner's storage quota or among the
+/// repos their account may have (in `locale`, see [`MoveOverQuota`] and [`TooManyRepos`]). `Err` too if the repo did move but its new name
 /// couldn't be confirmed, went to another repo, or its old one couldn't be
 /// released ([`MoveUnsettled`]): the caller must still audit that as a move.
 pub async fn rename(
@@ -45,9 +46,11 @@ pub async fn rename(
         None,
     )
     .await
-    .map_err(|e| match MoveOverQuota::of(&e) {
-        Some(refused) => Unwritten::new(refused.message(locale)).into(),
-        None => e,
+    .map_err(|e| {
+        let refusal = MoveOverQuota::of(&e)
+            .map(|refused| refused.message(locale))
+            .or_else(|| e.downcast_ref::<TooManyRepos>().map(|refused| refused.message(locale)));
+        refusal.map_or(e, |refusal| Unwritten::new(refusal).into())
     })? {
         None => Ok(None),
         Some(Cas::Ok) => Ok(Some(new_full_name.to_string())),
@@ -62,7 +65,7 @@ pub async fn rename(
 ///
 /// # Errors
 ///
-/// The repo is soft-deleted or claimed by a purge, a [`MoveOverQuota`],
+/// The repo is soft-deleted or claimed by a purge, a [`MoveOverQuota`], a [`TooManyRepos`],
 /// storage failed, or the repo moved and its names weren't settled
 /// ([`MoveUnsettled`]).
 pub async fn rename_over(
@@ -293,6 +296,36 @@ async fn relocate(
     if expected_etag.is_some_and(|expected| etag.as_deref() != Some(expected)) {
         return Ok(Some(Cas::Conflict));
     }
+    // By the name in the config, which the write below is bound to, and not by
+    // the caller's, which an earlier move may have replaced.
+    let changes_account = repo_quota::account_of(&current_config.full_name) != repo_quota::account_of(new_full_name);
+    let moved = Box::pin(relocate_counted(
+        ctx,
+        resolved,
+        current_full_name,
+        new_full_name,
+        new_owner,
+        new_display_name,
+        (current_config, etag),
+    ));
+    if changes_account {
+        repo_quota::within(ctx, new_full_name, moved).await
+    } else {
+        moved.await
+    }
+}
+
+/// [`relocate`] over the config read at that etag, once the repo counts for the
+/// account it moves to.
+async fn relocate_counted(
+    ctx: &AppContext,
+    resolved: &ResolvedRepo,
+    current_full_name: &str,
+    new_full_name: &str,
+    new_owner: OwnerRef,
+    new_display_name: Option<String>,
+    (current_config, etag): (RepoConfig, Option<String>),
+) -> Result<Option<Cas>> {
     // A purge wipes by uid, so a move between its claim and the end of the
     // wipe would leave the new name claimed by an emptied repo, and a
     // soft-deleted repo is only waiting for that purge. The CAS on `etag` below

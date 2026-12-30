@@ -73,18 +73,19 @@ fn without_a_config_file_the_flag_and_the_variable_count() {
 }
 
 /// Until the wizard has written a file nothing else would tell the operator
-/// that what they set for pushes isn't what is in force.
+/// that what they set for new repos isn't what is in force.
 #[test]
-fn without_a_config_file_a_bad_push_create_override_stops_the_start() {
+fn without_a_config_file_a_bad_override_of_who_may_create_repos_stops_the_start() {
     let dir = tempfile::tempdir().unwrap();
     let instance = Instance::new(dir.path(), "");
     std::fs::remove_file(instance.config()).unwrap();
-    for env in [
-        ("GITQUARRY__PUSH_CREATE_VISIBILITY", "secret"),
-        ("GITQUARRY__ALLOW_PUSH_CREATE", "never"),
+    for (key, value, named) in [
+        ("GITQUARRY__PUSH_CREATE_VISIBILITY", "secret", "push_create"),
+        ("GITQUARRY__ALLOW_PUSH_CREATE", "never", "push_create"),
+        ("GITQUARRY__MAX_REPOS_PER_ACCOUNT", "many", "max_repos_per_account"),
     ] {
-        let log = failed_start(&instance, &[], &[env]);
-        assert!(log.contains("push_create"), "{log}");
+        let log = failed_start(&instance, &[], &[(key, value)]);
+        assert!(log.contains(named), "{log}");
     }
 }
 
@@ -239,6 +240,55 @@ async fn a_new_instance_reaches_its_first_repo_without_a_page() {
         .await
         .unwrap();
     assert_eq!(second.status(), 201, "{}", second.text().await.unwrap());
+}
+
+/// The key has to get from the command line to where repos are created, for a
+/// user who is no admin.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_running_server_holds_an_account_to_the_repo_limit_it_was_given() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::new(dir.path(), NO_UI);
+    instance.ok(&["init"], "");
+    instance.ok(&["admin", "create", "root"], "pw");
+    gitquarry_test_support::account(&instance.ctx().await, "alice", None).await;
+    // The operator's own commands have no limit, but what they make counts.
+    instance.ok(&["repo", "create", "alice/first"], "");
+    let create = [
+        "token",
+        "create",
+        "--user",
+        "alice",
+        "--label",
+        "t",
+        "--scope",
+        "repo:write",
+        "--repo",
+        "alice/first:owner",
+        "--show",
+    ];
+    let token = instance.ok(&create, "");
+    let server = Server::start_with(&instance, free_port(), &["--set", "max_repos_per_account=2"]);
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let repo = instance
+        .ctx()
+        .await
+        .resolve_repo("alice/first")
+        .await
+        .unwrap()
+        .unwrap()
+        .uid;
+
+    for (name, status) in [("second", 201), ("third", 403)] {
+        let answer = http
+            .post(format!("{}/_api/v1/repos/{repo}/forks", server.url()))
+            .bearer_auth(token.trim())
+            .header("content-type", "application/json")
+            .body(serde_json::json!({"name": name}).to_string())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), status, "{name}: {}", answer.text().await.unwrap());
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
