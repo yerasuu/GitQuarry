@@ -4,6 +4,11 @@
 //! `docs/federation-binary-split-concept.md` section 4), and serves its
 //! loopback API (`web::run_server`) until shutdown.
 
+#[cfg(not(target_os = "linux"))]
+compile_error!(
+    "gitquarry-federation runs on Linux only; of this workspace, only gq (package gitquarry-cli) builds elsewhere"
+);
+
 use anyhow::{Context, Result};
 use gitquarry_federation::config::Config;
 use gitquarry_federation::core_client::CoreClient;

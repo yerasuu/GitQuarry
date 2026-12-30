@@ -4,6 +4,11 @@
 //! `docs/artifacts-concept.md`'s IPC design decision), and serves its
 //! loopback API (`web::run_server`) until shutdown.
 
+#[cfg(not(target_os = "linux"))]
+compile_error!(
+    "gitquarry-artifacts runs on Linux only; of this workspace, only gq (package gitquarry-cli) builds elsewhere"
+);
+
 use anyhow::{Context, Result};
 use gitquarry_artifacts::config::{Config, Limits};
 use gitquarry_artifacts::core_client::CoreClient;

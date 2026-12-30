@@ -69,7 +69,7 @@ More: volumes, shutdown timing, modules and blue/green in [docs/docker.md](docs/
 
 ### From source
 
-Needs Rust 1.98+, network access to crates.io (or a release's vendor archive, see [rebuilding a release](docs/release-signing.md#rebuilding-a-release)), and `git`, `ssh-keygen` and `gpg` on `PATH` at runtime.
+Needs Rust 1.98+, network access to crates.io (or a release's vendor archive, see [rebuilding a release](docs/release-signing.md#rebuilding-a-release)), and `git`, `ssh-keygen` and `gpg` on `PATH` at runtime. The server and its modules build and run on Linux only; the `gq` client also builds on macOS and Windows.
 
 ```bash
 cargo build --release -p gitquarry && ./target/release/gitquarry --bucket mybucket

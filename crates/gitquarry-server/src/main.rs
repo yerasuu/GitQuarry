@@ -82,6 +82,9 @@
 //!   request of a publish mirror translates into private commits, writing
 //!   nothing — see [`gitquarry_mirror_external::publish::inbound`].
 
+#[cfg(not(target_os = "linux"))]
+compile_error!("gitquarry runs on Linux only; of this workspace, only gq (package gitquarry-cli) builds elsewhere");
+
 use anyhow::{Context, Result, bail, ensure};
 use gitquarry::{serve, unsaved_refs};
 use gitquarry_core::config;

@@ -4,6 +4,11 @@
 //! `docs/tracker-binary-split-concept.md`'s IPC design decision), and serves
 //! its loopback API (`web::run_server`) until shutdown.
 
+#[cfg(not(target_os = "linux"))]
+compile_error!(
+    "gitquarry-tracker runs on Linux only; of this workspace, only gq (package gitquarry-cli) builds elsewhere"
+);
+
 use anyhow::{Context, Result};
 use gitquarry_tracker::config::Config;
 use gitquarry_tracker::core_client::CoreClient;
