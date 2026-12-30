@@ -328,7 +328,7 @@ async fn create(ctx: &AppContext, user: &User, args: Args, destination: Destinat
         }
     };
     let (token, secret) = created.context("the new token's id was already in use; run the command again")?;
-    record(ctx, "pat.create", &token, named(&token)).await;
+    pat::record_created(ctx, &operator::actor(), &token, EditedBy::Operator).await;
     let expires = token.expires_at.as_deref().unwrap_or("never");
     // stderr, not tracing: part of the CLI's answer, kept apart from the secret.
     eprintln!(
@@ -350,7 +350,7 @@ async fn withdraw(ctx: &AppContext, user: &User, token: &PersonalAccessToken, ca
             "token {uid} was created and could not be revoked ({error:#}): revoke it with 'gitquarry token revoke'"
         )),
         _ => {
-            record(ctx, "pat.revoke", token, named(token)).await;
+            record_revoked(ctx, token).await;
             cause.context(format!("token {uid} was revoked, as nobody got it"))
         }
     }
@@ -429,7 +429,7 @@ async fn revoke(ctx: &AppContext, user: &User, uid: &str) -> Result<()> {
         .with_context(|| format!("'{}' has no token {uid}", user.username))?;
     let revoked = pat::revoke(ctx, &user.uid, uid, false).await;
     if revoked.as_ref().err().is_none_or(|e| e.is::<pat::ArchivedTokenKept>()) {
-        record(ctx, "pat.revoke", &token, named(&token)).await;
+        record_revoked(ctx, &token).await;
     }
     revoked?;
     println!("token {uid} revoked"); // stdout, not tracing, because the outcome is the CLI's answer
@@ -480,24 +480,20 @@ async fn edit(ctx: &AppContext, user: &User, uid: &str, args: Args) -> Result<()
         println!("token {uid} was already so"); // stdout, not tracing, because the outcome is the CLI's answer
         return Ok(());
     }
-    record(ctx, "pat.edit", &edited.after, edited.audit_detail(EditedBy::Operator)).await;
+    pat::record_edited(ctx, &operator::actor(), &edited, EditedBy::Operator).await;
     // stdout, not tracing, because the outcome is the CLI's answer
     println!("token {uid} edited:\n  {}", edited.changes().join("\n  "));
     Ok(())
 }
 
-fn named(token: &PersonalAccessToken) -> String {
-    format!("token={} owner={}", token.uid, token.owner_uid)
-}
-
-async fn record(ctx: &AppContext, action: &str, token: &PersonalAccessToken, detail: String) {
+async fn record_revoked(ctx: &AppContext, token: &PersonalAccessToken) {
     audit::record(
         ctx.backend().as_ref(),
         &ctx.cipher,
         &operator::actor(),
-        action,
+        "pat.revoke",
         token.uid.as_str(),
-        Some(detail),
+        Some(format!("token={} owner={}", token.uid, token.owner_uid)),
     )
     .await;
 }

@@ -215,6 +215,21 @@ async fn tokens_are_created_listed_and_revoked() {
     let of = |action: &str| entries.iter().filter(|e| e.action == action).count();
     assert_eq!((of("pat.create"), of("pat.revoke")), (2, 1));
     assert!(entries.iter().all(|e| !format!("{:?}", e.detail).contains("gqpat_")));
+    let made = entries
+        .iter()
+        .find(|e| e.action == "pat.create" && e.target == agent[0])
+        .unwrap();
+    let hidden = settings::resolve_repo_name(ctx.backend().as_ref(), &ctx.cipher, "root/hidden").await;
+    let hidden = hidden.unwrap().unwrap();
+    let detail = made.detail.as_deref().unwrap();
+    for part in [
+        " by=operator; grant: kind=api label=\"agent\" class=normal ".to_string(),
+        " permissions=contents:read,merge_requests:read,releases:read create_in=none ".to_string(),
+        format!(" repos=[{hidden}:reporter in {{\"docs\"}}] "),
+        format!(" expires_at={}", agent[6]),
+    ] {
+        assert!(detail.contains(&part), "no {part:?} in {detail}");
+    }
 }
 
 #[tokio::test]
@@ -420,6 +435,11 @@ async fn token_edit_changes_what_is_given_and_asks_before_giving_more() {
     let widened = |entry: &&AuditEntry| entry.detail.as_deref().unwrap().contains("widened=true by=operator ");
     assert_eq!(edits.iter().copied().filter(|e| widened(e)).count(), 1);
     assert!(edits.iter().all(|e| e.actor == "operator" && e.target == uid));
+    assert!(
+        edits
+            .iter()
+            .all(|e| e.detail.as_deref().unwrap().contains("; grant: kind=api label=\"ci\" "))
+    );
 }
 
 /// The command has checked the name by the time it reserves it, and checks it

@@ -399,7 +399,7 @@ async fn revoke_token(ctx: &AppContext, me: &User, uid: &str, locale: Locale) ->
         access::get_pat(ctx.backend().as_ref(), &ctx.cipher, uid).await
     };
     if let (Some(token), Ok(None)) = (&revocable, &left) {
-        record(ctx, me, "pat.revoke", token, named(token)).await;
+        record_revoked(ctx, me, token).await;
     }
     let Err(error) = outcome else {
         return Ok(t::token_revoked(locale));
@@ -413,20 +413,16 @@ async fn revoke_token(ctx: &AppContext, me: &User, uid: &str, locale: Locale) ->
 }
 
 /// The entry `gitquarry token` writes for the same change.
-async fn record(ctx: &AppContext, me: &User, action: &str, token: &PersonalAccessToken, detail: String) {
+async fn record_revoked(ctx: &AppContext, me: &User, token: &PersonalAccessToken) {
     gitquarry_core::storage::audit::record(
         ctx.backend().as_ref(),
         &ctx.cipher,
         &me.username,
-        action,
+        "pat.revoke",
         token.uid.as_str(),
-        Some(detail),
+        Some(format!("token={} owner={}", token.uid, token.owner_uid)),
     )
     .await;
-}
-
-fn named(token: &PersonalAccessToken) -> String {
-    format!("token={} owner={}", token.uid, token.owner_uid)
 }
 
 /// A token just made, for the one answer that shows its secret.
@@ -452,7 +448,7 @@ async fn create_token(
     let label = form.label.trim();
     access::validate_pat_label(label).map_err(|_| t::invalid_label(locale, access::MAX_PAT_LABEL_LEN))?;
     let means = Means::of(ctx, me).await;
-    reauth::confirm_identity(ctx, headers, me, means, form.reauth.trim(), locale)
+    let by = reauth::confirm_identity(ctx, headers, me, means, form.reauth.trim(), locale)
         .await
         .map_err(|why| Failure::unconfirmed(why, means, t::create_asks_identity, locale))?;
     let created = match grant.api {
@@ -461,7 +457,7 @@ async fn create_token(
     };
     match created.map_err(|e| refusal(&e, locale))? {
         Some((token, secret)) => {
-            record(ctx, me, "pat.create", &token, named(&token)).await;
+            domain::pat::record_created(ctx, &me.username, &token, by).await;
             Ok(NewToken { token, secret })
         }
         None => Err(t::try_again(locale).into()),
@@ -498,7 +494,7 @@ async fn edit_token(
     match outcome {
         EditOutcome::Edited(edited) => {
             if edited.is_change() {
-                record(ctx, me, "pat.edit", &edited.after, edited.audit_detail(by)).await;
+                domain::pat::record_edited(ctx, &me.username, &edited, by).await;
             }
             Ok(t::token_edited(locale))
         }

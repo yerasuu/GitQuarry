@@ -350,10 +350,9 @@ pub(in crate::api) async fn renew_token(
                     .await
                     .map_err(|e| ApiError::internal(&e))?
                 {
-                    Renewal::Renewed { previous, expires_at } => {
-                        let detail = Some(format!("token={} expires_at={expires_at}", token.uid));
-                        audit::record_account(ctx, principal, "pat.renew", token.uid.as_str(), detail).await;
-                        (previous, expires_at)
+                    Renewal::Renewed { expires_at, change } => {
+                        audit::record_token_renewal(ctx, principal, &change).await;
+                        (change.before.expires_at, expires_at)
                     }
                     Renewal::Refused(refused) => return Err(renewal_refused(refused)),
                     Renewal::Gone => return Err(no_such_token()),

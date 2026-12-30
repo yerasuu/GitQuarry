@@ -2,12 +2,15 @@
 //! `gitquarry-federation`'s `domain::token` module as closely as the two
 //! entities' shapes allow. See [`crate::domain::repo`]'s doc comment for
 //! the `domain`/`web` boundary this follows: transport-agnostic,
-//! `anyhow::Result`, no CSRF/session/audit concerns. Repo names are never
+//! `anyhow::Result`, no CSRF/session concerns, and nothing audited by itself:
+//! the caller does with [`record_created`], [`record_edited`] and
+//! [`record_renewed`], naming who confirmed it. Repo names are never
 //! resolved here — the caller (a web handler) resolves them to uids first,
 //! same convention federation's own `domain::token::create` follows.
 
 mod edit;
 mod places;
+mod trail;
 
 pub(crate) use edit::path_covers;
 pub use edit::{
@@ -16,6 +19,7 @@ pub use edit::{
 };
 use edit::{hold_to, lasts_longer};
 pub use places::{MAX_PLACES_PER_TOKEN, Selection, candidate_repos, place_name};
+pub use trail::{record_created, record_edited, record_renewed};
 
 use crate::app::AppContext;
 use crate::auth::access;
@@ -720,9 +724,11 @@ fn creation_cap(token: &PersonalAccessToken, max: u32) -> Result<u64, RenewalErr
 /// [`Renewal::Renewed`].
 #[derive(Debug)]
 pub enum Renewal {
+    /// To be audited ([`record_renewed`]). `expires_at` is that of
+    /// `change.after`.
     Renewed {
-        previous: Option<String>,
         expires_at: String,
+        change: Box<Edited>,
     },
     Refused(RenewalError),
     /// The token was revoked.
@@ -791,7 +797,8 @@ async fn renew_as(
             Ok(expires_at) => expires_at,
             Err(refused) => return Ok(Renewal::Refused(refused)),
         };
-        let previous = token.expires_at.replace(expires_at.clone());
+        let before = token.clone();
+        token.expires_at = Some(expires_at.clone());
         if let Some(other) = other
             && hold_to(&mut token, other)
         {
@@ -799,7 +806,10 @@ async fn renew_as(
         }
         token.updated_at = Some(format_unix_secs(unix_secs()));
         match token.put(backend.as_ref(), &ctx.cipher, etag.as_deref()).await? {
-            Cas::Ok => return Ok(Renewal::Renewed { previous, expires_at }),
+            Cas::Ok => {
+                let change = Box::new(Edited { before, after: token });
+                return Ok(Renewal::Renewed { expires_at, change });
+            }
             Cas::Conflict => crate::storage::cas_retry_backoff(attempt).await,
         }
     }

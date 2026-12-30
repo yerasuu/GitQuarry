@@ -272,9 +272,13 @@ lifts the limit. A repo taken off a
 token that created it can't be added back by the token itself.
 
 `updated_at` tells when a token was last edited, renewed or given a repo it
-created. The audit log keeps each edit as `pat.edit`, with what every field was and is,
-whether it gave the token more, and who made it: the calling token
-(`by=token:UID`), the operator, or what the owner confirmed who they are with.
+created. The audit log keeps each token made as `pat.create`, each edit as `pat.edit`
+and each renewal as `pat.renew`. All three say who made it: the calling token
+(`by=token:UID`), the operator, or what the owner confirmed who they are with;
+and, after `grant:`, all the token can do from then on: its permissions, repos,
+paths, groups and namespaces, where it creates repos, its class and its expiry.
+The last two also say what every field that changed was and is, and whether the
+token got more. None ever holds the token or its hash.
 
 ## API resources
 

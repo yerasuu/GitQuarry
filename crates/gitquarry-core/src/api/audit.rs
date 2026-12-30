@@ -57,11 +57,16 @@ pub(super) async fn record_account(
 
 /// A `pat.edit`, whose detail already says which token made it.
 pub(super) async fn record_token_edit(ctx: &AppContext, principal: &ApiPrincipal, edited: &Edited) {
-    const ACTION: &str = "pat.edit";
-    let detail = edited.audit_detail(EditedBy::Token(&principal.token().uid));
-    let (actor, target) = (principal.user().username.as_str(), edited.after.uid.as_str());
-    audit::record(ctx.backend().as_ref(), &ctx.cipher, actor, ACTION, target, Some(detail)).await;
-    record_in_token_trail(ctx, principal, ACTION, None).await;
+    let by = EditedBy::Token(&principal.token().uid);
+    pat::record_edited(ctx, &principal.user().username, edited, by).await;
+    record_in_token_trail(ctx, principal, "pat.edit", None).await;
+}
+
+/// [`record_token_edit`] for a `pat.renew`.
+pub(super) async fn record_token_renewal(ctx: &AppContext, principal: &ApiPrincipal, renewed: &Edited) {
+    let by = EditedBy::Token(&principal.token().uid);
+    pat::record_renewed(ctx, &principal.user().username, renewed, by).await;
+    record_in_token_trail(ctx, principal, "pat.renew", None).await;
 }
 
 /// The instance-wide entry alone, for a write that leaves the token no trail of

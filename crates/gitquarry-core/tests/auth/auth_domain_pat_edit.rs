@@ -12,7 +12,7 @@ use gitquarry_core::auth::domain::pat::{
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, PersonalAccessToken};
 use gitquarry_core::auth::token_permissions::Permissions;
 use gitquarry_core::config::ApiSection;
-use gitquarry_core::storage::audit::format_unix_secs;
+use gitquarry_core::storage::audit::{self, format_unix_secs};
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_test_support::account;
 use s3db::Entity;
@@ -645,7 +645,7 @@ async fn an_edit_stamps_the_token_only_when_it_changes_something() {
 }
 
 #[tokio::test]
-async fn the_audit_detail_holds_every_field_before_and_after_and_no_hash() {
+async fn the_audit_holds_every_field_before_and_after_and_no_hash() {
     let dir = tempfile::tempdir().unwrap();
     let env = Env::new(dir.path(), 365).await;
     let (token, secret) = env.api(Lifetime::Default).await;
@@ -659,7 +659,9 @@ async fn the_audit_detail_holds_every_field_before_and_after_and_no_hash() {
     };
     let edited = edited(env.edit(&token, &change, Widening::Confirmed).await);
 
-    let detail = edited.audit_detail(EditedBy::Password);
+    pat::record_edited(&env.ctx, "alice", &edited, EditedBy::Password).await;
+    let trail = audit::list_recent(&env.ctx.backend(), &env.ctx.cipher).await.unwrap();
+    let detail = trail[0].detail.as_deref().unwrap();
     let expiry = |token: &PersonalAccessToken| token.expires_at.clone().unwrap();
     for part in [
         format!("token={} owner={} widened=true by=password", token.uid, env.owner),

@@ -11,10 +11,11 @@ use gitquarry_core::auth::domain::group;
 use gitquarry_core::auth::domain::pat::{self, Lifetime, Selection};
 use gitquarry_core::auth::entities::Permission::{Developer, Owner, Reporter};
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Group, GroupIndexes, Permission};
+use gitquarry_core::auth::token_permissions::{CreateIn, Permissions};
 use gitquarry_core::domain::repo;
 use gitquarry_core::storage::entities::OwnerRef;
-use gitquarry_core::storage::settings;
 use gitquarry_core::storage::uid::Uid;
+use gitquarry_core::storage::{audit, settings};
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::namespaces::{group_of, move_repo, owned_repo, set_role, stored_group};
 use gitquarry_test_support::{Page, Work, account, git, send};
@@ -448,5 +449,104 @@ async fn a_repo_made_in_a_place_answers_what_the_token_may_do_there() {
         let uid = Uid::from(made["uid"].as_str().unwrap().to_string());
         let held = env.permission(&uid, &format!("{namespace}/made"), &secret).await;
         assert_eq!(held.as_deref(), permission.as_str(), "{namespace}");
+    }
+}
+
+/// Each entry tells on its own all the token may do from then on, the places it
+/// names included, whichever token changed it.
+#[tokio::test]
+async fn the_audit_says_all_a_token_may_do_once_edited_or_renewed() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path()).await;
+    let ctx = &env.ctx;
+    let repo = owned_repo(ctx, "alice/proj").await.uid;
+    let selection = Selection {
+        repos: BTreeMap::from([(repo.clone(), Reporter)]),
+        namespaces: BTreeMap::from([(env.alice.clone(), Reporter), (env.team.uid.clone(), Developer)]),
+    };
+    let scopes = [ApiScope::RepoWrite, ApiScope::RepoCreate, ApiScope::AccountWrite];
+    let grant = |places: CreateIn| ApiGrant {
+        create_in: Some(places),
+        adds_created: true,
+        ..ApiGrant::from(Permissions::from(BTreeSet::from(scopes)))
+    };
+    let make = async |label, places, days| {
+        let made = pat::create_over(
+            ctx,
+            &env.alice,
+            label,
+            selection.clone(),
+            Some(grant(places)),
+            Lifetime::Days(days),
+        );
+        made.await.unwrap().unwrap()
+    };
+    let gone = group_of(ctx, &env.alice, "gone", None).await.uid;
+    let places = BTreeSet::from([env.team.uid.clone(), gone.clone()]);
+    let (token, _) = make("agent", CreateIn::Listed(places), 20).await;
+    let (caller, secret) = make("caller", CreateIn::Own, 30).await;
+    group::delete(ctx, "gone", Locale::En).await.unwrap();
+
+    for (action, method, uri, body, changed) in [
+        (
+            "pat.edit",
+            Method::PATCH,
+            "",
+            json!({ "label": "ci" }),
+            r#"label: "agent" -> "ci""#,
+        ),
+        (
+            "pat.renew",
+            Method::POST,
+            "/renew",
+            json!({ "days": 25 }),
+            "expires_at: ",
+        ),
+        (
+            "pat.renew",
+            Method::POST,
+            "/renew",
+            json!({ "days": 5 }),
+            "expires_at: ",
+        ),
+    ] {
+        let uri = format!("/tokens/{}{uri}", token.uid);
+        let page = env.call(method, &uri, &secret, body.to_string()).await;
+        assert_eq!(page.status, StatusCode::OK, "{action}: {}", page.body);
+
+        let trail = audit::list_recent(&ctx.backend(), &ctx.cipher).await.unwrap();
+        let entry = &trail[0];
+        assert_eq!((entry.action.as_str(), entry.actor.as_str()), (action, "alice"));
+        let detail = entry.detail.as_deref().unwrap();
+        let stored = access::get_pat(ctx.backend().as_ref(), &ctx.cipher, token.uid.as_str()).await;
+        let stored = stored.unwrap().unwrap();
+        let mut listed = [
+            format!("{}(\"team\")", env.team.uid),
+            // A group that is gone has no name left to give.
+            gone.to_string(),
+        ];
+        listed.sort();
+        let mut named = [
+            format!("{}(\"alice\"):reporter", env.alice),
+            format!("{}(\"team\"):developer", env.team.uid),
+        ];
+        named.sort();
+        let expiry = stored.expires_at.as_deref().unwrap();
+        for part in [
+            format!("token={} owner={} widened=", token.uid, env.alice),
+            format!(" by=token:{} {changed}", caller.uid),
+            " kind=api ".to_string(),
+            " class=sensitive ".to_string(),
+            " permissions=contents:write,merge_requests:write,releases:write,fork:write,repo:create,\
+             profile:write,tokens:write,groups:read "
+                .to_string(),
+            format!(" create_in=[{}] adds_created=true ", listed.join(", ")),
+            " packages_in=none groups_in=own ".to_string(),
+            format!(" repos=[{repo}:reporter] namespaces=[{}] ", named.join(", ")),
+            format!(" expires_at={expiry}"),
+        ] {
+            assert!(detail.contains(&part), "{action}: no {part:?} in {detail}");
+        }
+        assert!(!detail.contains(&secret) && !detail.contains(&stored.token_hash));
     }
 }

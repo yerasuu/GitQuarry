@@ -78,8 +78,8 @@ impl From<LifetimeError> for EditError {
     }
 }
 
-/// Who an edit is by, for [`Edited::audit_detail`]: what whoever asked proved
-/// who they are with, or the token that asked.
+/// Who a token is made, edited or renewed by, for the audit trail: what whoever
+/// asked proved who they are with, or the token that asked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditedBy<'a> {
     /// A signed-in session and nothing else, which gives a token no more.
@@ -107,7 +107,7 @@ impl fmt::Display for EditedBy<'_> {
     }
 }
 
-/// A token before and after an [`Edit`], written or not.
+/// A token before and after an [`Edit`], written or not, or a renewal.
 #[derive(Debug)]
 pub struct Edited {
     pub before: PersonalAccessToken,
@@ -178,17 +178,6 @@ impl Edited {
         }
         changes
     }
-
-    /// The `detail` of the `pat.edit` entry every surface writes.
-    pub fn audit_detail(&self, by: EditedBy) -> String {
-        format!(
-            "token={} owner={} widened={} by={by} {}",
-            self.after.uid,
-            self.after.owner_uid,
-            self.widens(),
-            self.changes().join("; ")
-        )
-    }
 }
 
 /// Empty for a git token.
@@ -201,7 +190,8 @@ fn paths<'a>(token: &'a PersonalAccessToken, repo: &Uid) -> Option<&'a BTreeSet<
     token.api.as_ref().and_then(|grant| grant.paths.get(repo))
 }
 
-fn repo_access(token: &PersonalAccessToken, repo: &Uid) -> String {
+/// The ceiling `token` has on `repo`, and the paths it is confined to there.
+pub(super) fn repo_access(token: &PersonalAccessToken, repo: &Uid) -> String {
     let Some(ceiling) = token.scopes.get(repo) else {
         return "none".to_string();
     };
@@ -609,7 +599,7 @@ fn past_own_maximum(ctx: &AppContext, edited: &Edited) -> Option<RenewalError> {
 /// [`EditOutcome::Edited`], and not even then if nothing changes.
 #[derive(Debug)]
 pub enum EditOutcome {
-    /// To be audited, if [`Edited::is_change`].
+    /// To be audited ([`super::record_edited`]), if [`Edited::is_change`].
     Edited(Box<Edited>),
     /// It would give the token more, with [`Widening::Refused`].
     Widens(Box<Edited>),

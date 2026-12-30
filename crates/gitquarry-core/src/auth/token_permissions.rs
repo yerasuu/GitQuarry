@@ -205,6 +205,13 @@ pub const CATALOGUE: &[Entry] = {
     ]
 };
 
+/// What [`CATALOGUE`] calls a permission, for the audit trail; one it doesn't
+/// have still gets something to go by.
+pub(crate) fn permission_name(subject: Subject, level: Level) -> String {
+    let entry = CATALOGUE.iter().find(|e| e.subject == subject && e.level == level);
+    entry.map_or_else(|| format!("{subject:?}:{level:?}"), |entry| entry.name.to_string())
+}
+
 /// Where [`Subject::RepoCreate`] lets a token make repos.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -546,8 +553,7 @@ impl ApiGrant {
         let mut parts: Vec<_> = names.iter().map(|scope| scope.as_str().to_string()).collect();
         for (&subject, &level) in &held.permissions {
             if named.permissions.get(&subject) < Some(&level) {
-                let entry = CATALOGUE.iter().find(|e| e.subject == subject && e.level == level);
-                parts.push(entry.map_or_else(|| format!("{subject:?}:{level:?}"), |entry| entry.name.to_string()));
+                parts.push(permission_name(subject, level));
             }
         }
         if held.create_in != named.create_in {

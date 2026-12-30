@@ -5,6 +5,9 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::token_permissions::CreateIn;
+use gitquarry_core::storage::entities::Visibility;
+use gitquarry_core::storage::{audit, settings};
+use gitquarry_test_support::namespaces::group_of;
 use gitquarry_test_support::{PASSWORD, Page, Session, ctx, send, user};
 use std::sync::Arc;
 
@@ -947,8 +950,17 @@ async fn creating_and_revoking_a_token_is_audited() {
         .map(|entry| (entry.actor.as_str(), entry.action.as_str(), entry.target.as_str()))
         .collect();
     assert_eq!(found, [("alice", "pat.create", uid), ("alice", "pat.revoke", uid)]);
-    let detail = format!("token={uid} owner={owner}");
-    for entry in &entries {
+    let proj = settings::resolve_repo_name(backend.as_ref(), cipher, "alice/proj")
+        .await
+        .unwrap()
+        .unwrap();
+    let expiry = tokens[0].expires_at.as_deref().unwrap();
+    let named = format!("token={uid} owner={owner}");
+    let made = format!(
+        "{named} by=password; grant: kind=git label=\"ci\" class=normal repos=[{proj}:reporter] namespaces=[] \
+         expires_at={expiry}"
+    );
+    for (entry, detail) in entries.iter().zip([made, named]) {
         assert_eq!(entry.detail.as_deref(), Some(detail.as_str()));
         assert!(!detail.contains(&secret));
     }
@@ -1195,6 +1207,53 @@ async fn each_use_fills_the_form_in() {
         }
         assert_eq!(html.contains("aria-current=\"true\""), preset != "nonsense", "{preset}");
     }
+}
+
+/// The token may be gone by the time somebody asks what it could do.
+#[tokio::test]
+async fn the_audit_says_all_a_new_token_may_do() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, session, ctx) = app_with_bobs_repos(dir.path()).await;
+    let (backend, cipher) = (ctx.backend(), &ctx.cipher);
+    let alice = access::get_user(backend.as_ref(), cipher, "alice").await;
+    let alice = alice.unwrap().0.unwrap().uid;
+    let team = group_of(&ctx, &alice, "team", None).await.uid;
+    own_repo(&ctx, "alice/mine", Visibility::Private).await;
+    let mine = settings::resolve_repo_name(backend.as_ref(), cipher, "alice/mine")
+        .await
+        .unwrap()
+        .unwrap();
+
+    let fields = [
+        ("pat_action", "create"),
+        ("label", "agent"),
+        ("kind", "api"),
+        ("scopes", "alice/mine:developer"),
+        ("path_repo:0", "alice/mine"),
+        ("path:0", "src"),
+        ("repo:write", "1"),
+        ("repo:create", "1"),
+        ("create_namespaces", "team"),
+        ("adds_created", "1"),
+    ];
+    let html = post_pat(&app, &session, &fields).await.body;
+
+    let secret = revealed_secret(&html);
+    let token = access::resolve_by_secret(backend.as_ref(), cipher, secret).await;
+    let token = token.unwrap().unwrap();
+    let trail = audit::list_recent(&backend, cipher).await.unwrap();
+    let entry = trail.iter().find(|entry| entry.action == "pat.create").unwrap();
+    let expected = format!(
+        "token={} owner={alice} by=password; grant: kind=api label=\"agent\" class=sensitive \
+         permissions=contents:write,merge_requests:write,releases:write,fork:write,repo:create \
+         create_in=[{team}(\"team\")] adds_created=true packages_in=none groups_in=none \
+         repos=[{mine}:developer in {{\"src\"}}] namespaces=[] expires_at={}",
+        token.uid,
+        token.expires_at.as_deref().unwrap()
+    );
+    let detail = entry.detail.as_deref().unwrap();
+    assert_eq!(detail, expected);
+    assert!(!detail.contains(secret) && !detail.contains(&token.token_hash));
 }
 
 /// Its form names no repo, and says where only in words of its own.
