@@ -2,8 +2,8 @@
 //! only the copies of tokens that are known to have been revoked are purged.
 
 use gitquarry_core::app::AppContext;
-use gitquarry_core::auth::domain::pat::{self, ArchivedTraces};
-use gitquarry_core::auth::entities::PersonalAccessToken;
+use gitquarry_core::auth::domain::pat::{self, ArchivedTraces, Edit, EditOutcome};
+use gitquarry_core::auth::entities::{Permission, PersonalAccessToken};
 use gitquarry_core::backup::replica_mark;
 use gitquarry_core::storage::token_audit::{self, TokenEvent};
 use gitquarry_core::storage::uid::Uid;
@@ -12,6 +12,7 @@ use gitquarry_test_support::undeletable::{Undeletable, refusing_deletes};
 use gitquarry_test_support::{account, git_tokens, namespaces::owned_repo};
 use s3db::{Cas, Collection, Entity};
 use serde_json::json;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 struct Env {
@@ -382,4 +383,29 @@ async fn revoking_a_token_archives_its_trail_and_none_of_its_index_entries() {
     assert!(!keys.iter().any(|key| is_index_copy_of(key, &token.uid)), "{keys:?}");
     let found = env.find().await;
     assert_eq!((found.copies(), found.trail_events), (0, 2));
+}
+
+#[tokio::test]
+async fn taking_a_repo_off_a_token_archives_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path()).await;
+    let other = owned_repo(&env.ctx, "alice/other").await.uid;
+    let token = git_tokens(&env.ctx, &env.alice, &env.app, 1).await.remove(0);
+    let created = index("pat-created", &token.uid);
+    let put = created.put(env.backend(), &env.ctx.cipher, env.app.as_str(), &(), None);
+    assert_eq!(put.await.unwrap(), Cas::Ok);
+    let change = Edit {
+        repos: Some(BTreeMap::from([(other, Permission::Reporter)])),
+        ..Edit::default()
+    };
+
+    let (outcome, _) = pat::edit_confirmed(&env.ctx, &env.alice, token.uid.as_str(), &change)
+        .await
+        .unwrap();
+
+    assert!(matches!(outcome, EditOutcome::Edited(_)), "{outcome:?}");
+    let left = created.list_names(env.backend()).await.unwrap();
+    assert!(left.is_empty(), "{left:?}");
+    let keys = env.keys().await;
+    assert!(!keys.iter().any(|key| is_index_copy_of(key, &token.uid)), "{keys:?}");
 }

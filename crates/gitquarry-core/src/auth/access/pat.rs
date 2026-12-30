@@ -138,7 +138,7 @@ pub(crate) async fn created_repo(
 }
 
 /// Takes `repo_uid` out of what `token_uid` may add to its own scope, whether
-/// or not it was there.
+/// or not it was there. No copy is archived, as in [`remove_owner_index`].
 ///
 /// # Errors
 ///
@@ -150,7 +150,7 @@ pub(crate) async fn forget_created_repo(
     repo_uid: &Uid,
 ) -> Result<()> {
     let _ = created_index(token_uid)
-        .delete(backend, cipher, repo_uid.as_str())
+        .delete_without_archive(backend, cipher, repo_uid.as_str())
         .await?;
     Ok(())
 }
