@@ -1,10 +1,138 @@
-// The issue pages only, progressive enhancement: keyboard shortcuts. Without
-// this file every page works as before. Every text and URL comes from the
-// markup the server renders.
+// The issue pages only, progressive enhancement: saving a sidebar field without
+// a reload and keyboard shortcuts.
+// Without this file every form posts and reloads as before. Loaded after
+// `app.js`, whose functions it uses and whose `data-confirm` gate runs first.
+// Every text and URL comes from the markup the server renders.
 (function () {
   "use strict";
 
   const help = document.getElementById("issue-shortcuts");
+
+  // ---- Saving without reload ----------------------------------------------
+  // The form is posted exactly as the browser would post it (same CSRF field,
+  // same server-side checks), and the page it redirects to replaces this one.
+  // That page is the server's own, so nothing is built from data here.
+
+  let queue = Promise.resolve();
+  let waiting = 0;
+  let latest = null;
+
+  function post(form) {
+    const action = form.getAttribute("action");
+    const body = new URLSearchParams(new FormData(form));
+    return function () {
+      return fetch(action, { method: "POST", body: body, credentials: "same-origin" }).then(function (response) {
+        return response.text().then(function (html) {
+          if (response.ok) return { html: html, url: response.url };
+          showErrorToast(extractFlashMessage(html));
+          return null;
+        });
+      });
+    };
+  }
+
+  // Comment boxes and the help panel move over as they are, so that a text
+  // being written and the listeners on them survive.
+  function swap(result, section) {
+    const page = new DOMParser().parseFromString(result.html, "text/html");
+    const fresh = page.querySelector(".issue-layout[data-issue]");
+    const old = document.querySelector(".issue-layout[data-issue]");
+    // A sign-in page, say: show what the server answered with.
+    if (!old || !fresh || fresh.dataset.issue !== old.dataset.issue || fresh.dataset.repo !== old.dataset.repo) {
+      window.location.assign(result.url);
+      return;
+    }
+    fresh.querySelectorAll("script").forEach(function (node) { node.remove(); });
+    const next = document.importNode(fresh, true);
+    const focused = document.activeElement;
+    old.querySelectorAll("[data-keep]").forEach(function (node) {
+      const twin = next.querySelector('[data-keep="' + CSS.escape(node.dataset.keep) + '"]');
+      if (twin) twin.replaceWith(node);
+    });
+    const details = old.querySelector("#issue-details-toggle");
+    const nextDetails = next.querySelector("#issue-details-toggle");
+    if (details && nextDetails) nextDetails.checked = details.checked;
+    old.replaceWith(next);
+    enhancePickers(next);
+    if (window.hljs) {
+      next.querySelectorAll('code[class*="language-"]:not([data-highlighted])').forEach(function (code) {
+        window.hljs.highlightElement(code);
+      });
+    }
+    if (next.contains(focused)) {
+      focused.focus();
+    } else if (section) {
+      const target = next.querySelector("#" + CSS.escape(section) + " :is(summary, select, button)");
+      if (target) target.focus();
+    }
+    const flash = page.querySelector(".flash-err span");
+    if (flash) {
+      showErrorToast(flash.textContent.trim());
+    } else if (window.Styler && typeof window.Styler.toast === "function") {
+      window.Styler.toast({ message: next.dataset.saved, type: "ok" });
+    }
+  }
+
+  document.addEventListener("submit", function (event) {
+    const form = event.target;
+    // `defaultPrevented`: the reader declined the `data-confirm` question.
+    if (!(form instanceof HTMLFormElement) || !form.hasAttribute("data-live-save") || event.defaultPrevented) return;
+    event.preventDefault();
+    if (form.dataset.saving) return;
+    form.dataset.saving = "1";
+    const holder = form.closest(".sidebar-field");
+    const section = holder && holder.id;
+    const send = post(form);
+    waiting += 1;
+    // In order, and only the last answer is shown: it holds every change.
+    queue = queue.then(send).then(function (result) {
+      if (result) latest = { result: result, section: section };
+    }).catch(function (error) {
+      console.error("gitquarry: save failed", error);
+      showErrorToast();
+    }).then(function () {
+      delete form.dataset.saving;
+      waiting -= 1;
+      if (waiting > 0 || !latest) return;
+      const done = latest;
+      latest = null;
+      swap(done.result, done.section);
+    });
+  });
+
+  // A select saves as it is chosen. Arrowing through a closed one changes it on
+  // each key in some browsers, so a keyboard change waits for Enter or for the
+  // focus to leave.
+  let arrowing = null;
+  let pending = null;
+  function liveSelect(node) {
+    return node instanceof HTMLSelectElement && node.form && node.form.hasAttribute("data-live-save");
+  }
+  function flush(select) {
+    pending = null;
+    arrowing = null;
+    select.form.requestSubmit();
+  }
+  document.addEventListener("keydown", function (event) {
+    if (!liveSelect(event.target)) return;
+    if (event.key === "Enter") {
+      if (pending === event.target) {
+        event.preventDefault();
+        flush(event.target);
+      }
+    } else if (event.key !== "Tab" && event.key !== "Escape" && event.key !== "Shift") {
+      arrowing = event.target;
+    }
+  });
+  document.addEventListener("pointerdown", function () { arrowing = null; });
+  document.addEventListener("change", function (event) {
+    if (!liveSelect(event.target)) return;
+    if (arrowing === event.target) pending = event.target;
+    else flush(event.target);
+  });
+  document.addEventListener("focusout", function (event) {
+    if (pending === event.target && pending.isConnected) flush(pending);
+  });
 
   // ---- Keyboard shortcuts ---------------------------------------------------
 

@@ -588,24 +588,29 @@ function paintLabelColor(el) {
   el.style.setProperty("--label-color", el.dataset.labelColor);
 }
 document.querySelectorAll("[data-label-color]").forEach(paintLabelColor);
-// The swatch beside a label in the issue sidebar's picker is a filled dot of
-// the label's colour, painted the same way.
-document.querySelectorAll("[data-label-swatch]").forEach((el) => {
-  el.style.background = el.dataset.labelSwatch;
-});
 
-// The label picker's filter box ships `hidden` (it does nothing without
-// this script); showing it and hiding the rows that don't match is the only
-// enhancement, the checkboxes post the same without it.
-document.querySelectorAll("[data-picker-filter]").forEach((box) => {
-  box.hidden = false;
-  box.addEventListener("input", () => {
-    const needle = box.value.trim().toLowerCase();
-    box.closest("form").querySelectorAll("[data-filter-text]").forEach((row) => {
-      row.hidden = needle !== "" && !row.dataset.filterText.includes(needle);
+// What the label pickers need from a script. Global: `issue.js` runs it again
+// on a page it has swapped in.
+function enhancePickers(root) {
+  // The swatch beside a label in the picker is a filled dot of the label's
+  // colour, painted the same way as the pills.
+  root.querySelectorAll("[data-label-swatch]").forEach((el) => {
+    el.style.background = el.dataset.labelSwatch;
+  });
+  // The label picker's filter box ships `hidden` (it does nothing without
+  // this script); showing it and hiding the rows that don't match is the only
+  // enhancement, the checkboxes post the same without it.
+  root.querySelectorAll("[data-picker-filter]").forEach((box) => {
+    box.hidden = false;
+    box.addEventListener("input", () => {
+      const needle = box.value.trim().toLowerCase();
+      box.closest("form").querySelectorAll("[data-filter-text]").forEach((row) => {
+        row.hidden = needle !== "" && !row.dataset.filterText.includes(needle);
+      });
     });
   });
-});
+}
+enhancePickers(document);
 new MutationObserver((mutations) => {
   mutations.forEach((mutation) => {
     mutation.addedNodes.forEach((node) => {

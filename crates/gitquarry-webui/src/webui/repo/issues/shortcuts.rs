@@ -26,7 +26,7 @@ pub(super) struct Shortcuts {
 pub(super) fn help_panel(repo_name: &str, shortcuts: Shortcuts, locale: Locale) -> Html {
     let repo = url_encode(repo_name);
     html! {
-        div id="issue-shortcuts" data-shortcuts-help="" hidden role="dialog" aria-modal="true"
+        div id="issue-shortcuts" data-shortcuts-help="" data-keep="shortcuts" hidden role="dialog" aria-modal="true"
             aria-labelledby="issue-shortcuts-title" tabindex="-1" {
             h3 id="issue-shortcuts-title" { (t::shortcuts_title(locale)) }
             ul {

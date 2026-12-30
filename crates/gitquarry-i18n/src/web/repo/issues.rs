@@ -472,6 +472,7 @@ msg!(shortcut_labels() { Locale::Es => "cambiar etiquetas", Locale::En => "chang
 msg!(shortcut_close_picker() { Locale::Es => "cerrar el selector", Locale::En => "close the picker" });
 msg!(shortcut_comment() { Locale::Es => "escribir un comentario", Locale::En => "write a comment" });
 msg!(shortcut_submit() { Locale::Es => "guardar o crear", Locale::En => "save or create" });
+msg!(saved_notice() { Locale::Es => "guardado", Locale::En => "saved" });
 
 msg!(comment_body_label() { Locale::Es => "comentario", Locale::En => "comment" });
 msg!(bulk_action_label() { Locale::Es => "acción en lote", Locale::En => "bulk action" });

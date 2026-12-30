@@ -116,7 +116,7 @@ impl Sidebar<'_> {
     /// The picker's form, carrying the issue and the field it saves.
     fn form(&self, field: &str, inner: Html) -> Html {
         html! {
-            form method="post" action="/_issues/field" class="picker-form" {
+            form method="post" action="/_issues/field" class="picker-form" data-live-save="" {
                 (PreEscaped(self.csrf_html))
                 input type="hidden" name="repo" value=(self.repo_name);
                 input type="hidden" name="number" value=(self.issue.number);
