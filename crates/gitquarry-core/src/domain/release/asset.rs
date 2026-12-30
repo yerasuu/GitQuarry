@@ -130,6 +130,17 @@ pub async fn check_new_asset(
     release_without(resolved, tag, filename, locale).await
 }
 
+/// Asked past the cache: whoever deleted the repo may be another process.
+async fn require_undeleted(resolved: &ResolvedRepo, repo_name: &str, locale: gitquarry_i18n::Locale) -> Result<()> {
+    if resolved.remote.get_repo_config_uncached().await?.deleted_at.is_some() {
+        return Err(reject(
+            RejectionKind::NotFound,
+            gitquarry_i18n::shared::repo::repo_is_deleted(locale, repo_name),
+        ));
+    }
+    Ok(())
+}
+
 /// [`check_new_asset`] on a repo that may be archived.
 async fn release_without(
     resolved: &ResolvedRepo,
@@ -495,6 +506,8 @@ pub async fn download_asset(
 /// what that single decode already produced, instead of paying for a second
 /// full tree walk just to get the other format.
 ///
+/// A repo deleted meanwhile gets none: that is asked again before each upload.
+///
 /// The mirror's lock is held shared until both are made: a sync deletes the
 /// packs a repack took out of the bucket, and git can't read a pack that goes
 /// while it runs. A push to the repo waits for that long, as it does behind a
@@ -507,6 +520,7 @@ pub async fn generate_source_archives(
     uploaded_by: &str,
     locale: gitquarry_i18n::Locale,
 ) -> Result<()> {
+    require_undeleted(resolved, repo_name, locale).await?;
     let mirror = ctx.open_mirror_read(resolved).await?;
     let (tar_gz, zip) = git::browse::archive_pair(&mirror.path, tag).await?;
     drop(mirror);
@@ -531,8 +545,9 @@ pub async fn generate_source_archives(
             signature: None,
             locale,
         };
-        let added = attach(ctx, resolved, asset, || {
-            release_without(resolved, tag, &filename, locale)
+        let added = attach(ctx, resolved, asset, async || {
+            require_undeleted(resolved, repo_name, locale).await?;
+            release_without(resolved, tag, &filename, locale).await
         })
         .await?;
         if added == Cas::Conflict {

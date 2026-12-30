@@ -794,6 +794,87 @@ async fn a_release_gets_its_source_archives_though_its_repo_is_archived_right_af
     assert_eq!(names, ["proj-v2.0.tar.gz", "proj-v2.0.zip"]);
 }
 
+async fn delete_softly(
+    ctx_backend: Arc<dyn Backend>,
+    cipher: &gitquarry_core::crypto::Cipher,
+    resolved: &ResolvedRepo,
+) {
+    let (mut config, etag) = resolved.remote.get_repo_config().await.unwrap();
+    config.deleted_at = Some(1);
+    let _ = gitquarry_core::storage::settings::put_repo_config(
+        ctx_backend.as_ref(),
+        resolved.uid.as_str(),
+        &config,
+        etag.as_deref(),
+        cipher,
+    )
+    .await
+    .unwrap();
+}
+
+async fn release_of_v2(ctx: &AppContext, resolved: &ResolvedRepo) {
+    let locale = gitquarry_i18n::Locale::En;
+    let _ = create(ctx, resolved, "v2.0", "Second", "notes", false, false, "alice", locale)
+        .await
+        .unwrap();
+}
+
+async fn asset_names(resolved: &ResolvedRepo) -> Vec<String> {
+    let (release, _etag) = resolved.remote.get_release("v2.0").await.unwrap();
+    release.assets.into_iter().map(|a| a.filename).collect()
+}
+
+#[tokio::test]
+async fn a_deleted_repo_gets_no_source_archives() {
+    let dir = tempfile::tempdir().unwrap();
+    let (resolved, ctx) = setup_two_tags(dir.path()).await;
+    release_of_v2(&ctx, &resolved).await;
+    delete_softly(ctx.backend(), &ctx.cipher, &resolved).await;
+
+    let locale = gitquarry_i18n::Locale::En;
+    let made = generate_source_archives(&ctx, &resolved, "team/proj", "v2.0", "alice", locale).await;
+
+    assert!(made.is_err());
+    assert!(asset_names(&resolved).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_repo_deleted_while_the_source_archives_upload_gets_no_more_of_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let (resolved, ctx) = setup_two_tags(dir.path()).await;
+    release_of_v2(&ctx, &resolved).await;
+    let (backend, cipher) = (ctx.backend(), Arc::clone(&ctx.cipher));
+    let there = ResolvedRepo {
+        uid: resolved.uid.clone(),
+        remote: Remote::new(ctx.backend(), "repos/team/proj".to_string(), Arc::clone(&ctx.cipher)),
+    };
+    let racing = Arc::new(Interrupted::new(
+        ctx.backend(),
+        Before::Upload,
+        "repos/team/proj/releases/",
+        async move { delete_softly(backend, &cipher, &there).await },
+    ));
+    let server = AppContext {
+        backend: racing.clone(),
+        ..ctx
+    };
+    let served = ResolvedRepo {
+        uid: resolved.uid.clone(),
+        remote: Remote::new(
+            server.backend(),
+            "repos/team/proj".to_string(),
+            Arc::clone(&server.cipher),
+        ),
+    };
+
+    let locale = gitquarry_i18n::Locale::En;
+    let made = generate_source_archives(&server, &served, "team/proj", "v2.0", "alice", locale).await;
+
+    assert!(racing.happened().await);
+    assert!(made.is_err());
+    assert!(!asset_names(&resolved).await.contains(&"proj-v2.0.zip".to_string()));
+}
+
 /// `releases/v1/meta.json/meta.json` sits below the metadata of the release of
 /// `v1`, and MinIO leaves it out of the listings.
 #[tokio::test]
