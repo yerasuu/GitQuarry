@@ -140,9 +140,10 @@ shorter than the unready phase; the blue/green compose file has the labels.
 | --- | --- |
 | `gitquarry init [--bucket NAME]` | Create the bucket's data key, sealed with the config's `passphrase`, as the setup wizard does. Leaves a bucket that has one as it is |
 | `gitquarry admin create NAME [--email EMAIL] [--pubkey KEY \| --pubkey-file FILE] [--password-file FILE] [--bucket NAME]` | Create an instance admin, who with a public ssh key can push at once. The password is asked for twice on a terminal, or read from FILE or stdin, never an argument. Refuses a name that is taken, by a repo or namespace too, and an email or key another account has. Audited as `user.add_user` by `operator` |
-| `gitquarry token create --user NAME --label TEXT [--repo OWNER/NAME:PERMISSION]... [--scope SCOPE]... [--path OWNER/NAME:PATH]... [--create-in NAMESPACE]... [--add-created] [--packages-in NAMESPACE]... [--packages-anywhere] [--expires-days N \| --no-expiry] (--out FILE \| --copy \| --show)` | Create an access token for an account, with the rules of `/_account/pat`: an API token if it has a `--scope`, a git token if not. The token is given out [only this once](#where-a-command-puts-a-secret). `gitquarry token --help` says what each scope allows, with an example per use. A `packages:*` scope needs `--packages-in` or `--packages-anywhere` |
-| `gitquarry token edit UID --user NAME [--label TEXT] [--repo OWNER/NAME:PERMISSION]... [--scope SCOPE]... [--path OWNER/NAME:PATH]... [--create-in NAMESPACE]... [--add-created] [--packages-in NAMESPACE]... [--packages-anywhere] [--whole-repo OWNER/NAME]... [--expires-days N \| --no-expiry] [--yes]` | Change an account's access token and keep its secret. What isn't given stays; `--repo` and `--scope` replace the whole list, `--path` a repo's own paths. An edit that gives the token more is only printed, unless `--yes` is there. Audited as `pat.edit` |
-| `gitquarry token list --user NAME` / `token revoke UID --user NAME` | An account's access tokens (never their secrets) and where each creates repos (`any`, `own` or the namespaces) and reaches packages (`own` or the namespaces), or revoke one |
+| `gitquarry token create --user NAME --label TEXT [--repo OWNER/NAME:PERMISSION]... [--group NAMESPACE:PERMISSION]... [--permission RESOURCE:LEVEL]... [--use USE] [--path OWNER/NAME:PATH]... [--create-in NAMESPACE]... [--add-created] [--packages-in NAMESPACE]... [--packages-anywhere] [--groups-in GROUP]... [--groups-anywhere] [--expires-days N \| --no-expiry] (--out FILE \| --copy \| --show)` | Create an access token for an account, with the rules of `/_account/pat`: an API token if it has a `--permission`, a git token if not; `--use` fills in the permissions of a usual one. The token is given out [only this once](#where-a-command-puts-a-secret). `gitquarry token --help` lists the [permissions](api.md#what-a-token-may-do) and uses, with an example of each. A `packages:*` permission needs `--packages-in` or `--packages-anywhere`, and a `groups:*` one `--groups-in` or `--groups-anywhere` |
+| `gitquarry token edit UID --user NAME [--label TEXT] [--repo OWNER/NAME:PERMISSION]... [--group NAMESPACE:PERMISSION]... [--add-group NAMESPACE:PERMISSION]... [--permission RESOURCE:LEVEL]... [--remove-permission RESOURCE:LEVEL]... [--path OWNER/NAME:PATH]... [--whole-repo OWNER/NAME]... [--create-in NAMESPACE]... [--add-created] [--packages-in NAMESPACE]... [--packages-anywhere] [--groups-in GROUP]... [--groups-anywhere] [--expires-days N \| --no-expiry] [--yes]` | Change an account's access token and keep its secret. What isn't given stays; `--repo`, `--group` and `--permission` replace the whole list, `--path` a repo's own paths, and `--remove-permission` takes a resource off, both its levels. An edit that gives the token more is only printed, unless `--yes` is there. Audited as `pat.edit` |
+| `gitquarry token renew UID --user NAME [--expires-days N]` | Renew an account's access token within its [limits](api.md#lifetime): never past its maximum, nor the date an earlier edit cut it to, never once expired, and not the `admin_*` token of somebody who isn't an instance admin any more. Audited as `pat.renew` |
+| `gitquarry token list --user NAME` / `token revoke UID --user NAME` | An account's access tokens (never their secrets): permissions, repos, where each creates repos (`any`, `own` or the namespaces), which packages and groups it reaches (`own` or the namespaces) and the groups and namespaces whose repos it covers; or revoke one |
 | `gitquarry federation peer list\|add\|remove\|access\|rate-limit\|ban\|unban ...`, `sister request\|end NAME`, `token create\|list\|revoke ...` | What `/_peers` and `/_account/tokens` do; `token create` needs [`--out`, `--copy` or `--show`](#where-a-command-puts-a-secret); `gitquarry federation --help` has the arguments, and [federation-concept.md](federation-concept.md) the meaning |
 | `gitquarry settings show\|footer\|network\|mirrors-cache\|external-mirrors\|oidc\|backup ...` | Show or change what `/_settings` does. Only what is given changes, `''` clears a value, and the OIDC client secret comes from a terminal, stdin or a file. Audited as `settings.<section>` with the names of the fields given |
 | `gitquarry user list\|show\|password\|ssh-key\|gpg-key\|passkey\|2fa\|sessions\|email\|admin\|moderator\|quota\|permission ...` | Manage an account that exists, as `/_users` and the account's own pages do: `gitquarry user --help` has the arguments. `2fa start`, `2fa confirm` and `2fa recovery-codes` need [`--out`, `--copy` or `--show`](#where-a-command-puts-a-secret). A passkey is made by a browser, so it can only be listed and removed. `admin set NAME off` also [revokes](api.md#lifetime) their tokens with any `admin_*` permission; run it again if it says that some are left |
@@ -755,12 +756,14 @@ until there is a config, a data key and a user:
 ```bash
 gitquarry init
 gitquarry admin create alice --pubkey-file ~/.ssh/id_ed25519.pub
-gitquarry token create --user alice --label setup --scope admin:write --out setup.token
+gitquarry token create --user alice --label setup --permission admin_users:write \
+  --permission admin_groups:write --permission admin_tokens:write --out setup.token
 ```
 
-That token manages users, groups and tokens through the API, but gives nobody
-power: an instance admin is made with `gitquarry user admin set`. A token with
-`repo:*` or `tracker:*` scopes has to name a repo that exists, so the first
+Only an instance admin's token takes `admin_*` permissions, which `admin create`
+makes alice. That token manages users, groups and tokens through the API, but
+gives nobody power: an instance admin is made with `gitquarry user admin set`. A
+token with permissions on repos has to name a repo or group, so the first
 repo comes from `gitquarry repo create alice/<repo>`, or from a push over ssh
 to `ssh://git@host:2222/alice/<repo>` with `allow_push_create = true`, which
 creates it private unless `push_create_visibility` says otherwise. Or from a
@@ -768,8 +771,8 @@ token that [only creates repos](api.md#creating-repos), which names none, and
 with `--add-created` goes on to work on those it makes:
 
 ```bash
-gitquarry token create --user alice --label agent --scope repo:create \
-  --scope repo:write --add-created --out agent.token
+gitquarry token create --user alice --label agent --use agent-create \
+  --out agent.token
 ```
 
 It creates in alice's namespace and the groups she owns; `--create-in GROUP`

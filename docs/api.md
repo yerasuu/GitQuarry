@@ -68,8 +68,8 @@ doesn't offer them, and a `PATCH` that adds one is `invalid_parameter`. A token
 that already has one keeps it through other edits, and can lose it. The OpenAPI
 document marks them with `x-gitquarry-available: false`.
 
-`gitquarry token create` still asks for scopes, the names of releases up
-to 0.8.0, and so do tokens made then. Each stands for these permissions, which is
+Tokens made up to 0.8.0 have scopes instead, and `gitquarry token create` and
+`PATCH` still take those names until 0.10.0. Each stands for these permissions, which is
 what every answer shows; a token made with one works as it did:
 
 | Scope | Permissions |
@@ -219,6 +219,9 @@ expire unless revoked. The maximum reaches it the next time it is renewed, or
 edited to last another time or to get more access. A renewal can then bring its
 expiry forward, and is refused once the maximum has passed since it was created.
 
+On the server, `gitquarry token renew UID --user NAME` renews any account's token,
+under the same maxima and limits as below.
+
 A token manages its own lifetime through the API, with no particular permission:
 
 | Request | What it does |
@@ -285,9 +288,9 @@ on every token. The other two maxima hold all the same, counted from creation.
 
 A git or API token can cover places as well as repos: groups its owner is a
 member of, and their own personal namespace, up to 32, each with a ceiling of
-`reporter` or more. No page or command selects a place yet; a `PATCH`
-does, for a token that already covers it. What
-follows is how a token that has one behaves.
+`reporter` or more. `gitquarry token create --group` and `token edit --group` or
+`--add-group` select them on the server, and a `PATCH` does, for a token that already
+covers it; no page does yet. What follows is how a token that has one behaves.
 
 - It covers every repo in the place, in its subgroups too, those created there
   or moved in later included. A repo that leaves stops being covered at once.

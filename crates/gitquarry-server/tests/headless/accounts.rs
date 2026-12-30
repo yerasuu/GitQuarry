@@ -202,7 +202,8 @@ async fn tokens_are_created_listed_and_revoked() {
     let ci = rows.iter().find(|row| row[2] == "ci").unwrap();
     assert_eq!(ci[1..5], ["git", "ci", "-", "root/hidden:developer"]);
     let agent = rows.iter().find(|row| row[2] == "agent").unwrap();
-    assert_eq!(agent[1..5], ["api", "agent", "repo:read", "root/hidden:reporter"]);
+    let read = "contents:read,merge_requests:read,releases:read";
+    assert_eq!(agent[1..5], ["api", "agent", read, "root/hidden:reporter"]);
 
     // Someone else's token is not bob's to lose.
     let error = instance.refused(&["token", "revoke", ci[0], "--user", "bob"], "");
@@ -342,7 +343,11 @@ async fn a_token_that_only_creates_repos_is_made_without_one() {
     };
     let table = list();
     assert!(
-        table.lines().next().unwrap().ends_with("\tcreates_in\tpackages_in"),
+        table
+            .lines()
+            .next()
+            .unwrap()
+            .ends_with("\tcreates_in\tpackages_in\tgroups_in\tgroups"),
         "{table}"
     );
     let made = rows(&table);
@@ -350,7 +355,8 @@ async fn a_token_that_only_creates_repos_is_made_without_one() {
     let mut places: Vec<_> = made[1][8].split(',').collect();
     places.sort_unstable();
     assert_eq!(places, ["bob", "team"]);
-    assert_eq!(made[2][3], "repo:write,repo:create");
+    let wrote = "contents:write,merge_requests:write,releases:write,fork:write,repo:create";
+    assert_eq!(made[2][3], wrote);
 
     for (rest, why) in [
         (
@@ -363,9 +369,9 @@ async fn a_token_that_only_creates_repos_is_made_without_one() {
         ),
         (
             "--label d --scope repo:read --create-in team",
-            "need --scope repo:create",
+            "--create-in needs the permission repo:create",
         ),
-        ("--label d --add-created", "need --scope repo:create"),
+        ("--label d --add-created", "--add-created needs the permission"),
         ("--label d --scope repo:create --scope repo:write", "at least one repo"),
         ("--label d --scope repo:create --expires-days 91", "at most 90 days"),
     ] {
@@ -429,8 +435,8 @@ async fn a_packages_token_is_told_whose_packages_it_reaches() {
             "packages:read --packages-in root",
             "'bob' is in no namespace called 'root'",
         ),
-        ("account:read --packages-in team", "need --scope packages:read"),
-        ("account:read --packages-anywhere", "need --scope packages:read"),
+        ("account:read --packages-in team", "need packages:read"),
+        ("account:read --packages-anywhere", "need packages:read"),
     ] {
         let error = refused(create(rest));
         assert!(error.contains(why), "{rest}: {error}");
@@ -484,16 +490,18 @@ async fn token_edit_changes_what_is_given_and_asks_before_giving_more() {
     };
 
     let done = instance.ok(&edit("--label ci --scope repo:read --repo root/proj:reporter"), "");
-    assert!(done.contains("repo:write -> repo:read"), "{done}");
-    assert_eq!(row()[2..5], ["ci", "repo:read", "root/proj:reporter"]);
+    let read = "contents:read,merge_requests:read,releases:read";
+    let write = "contents:write,merge_requests:write,releases:write,fork:write";
+    assert!(done.contains(&format!("permissions: {write} -> {read}")), "{done}");
+    assert_eq!(row()[2..5], ["ci", read, "root/proj:reporter"]);
 
     for wider in ["--scope repo:write", "--whole-repo root/proj", "--expires-days 200"] {
         let error = instance.refused(&edit(wider), "");
         assert!(error.contains("--yes") && error.contains(" -> "), "{wider}: {error}");
     }
-    assert_eq!(row()[3], "repo:read");
+    assert_eq!(row()[3], read);
     instance.ok(&edit("--scope repo:write --whole-repo root/proj --yes"), "");
-    assert_eq!(row()[3], "repo:write");
+    assert_eq!(row()[3], write);
 
     let ctx = instance.ctx().await;
     let token = access::resolve_by_secret(ctx.backend().as_ref(), &ctx.cipher, secret.trim())

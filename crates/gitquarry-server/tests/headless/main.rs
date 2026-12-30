@@ -13,6 +13,7 @@ mod secrets;
 mod settings;
 mod ssh_mldsa;
 mod startup;
+mod token_permissions;
 mod unconfirmed_deletes;
 mod users;
 mod webhooks;
