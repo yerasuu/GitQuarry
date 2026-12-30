@@ -60,7 +60,8 @@ fn renewal_refused(refused: RenewalError) -> ApiError {
             "take the `admin_*` permissions and `create_in` `instance` off the token (`PATCH /tokens/{token_uid}`, \
              /_account/pat, or `gitquarry token edit` on the server), or create a new token",
         ),
-        RenewalError::NoCreationTime | RenewalError::Expired => {
+        // `Uncovered` is only of one token renewing another.
+        RenewalError::NoCreationTime | RenewalError::Expired | RenewalError::Uncovered => {
             ApiError::new(ErrorCode::Forbidden, refused.to_string())
                 .with_hint("create a new token (/_account/pat, or `gitquarry token create` on the server)")
         }

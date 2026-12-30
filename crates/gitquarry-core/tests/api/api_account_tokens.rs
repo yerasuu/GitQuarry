@@ -16,6 +16,7 @@ use gitquarry_core::storage::audit;
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_test_support::fake_s3::FakeS3;
+use gitquarry_test_support::interrupted::{Before, Interrupted};
 use gitquarry_test_support::undeletable::refusing_deletes;
 use gitquarry_test_support::{Page, account, send};
 use s3db::Entity;
@@ -519,6 +520,67 @@ async fn a_token_renews_only_a_token_it_covers() {
     );
     let itself = env.call(Method::POST, &renew(&renewer), &renewer, None).await;
     assert_eq!(itself.status, StatusCode::OK, "{}", itself.body);
+}
+
+/// The owner widens the token right before the renewal writes it, so the renewal
+/// goes again by a token that the one renewing it no longer covers.
+#[tokio::test]
+async fn a_token_widened_meanwhile_is_not_renewed_by_one_that_no_longer_covers_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path());
+    let alice = env.user("alice", false).await;
+    let one = env.repo("alice/one").await;
+    let on_one = |ceiling| BTreeMap::from([(one.clone(), ceiling)]);
+    let holds = [ApiScope::AccountWrite, ApiScope::RepoRead];
+    let renewer = env
+        .api_token(&alice.uid, &holds, on_one(Permission::Reporter), BTreeMap::new())
+        .await;
+    for (at, widened, status) in [
+        ("kept", Permission::Reporter, StatusCode::OK),
+        ("widened", Permission::Owner, StatusCode::FORBIDDEN),
+    ] {
+        let narrow = env
+            .api_token(
+                &alice.uid,
+                &[ApiScope::RepoRead],
+                on_one(Permission::Reporter),
+                BTreeMap::new(),
+            )
+            .await;
+        let before = env.stored(&narrow).await;
+        let by_owner = {
+            let (ctx, owner, uid) = (Arc::clone(&env.ctx), alice.uid.clone(), narrow.uid.clone());
+            let change = domain::pat::Edit {
+                label: Some(at.to_string()),
+                repos: Some(on_one(widened)),
+                ..Default::default()
+            };
+            async move {
+                let confirmed = domain::pat::Widening::Confirmed;
+                let edited = domain::pat::edit(&ctx, &owner, uid.as_str(), &change, confirmed).await;
+                assert!(matches!(edited, Ok(domain::pat::EditOutcome::Edited(_))), "{edited:?}");
+            }
+        };
+        let key = format!(".conf/pat/{}.json", narrow.uid);
+        let racing = Arc::new(Interrupted::new(env.ctx.backend(), Before::Put, key, by_owner));
+        let server = Env {
+            ctx: Arc::new(AppContext {
+                backend: racing.clone(),
+                cipher: Arc::clone(&env.ctx.cipher),
+                ..gitquarry_test_support::ctx(&dir.path().join(at))
+            }),
+        };
+
+        let uri = format!("/_api/v1/tokens/{}/renew", narrow.uid);
+        let page = server.call(Method::POST, &uri, &renewer, Some(r#"{"days":5}"#)).await;
+
+        assert!(racing.happened().await, "{at}");
+        assert_eq!(page.status, status, "{at}: {}", page.body);
+        let after = env.stored(&narrow).await;
+        assert_eq!(after.label, at);
+        assert_eq!(after.expires_at != before.expires_at, status == StatusCode::OK, "{at}");
+        assert_eq!(after.renewable_until.is_some(), status == StatusCode::OK, "{at}");
+    }
 }
 
 #[tokio::test]
