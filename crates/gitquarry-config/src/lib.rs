@@ -172,7 +172,7 @@ fn absolutize(path: PathBuf) -> PathBuf {
 /// [`Secret`] fields of `T`, and in the `access_key_id`/`secret_access_key`
 /// of any table with a `driver` key (an `s3db` backend).
 ///
-/// On unix, when any of those secrets is written as a literal, the mode of
+/// When any of those secrets is written as a literal, the mode of
 /// `path` matters too: group or other write is refused, any other group or
 /// other bit logs one warning. A file whose secrets are all sources is not
 /// checked. Modes are the target's when a path is a symlink.
@@ -265,7 +265,7 @@ fn load<T: DeserializeOwned>(
             .with_context(invalid)
     });
     let config = config?;
-    if literal_seen && let Some(mode) = mode {
+    if literal_seen {
         if mode & perms::GROUP_OTHER_WRITE != 0 {
             bail!(
                 "config {} has mode {mode:04o} and holds literal secrets: group or others can write it \

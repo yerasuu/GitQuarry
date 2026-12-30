@@ -351,7 +351,6 @@ fn grace_seconds_remaining_hits_zero_once_expired() {
 /// The Files driver, because its delete reports a key whose lock it can't
 /// take as unconfirmed instead of failing, which is how a backend's
 /// best-effort batch delete looks when part of it doesn't land.
-#[cfg(unix)]
 #[tokio::test]
 async fn a_wipe_that_leaves_objects_fails_and_can_run_again() {
     use std::os::unix::fs::PermissionsExt;
@@ -395,7 +394,6 @@ async fn a_wipe_that_leaves_objects_fails_and_can_run_again() {
 
 /// A manifest that outlives its config reads as a live repo with default
 /// settings, which the deleted-repo sweep drops and never purges.
-#[cfg(unix)]
 #[tokio::test]
 async fn a_wipe_that_leaves_the_manifest_keeps_the_config_too() {
     use std::os::unix::fs::PermissionsExt;

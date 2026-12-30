@@ -624,14 +624,12 @@ async fn two_concurrent_pushes_on_disjoint_refs_both_land() {
 
 /// A `git` for the hook's `PATH` that waits before packing: it holds a push
 /// between reading `refs.json` and uploading its pack.
-#[cfg(unix)]
 struct HeldPacking {
     path: std::ffi::OsString,
     reached: PathBuf,
     go: PathBuf,
 }
 
-#[cfg(unix)]
 impl HeldPacking {
     fn new(dir: &Path) -> Self {
         use std::os::unix::fs::PermissionsExt;
@@ -671,7 +669,6 @@ impl HeldPacking {
 /// A push may delete a branch that isn't HEAD, but not one that became HEAD
 /// after its checks ran: the retry over the winner's manifest would leave the
 /// repo with no default branch.
-#[cfg(unix)]
 #[tokio::test]
 async fn a_push_deleting_a_branch_that_became_head_meanwhile_is_refused() {
     let f = Fixture::with_engine("sha1", Owner::Alice, "files").await;
@@ -700,7 +697,6 @@ async fn a_push_deleting_a_branch_that_became_head_meanwhile_is_refused() {
 /// A push leaves out of its pack what the refs it read already reach. When
 /// one of those is deleted and repacked away before the push lands, the push
 /// has to bring those objects itself.
-#[cfg(unix)]
 #[tokio::test]
 async fn a_push_built_on_a_branch_deleted_and_repacked_meanwhile_brings_its_history() {
     let f = Fixture::with_engine("sha1", Owner::Alice, "files").await;

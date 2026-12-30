@@ -1,7 +1,6 @@
 //! A git whose caller is gone (a client that left, a timeout) stops with it,
 //! unless it writes the mirror's refs or config, where a killed one would leave
 //! its lock files.
-#![cfg(target_os = "linux")]
 
 use gitquarry_core::git::{self, browse};
 use std::os::unix::ffi::OsStrExt;

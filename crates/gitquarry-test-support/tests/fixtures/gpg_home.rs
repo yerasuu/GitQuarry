@@ -1,7 +1,5 @@
 //! [`GpgHome`] leaves none of the daemons of its home running.
 
-#![cfg(target_os = "linux")]
-
 use gitquarry_test_support::GpgHome;
 use std::process::Command;
 use std::time::{Duration, Instant};

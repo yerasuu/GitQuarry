@@ -17,13 +17,9 @@ impl GpgHome {
         reason = "creating it touches the filesystem and can panic"
     )]
     pub fn new() -> Self {
+        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().expect("creating a gpg home");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))
-                .expect("restricting the gpg home");
-        }
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).expect("restricting the gpg home");
         Self(dir)
     }
 

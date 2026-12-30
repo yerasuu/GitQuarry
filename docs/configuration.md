@@ -202,7 +202,7 @@ Docker secrets and systemd credentials write them). A missing variable, a
 missing, unreadable or empty file, or a relative path stops startup with an
 error naming the key and the source, never the value. A literal that itself
 starts with `env:`, `file:` or `literal:` takes a `literal:` prefix, removed
-once: `"literal:env:x"` is the value `env:x`. On unix a `file:` secret that
+once: `"literal:env:x"` is the value `env:x`. A `file:` secret that
 group or others can write stops startup, and one they can only read logs a
 warning (Docker mounts secrets 0444); a config holding a literal secret is held
 to the same rule. `gitquarry config check` runs all of this without starting

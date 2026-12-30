@@ -2,8 +2,6 @@
 //! listens: a test that signals or asks one that lost its port to somebody
 //! else would blame the module for it.
 
-#![cfg(target_os = "linux")]
-
 use gitquarry_test_support::module_process::{ModuleProcess, free_port};
 use gitquarry_test_support::private_file::write_private;
 use std::os::unix::fs::PermissionsExt;

@@ -237,12 +237,9 @@ pub(crate) async fn spool_download(
 /// A directory only the server's user can enter, whatever the umask: the
 /// scratch parent may be a shared `/tmp`.
 fn private_dir(scratch: &Path) -> std::io::Result<TempDir> {
+    use std::os::unix::fs::PermissionsExt;
     let mut builder = tempfile::Builder::new();
     builder.prefix(".gitquarry-forge-asset-");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        builder.permissions(std::fs::Permissions::from_mode(0o700));
-    }
+    builder.permissions(std::fs::Permissions::from_mode(0o700));
     builder.tempdir_in(scratch)
 }

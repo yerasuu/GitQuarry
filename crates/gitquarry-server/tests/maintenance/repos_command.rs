@@ -198,7 +198,6 @@ async fn purge_reaches_only_soft_deleted_repos_and_needs_its_acknowledgement() {
 
 /// The Files driver, because its delete reports a key whose lock it can't
 /// take as unconfirmed, which is how a wipe that only half lands looks.
-#[cfg(unix)]
 #[tokio::test]
 async fn a_failed_purge_is_audited_with_its_plan_and_error() {
     use gitquarry_core::domain::repo;

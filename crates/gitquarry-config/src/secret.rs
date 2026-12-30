@@ -15,7 +15,7 @@
 //! `s3db` backend table (any table with a `driver` key): `access_key_id` and
 //! `secret_access_key`.
 //!
-//! On unix a `file:` source is refused when group or others can write it, and
+//! A `file:` source is refused when group or others can write it, and
 //! warned about once per load when they can read it (never in a load through
 //! [`crate::load_toml_quiet`]). Its mode is the target's when the path is a
 //! symlink.
@@ -177,22 +177,21 @@ fn read_file(raw: &str, path: &Path) -> Result<String, String> {
     }
     let io_err = |e| format!("secret source `{raw}`: {e}");
     let mut file = File::open(path).map_err(io_err)?;
-    if let Some(mode) = perms::mode(&file).map_err(io_err)? {
-        if mode & perms::GROUP_OTHER_WRITE != 0 {
-            return Err(format!(
-                "secret source `{raw}`: mode {mode:04o} lets group or others write it (`chmod go-w`)"
-            ));
-        }
-        // Only warned about, not refused: Docker and compose mount secrets
-        // 0444 by default, and refusing those would break the main way CI/CD
-        // hands secrets in.
-        if mode & perms::GROUP_OTHER_READ != 0 && first_warning_for(path) {
-            warn!(
-                path = %path.display(),
-                mode = %format_args!("{mode:04o}"),
-                "secret file is readable by group or others; consider `chmod 600`"
-            );
-        }
+    let mode = perms::mode(&file).map_err(io_err)?;
+    if mode & perms::GROUP_OTHER_WRITE != 0 {
+        return Err(format!(
+            "secret source `{raw}`: mode {mode:04o} lets group or others write it (`chmod go-w`)"
+        ));
+    }
+    // Only warned about, not refused: Docker and compose mount secrets
+    // 0444 by default, and refusing those would break the main way CI/CD
+    // hands secrets in.
+    if mode & perms::GROUP_OTHER_READ != 0 && first_warning_for(path) {
+        warn!(
+            path = %path.display(),
+            mode = %format_args!("{mode:04o}"),
+            "secret file is readable by group or others; consider `chmod 600`"
+        );
     }
     let mut text = String::new();
     file.read_to_string(&mut text).map_err(io_err)?;

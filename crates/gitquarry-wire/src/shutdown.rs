@@ -246,9 +246,7 @@ impl ModuleShutdown {
 /// (Ctrl-C), registered once at startup so a second one is still seen while
 /// the first is being handled.
 pub struct Signals {
-    #[cfg(unix)]
     term: tokio::signal::unix::Signal,
-    #[cfg(unix)]
     int: tokio::signal::unix::Signal,
 }
 
@@ -261,36 +259,18 @@ impl Signals {
     ///
     /// When a signal handler can't be registered.
     pub fn register() -> Result<Self> {
-        #[cfg(unix)]
-        {
-            use tokio::signal::unix::{SignalKind, signal};
-            Ok(Signals {
-                term: signal(SignalKind::terminate()).context("couldn't register the SIGTERM handler")?,
-                int: signal(SignalKind::interrupt()).context("couldn't register the SIGINT handler")?,
-            })
-        }
-        #[cfg(not(unix))]
-        {
-            Ok(Signals {})
-        }
+        use tokio::signal::unix::{SignalKind, signal};
+        Ok(Signals {
+            term: signal(SignalKind::terminate()).context("couldn't register the SIGTERM handler")?,
+            int: signal(SignalKind::interrupt()).context("couldn't register the SIGINT handler")?,
+        })
     }
 
     /// Resolves at the next SIGTERM or SIGINT.
     pub async fn recv(&mut self) {
-        #[cfg(unix)]
-        {
-            tokio::select! {
-                _ = self.term.recv() => {}
-                _ = self.int.recv() => {}
-            }
-        }
-        #[cfg(not(unix))]
-        {
-            // Without a handler to register, an error here means Ctrl-C
-            // can't be observed at all: waiting forever is all that's left.
-            if tokio::signal::ctrl_c().await.is_err() {
-                std::future::pending::<()>().await;
-            }
+        tokio::select! {
+            _ = self.term.recv() => {}
+            _ = self.int.recv() => {}
         }
     }
 }

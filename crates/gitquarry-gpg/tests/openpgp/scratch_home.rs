@@ -1,8 +1,6 @@
 //! A scratch keyring must not survive a runtime that shuts down while `gpg` is
 //! working in it.
 
-#![cfg(target_os = "linux")]
-
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;

@@ -37,13 +37,10 @@ struct ScratchHome(PathBuf);
 impl ScratchHome {
     async fn new() -> Result<Self> {
         tokio::task::spawn_blocking(|| {
+            use std::os::unix::fs::PermissionsExt;
             let dir = tempfile::tempdir().context("creating a scratch gpg homedir")?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))
-                    .context("setting scratch gpg homedir permissions")?;
-            }
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))
+                .context("setting scratch gpg homedir permissions")?;
             Ok(Self(dir.keep()))
         })
         .await

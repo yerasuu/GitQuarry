@@ -147,7 +147,6 @@ pub async fn ensure_bare_repo(
 
 /// 0700: the hook runs our binary, we don't want another user on the system
 /// to be able to rewrite it.
-#[cfg(unix)]
 const HOOK_MODE: u32 = 0o700;
 
 /// Every open of a mirror lands here, from several tasks at once and, in a
@@ -165,6 +164,7 @@ async fn install_hook(hook_path: &Path, script: Vec<u8>) -> Result<()> {
     let hook_path = hook_path.to_path_buf();
     tokio::task::spawn_blocking(move || -> Result<()> {
         use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
         let dir = hook_path.parent().context("hook path has no parent directory")?;
         let mut tmp = tempfile::Builder::new()
             .prefix(".pre-receive.")
@@ -172,13 +172,9 @@ async fn install_hook(hook_path: &Path, script: Vec<u8>) -> Result<()> {
             .with_context(|| format!("creating a temp file in {}", dir.display()))?;
         tmp.write_all(&script)
             .with_context(|| format!("writing {}", tmp.path().display()))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            tmp.as_file()
-                .set_permissions(std::fs::Permissions::from_mode(HOOK_MODE))
-                .with_context(|| format!("setting permissions on {}", tmp.path().display()))?;
-        }
+        tmp.as_file()
+            .set_permissions(std::fs::Permissions::from_mode(HOOK_MODE))
+            .with_context(|| format!("setting permissions on {}", tmp.path().display()))?;
         tmp.persist(&hook_path)
             .with_context(|| format!("replacing {}", hook_path.display()))?;
         Ok(())
@@ -188,18 +184,15 @@ async fn install_hook(hook_path: &Path, script: Vec<u8>) -> Result<()> {
 }
 
 async fn hook_is_current(hook_path: &Path, script: &[u8]) -> bool {
+    use std::os::unix::fs::PermissionsExt;
     let Ok(current) = tokio::fs::read(hook_path).await else {
         return false;
     };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode_ok = tokio::fs::metadata(hook_path)
-            .await
-            .is_ok_and(|m| m.permissions().mode() & 0o777 == HOOK_MODE);
-        if !mode_ok {
-            return false;
-        }
+    let mode_ok = tokio::fs::metadata(hook_path)
+        .await
+        .is_ok_and(|m| m.permissions().mode() & 0o777 == HOOK_MODE);
+    if !mode_ok {
+        return false;
     }
     current == script
 }

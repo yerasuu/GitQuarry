@@ -1,5 +1,3 @@
-#![cfg(unix)]
-
 use gitquarry_config::{Secret, load_toml, load_toml_quiet};
 use serde::Deserialize;
 use std::collections::BTreeMap;

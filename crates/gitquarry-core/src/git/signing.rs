@@ -76,16 +76,13 @@ impl InstanceKey {
     /// or anything else reading the mirrors directory — could pick it up.
     pub fn to_temp_file(&self) -> Result<tempfile::NamedTempFile> {
         use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
         let mut file = tempfile::Builder::new()
             .prefix("gitquarry-signing-")
             .tempfile()
             .context("creating a temp file for the signing key")?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(file.path(), std::fs::Permissions::from_mode(0o600))
-                .context("locking down the signing key temp file")?;
-        }
+        std::fs::set_permissions(file.path(), std::fs::Permissions::from_mode(0o600))
+            .context("locking down the signing key temp file")?;
         file.write_all(self.openssh_private.as_bytes())
             .context("writing the signing key")?;
         file.flush().context("flushing the signing key")?;

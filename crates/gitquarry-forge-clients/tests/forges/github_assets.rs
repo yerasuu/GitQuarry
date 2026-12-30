@@ -140,6 +140,7 @@ fn assert_no_secrets(fake: &FakeGitHub, err: &anyhow::Error) {
 
 #[tokio::test]
 async fn an_asset_round_trips_and_the_cdn_never_sees_the_token() {
+    use std::os::unix::fs::PermissionsExt;
     let (fake, forge, release) = forge_with_release().await;
     let data = payload();
 
@@ -167,11 +168,7 @@ async fn an_asset_round_trips_and_the_cdn_never_sees_the_token() {
     assert_eq!(got.sha256, sha256_hex(&data));
     let private = got.path().parent().unwrap();
     assert_eq!(private.parent().unwrap(), scratch.path());
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(std::fs::metadata(private).unwrap().permissions().mode() & 0o777, 0o700);
-    }
+    assert_eq!(std::fs::metadata(private).unwrap().permissions().mode() & 0o777, 0o700);
 
     let requests = fake.requests();
     let api = requests
