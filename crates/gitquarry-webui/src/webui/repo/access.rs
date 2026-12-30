@@ -84,11 +84,19 @@ pub(crate) async fn open_repo(
         && me.is_none()
         && bootstrap::holds_grant(ctx, headers)
         && !login::login_enforced(ctx).await;
+    let asker = || me.as_ref().map_or(Asker::Anonymous, Asker::User);
     let (mut lookup, named) = RepoLookup::find(ctx, name).await?;
     match named {
         Named::Repo(repo) => {
             let is_open = is_operator
-                || can_view_repo(ctx, headers, name, &repo.config).await?
+                || match can_view_repo(ctx, headers, name, &repo.config).await {
+                    Ok(is_viewable) => is_viewable,
+                    Err(e) => {
+                        // A damaged group fails any name in it, and no sooner for a repo.
+                        lookup.refuse(asker()).await?;
+                        return Err(e);
+                    }
+                }
                 || match (purpose, &me) {
                     (Purpose::Settings, Some(me)) if repo.config.deleted_at.is_some() => {
                         lookup.permission(me, &repo).await? >= Some(Permission::Owner)
@@ -112,8 +120,7 @@ pub(crate) async fn open_repo(
         }
         Named::Nothing => {}
     }
-    let asker = me.as_ref().map_or(Asker::Anonymous, Asker::User);
-    lookup.refuse(asker).await?;
+    lookup.refuse(asker()).await?;
     Ok(Opened::Hidden)
 }
 

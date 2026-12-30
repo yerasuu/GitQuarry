@@ -144,11 +144,10 @@ pub(super) async fn authorize(
     }
     let is_open = visibility.is_readable_by_link();
     let asker = unknown_asker(headers);
-    if matches!(asker, Asker::Refused) {
-        // A token's places are told by them, before anybody's permission is.
-        lookup.read_groups_of(repo).await?;
+    if matches!(asker, Asker::Refused) && !is_open {
+        lookup.check_asked_groups().await?;
     }
-    let caller = match authenticate(ctx, headers, client, &repo.resolved.uid).await? {
+    let caller = match authenticate(ctx, lookup, headers, client, Some(repo)).await? {
         Ok(caller) => caller,
         Err(denial) => {
             if !is_open {
@@ -334,11 +333,14 @@ fn is_token(ctx: &AppContext, secret: &str) -> bool {
 /// `client` by [`crate::app::GitRateLimiter::token_guesses_spent`] instead, and
 /// past that cap no token is looked up, a good one included, so that the answer
 /// never says which guess was right.
+///
+/// `repo` is what `lookup` found, `None` for a name of no repo, which no token covers.
 pub(super) async fn authenticate(
     ctx: &AppContext,
+    lookup: &mut RepoLookup<'_>,
     headers: &HeaderMap,
     client: &str,
-    repo_uid: &Uid,
+    repo: Option<&NamedRepo>,
 ) -> Result<Result<Caller, Denial>> {
     let Some((username, password)) = basic_credentials(headers) else {
         return Ok(Err(Denial::Unauthorized));
@@ -359,11 +361,13 @@ pub(super) async fn authenticate(
     if is_token && ctx.git_rate_limiter.token_guesses_spent(client) {
         return Ok(Err(Denial::TooManyAttempts));
     }
-    if let Some(caller) = resolve_local_pat(ctx, presented, repo_uid).await? {
+    if let Some(caller) = resolve_local_pat(ctx, lookup, presented, repo).await? {
         return Ok(Ok(caller));
     }
     if let Some(federation) = ctx.federation.as_ref().filter(|_| !is_local_token) {
-        match crate::auth::federation_token::resolve_token(federation, presented.secret, repo_uid).await {
+        // The default uid is never a real repo's.
+        let repo_uid = repo.map(|repo| repo.resolved.uid.clone()).unwrap_or_default();
+        match crate::auth::federation_token::resolve_token(federation, presented.secret, &repo_uid).await {
             Ok(outcome) => {
                 if outcome.ok
                     && let Some(resolved_username) = outcome.username
@@ -421,10 +425,15 @@ pub(super) async fn authenticate(
 /// recognizable by its `gqpat_` prefix, so a real password or a real
 /// federation token never even reaches the hash lookup below. `None` on any
 /// mismatch (wrong prefix, unknown/expired secret, an API token,
-/// `repo_uid` outside what the token selects, or another user's token) —
+/// `repo` outside what the token selects, or another user's token) —
 /// deliberately not distinguished from "not a PAT at all": the caller answers
 /// every one of them alike.
-async fn resolve_local_pat(ctx: &AppContext, presented: Presented<'_>, repo_uid: &Uid) -> Result<Option<Caller>> {
+async fn resolve_local_pat(
+    ctx: &AppContext,
+    lookup: &mut RepoLookup<'_>,
+    presented: Presented<'_>,
+    repo: Option<&NamedRepo>,
+) -> Result<Option<Caller>> {
     if !presented.secret.starts_with("gqpat_") {
         return Ok(None);
     }
@@ -435,7 +444,14 @@ async fn resolve_local_pat(ctx: &AppContext, presented: Presented<'_>, repo_uid:
     let Some(user) = access::resolve_user_uid(ctx.backend().as_ref(), &ctx.cipher, &token.owner_uid).await? else {
         return Ok(None);
     };
-    let Some(ceiling) = git_ceiling(ctx.backend().as_ref(), &ctx.cipher, &token, repo_uid).await? else {
+    let Some(repo) = repo else {
+        return Ok(None);
+    };
+    let backend = ctx.backend();
+    // A place is told by the groups in the repo's name: a damaged one where a moved repo
+    // is now must not fail a request that only knows its former name.
+    let ceiling = git_ceiling(backend.as_ref(), &ctx.cipher, &token, &repo.resolved.uid);
+    let Some(ceiling) = lookup.judge(repo, ceiling).await? else {
         return Ok(None);
     };
     if !presented.belongs_to(&user.username) {

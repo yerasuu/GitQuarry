@@ -3,16 +3,24 @@
 
 use axum::http::StatusCode;
 use gitquarry_core::app::AppContext;
+use gitquarry_core::auth::entities::Group;
 use gitquarry_core::domain::repo;
 use gitquarry_core::storage::entities::RepoConfig;
 use gitquarry_test_support::counted::{Counted, damage};
-use gitquarry_test_support::namespaces::{group_of, move_repo, owned_repo};
+use gitquarry_test_support::namespaces::{group_of, lose_group, move_repo, owned_repo};
 use gitquarry_test_support::{Session, account, ctx, user};
 use s3db::Entity;
 use std::sync::Arc;
 
 /// Names under `other` that stand for a repo in some way, all private.
-const HIDDEN: [&str; 4] = ["repo-concealed", "repo-deleted", "repo-damaged", "repo-moved"];
+const HIDDEN: [&str; 6] = [
+    "repo-concealed",
+    "repo-deleted",
+    "repo-damaged",
+    "repo-moved",
+    "repo-ruined",
+    "repo-orphaned",
+];
 const NEVER: &str = "nonexistent";
 
 struct World {
@@ -27,7 +35,7 @@ async fn world() -> World {
     let alice = account(&ctx, "alice", None).await.uid;
     user(&ctx, "eve", false).await;
     let other = group_of(&ctx, &alice, "other", None).await;
-    group_of(&ctx, &alice, "deep", Some(&other)).await;
+    let deep = group_of(&ctx, &alice, "deep", Some(&other)).await;
     owned_repo(&ctx, "other/repo-concealed").await;
     let deleted = owned_repo(&ctx, "other/repo-deleted").await;
     repo::delete(&ctx, &deleted, "other/repo-deleted").await.unwrap();
@@ -35,9 +43,24 @@ async fn world() -> World {
     damage(&ctx, &RepoConfig::COLLECTION.key(damaged.uid.as_str()).unwrap()).await;
     let moved = owned_repo(&ctx, "other/repo-moved").await;
     move_repo(&ctx, &moved, "other/repo-moved", "other/deep/now").await;
+    let ruined = owned_repo(&ctx, "other/repo-ruined").await;
+    group_of(&ctx, &alice, "damaged", Some(&deep)).await;
+    move_repo(&ctx, &ruined, "other/repo-ruined", "other/deep/damaged/now").await;
+    damage_group(&ctx, "other/deep/damaged").await;
+    let orphaned = owned_repo(&ctx, "other/repo-orphaned").await;
+    let gone = group_of(&ctx, &alice, "gone", None).await;
+    group_of(&ctx, &alice, "inner", Some(&gone)).await;
+    move_repo(&ctx, &orphaned, "other/repo-orphaned", "gone/inner/now").await;
+    for group in ["gone/inner", "gone"] {
+        lose_group(&ctx, group).await;
+    }
     let app = gitquarry_webui::webui::router(Arc::clone(&ctx));
     let eve = Session::login(&app, "eve").await;
     World { dir, ctx, eve }
+}
+
+async fn damage_group(ctx: &AppContext, name: &str) {
+    damage(ctx, &Group::COLLECTION.key(name).unwrap()).await;
 }
 
 enum Ask<'a> {
@@ -94,6 +117,21 @@ async fn a_page_of_a_hidden_repo_costs_what_one_of_no_repo_does() {
             assert_eq!(missing[0].0, StatusCode::NOT_FOUND, "{path}, {who}");
             for name in HIDDEN {
                 assert_eq!(answers(&world, &ask, name).await, missing, "{path}, {who}, {name}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_damaged_group_tells_no_hidden_repo_in_it_from_a_missing_one() {
+    let world = world().await;
+    damage_group(&world.ctx, "other").await;
+    for path in ["/other/NAME", "/_raw/plain/other/NAME?path=f.txt"] {
+        for session in [None, Some(&world.eve)] {
+            let ask = Ask::Get(path, session);
+            let missing = answers(&world, &ask, NEVER).await;
+            for name in HIDDEN {
+                assert_eq!(answers(&world, &ask, name).await, missing, "{path}, {name}");
             }
         }
     }

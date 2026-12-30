@@ -186,6 +186,28 @@ impl<'a> RepoLookup<'a> {
         }
     }
 
+    /// Fails for a name in a damaged group, whatever the name stands for. Before a
+    /// credential is looked at where only a repo that exists would have it read the
+    /// groups, and fail having counted no refused credential.
+    ///
+    /// # Errors
+    ///
+    /// The bucket didn't answer, or a group in the name asked for can't be read.
+    pub async fn check_asked_groups(&mut self) -> Result<()> {
+        match self.read_asked_groups().await {
+            Err(e) => self.fail(e).await,
+            Ok(()) => Ok(()),
+        }
+    }
+
+    /// `error`, from a group in the name asked for, after the reads of a refusal: any
+    /// other name there fails too, but for a repo it would come sooner.
+    async fn fail<T>(&mut self, error: anyhow::Error) -> Result<T> {
+        self.reads.fill_groups().await?;
+        self.reads.fill(FOUND, MISSING).await?;
+        Err(error)
+    }
+
     async fn read_asked_groups(&self) -> Result<()> {
         if let Some((namespace, _slug)) = self.name.rsplit_once('/') {
             let backend = self.ctx.backend();
@@ -229,6 +251,7 @@ impl<'a> RepoLookup<'a> {
                 );
                 Ok(None)
             }
+            Err(e) => self.fail(e).await,
             judged => judged,
         }
     }
@@ -253,7 +276,7 @@ impl<'a> RepoLookup<'a> {
     /// finds it in the log.
     pub async fn refuse(&mut self, asker: Asker<'_>) -> Result<()> {
         if !matches!(asker, Asker::Anonymous) {
-            self.read_asked_groups().await?;
+            self.check_asked_groups().await?;
             self.reads.fill_groups().await?;
         }
         self.reads.fill(FOUND, MISSING).await?;

@@ -6,6 +6,7 @@ use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::group;
 use gitquarry_core::auth::entities::Group;
 use gitquarry_core::domain::repo as repos;
+use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_i18n::Locale;
@@ -25,6 +26,17 @@ pub async fn group_of(ctx: &AppContext, owner: &Uid, segment: &str, parent: Opti
         .expect("test group name already taken");
     let name = parent.map_or_else(|| segment.to_string(), |parent| format!("{}/{segment}", parent.name));
     stored_group(ctx, &name).await
+}
+
+/// Takes away the record of the group `name` and nothing else, so what is in it stays.
+pub async fn lose_group(ctx: &AppContext, name: &str) {
+    let backend = ctx.backend();
+    let (_, etag) = access::get_group(backend.as_ref(), &ctx.cipher, name)
+        .await
+        .expect("reading the test group");
+    let etag = etag.expect("the test group exists");
+    let deleted = access::delete_group_object(backend.as_ref(), name, &etag).await;
+    assert_eq!(deleted.expect("deleting the test group"), Cas::Ok);
 }
 
 /// Gives `username` the tier `role` in `group`, or takes them out of it.

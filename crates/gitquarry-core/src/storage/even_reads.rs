@@ -19,19 +19,18 @@ use s3db::Entity;
 use s3db::bootstrap::ENCRYPTION_META_KEY;
 use std::sync::Arc;
 
-/// What a refusal reads as groups: every level a namespace can have, one more so that
-/// there is always a second round of them, and the one that an account's own namespace
-/// hasn't got.
-const GROUPS: usize = access::MAX_GROUP_DEPTH + 2;
+/// What a refusal reads as groups that are there, and again as groups that aren't: every
+/// level a namespace can have, since those left behind by deleted groups can be missing
+/// all of them.
+const GROUPS: usize = access::MAX_GROUP_DEPTH;
 
 /// The reads of one lookup whose outcome the caller may not be told.
 pub struct EvenReads<'a> {
     ctx: &'a AppContext,
     latest: Arc<dyn Backend>,
     tally: Arc<Tally>,
-    groups: usize,
-    /// How many of those aren't there.
-    absent_groups: usize,
+    groups_found: usize,
+    groups_missing: usize,
 }
 
 impl<'a> EvenReads<'a> {
@@ -41,8 +40,8 @@ impl<'a> EvenReads<'a> {
             ctx,
             latest,
             tally,
-            groups: 0,
-            absent_groups: 0,
+            groups_found: 0,
+            groups_missing: 0,
         }
     }
 
@@ -81,30 +80,26 @@ impl<'a> EvenReads<'a> {
 
     async fn read_round(&mut self, keys: Vec<String>) -> Result<()> {
         let backend = self.ctx.backend();
-        self.groups += keys.len();
         let read = try_join_all(keys.iter().map(|key| backend.get_uncached(key))).await?;
-        self.absent_groups += read.iter().filter(|(_, etag)| etag.is_none()).count();
+        let found = read.iter().filter(|(_, etag)| etag.is_some()).count();
+        self.groups_found += found;
+        self.groups_missing += read.len() - found;
         Ok(())
     }
 
     /// Reads as many groups as are left for any namespace to have taken the same
-    /// two rounds and the same number of reads.
-    ///
-    /// As many find something, too, unless the namespace has several groups missing, as
-    /// one left behind by deleted groups does: then only the number is the same.
+    /// two rounds, with as many reads that find something and as many that don't.
     ///
     /// # Errors
     ///
     /// The bucket didn't answer.
     pub async fn fill_groups(&mut self) -> Result<()> {
-        if self.groups == 0 {
+        if self.groups_found + self.groups_missing == 0 {
             self.read_round(vec![ENCRYPTION_META_KEY.to_string()]).await?;
         }
-        let mut keys = vec![ENCRYPTION_META_KEY.to_string(); GROUPS.saturating_sub(self.groups)];
-        if self.absent_groups == 0
-            && let Some(key) = keys.last_mut()
-        {
-            *key = Group::COLLECTION.key(Uid::new().as_str())?;
+        let mut keys = vec![ENCRYPTION_META_KEY.to_string(); GROUPS.saturating_sub(self.groups_found)];
+        for _ in self.groups_missing..GROUPS {
+            keys.push(Group::COLLECTION.key(Uid::new().as_str())?);
         }
         self.read_round(keys).await
     }
