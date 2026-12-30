@@ -468,3 +468,25 @@ async fn issue_fields_of_a_missing_repo_are_a_404() {
     let (status, _) = server.get("/repos/issue-fields", &[("uid", "nope")]).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn a_deleted_repo_answers_like_a_missing_one() {
+    let server = Server::start().await;
+    let repo = gitquarry_test_support::repo(&server.ctx, "alice/proj").await;
+    let (mut config, etag) = repo.remote.get_repo_config().await.unwrap();
+    config.deleted_at = Some(1);
+    let _ = storage::settings::put_repo_config(
+        server.ctx.backend().as_ref(),
+        repo.uid.as_str(),
+        &config,
+        etag.as_deref(),
+        &server.ctx.cipher,
+    )
+    .await
+    .unwrap();
+    for path in ["/repos/labels", "/repos/workflow-states", "/repos/issue-fields"] {
+        let deleted = server.get(path, &[("uid", repo.uid.as_str())]).await;
+        assert_eq!(deleted, server.get(path, &[("uid", "nope")]).await, "{path}");
+        assert_eq!(deleted.0, StatusCode::NOT_FOUND, "{path}");
+    }
+}

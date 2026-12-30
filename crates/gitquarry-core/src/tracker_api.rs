@@ -79,6 +79,15 @@ fn storage_failure(what: &str, error: &anyhow::Error) -> Response {
     json_error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{what} failed"))
 }
 
+/// The config of the repo `uid`, `None` also for a soft-deleted one: it is
+/// kept for a restore and answers as if it weren't there.
+async fn find_live_config(ctx: &AppContext, uid: &str) -> Result<Option<storage::entities::RepoConfig>> {
+    let found = storage::settings::find_repo_config(ctx.backend().as_ref(), uid, &ctx.cipher).await?;
+    Ok(found
+        .map(|(config, _etag)| config)
+        .filter(|config| config.deleted_at.is_none()))
+}
+
 #[derive(Serialize)]
 struct RepoLabelsResponse {
     labels: Vec<String>,
@@ -98,8 +107,8 @@ async fn handler_repo_labels(
     let Some(uid) = params.get("uid") else {
         return json_error(StatusCode::BAD_REQUEST, "missing ?uid=");
     };
-    match storage::settings::find_repo_config(ctx.backend().as_ref(), uid, &ctx.cipher).await {
-        Ok(Some((config, _etag))) => json_response(
+    match find_live_config(&ctx, uid).await {
+        Ok(Some(config)) => json_response(
             StatusCode::OK,
             &RepoLabelsResponse {
                 labels: config.labels.iter().map(|l| l.name.clone()).collect(),
@@ -134,8 +143,8 @@ async fn handler_repo_workflow_states(
     let Some(uid) = params.get("uid") else {
         return json_error(StatusCode::BAD_REQUEST, "missing ?uid=");
     };
-    match storage::settings::find_repo_config(ctx.backend().as_ref(), uid, &ctx.cipher).await {
-        Ok(Some((config, _etag))) => json_response(
+    match find_live_config(&ctx, uid).await {
+        Ok(Some(config)) => json_response(
             StatusCode::OK,
             &RepoWorkflowStatesResponse {
                 states: &config.effective_workflow_states(),
@@ -156,8 +165,8 @@ async fn handler_repo_issue_fields(
     let Some(uid) = params.get("uid") else {
         return json_error(StatusCode::BAD_REQUEST, "missing ?uid=");
     };
-    match storage::settings::find_repo_config(ctx.backend().as_ref(), uid, &ctx.cipher).await {
-        Ok(Some((config, _etag))) => json_response(
+    match find_live_config(&ctx, uid).await {
+        Ok(Some(config)) => json_response(
             StatusCode::OK,
             &gitquarry_wire::tracker::IssueFieldChoices {
                 priorities: config.effective_issue_priorities().into_owned(),
