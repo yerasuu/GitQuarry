@@ -3,8 +3,8 @@
 //! of its ancestors sees it (`groups:read`, which `account:*` includes), an
 //! `owner` anywhere in its chain runs it (`groups:write`, which no scope but
 //! itself does, `access::owns_group`), and an instance admin sees and runs
-//! every group (`admin:*`) but for its members, see [`members`]. A token held
-//! to some groups reaches those and the ones inside them. Creating a top-level
+//! every group (`admin_groups:*`) but for its members, see [`members`]. A token
+//! held to some groups reaches those and the ones inside them. Creating a top-level
 //! group and setting a storage quota stay admin-only, as there; a subgroup
 //! only extends a path its parent already holds, so whoever runs the parent
 //! may create one. No token deletes a group.
@@ -144,12 +144,12 @@ impl Found {
     }
 
     /// Whether the request may run the group: an `owner` in its chain with
-    /// `groups:write` over it, or an instance admin with `admin:write`.
+    /// `groups:write` over it, or an instance admin with `admin_groups:write`.
     fn manageable(&self, principal: &ApiPrincipal) -> bool {
         principal.may(Subject::AdminGroups, Level::Write) || self.owned(principal)
     }
 
-    /// The half of [`Self::manageable`] that holds without `admin:write`.
+    /// The half of [`Self::manageable`] that holds without `admin_groups:write`.
     fn owned(&self, principal: &ApiPrincipal) -> bool {
         principal.may_on_group(Level::Write, &self.chain) && access::owns_group(&principal.user().uid, &self.chain)
     }
@@ -205,7 +205,7 @@ fn not_manager() -> ApiError {
         ErrorCode::Forbidden,
         "running this group needs its `owner` role and `groups:write` over it",
     )
-    .with_hint("an owner of the group or an instance admin (with `admin:write`) does it")
+    .with_hint("an owner of the group or an instance admin (with `admin_groups:write`) does it")
 }
 
 /// `?name=`, checked at the edge; empty is absent.
@@ -244,7 +244,7 @@ async fn own_groups(ctx: &AppContext, principal: &ApiPrincipal) -> anyhow::Resul
 }
 
 /// `GET /_api/v1/groups[?name=]`: one page of the groups the request sees,
-/// by path: every group for an instance admin with `admin:read`, else the
+/// by path: every group for an instance admin with `admin_groups:read`, else the
 /// groups the owner belongs to and their subgroups. `?name=` is how a client
 /// finds a path's uid: a page holding that group, or none.
 pub(in crate::api) async fn list_groups(

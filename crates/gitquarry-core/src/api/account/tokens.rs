@@ -1,5 +1,5 @@
 //! `/_api/v1/tokens` and `/_api/v1/tokens/{token_uid}…`: the owner's own
-//! tokens (`account:*`), and for an instance admin anyone's (`admin:*`).
+//! tokens (`account:*`), and for an instance admin anyone's (`admin_tokens:*`).
 //! A token's secret is shown once, when `/_account/pat` mints it, and its
 //! hash never: nothing here answers either.
 
@@ -101,12 +101,13 @@ fn token_resource(headers: &HeaderMap, principal: &ApiPrincipal, token: &Persona
 }
 
 fn no_such_token() -> ApiError {
-    ApiError::new(ErrorCode::NotFound, "no such token for this token")
-        .with_hint("`GET /_api/v1/tokens` lists your own tokens; another user's need an admin token with `admin:read`")
+    ApiError::new(ErrorCode::NotFound, "no such token for this token").with_hint(
+        "`GET /_api/v1/tokens` lists your own tokens; another user's need an admin token with `admin_tokens:read`",
+    )
 }
 
 /// Whether the request may act on `token` at `level`: its own owner's with
-/// `account:<level>`, anyone's as an instance admin with `admin:<level>`.
+/// `account:<level>`, anyone's as an instance admin with `admin_tokens:<level>`.
 fn may(principal: &ApiPrincipal, token: &PersonalAccessToken, level: Level) -> bool {
     (token.owner_uid == principal.user().uid && principal.may(Subject::Tokens, level))
         || principal.may(Subject::AdminTokens, level)
@@ -188,8 +189,8 @@ pub(in crate::api) async fn list_tokens(
 
 /// `GET /_api/v1/users/{user_uid}/tokens`: one page of that user's tokens:
 /// the owner's own with `account:read`, anyone's for an instance admin with
-/// `admin:read`. An unknown user is `not_found`; another user's tokens
-/// without `admin:read` are `forbidden`, since a user is no secret.
+/// `admin_tokens:read`. An unknown user is `not_found`; another user's tokens
+/// without `admin_tokens:read` are `forbidden`, since a user is no secret.
 pub(in crate::api) async fn list_user_tokens(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
@@ -203,7 +204,7 @@ pub(in crate::api) async fn list_user_tokens(
     if !own && !principal.may(Subject::AdminTokens, Level::Read) {
         return Err(forbidden(
             "another user's tokens are for instance admins",
-            "use an admin's token with `admin:read`",
+            "use an admin's token with `admin_tokens:read`, which `admin:read` includes",
         ));
     }
     let scope = format!("users.tokens:{}:{}", principal.token().uid, user.uid);
@@ -228,7 +229,7 @@ struct NoFields {}
 
 /// `DELETE /_api/v1/tokens/{token_uid}`: revokes it, as `/_account/pat`
 /// does, and answers it as it was. The owner's own with `account:write`,
-/// anyone's for an instance admin with `admin:write`. Revoking the calling
+/// anyone's for an instance admin with `admin_tokens:write`. Revoking the calling
 /// token is allowed, as `DELETE /tokens/self` is.
 pub(in crate::api) async fn revoke_token(
     State(ctx): State<Arc<AppContext>>,
@@ -242,7 +243,7 @@ pub(in crate::api) async fn revoke_token(
     let token = visible_token(&ctx, &principal, &uids).await?;
     if !may(&principal, &token, Level::Write) {
         return Err(forbidden(
-            "revoking this token needs `account:write`, or `admin:write` for another user's",
+            "revoking this token needs `account:write`, or `admin_tokens:write` for another user's",
             "use a token with the write scope",
         ));
     }
@@ -483,7 +484,7 @@ fn landed(outcome: EditOutcome) -> Result<Edited, ApiError> {
 
 /// The token to edit, if the request may edit it at all: the calling one, any
 /// of its owner's with `account:write`, and anyone's with an instance admin's
-/// `admin:write`.
+/// `admin_tokens:write`.
 async fn editable_token(
     ctx: &AppContext,
     principal: &ApiPrincipal,
@@ -498,7 +499,7 @@ async fn editable_token(
         Ok(token)
     } else {
         Err(forbidden(
-            "editing a token needs `account:write`, and another user's an instance admin's `admin:write`",
+            "editing a token needs `account:write`, and another user's an instance admin's `admin_tokens:write`",
             "the token's owner edits it on /_account/pat",
         ))
     }
@@ -509,7 +510,7 @@ async fn editable_token(
 /// calling token has to reach all that the other does, even to take from it or
 /// rename it, and to give it more, all it is left with, and last as long
 /// ([`TokenRefusal`]). It takes from itself with no particular scope, as it may
-/// revoke itself. An instance admin takes reach and time with `admin:write` from
+/// revoke itself. An instance admin takes reach and time with `admin_tokens:write` from
 /// anyone's that the calling token covers, and leaves its label to its owner.
 pub(in crate::api) async fn edit_token(
     State(ctx): State<Arc<AppContext>>,

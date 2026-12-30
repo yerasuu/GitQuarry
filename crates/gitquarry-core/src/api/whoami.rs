@@ -74,8 +74,14 @@ struct ScopeInfo<'a> {
 /// token can outlive its owner's access, or name a repo they never had access
 /// to, and the repo may have been renamed since. An unlisted repo needs a
 /// grant too, because its name is the only thing that keeps it from strangers.
+///
+/// An instance admin's `admin:read` always showed it. None of the permissions it
+/// stands for is about repos, so it takes all of them.
 async fn may_name(ctx: &AppContext, principal: &ApiPrincipal, config: &RepoConfig) -> anyhow::Result<bool> {
-    if config.visibility.is_listed() || principal.may(Subject::AdminTokens, Level::Read) {
+    let administers = [Subject::AdminUsers, Subject::AdminGroups, Subject::AdminTokens]
+        .into_iter()
+        .all(|subject| principal.may(subject, Level::Read));
+    if config.visibility.is_listed() || administers {
         return Ok(true);
     }
     let owner =

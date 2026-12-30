@@ -6,6 +6,8 @@ use super::{Access, Body, Content, Kind, Op, Param, Route, schemas};
 use crate::api::PREFIX;
 use crate::api::error::ErrorCode;
 use crate::api::idempotency::{KEY_TTL, MAX_KEY_LEN};
+use crate::auth::entities::{ApiGrant, ApiScope};
+use crate::auth::token_permissions::{CATALOGUE, Reach};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
@@ -23,8 +25,10 @@ answers `not_found`, never `forbidden`, so a token can't probe which repos exist
 lists the token's repos and what it may do on each.
 
 `account:read` and `account:write` reach the token owner's own account and tokens, and read their groups. Changing \
-a group or its members takes `groups:write`, which `account:write` doesn't include. `admin:read` and \
-`admin:write` reach every user, group and token, and only while the owner is an instance admin. A user, group or \
+a group or its members takes `groups:write`, which `account:write` doesn't include. `admin_users`, \
+`admin_groups` and `admin_tokens`, each with `:read` and `:write`, reach every user, group or token, each one \
+nothing of the other two, and only while the owner is an instance admin; `admin:read` and `admin:write` are the \
+three together. Reading the instance's audit log takes `admin_audit:read`, which neither includes. A user, group or \
 token the token can't see answers `not_found`.
 
 No token gives power: not who is an instance admin, nor a role above `developer` in a group, nor members of a \
@@ -129,9 +133,10 @@ fn operation(route: &Route, op: &Op, schemas: &Map<String, Value>) -> Value {
              and its owner's permission. A repo the token can't read is `not_found`; one it reads but can't do \
              this on, `forbidden`."
         ),
-        (Value::String(held), _) if matches!(op.access, Access::Held(_)) => {
-            format!("Needs the `{held}` permission, which no scope includes.")
-        }
+        (Value::String(held), _) if matches!(op.access, Access::Held(_)) => match scopes_with(held).as_slice() {
+            [] => format!("Needs the `{held}` permission, which no scope includes."),
+            scopes => format!("Needs the `{held}` permission, which {} includes.", scopes.join(" or ")),
+        },
         (Value::String(scope), _) => format!("Needs the `{scope}` scope."),
         _ if matches!(op.access, Access::WebOnly) => {
             "No token may do this, whatever its scopes: it always answers `forbidden`.".to_string()
@@ -171,6 +176,22 @@ fn operation(route: &Route, op: &Op, schemas: &Map<String, Value>) -> Value {
     }
     operation.insert("responses".into(), responses(op));
     Value::Object(operation)
+}
+
+/// The scopes that stand for the permission `name`, each in backquotes.
+fn scopes_with(name: &str) -> Vec<String> {
+    let Some(entry) = CATALOGUE.iter().find(|entry| entry.name == name) else {
+        return Vec::new();
+    };
+    let includes = |scope: &ApiScope| {
+        let grant = ApiGrant {
+            scopes: BTreeSet::from([*scope]),
+            ..ApiGrant::default()
+        };
+        Reach::from(&grant).holds(entry.subject, entry.level)
+    };
+    let scopes = ApiScope::ALL.into_iter().filter(includes);
+    scopes.map(|scope| format!("`{}`", scope.as_str())).collect()
 }
 
 fn parameter_ref(name: &str) -> Value {

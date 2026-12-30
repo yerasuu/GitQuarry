@@ -48,7 +48,7 @@ struct CreateBody {
 
 /// `POST /_api/v1/groups`: a group, its creator its first `owner`, as
 /// `/_groups` makes one. A top-level group is for an instance admin with
-/// `admin:write`; a subgroup for whoever runs the parent. A parent the
+/// `admin_groups:write`; a subgroup for whoever runs the parent. A parent the
 /// request can't see is `not_found`.
 pub(in crate::api) async fn create_group(
     State(ctx): State<Arc<AppContext>>,
@@ -73,7 +73,8 @@ pub(in crate::api) async fn create_group(
                 None => {
                     return Err(forbidden(
                         "creating a top-level group is for instance admins",
-                        "name a `parent` group you own, or use an admin's token with `admin:write`",
+                        "name a `parent` group you own, or use an admin's token with `admin_groups:write`, which \
+                         `admin:write` includes",
                     ));
                 }
             };
@@ -183,7 +184,7 @@ pub(super) async fn unchanged(
 
 /// `PATCH /_api/v1/groups/{group_uid}`: `description` for whoever runs the
 /// group, `storage_quota_bytes` (`null` clears it) for an instance admin
-/// with `admin:write` only, so an owner can't raise the allowance an admin
+/// with `admin_groups:write` only, so an owner can't raise the allowance an admin
 /// set for them.
 pub(in crate::api) async fn update_group(
     State(ctx): State<Arc<AppContext>>,
@@ -205,7 +206,7 @@ pub(in crate::api) async fn update_group(
             if body.storage_quota_bytes.is_some() && !principal.may(Subject::AdminGroups, Level::Write) {
                 return Err(forbidden(
                     "a group's storage quota is set by instance admins",
-                    "use an admin's token with `admin:write`",
+                    "use an admin's token with `admin_groups:write`, which `admin:write` includes",
                 ));
             }
             unchanged(ctx, headers, principal, &found, &if_match).await?;

@@ -46,8 +46,8 @@ fn within_reach(group: &Group, user_uid: &Uid) -> Result<(), ApiError> {
     Ok(())
 }
 
-/// The group, if its owner's token may change its members. `admin:write` isn't
-/// enough: it would open every repo of every group, which an admin's token
+/// The group, if its owner's token may change its members. `admin_groups:write`
+/// isn't enough: it would open every repo of every group, which an admin's token
 /// never reaches by itself.
 async fn managed(ctx: &AppContext, principal: &ApiPrincipal, uids: &PathUids) -> Result<Found, ApiError> {
     require_any(principal, Subject::Groups, Subject::AdminGroups, Level::Write)?;

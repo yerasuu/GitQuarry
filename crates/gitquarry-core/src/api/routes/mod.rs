@@ -100,8 +100,8 @@ enum Access {
     Token,
     /// `scope` on the token; no repo in the path caps it.
     Scope(ApiScope),
-    /// The permission of this name in `token_permissions::CATALOGUE`, which no
-    /// scope includes.
+    /// The permission of this name in `token_permissions::CATALOGUE`, alone or
+    /// within a scope that includes it.
     Held(&'static str),
     /// A token that may name the repos it makes (`adds_created`).
     AddsCreated,

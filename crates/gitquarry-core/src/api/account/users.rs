@@ -1,6 +1,6 @@
 //! `/_api/v1/users…`: look a user up (any `account:read` token, which sees
 //! the username only, as `/_profile/<name>` shows it), read and edit one's
-//! own account (`account:*`), and administer every account (`admin:*`,
+//! own account (`account:*`), and administer every account (`admin_users:*`,
 //! instance admins only) short of what `/_users` asks to confirm: no token
 //! gives an account a way in, touches who is an instance admin or deletes one.
 
@@ -36,7 +36,7 @@ use std::sync::Arc;
 pub(in crate::api) struct UserBody {
     username: String,
     /// `null` unless the request may see the account: its own owner's with
-    /// `account:read`, anyone's for an instance admin with `admin:read`.
+    /// `account:read`, anyone's for an instance admin with `admin_users:read`.
     account: Option<AccountBody>,
 }
 
@@ -143,8 +143,8 @@ fn username_filter(query: Option<&str>) -> Result<Option<String>, ApiError> {
 /// `GET /_api/v1/users[?username=]`: with `username`, a page holding that
 /// one user or none, which any `account:read` token may ask for; names that
 /// match nobody are limited per account ([`crate::auth::username_lookups`]),
-/// except for an instance admin with `admin:read`. Without it, one page of
-/// every user in username order, for an instance admin with `admin:read`.
+/// except for an instance admin with `admin_users:read`. Without it, one page of
+/// every user in username order, for an instance admin with `admin_users:read`.
 pub(in crate::api) async fn list_users(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
@@ -182,7 +182,8 @@ pub(in crate::api) async fn list_users(
     if !principal.may(Subject::AdminUsers, Level::Read) {
         return Err(forbidden(
             "listing every user is for instance admins",
-            "look one user up with `?username=`, or use an admin's token with `admin:read`",
+            "look one user up with `?username=`, or use an admin's token with `admin_users:read`, which `admin:read` \
+             includes",
         ));
     }
     let scope = format!("users.list:{}", principal.token().uid);
@@ -272,7 +273,7 @@ fn no_admin_flag() -> ApiError {
 /// `favorites_public`, as `/_account/appearance` and the favorites page set
 /// them) only on the owner's own account, with `account:write`;
 /// `storage_quota_bytes` (`null` clears it) only for an instance admin with
-/// `admin:write`, as `/_users` sets it.
+/// `admin_users:write`, as `/_users` sets it.
 pub(in crate::api) async fn update_user(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
@@ -288,7 +289,7 @@ pub(in crate::api) async fn update_user(
     if !own && !admin {
         return Err(forbidden(
             "another user's account is for instance admins",
-            "use an admin's token with `admin:write`",
+            "use an admin's token with `admin_users:write`, which `admin:write` includes",
         ));
     }
     let (ctx, principal, headers) = (&ctx, &principal, &headers);
@@ -307,7 +308,7 @@ pub(in crate::api) async fn update_user(
             if body.storage_quota_bytes.is_some() && !admin {
                 return Err(forbidden(
                     "`storage_quota_bytes` is for instance admins",
-                    "use an admin's token with `admin:write`",
+                    "use an admin's token with `admin_users:write`, which `admin:write` includes",
                 ));
             }
             let (current, etag) = stored(ctx, &target.username).await?;
@@ -380,7 +381,7 @@ fn taken() -> ApiError {
 }
 
 /// `POST /_api/v1/users`: a new account, as `/_users` adds one, for an
-/// instance admin with `admin:write`. Nobody can sign in to it until an admin
+/// instance admin with `admin_users:write`. Nobody can sign in to it until an admin
 /// gives it a password, a key or an email outside the API, and it is never an
 /// instance admin.
 pub(in crate::api) async fn create_user(
@@ -392,7 +393,7 @@ pub(in crate::api) async fn create_user(
     if !principal.may(Subject::AdminUsers, Level::Write) {
         return Err(forbidden(
             "creating a user is for instance admins",
-            "use an admin's token with `admin:write`",
+            "use an admin's token with `admin_users:write`, which `admin:write` includes",
         ));
     }
     let (ctx, principal, headers) = (&ctx, &principal, &headers);

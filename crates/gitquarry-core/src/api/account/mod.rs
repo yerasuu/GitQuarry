@@ -1,8 +1,10 @@
 //! `/_api/v1/users…`, `/_api/v1/groups…` and `/_api/v1/tokens…` (kb #439):
 //! the owner's own account through `account:*` scopes, running their groups
 //! through `groups:write`, which is apart from those, and instance
-//! administration through `admin:*` scopes held by an instance admin
-//! (`ApiPrincipal::may`). Every rule about who may do what is the
+//! administration through `admin_users:*`, `admin_groups:*` and
+//! `admin_tokens:*`, each over its own area and all of them only while an
+//! instance admin holds them (`ApiPrincipal::may`); `admin:*` stands for the
+//! three. Every rule about who may do what is the
 //! web UI's own (`auth::domain`, `auth::access`); this module only maps a
 //! token's scopes onto it, short of what the web asks to confirm: a role above
 //! developer, who is an instance admin, deleting a user or a group.

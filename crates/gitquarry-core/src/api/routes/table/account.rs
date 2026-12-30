@@ -3,7 +3,7 @@ use crate::api::account;
 use crate::api::routes::Access::{Held, Scope};
 use crate::api::routes::Kind::Text;
 use crate::api::routes::{Answer, Body, Op, Param, Route};
-use crate::auth::entities::ApiScope::{AccountRead, AccountWrite, AdminWrite};
+use crate::auth::entities::ApiScope::{AccountRead, AccountWrite};
 
 const USERS_QUERY: &[Param] = &[
     Param::optional(
@@ -35,19 +35,19 @@ pub(super) fn user_routes() -> Vec<Route> {
                         "List users, or find one by username",
                         "With `username`, a page holding that user or none, for any `account:read` token: a \
                          username is public. Without it, every user in username order, for an instance admin \
-                         with `admin:read`.",
+                         with `admin_users:read`.",
                     )
                     .needs(Scope(AccountRead))
                     .query(USERS_QUERY),
                 Op::post("create_user", account::create_user, Answer::json("User").created())
                     .doc(
                         "Create a user",
-                        "For an instance admin with `admin:write`, as `/_users` adds one. Nobody can \
+                        "For an instance admin with `admin_users:write`, as `/_users` adds one. Nobody can \
                          sign in to the account until an admin gives it a password, a key or an email on \
                          `/_users`, or makes it an instance admin there: a token can't, and `email`, \
                          `pubkey` or `is_admin` here is `forbidden`.",
                     )
-                    .needs(Scope(AdminWrite))
+                    .needs(Held("admin_users:write"))
                     .body(Body::Json("UserCreate")),
             ],
         ),
@@ -59,14 +59,14 @@ pub(super) fn user_routes() -> Vec<Route> {
                     .doc(
                         "View a user",
                         "`account` (email, roles, preferences; never a secret) is filled for the token \
-                         owner's own account and for an instance admin with `admin:read`, `null` otherwise.",
+                         owner's own account and for an instance admin with `admin_users:read`, `null` otherwise.",
                     )
                     .needs(Scope(AccountRead)),
                 Op::patch("update_user", account::update_user, Answer::json("User").etag())
                     .doc(
                         "Edit a user",
                         "The owner's own preferences with `account:write`; `storage_quota_bytes` for an \
-                         instance admin with `admin:write`. No token changes who is an instance admin: \
+                         instance admin with `admin_users:write`. No token changes who is an instance admin: \
                          `is_admin` is `forbidden`, and an admin changes it on `/_users`.",
                     )
                     .needs(Scope(AccountWrite))
@@ -86,7 +86,7 @@ pub(super) fn user_routes() -> Vec<Route> {
                     .doc(
                         "List a user's tokens",
                         "The owner's own with `account:read`, anyone's for an instance admin with \
-                         `admin:read`. Never a secret or a hash.",
+                         `admin_tokens:read`. Never a secret or a hash.",
                     )
                     .needs(Scope(AccountRead))
                     .query(PAGE_QUERY),
@@ -105,7 +105,7 @@ pub(super) fn group_routes() -> Vec<Route> {
                     .doc(
                         "List the groups the token sees",
                         "The groups the owner belongs to and their subgroups, by path; every group for an \
-                         instance admin with `admin:read`.",
+                         instance admin with `admin_groups:read`.",
                     )
                     .needs(Scope(AccountRead))
                     .query(GROUPS_QUERY),
@@ -113,7 +113,7 @@ pub(super) fn group_routes() -> Vec<Route> {
                     .doc(
                         "Create a group",
                         "Its creator becomes its first `owner`. A subgroup of a `parent` the owner runs, with \
-                         `groups:write`; a top-level group only for an instance admin with `admin:write`.",
+                         `groups:write`; a top-level group only for an instance admin with `admin_groups:write`.",
                     )
                     .needs(Held("groups:write"))
                     .body(Body::Json("GroupCreate")),
@@ -134,16 +134,16 @@ pub(super) fn group_routes() -> Vec<Route> {
                     .doc(
                         "Edit a group",
                         "`description` for an `owner` of the group or an ancestor, with `groups:write`, \
-                         or an instance admin with `admin:write`; `storage_quota_bytes` only for an instance admin with `admin:write`.",
+                         or an instance admin with `admin_groups:write`; `storage_quota_bytes` only for the \
+                         latter.",
                     )
                     .needs(Held("groups:write"))
                     .body(Body::Json("GroupUpdate"))
                     .if_match(),
-                Op::refused_delete("delete_group", account::delete_group)
-                    .doc(
-                        "Delete a group",
-                        "An instance admin deletes one on `/_groups`, confirming who they are.",
-                    ),
+                Op::refused_delete("delete_group", account::delete_group).doc(
+                    "Delete a group",
+                    "An instance admin deletes one on `/_groups`, confirming who they are.",
+                ),
             ],
         ),
         Route::new(
@@ -153,7 +153,7 @@ pub(super) fn group_routes() -> Vec<Route> {
                 Op::post("add_group_member", account::add_member, Answer::json("Group"))
                     .doc(
                         "Add a member, or set a member's role",
-                        "For an `owner` of the group or an ancestor, with `groups:write`; `admin:write` \
+                        "For an `owner` of the group or an ancestor, with `groups:write`; `admin_groups:write` \
                          doesn't do it. No token gives a role above `developer` or changes a member who has \
                          one: that is `forbidden`, and an owner or an instance admin does it on `/_groups`.",
                     )
@@ -210,7 +210,7 @@ pub(super) fn token_uid_routes() -> Vec<Route> {
                     .doc(
                         "View a token",
                         "One of the owner's tokens; another user's is `not_found` but for an instance admin \
-                         with `admin:read`.",
+                         with `admin_tokens:read`.",
                     )
                     .needs(Scope(AccountRead)),
                 Op::patch("update_token", account::edit_token, Answer::json("Token").etag())
@@ -220,8 +220,8 @@ pub(super) fn token_uid_routes() -> Vec<Route> {
                          ceiling and path the other has, so never a git token. It gets more scopes, repos, paths, \
                          time or a higher ceiling only if this token also has all that it ends up with and expires \
                          no sooner, and then no token renews it past this one's expiry; no token gives itself more, and this one takes from itself with no scope. An \
-                         instance admin with `admin:write` takes access or time from anyone's that this token \
-                         covers. Anything else is `forbidden`, as is an expired token: the owner edits the rest on \
+                         instance admin with `admin_tokens:write` takes access or time from anyone's that this \
+                         token covers. Anything else is `forbidden`, as is an expired token: the owner edits the rest on \
                          `/_account/pat`.",
                     )
                     .needs(Scope(AccountWrite))
@@ -231,7 +231,7 @@ pub(super) fn token_uid_routes() -> Vec<Route> {
                     .doc(
                         "Revoke a token",
                         "One of the owner's own with `account:write`, anyone's for an instance admin with \
-                         `admin:write`; answers it as it was.",
+                         `admin_tokens:write`; answers it as it was.",
                     )
                     .needs(Scope(AccountWrite))
                     .if_match(),
