@@ -214,13 +214,23 @@ impl Server {
     /// [`Self::token_with`] `contents:write` over [`REPO`], that creates and
     /// deletes its branches and tags too.
     pub async fn refs_token(&self) -> String {
+        self.writer_with(Subject::Refs).await
+    }
+
+    /// [`Self::token_with`] `contents:write` over [`REPO`], that changes its rules
+    /// too.
+    pub async fn rules_token(&self) -> String {
+        self.writer_with(Subject::Rules).await
+    }
+
+    async fn writer_with(&self, subject: Subject) -> String {
         let repo = self.ctx.resolve_repo(REPO).await.unwrap().unwrap().uid;
         let writer = ApiGrant {
             scopes: [ApiScope::RepoWrite].into(),
             ..ApiGrant::default()
         };
         let mut grant = writer.translated().into_owned();
-        grant.permissions.insert(Subject::Refs, Level::Write);
+        grant.permissions.insert(subject, Level::Write);
         self.granted_over("alice", BTreeMap::from([(repo, Permission::Owner)]), grant)
             .await
     }
