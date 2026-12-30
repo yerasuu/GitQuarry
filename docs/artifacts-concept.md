@@ -33,7 +33,7 @@ API client ──/_api/v1/packages/...──> core (api::packages) ──DELETE 
 | Config | `gitquarry-artifacts.toml` (`gitquarry-artifacts.toml.example`) | Resolved `GITQUARRY_ARTIFACTS_CONFIG` > cwd > git root > user config dir; never merged with another file. Storage keys, `passphrase` (the bucket's), `listen` (must be loopback), `core_internal_url`, `internal_token`, and the limits below. |
 | Core side of the link | `[artifacts]` in `gitquarry.toml` (`config::ArtifactsSection`) | `internal_bind`, `internal_token`, `artifacts_url`. Absent means off: `/_packages/*` answers 503 `artifacts_unavailable`. |
 | Public surface | `gitquarry-webui` `webui::artifacts_proxy` | `/_packages/{*rest}` on the one public port; authenticates, drops client copies of the identity headers, forwards segment by segment (`webui::loopback_url`), streams bodies both ways with a 300 s idle timeout. |
-| Permission lookup | `gitquarry-core` `artifacts_api` | `POST /_internal/artifacts/namespace-permission` answers yes or no through `access::effective_namespace_permission_for_user`; artifacts never sees a user's permission. |
+| Permission lookup | `gitquarry-core` `artifacts_api` | `POST /_internal/artifacts/namespace-permission` answers yes or no through `access::effective_namespace_permission_for_user` and, for a request with an API token, by what that token holds on packages there now; artifacts never sees either. |
 | Deletes over the API | `gitquarry-core` `api::packages` | `DELETE /_api/v1/packages/...` checks `packages:write` and calls artifacts' `DELETE /_internal/packages/{format}/{name}[/versions/{version}]`, which the public proxy never forwards to. |
 | Audit of deletes | `gitquarry-core` `artifacts_api` | `POST /_internal/artifacts/package-removal`: artifacts reports what it deleted, a delete that failed part-way included, and core writes the instance's audit trail. |
 | Wire types | `gitquarry-wire::artifacts` | `NamespaceOwner`, `PermissionLevel`, request and response of the permission call, `PackageRemoval`, `PackageRemovalReport`, and the header names. |
@@ -41,7 +41,9 @@ API client ──/_api/v1/packages/...──> core (api::packages) ──DELETE 
 Artifacts opens no public port and authenticates nobody itself: it trusts the
 identity headers only on a request that carries the internal token
 (`web` module doc). The headers are `x-gitquarry-caller` (username; absent is
-anonymous), `x-gitquarry-owner` (`user:<uid>` or `group:<uid>`),
+anonymous), `x-gitquarry-caller-token` (the uid of the API token; absent for a
+session; sent back to core with each permission question, which judges the token
+as it is stored then), `x-gitquarry-owner` (`user:<uid>` or `group:<uid>`),
 `x-gitquarry-namespace` (the namespace's name, canonically percent-encoded;
 required on publishes) and `x-gitquarry-npm-registry-url` (base for tarball
 URLs). Core and artifacts must run the same release.
@@ -112,13 +114,15 @@ formats with `DELETE /_api/v1/packages/<namespace>/<format>/<name>` and
   browser session counts when the request has no `Authorization`. Basic
   credentials are not taken.
 - Effective permission is the lower of the token's ceiling
-  (`ApiPrincipal::packages_ceiling`) and the owner's own tier over the
-  namespace: `Reporter` to download, `Developer` to publish, `Maintainer` to
+  over the
+  namespace (`ApiPrincipal::packages_ceiling_in`, by its `packages_in`) and the
+  owner's own tier over it: `Reporter` to download, `Developer` to publish, `Maintainer` to
   delete. Deleting asks for more than publishing because it can't be undone,
   takes versions other members published, and can give the name away. The
   token still needs only `packages:write`, the highest `packages:*` scope. A
   package, version or namespace that doesn't exist and one the caller can't
-  read answer a delete with the same 404. A user is `Owner`
+  read answer a delete with the same 404. A namespace the token doesn't reach
+  answers every request as one that doesn't exist. A user is `Owner`
   of their own namespace; over a group, the highest role in its ancestor chain.
   There is no default-permission fallback and no admin bypass.
 - A package belongs to the namespace (a user or a group, `OwnerRef`), not to a

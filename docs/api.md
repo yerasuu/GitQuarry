@@ -51,7 +51,7 @@ answer has them as `permissions`, `{"contents": "write", "issues": "read"}` bein
 | `fork:write` | Forking, with `contents:read` |
 | `settings:write` | The repo's description, making it private and archiving it |
 | `repo:create` | [Creating repos](#creating-repos) |
-| `packages:read`, `packages:write` | Packages of the owner's namespaces |
+| `packages:read`, `packages:write` | [Packages](#packages) of the owner's namespaces, or of some of them |
 | `profile:read`, `profile:write` | The owner's own account |
 | `tokens:read`, `tokens:write` | The owner's own tokens |
 | `groups:read`, `groups:write` | The groups the owner is in; [managing them](#managing-groups) |
@@ -289,6 +289,31 @@ follows is how a token that has one behaves.
   one later, the place decides: the whole repo, at the place's ceiling, until it
   leaves.
 
+### Packages
+
+`packages:read` downloads from the registry (`/_packages/*`), and `packages:write`
+publishes and deletes too. `packages_in` says in which namespaces:
+
+- `{"listed": [uid...]}` keeps the token to those, up to 32: groups its owner is a
+  member of, each with the groups inside it, and the owner's own uid for their
+  personal namespace. In any other, reading, publishing and deleting are answered as
+  in a namespace that doesn't exist.
+- `"own"` is every namespace the owner reaches, groups they join later included.
+
+A new token has to say which: the page and `gitquarry token create` ask for it
+(`--packages-in`, or `--packages-anywhere`). Either way the token does no more than its
+owner can there at that moment: reporter to download, developer to publish, maintainer
+to delete. A listed namespace is the group or account itself, not its name: a new group
+with the name of a deleted one is not in the list. A publish whose token is
+revoked or loses the namespace before it finishes is refused.
+
+A token made before `packages_in` existed, or given its permission by the older scope
+names through the API, has `"own"`, and nothing narrows it by itself: with
+`packages:write` it still publishes in every namespace where its owner is a developer,
+and deletes where they are a maintainer. `gitquarry token list` and
+`GET /_api/v1/tokens` show which ones have it. To keep one to some namespaces,
+[edit it](#editing-a-token); its secret stays the same.
+
 ### Editing a token
 
 A token's label, repos, paths, permissions and expiry can be changed without making
@@ -312,7 +337,7 @@ another, even to take from it or only to rename it, when it has every permission
 repo, ceiling and path the other has, and is `forbidden` otherwise. An API token
 never covers a git token, so neither the API nor `gq` narrows, shortens or
 renames one: do it on `/_account/pat` or with `gitquarry token edit`. A repo or
-subgroup inside a group the calling token covers counts as its own; a whole group
+subgroup inside a group the calling token covers counts as its own, for its packages too; a whole group
 never does because its repos are named one by one. Revoking
 doesn't take covering: `tokens:write` revokes any token of yours, and
 `admin_tokens:write` anyone's.
@@ -337,8 +362,8 @@ calling token covers it as above; one it doesn't, it can revoke. In a
   Refused for a git token.
 - `create_in`, `groups` and `packages_in`, as an answer has them: where `repo:create`,
   `groups` and `packages` are held, needed when the token gets the permission.
-  `packages_in` is only `"own"` for now, and `"instance"` in `create_in` only for the
-  token of an instance admin. `adds_created` is `true` or `false`.
+  `packages_in` [names](#packages) groups its owner is in and the owner themselves.
+  `"instance"` in `create_in` is only for the token of an instance admin. `adds_created` is `true` or `false`.
 - `repos`, each `{"repo_uid", "ceiling", "paths"}`: without `paths` it keeps the list it
   has, and `null` is the whole repo.
 - `namespaces`, each `{"uid", "ceiling"}`: the [places](#groups-and-personal-namespaces)
@@ -451,12 +476,12 @@ Packages of the registry, on an instance with `[artifacts]`:
 
 `{namespace}` is a username or a group path and `{format}` is `raw` or `npm`;
 each is one path segment, so `team/sub` is sent as `team%2Fsub` and
-`@alice/pad` as `@alice%2Fpad`. Both need `packages:write` and a token owner
+`@alice/pad` as `@alice%2Fpad`. Both need `packages:write` [in that namespace](#packages) and a token owner
 who is at least a maintainer of the namespace, and can't be undone. The answer
 is `{format, name, versions, package_removed, freed_bytes}`: the versions
 deleted, and what the namespace's quota usage went down by (`null` in a dry
-run). A package, version or namespace that is missing and one the owner can't
-read are the same `not_found`. If a package's delete fails part-way, the
+run). A package, version or namespace that is missing, one the owner can't
+read and one the token doesn't reach are the same `not_found`. If a package's delete fails part-way, the
 package takes no publish until the delete is sent again and finishes. After `artifacts_unreachable` the delete may
 still be running: a dry run shows what is left.
 
@@ -935,7 +960,8 @@ budget. If that client address is past `[api] failed_auth_per_minute`, its
 Naming accounts that don't exist has a limit of its own, per account and
 shared by its tokens and its web session: past 10 such names in a minute,
 `GET /_api/v1/users?username=` and `/_packages/<namespace>/…` answer
-`rate_limited` for every name, existing ones included, until the
+`rate_limited` for every name, existing ones included (for `/_packages`, a namespace the
+token doesn't reach counts as one that doesn't exist), until the
 `Retry-After` they carry, and the web forms that grant a repo permission or
 add a group member refuse alike. Names that exist never count, and an instance
 admin (over the API, with `admin_users:read`) is not limited in the user lookup or

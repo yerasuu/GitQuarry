@@ -169,7 +169,8 @@ v0.9.0 has to declare `stop-the-world` against v0.8.0: it stores API tokens in a
 form that 0.8.0 reads as having no permissions and destroys when the token is
 used. The reader floor stops 0.8.0 from starting on such a bucket, not a process
 of it that was already running. The loopback contract with the modules changed
-too (`WIRE_PROTOCOL_VERSION` 3), so a module of 0.8.0 is refused. `PREVIOUS_RELEASE_REVISION` goes to 4 when that
+too (`WIRE_PROTOCOL_VERSION` 3; `gitquarry-artifacts` sends core the uid of the
+API token with every permission question), so a module of 0.8.0 is refused. `PREVIOUS_RELEASE_REVISION` goes to 4 when that
 release is cut.
 
 ## `gitquarry release-compat`

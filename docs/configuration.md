@@ -389,7 +389,8 @@ nested group's `/` written `%2F`) and `<format>` is `raw` or `npm`:
 
 Authenticate with an API personal access token from `/_account/pat` (kind
 "API") holding `packages:read` (download) or `packages:write` (publish, delete), sent
-as `Authorization: Bearer`; such a token needs no repo. API tokens carry
+as `Authorization: Bearer`; such a token needs no repo, and says [in which
+namespaces](api.md#packages) it holds them. API tokens carry
 scopes (`repo:read`, `repo:write`, `repo:merge`, `repo:admin`, `repo:create`, `tracker:read`,
 `tracker:write`, `packages:read`, `packages:write`, `account:read`,
 `account:write`, `admin:read`, `admin:write`) and may confine a repo to
