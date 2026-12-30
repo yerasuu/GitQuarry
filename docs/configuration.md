@@ -11,6 +11,7 @@ user-global path.
 ```toml
 allow_push_create = true   # off by default: pushing an unknown repo fails
 push_create_visibility = "private"   # of the repos it creates: private | limited | unlisted | public
+max_repos_per_account = 0  # most repos a user, or a top-level group with its subgroups, may have; 0 = no limit
 shutdown_grace_secs = 120  # SIGTERM drain, 1 to 3600 seconds (--shutdown-grace overrides)
 shutdown_unready_secs = 5  # unready phase before the drain, 0 to 300 seconds (--shutdown-unready overrides)
 
@@ -80,6 +81,28 @@ no more open than the moved one either, even if that one was deleted since
 (`limited` and `unlisted` together give `private`). Repos that exist are not
 changed by these keys. Both can be given as `GITQUARRY__ALLOW_PUSH_CREATE` and
 `GITQUARRY__PUSH_CREATE_VISIBILITY` or with `--set`; any other visibility stops startup.
+
+`max_repos_per_account` (`GITQUARRY__MAX_REPOS_PER_ACCOUNT`, `--set`) limits how
+many repos an account may have, whichever way it gets them: the web, the API,
+`gq`, a token with `repo:create`, a fork (from a peer too), a template, an ssh
+push or a move from another account. There is no limit unless it is set to 1 or
+more.
+
+- An account is a user, or a top-level group with all its subgroups. A repo
+  counts for the account whose name its path starts with, whoever created it, so
+  one in a group never counts for a person. Only instance admins create
+  top-level groups, and subgroups share the group's limit. Repos with no
+  namespace share one limit.
+- Deleted repos count until they are purged, 30 days later or when an instance
+  admin does it before. Restoring one is therefore never refused.
+- Instance admins have no limit, wherever they create or move a repo, and
+  neither do the operator's commands (`gitquarry repo create`, `repo move`,
+  `restore`). What they create counts for the account like any other.
+- Repos beyond a limit set later stay as they are; the account gets no more
+  until it is under it.
+- Creations at once never add up to more than the limit, also with two servers on
+  the same bucket, as long as both have the key: during a blue/green deploy that
+  introduces it, the old one doesn't. One cut by a crash may count for up to a day.
 
 Repo webhooks are delivered from the server itself, so a destination is
 checked before any request leaves: `https://` only (`http://` with
