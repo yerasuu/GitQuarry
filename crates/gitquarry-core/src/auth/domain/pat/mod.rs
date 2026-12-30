@@ -459,6 +459,9 @@ fn names_what_it_makes(grant: &ApiGrant) -> bool {
 /// hold only non-root paths `validate::validate_tree_path` accepts: a path is matched against request paths by whole segments, so
 /// anything else would either never match or match more than it says.
 ///
+/// For an owner who isn't an instance admin, `repo:admin` comes without the
+/// creation of repos it says for anybody ([`CreateIn::Instance`]).
+///
 /// # Errors
 ///
 /// An invalid label or path, a [`GrantError`] or a [`LifetimeError`];
@@ -500,7 +503,7 @@ pub async fn create_over(
 
     let secret = access::generate_secret();
     let now = unix_secs();
-    let token = PersonalAccessToken {
+    let mut token = PersonalAccessToken {
         uid: Uid::new(),
         owner_uid: owner_uid.clone(),
         label: label.to_string(),
@@ -514,6 +517,10 @@ pub async fn create_over(
         api: api.map(|grant| grant.translated().into_owned()),
         namespaces: selection.namespaces,
     };
+    // Or it would start to create anywhere, unseen, the day its owner was made an admin.
+    if owner::creates_anywhere(&token) && !owner::is_admin(ctx, owner_uid).await? {
+        owner::drop_inert_creation(&token.clone(), &mut token);
+    }
     if let Some(refused) = places::refusal(ctx, None, &token).await? {
         return Err(refused.into());
     }
