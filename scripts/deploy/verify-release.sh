@@ -5,7 +5,10 @@
 # was built from. See docs/release-signing.md for the trust model.
 #
 # usage: verify-release.sh --release-dir DIR --tag vX.Y.Z --repo GITDIR
-#                          --signers FILE
+#                          --signers FILE [--component server|gq]
+#
+# --component gq checks a dir with every `gq-*` file of the release against
+# gq-SHA256SUMS, which the owner signs apart; it has no provenance record.
 #
 # Exit codes: 0 every check passed (one `verify-release: OK` line on stdout),
 # 1 a check failed (one `verify-release: FAIL reason` line on stderr, the
@@ -24,10 +27,12 @@ RELEASE_DIR=
 TAG=
 REPO=
 SIGNERS=
+COMPONENT=server
 
 usage() {
     cat >&2 <<'USAGE'
 usage: verify-release.sh --release-dir DIR --tag vX.Y.Z --repo GITDIR --signers FILE
+                         [--component server|gq]
 USAGE
     exit 2
 }
@@ -44,13 +49,14 @@ fail() {
 
 while [ $# -gt 0 ]; do
     case "$1" in
-    --release-dir | --tag | --repo | --signers)
+    --release-dir | --tag | --repo | --signers | --component)
         [ $# -ge 2 ] || die_usage "$1 needs a value"
         case "$1" in
         --release-dir) RELEASE_DIR=$2 ;;
         --tag) TAG=$2 ;;
         --repo) REPO=$2 ;;
         --signers) SIGNERS=$2 ;;
+        --component) COMPONENT=$2 ;;
         esac
         shift 2
         ;;
@@ -68,6 +74,10 @@ v[0-9]*.[0-9]*.[0-9]*) ;;
 esac
 case "${TAG#v}" in
 *[!0-9.]* | *..* | .* | *.) die_usage "--tag must be vMAJOR.MINOR.PATCH" ;;
+esac
+case "$COMPONENT" in
+server | gq) ;;
+*) die_usage "--component must be server or gq" ;;
 esac
 [ -d "$RELEASE_DIR" ] || die_usage "--release-dir is not a directory"
 [ -r "$SIGNERS" ] && [ -s "$SIGNERS" ] || die_usage "--signers is not a readable, non-empty file"
@@ -91,9 +101,16 @@ fi
 
 # The namespace carries the version, so a signature the owner made for one
 # release never verifies as another's. git signs tags in the `git` one.
-NAMESPACE="gitquarry-release-$TAG"
-SUMS=$RELEASE_DIR/SHA256SUMS
-SIG=$RELEASE_DIR/SHA256SUMS.sig
+# gq's differs from the server's, so neither list passes for the other's.
+if [ "$COMPONENT" = gq ]; then
+    SUMS_NAME=gq-SHA256SUMS
+    NAMESPACE=gitquarry-release-$TAG-gq
+else
+    SUMS_NAME=SHA256SUMS
+    NAMESPACE=gitquarry-release-$TAG
+fi
+SUMS=$RELEASE_DIR/$SUMS_NAME
+SIG=$SUMS.sig
 PROVENANCE_NAME=provenance.txt
 
 # Neither the caller's git config nor the repo's may choose the verifier
@@ -124,11 +141,11 @@ git -C "$REPO" -c gpg.format=ssh -c gpg.ssh.program=ssh-keygen -c gpg.ssh.allowe
     fail "tag $TAG signature is not from a key in the signers list"
 TAG_COMMIT=$(git -C "$REPO" rev-parse -q --verify "refs/tags/$TAG^{commit}") || fail "tag $TAG does not point at a commit"
 
-# (b) SHA256SUMS signed by a listed signer in this version's namespace.
-[ -f "$SUMS" ] || fail "SHA256SUMS missing"
-[ -f "$SIG" ] || fail "SHA256SUMS.sig missing"
+# (b) $SUMS_NAME signed by a listed signer in this version's namespace.
+[ -f "$SUMS" ] || fail "$SUMS_NAME missing"
+[ -f "$SIG" ] || fail "$SUMS_NAME.sig missing"
 ssh-keygen -Y find-principals -s "$SIG" -f "$SIGNERS" >"$TMP/principals" 2>/dev/null ||
-    fail "SHA256SUMS signature is not from a key in the signers list"
+    fail "$SUMS_NAME signature is not from a key in the signers list"
 VERIFIED=0
 while read -r principal; do
     [ -n "$principal" ] || continue
@@ -137,7 +154,7 @@ while read -r principal; do
         break
     fi
 done <"$TMP/principals"
-[ "$VERIFIED" = 1 ] || fail "SHA256SUMS signature does not verify for $TAG (altered, or signed for another version)"
+[ "$VERIFIED" = 1 ] || fail "$SUMS_NAME signature does not verify for $TAG (altered, or signed for another version)"
 
 # (c) Every file the sums list matches, and nothing else is in the dir: a
 # deploy only ever uses files this run vouched for.
@@ -156,24 +173,29 @@ awk -v tmp="$TMP" '
         seen[name] = 1
         print hash " " name
     }
-' "$SUMS" >"$TMP/sums" || fail "SHA256SUMS: $(cat "$TMP/awkerr")"
-[ -s "$TMP/sums" ] || fail "SHA256SUMS lists no file"
+' "$SUMS" >"$TMP/sums" || fail "$SUMS_NAME: $(cat "$TMP/awkerr")"
+[ -s "$TMP/sums" ] || fail "$SUMS_NAME lists no file"
 while read -r want name; do
-    [ -f "$RELEASE_DIR/$name" ] && [ ! -L "$RELEASE_DIR/$name" ] || fail "$name listed in SHA256SUMS but missing"
-    [ "$(sha256 "$RELEASE_DIR/$name")" = "$want" ] || fail "$name does not match its SHA256SUMS entry"
+    [ -f "$RELEASE_DIR/$name" ] && [ ! -L "$RELEASE_DIR/$name" ] || fail "$name listed in $SUMS_NAME but missing"
+    [ "$(sha256 "$RELEASE_DIR/$name")" = "$want" ] || fail "$name does not match its $SUMS_NAME entry"
 done <"$TMP/sums"
 for path in "$RELEASE_DIR"/* "$RELEASE_DIR"/.[!.]*; do
     [ -e "$path" ] || [ -L "$path" ] || continue
     name=${path##*/}
     case "$name" in
-    SHA256SUMS | SHA256SUMS.sig) continue ;;
+    "$SUMS_NAME" | "$SUMS_NAME.sig") continue ;;
     esac
-    cut -d' ' -f2- "$TMP/sums" | grep -qxF "$name" || fail "$name is in the release dir but not in SHA256SUMS"
+    cut -d' ' -f2- "$TMP/sums" | grep -qxF "$name" || fail "$name is in the release dir but not in $SUMS_NAME"
 done
+
+if [ "$COMPONENT" = gq ]; then
+    printf 'verify-release: OK %s commit %s\n' "$TAG" "$TAG_COMMIT"
+    exit 0
+fi
 
 # The provenance record is covered by the sums, so from here on it is the
 # owner's word: same tag, and the tag points at the commit it was built from.
-cut -d' ' -f2- "$TMP/sums" | grep -qxF "$PROVENANCE_NAME" || fail "$PROVENANCE_NAME not listed in SHA256SUMS"
+cut -d' ' -f2- "$TMP/sums" | grep -qxF "$PROVENANCE_NAME" || fail "$PROVENANCE_NAME not listed in $SUMS_NAME"
 for key in format tag commit; do
     [ "$(grep -c "^$key: " "$RELEASE_DIR/$PROVENANCE_NAME" || true)" = 1 ] ||
         fail "$PROVENANCE_NAME must have exactly one $key line"

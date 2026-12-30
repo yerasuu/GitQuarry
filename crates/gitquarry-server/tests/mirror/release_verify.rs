@@ -173,6 +173,48 @@ impl Fixture {
         self.run(cmd)
     }
 
+    /// What gq-release.yml publishes: tarballs and `gq-SHA256SUMS`, no
+    /// provenance record.
+    fn build_gq(&self, name: &str) -> PathBuf {
+        let release = self.dir.path().join(name);
+        std::fs::create_dir(&release).unwrap();
+        for target in ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu"] {
+            std::fs::write(release.join(format!("gq-1.0.0-{target}.tar.gz")), target).unwrap();
+        }
+        self.ci_sums(&release, "gq-SHA256SUMS", "./gq-*.tar.gz");
+        release
+    }
+
+    /// The `Checksums` step of the release workflows, over `globs`.
+    fn ci_sums(&self, release: &Path, sums: &str, globs: &str) {
+        let mut cmd = self.command("sh");
+        cmd.current_dir(release)
+            .arg("-c")
+            .arg(format!("sha256sum {globs} | sed 's# \\./# #' > {sums}"));
+        let run = self.run(cmd);
+        assert_eq!(run.code, Some(0), "{}", run.stderr);
+    }
+
+    fn sign_gq(&self, release: &Path) -> Run {
+        self.gq_script("sign-release.sh", release, &["--key", self.owner.to_str().unwrap()])
+    }
+
+    fn verify_gq(&self, release: &Path) -> Run {
+        self.gq_script("verify-release.sh", release, &[])
+    }
+
+    fn gq_script(&self, script: &str, release: &Path, extra: &[&str]) -> Run {
+        let mut cmd = self.script(script);
+        cmd.args(["--component", "gq", "--tag", "v1.0.0", "--release-dir"])
+            .arg(release)
+            .arg("--repo")
+            .arg(&self.repo)
+            .arg("--signers")
+            .arg(&self.signers)
+            .args(extra);
+        self.run(cmd)
+    }
+
     fn verify(&self, release: &Path, tag: &str) -> Run {
         let mut cmd = self.script("verify-release.sh");
         cmd.arg("--release-dir")
@@ -347,6 +389,101 @@ fn a_tag_pointing_at_another_commit_than_the_build_is_rejected() {
         &f.verify(&release, "v1.0.0"),
         &format!("tag v1.0.0 points at {tagged}, provenance records {built}"),
     );
+}
+
+#[test]
+fn the_server_is_signed_as_ci_published_it_and_without_gq() {
+    if !tools_available() {
+        return;
+    }
+    let f = Fixture::new();
+    f.commit("lock 1");
+    f.tag("v1.0.0", Some(&f.owner));
+    let release = f.build("release", "v1.0.0");
+    std::fs::write(release.join("a.sbom.spdx.json"), "{}").unwrap();
+    // CI's order isn't alphabetical, and the owner adds provenance.txt later.
+    f.ci_sums(&release, "SHA256SUMS", "./gitquarry ./a.sbom.spdx.json");
+
+    let gq = release.join("gq-1.0.0-x86_64-unknown-linux-gnu.tar.gz");
+    std::fs::write(&gq, b"gq").unwrap();
+    let mixed = f.sign(&release, "v1.0.0", &f.owner);
+    assert_eq!(mixed.code, Some(1), "{}", mixed.stdout);
+    assert!(mixed.stderr.contains("--component gq"), "{}", mixed.stderr);
+    assert!(!release.join("SHA256SUMS.sig").exists());
+
+    std::fs::remove_file(&gq).unwrap();
+    let signed = f.sign(&release, "v1.0.0", &f.owner);
+    assert_eq!(signed.code, Some(0), "{}", signed.stderr);
+    assert!(
+        signed.stderr.contains("gq-* files are NOT covered"),
+        "{}",
+        signed.stderr
+    );
+}
+
+#[test]
+fn gq_is_signed_apart_and_its_documented_check_accepts_it() {
+    if !tools_available() {
+        return;
+    }
+    let f = Fixture::new();
+    f.commit("lock 1");
+    f.tag("v1.0.0", Some(&f.owner));
+    let gq = f.build_gq("gq");
+    let published = std::fs::read(gq.join("gq-SHA256SUMS")).unwrap();
+    let signed = f.sign_gq(&gq);
+    assert_eq!(signed.code, Some(0), "{}", signed.stderr);
+    assert_eq!(std::fs::read(gq.join("gq-SHA256SUMS")).unwrap(), published);
+    assert_eq!(f.verify_gq(&gq).code, Some(0));
+
+    // docs/cli.md: what a user without the repo runs.
+    let check = |namespace: &str| {
+        let mut cmd = f.command("ssh-keygen");
+        cmd.args(["-Y", "verify", "-I", "owner@test", "-n", namespace, "-f"])
+            .arg(&f.signers)
+            .arg("-s")
+            .arg(gq.join("gq-SHA256SUMS.sig"))
+            .stdin(std::fs::File::open(gq.join("gq-SHA256SUMS")).unwrap());
+        f.run(cmd).code
+    };
+    assert_eq!(check("gitquarry-release-v1.0.0-gq"), Some(0));
+    assert_ne!(check("gitquarry-release-v1.0.0"), Some(0));
+    assert_ne!(check("gitquarry-release-v1.1.0-gq"), Some(0));
+
+    std::fs::write(gq.join("gq-1.0.0-aarch64-apple-darwin.tar.gz"), b"x").unwrap();
+    assert_rejected(&f.verify_gq(&gq), "does not match its gq-SHA256SUMS entry");
+}
+
+#[test]
+fn an_incomplete_gq_release_is_not_signed() {
+    if !tools_available() {
+        return;
+    }
+    let f = Fixture::new();
+    f.commit("lock 1");
+    f.tag("v1.0.0", Some(&f.owner));
+
+    let refused = |dir: &Path, reason: &str| {
+        let run = f.sign_gq(dir);
+        assert_eq!(run.code, Some(1), "{}", run.stdout);
+        assert!(run.stderr.contains(reason), "expected {reason:?}, got {}", run.stderr);
+        assert!(!dir.join("gq-SHA256SUMS.sig").exists());
+    };
+    let missing = f.build_gq("missing");
+    std::fs::remove_file(missing.join("gq-1.0.0-aarch64-apple-darwin.tar.gz")).unwrap();
+    refused(&missing, "differs from the files");
+
+    let extra = f.build_gq("extra");
+    std::fs::write(extra.join("gq-1.0.0-unlisted.tar.gz"), b"x").unwrap();
+    refused(&extra, "differs from the files");
+
+    let no_sums = f.build_gq("no-sums");
+    std::fs::remove_file(no_sums.join("gq-SHA256SUMS")).unwrap();
+    refused(&no_sums, "gq-SHA256SUMS missing");
+
+    let server = f.build_gq("server");
+    std::fs::write(server.join("gitquarry"), b"x").unwrap();
+    refused(&server, "is not a gq file");
 }
 
 #[test]

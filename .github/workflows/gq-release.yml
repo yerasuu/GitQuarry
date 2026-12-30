@@ -237,7 +237,9 @@ jobs:
           path: dist
           pattern: gq-*
           merge-multiple: true
-      # Its own name: release.yml's SHA256SUMS goes to the same release.
+      # Its own name: release.yml's SHA256SUMS goes to the same release. The
+      # owner signs it by hand (scripts/deploy/sign-release.sh --component gq),
+      # which refuses any published `gq-*` file this list leaves out.
       - name: Checksums
         working-directory: dist
         run: |

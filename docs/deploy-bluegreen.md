@@ -74,7 +74,8 @@ Rolling (the default):
 
 1. **Fetch.** With `RELEASE_REMOTE` set, `git fetch` the tag into
    `RELEASE_REPO` (never overwriting a local tag). `FETCH TAG DIR` downloads
-   the release dir into a fresh `mktemp -d`.
+   the release dir into a fresh `mktemp -d`, without the `gq-*` files: they
+   are signed apart, and step 2 refuses them.
 2. **Verify.** `verify-release.sh` on that dir against `SIGNERS`; then the
    runtime's `install` from that same dir.
 3. **Compat.** `tag-changelog/vX.Y.Z.md` read from the commit

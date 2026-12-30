@@ -25,6 +25,18 @@ A release is one flat directory:
 | `SHA256SUMS` | `sign-release.sh` | `<sha256>  <name>` for every file above, in `sha256sum` format |
 | `SHA256SUMS.sig` | `sign-release.sh` | the owner's `ssh-keygen -Y sign` of `SHA256SUMS`, namespace `gitquarry-release-vX.Y.Z` |
 
+The `gq` client is published by another workflow, on its own time, and has its
+own dir and its own signature, so that neither release waits for the other:
+
+| File | Made by | Content |
+| --- | --- | --- |
+| `gq-X.Y.Z-<target>.tar.gz` | `gq-release.yml` | one binary per target |
+| `gq-SHA256SUMS` | `gq-release.yml` | `<sha256>  <name>` for every tarball; signed as published |
+| `gq-SHA256SUMS.sig` | `sign-release.sh --component gq` | the owner's signature of it, namespace `gitquarry-release-vX.Y.Z-gq` |
+
+It has no provenance record: the signature ties the files to the version, and
+the CI attestation, checked before signing, to the commit.
+
 ### Provenance record
 
 `provenance.txt`, one `key: value` per line, each key exactly once:
@@ -58,20 +70,40 @@ cargo-lock-sha256: <sha256 of Cargo.lock at that commit>
    a release dir and runs
    `make-provenance.sh --repo . --tag vX.Y.Z --base-image IMAGE@sha256:HEX --out DIR/provenance.txt`.
    CI may also publish a `SHA256SUMS`; it is not trusted, only compared.
-3. **Approve.** The owner downloads the release dir, without `gq`'s files
-   (`gq-*`: their `gq-SHA256SUMS` is not covered by this signature), and runs,
-   on his own machine:
+3. **Approve.** The owner downloads the release and moves `gq`'s files to
+   their own dir (`mkdir GQDIR && mv DIR/gq-* GQDIR/`), so that everything
+   published is in one of the two; a `gq-*` file left in `DIR` is refused.
+   On his own machine:
    ```sh
    scripts/deploy/sign-release.sh --release-dir DIR --tag vX.Y.Z --repo . \
        --key ~/.ssh/release_key --signers deploy/release-signers
    ```
    It refuses a `provenance.txt` for another tag, and a CI `SHA256SUMS` that
-   doesn't match the files; it writes `SHA256SUMS` and `SHA256SUMS.sig`
+   doesn't list exactly the files there (`provenance.txt` aside, which CI
+   doesn't publish yet); it writes `SHA256SUMS` and `SHA256SUMS.sig`
    and then runs `verify-release.sh` on the result, so a key missing from
    the list or a tag at the wrong commit shows up here, not at deploy time.
    Read `provenance.txt` before signing: the signature is the owner's word
    that this build came from that tag.
-4. **Deploy.** The target runs `verify-release.sh` before it stops, pulls,
+4. **Approve `gq`.** Once `gq-release` has finished, before or after step 3;
+   if it failed, the server's signature doesn't wait for it. Check first that
+   each tarball was built from the tag, then sign, and publish the signature:
+   ```sh
+   gh release download vX.Y.Z --repo yerasuu/GitQuarry --pattern 'gq-*' --dir GQDIR   # unless moved in step 3
+   for f in GQDIR/gq-*.tar.gz; do
+       gh attestation verify "$f" --repo yerasuu/GitQuarry \
+           --signer-workflow yerasuu/GitQuarry/.github/workflows/gq-release.yml \
+           --source-digest "$(git rev-parse 'vX.Y.Z^{commit}')" || break
+   done
+   scripts/deploy/sign-release.sh --component gq --release-dir GQDIR --tag vX.Y.Z --repo . \
+       --key ~/.ssh/release_key --signers deploy/release-signers
+   gh release upload vX.Y.Z --repo yerasuu/GitQuarry GQDIR/gq-SHA256SUMS.sig
+   ```
+   Don't sign if the loop stops on an error. The script refuses a missing
+   `gq-SHA256SUMS`, one that doesn't list exactly the files there, and any
+   file that isn't `gq-*`. If a re-run of the workflow publishes different
+   files later, the old signature stops verifying: sign again.
+5. **Deploy.** The target runs `verify-release.sh` before it stops, pulls,
    migrates or starts anything (contract below). Any failure aborts the
    deploy with the old release untouched.
 
@@ -98,6 +130,11 @@ In this order, stopping at the first failure:
    exactly one `format`, `tag` and `commit`, its `tag` is `vX.Y.Z`, and the
    tag points at its `commit`.
 
+With `--component gq` it checks the tag, `gq-SHA256SUMS` and the files the
+same way, in the namespace `gitquarry-release-vX.Y.Z-gq`, and skips step 4.
+It needs every `gq` file of the release; a user with one tarball follows
+[the client's docs](cli.md) instead.
+
 The script only reads: no fetch, no write outside its own temp dir.
 
 ## Contract for the deploy script (kb #309)
@@ -114,6 +151,8 @@ scripts/deploy/verify-release.sh --release-dir DIR --tag vX.Y.Z \
 | 2 | usage error (missing or malformed argument, missing tool); nothing was checked | stderr: one line |
 
 - `--tag` must be `vMAJOR.MINOR.PATCH`.
+- `--component` stays at its default, `server`: a deploy installs no `gq`, and
+  a `gq-*` file in the release dir fails the verification.
 - `--repo` is a git dir that already has the tag (the deploy fetches it
   first: `git fetch origin tag vX.Y.Z`); a relative `--signers` is resolved
   against the current directory.

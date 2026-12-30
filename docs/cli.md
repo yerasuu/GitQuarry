@@ -21,14 +21,25 @@ don't carry it. To build it instead: `cargo build --release -p gitquarry-cli`
 `gq` has its own release workflow (`.github/workflows/gq-release.yml`), so its
 files join the tag's release on their own time and may be missing from it if
 that workflow failed. Check a download against `gq-SHA256SUMS`, not the
-server's `SHA256SUMS`, which doesn't list them:
+server's `SHA256SUMS`, which doesn't list them. The project owner signs
+`gq-SHA256SUMS` after the workflow publishes it, so `gq-SHA256SUMS.sig` may
+arrive later; without it, or if the first check fails, the files are not
+approved. Take `release-signers` from
+[the repository](../deploy/release-signers), not from the release, and use the
+version you want in the `-n` value: the signature is valid for that one only.
 
 ```sh
 gh release download vX.Y.Z --repo yerasuu/GitQuarry --pattern 'gq-*'
+ssh-keygen -Y verify -f release-signers -I owner@gitquarry \
+  -n gitquarry-release-vX.Y.Z-gq -s gq-SHA256SUMS.sig < gq-SHA256SUMS   # Good "gitquarry-release-vX.Y.Z-gq" signature
 sha256sum -c gq-SHA256SUMS --ignore-missing   # macOS: shasum -a 256 -c
 gh attestation verify gq-X.Y.Z-<target>.tar.gz --repo yerasuu/GitQuarry \
   --signer-workflow yerasuu/GitQuarry/.github/workflows/gq-release.yml
 ```
+
+In PowerShell, which has no `<`, run the `ssh-keygen` line through
+`cmd /c "..."`, and compare `Get-FileHash FILE` with the line of
+`gq-SHA256SUMS`.
 
 Each binary is built twice before it is published and must give the same
 sha256. The macOS and Windows ones carry no Apple or Microsoft signature, so

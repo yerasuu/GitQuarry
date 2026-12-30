@@ -103,7 +103,8 @@ Exit 2 is a bug in the call, not in the release.
 signature, the owner's signature over `SHA256SUMS` for this version, every
 file's hash and the provenance commit, against the closed signers list
 `deploy/release-signers`. `make-provenance.sh` and `sign-release.sh` produce
-what it checks. Process, trust model and the exact contract (arguments, exit
+what it checks. `--component gq` signs and verifies the `gq` client's files,
+which have their own `gq-SHA256SUMS`. Process, trust model and the exact contract (arguments, exit
 codes) for the deploy script: [docs/release-signing.md](../../docs/release-signing.md).
 
 # Blue/green deploy
