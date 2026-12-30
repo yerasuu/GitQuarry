@@ -23,5 +23,6 @@ mod rules;
 mod search;
 mod server;
 mod token;
+mod tracker_settings;
 mod user;
 mod web_login;

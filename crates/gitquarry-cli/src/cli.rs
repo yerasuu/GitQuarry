@@ -4,7 +4,8 @@
 
 use crate::client::RepoName;
 use crate::commands::{
-    api, auth, board, code, group, issue, mcp, milestone, mr, refs, release, repo, rules, search, token, user,
+    api, auth, board, code, group, issue, mcp, milestone, mr, refs, release, repo, rules, search, token,
+    tracker_settings, user,
 };
 use crate::error::EXIT_CODES_HELP;
 use clap::{Args, Parser, Subcommand};
@@ -115,9 +116,12 @@ pub enum Command {
     /// Milestones: list, view, create, edit, close and reopen
     #[command(subcommand)]
     Milestone(milestone::Command),
-    /// The kanban board: show it, add, move and remove cards
+    /// The kanban board: show it, manage its columns, add, move and remove cards
     #[command(subcommand)]
     Board(board::Command),
+    /// What a repo's issues can be: labels, states, priorities and kinds
+    #[command(subcommand)]
+    TrackerSettings(tracker_settings::Command),
     /// Call any /_api/v1 endpoint and print its raw JSON; `gq api spec` prints the OpenAPI document,
     /// `gq api batch` runs several GETs in one request
     Api(api::Args),
@@ -170,7 +174,7 @@ pub fn outcome(write: &WriteArgs, done: &str, would: &str) -> String {
 #[derive(Debug, Args)]
 pub struct IfMatchArgs {
     /// Apply only if the item is still at this version (the `etag` of its `view`);
-    /// a newer one is exit 5 with code edit_conflict and nothing is written
+    /// a newer one is exit 5 with code edit_conflict or precondition_failed and nothing is written
     #[arg(long, value_name = "VERSION")]
     pub if_match: Option<String>,
 }

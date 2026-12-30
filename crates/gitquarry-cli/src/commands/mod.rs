@@ -17,6 +17,7 @@ pub mod rules;
 pub mod search;
 pub mod token;
 mod tracker;
+pub mod tracker_settings;
 pub mod user;
 mod web_login;
 
@@ -64,6 +65,7 @@ pub async fn run(cli: Cli, out: Output) -> Result<()> {
         Command::Issue(command) => issue::run(command, &ctx).await,
         Command::Milestone(command) => milestone::run(command, &ctx).await,
         Command::Board(command) => board::run(command, &ctx).await,
+        Command::TrackerSettings(command) => tracker_settings::run(command, &ctx).await,
         Command::Api(args) => api::run(args, &ctx).await,
         Command::Mcp(args) => mcp::run(&args, &ctx).await,
         Command::Completion { shell } => {

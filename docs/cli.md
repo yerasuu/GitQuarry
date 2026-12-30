@@ -85,6 +85,8 @@ gq auth status
 | `gq issue batch --input FILE\|-` | Up to 100 creates, edits, closes, reopens and comments from a JSON file in one request (`POST .../issues/batch`); not a transaction, exits 0 when the batch ran, whatever each operation answered |
 | `gq milestone list` / `view` / `create` / `edit` / `close` / `reopen` | Milestones, by number; `--due-date` and `--start-date` as `YYYY-MM-DD` or `none`, `edit --if-match VERSION` |
 | `gq board show` / `add-card` / `move-card` / `remove-card` | The kanban board: columns by `index`, cards by `id`; `add-card --column I (--issue N \| --mr N \| --note TEXT)`, `move-card ID --column I [--position P]`; `remove-card` asks first |
+| `gq board columns` / `add-column` / `edit-column INDEX` / `remove-column INDEX` | The board's columns, with `tracker_settings:write`, also to view: `--name`, `--state STATE` and `--wip-limit N` (`""` for none), `--position P` to move one with its cards, `--if-match VERSION`; `remove-column` takes one without cards and asks first |
+| `gq tracker-settings view` / `edit` | The labels, states, priorities and kinds a repo's issues can have, with `tracker_settings:write`, also to view (see [What issues can be](api.md#what-issues-can-be)). In `edit`, `--label NAME:COLOR`, `--state "ID \| NAME[ \| terminal]"`, `--priority "ID \| NAME"` and `--kind "ID \| NAME[ \| LEVEL]"` are repeated for each entry, and together replace the whole list |
 | `gq release asset upload` / `download` / `delete` | Release assets, streamed both ways; `download -o -` writes to stdout |
 | `gq api <METHOD> <PATH> [-F k=v] [-f k=v] [--input FILE]` | Any `/_api/v1` endpoint, raw JSON out |
 | `gq api spec` | The OpenAPI document of every endpoint (`GET /_api/v1/openapi.json`); `gq api GET /` prints the index |
@@ -95,7 +97,7 @@ gq auth status
 The repo is `-R/--repo namespace/name` (nested groups allowed), or `GQ_REPO`;
 `gq repo view|fork|edit` also take it as an argument, which can't be given
 together with `-R`. `gq repo`, `gq code`,
-`gq branch`, `gq tag`, `gq rules`, `gq mr` and `gq release` look its uid up with `?full_name=` first, as
+`gq branch`, `gq tag`, `gq rules`, `gq mr`, `gq release`, `gq issue`, `gq milestone`, `gq board` and `gq tracker-settings` look its uid up with `?full_name=` first, as
 `gq search --repo` does (which never reads `GQ_REPO`, so a search stays
 across repos unless asked). Every command has
 `--help` with examples.
@@ -302,7 +304,7 @@ own:
 At startup `gq mcp` asks the server what the token holds and refuses one with any
 [permission](api.md#what-a-token-may-do) but `contents`, `merge_requests`, `issues`, `releases` and
 `packages`, `read` or `write`, and `fork:write` (exit 1), with or without `--allow-write`:
-so `refs:write`, `rules:write`, the scopes `repo:admin`, `repo:create`, `repo:merge`, `account:*` and `admin:*`, and a permission newer than
+so `refs:write`, `rules:write`, `tracker_settings:write`, the scopes `repo:admin`, `repo:create`, `repo:merge`, `account:*` and `admin:*`, and a permission newer than
 this `gq`, are refused. The ones that write are accepted without that
 flag but no tool writes with them, and no tool uses `releases`, `fork` or `packages` at all. The
 server has to be of the same version as `gq` or newer. An agent
