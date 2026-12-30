@@ -97,9 +97,20 @@
 .pat-form:has(input[name="kind"][value="git"]:checked) .api-only { display: none; }
 /* Hidden by what is ticked rather than shown by it, so that a browser without
    :has() drops the rule and always warns. */
-.pat-form:not(:has(input[name^="admin:"]:checked)) > .admin-scopes-warning { display: none; }
-.pat-form:not(:has(input[name="repo:create"]:checked)) > .pat-create { display: none; }
-.pat-form:not(:has(input[name^="packages:"]:checked)) > .pat-packages { display: none; }
+.pat-form:not(:has(select[name^="permission:admin_"] option:checked:not([value=""]))) > .admin-scopes-warning { display: none; }
+.pat-form:not(:has(select[name="permission:repo"] option:checked:not([value=""]))) > .pat-create { display: none; }
+.pat-form:not(:has(select[name="permission:repo"] option:checked:not([value=""]), select[name="permission:fork"] option:checked:not([value=""]))) > .pat-adds { display: none; }
+.pat-form:not(:has(select[name="permission:packages"] option:checked:not([value=""]))) > .pat-packages { display: none; }
+.pat-form:not(:has(select[name="permission:groups"] option:checked:not([value=""]))) > .pat-groups { display: none; }
+.pat-places:not(:has(select option:checked:not([value=""]))) .pat-future { display: none; }
+.pat-form:has(input[name="kind"][value="git"]:checked) .pat-auto { display: none; }
+.pat-permission { display: grid; grid-template-columns: minmax(0, 16rem) minmax(0, 1fr); gap: .5em var(--gap); padding: .4em 0; border-bottom: 1px solid var(--border); }
+.pat-permission label { display: flex; align-items: center; justify-content: space-between; gap: .5em; }
+#content form.pat-form .pat-permission select { width: auto; flex: none; }
+.pat-permission ul, .pat-boxes { margin: 0; padding: 0; list-style: none; }
+@media (max-width: 800px) { .pat-permission { grid-template-columns: minmax(0, 1fr); } }
+.pat-risk { padding: 0 .4em; border: 1px solid currentColor; border-radius: var(--radius); color: var(--warn-600, var(--accent)); font-size: .85em; font-weight: 600; }
+.pat-risk-admin { color: var(--danger-600, var(--accent)); }
 .mr-top.no-side { grid-template-columns: minmax(0, 1fr); }
 .mr-edit { margin: var(--gap) 0; }
 .mr-edit > form { padding: var(--gap); border: 1px solid var(--border); border-radius: calc(var(--radius) * 2); background: var(--surface, transparent); }

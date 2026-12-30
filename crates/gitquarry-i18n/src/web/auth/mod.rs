@@ -8,6 +8,7 @@ pub mod group;
 pub mod groups;
 pub mod login;
 pub mod pat;
+pub mod pat_permissions;
 pub mod profile;
 pub mod security;
 pub mod users;

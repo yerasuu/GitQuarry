@@ -8,12 +8,17 @@ Personal access tokens, the `/_api/v1` resources, search, committing, discovery,
 
 `/_account/pat`, or `gitquarry token create` on the server, mints two kinds of token, each refused where the other
 works: git tokens clone and push over HTTPS, API tokens work on `/_api/v1`
-and `/_packages/*`. An API token carries scopes, a ceiling per repo and
-optional paths. The page starts from a use (clone and push, read-only CI, `gq`,
-creating repos, publishing packages), lists the repos you hold a permission on, and says what the
-token will be able to do before you create it. The read-only scopes
-(`repo:read`, `tracker:read`, `packages:read`, `account:read`, `admin:read`) are how a token is kept to
-reading. `repo:write` never merges (see [Merging](#merging) below).
+and `/_packages/*`. An API token carries permissions, a ceiling per repo, group or
+personal namespace, and optional paths. The page starts from a use (clone and push,
+read-only CI, `gq`, creating repos, an agent that creates its own, publishing
+packages or releases, reviewing) and offers every [permission](#what-a-token-may-do) your
+account can reach, one control per resource, with the sensitive and administration ones
+marked. It offers the repos you hold a permission on, and your groups and personal
+namespace, whose repos created later are included. A repo or group gets the ceiling you
+choose, or the one the permissions need. Nothing comes chosen, and the page says what
+the token will be able to do, its class and how you will confirm it is you before you
+save it. It works without JavaScript. The `:read` permissions are how a token is kept
+to reading. `repo:write` never merges (see [Merging](#merging) below).
 `account:*` reaches the owner's own account and tokens, and reads their groups
 without changing them (see [Managing groups](#managing-groups));
 `admin:*` every user, group and token, and only while the owner is an
@@ -60,7 +65,7 @@ answer has them as `permissions`, `{"contents": "write", "issues": "read"}` bein
 `refs:write`, `rules:write`, `tracker_settings:write`, `webhooks:*` and `members:*`
 are names no request asks for yet.
 
-The page and `gitquarry token create` still ask for scopes, the names of releases up
+`gitquarry token create` still asks for scopes, the names of releases up
 to 0.8.0, and so do tokens made then. Each stands for these permissions, which is
 what every answer shows; a token made with one works as it did:
 
@@ -120,7 +125,7 @@ scope names no repo, and reads and changes none, not even those it creates.
 - Any other namespace is `forbidden`, the same whether it exists or not.
 - It can be let add the repos it creates to itself ("it may add the repos it
   creates to itself", or `--add-created`), with `POST /_api/v1/tokens/self/repos`.
-  Then its other scopes work on them, and it needs no repo to begin with: an agent
+  Then its other permissions work on them, and it needs no repo to begin with: an agent
   that makes its own repos and touches nothing else.
 - A token that also reaches the group or personal namespace a repo is created in
   has that repo at once, as every other there.

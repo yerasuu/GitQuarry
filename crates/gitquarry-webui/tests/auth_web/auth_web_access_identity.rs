@@ -971,7 +971,7 @@ async fn a_code_counts_again_only_when_its_token_is_certain_to_be_as_it_was() {
         ("label", "agent"),
         ("kind", "api"),
         ("scopes", "acme/site:reporter"),
-        ("repo:read", "1"),
+        ("permission:contents", "contents:read"),
     ];
     assert!(code_left(&env, &secret, Undeletable::contested, &create).await);
     assert!(env.tokens("code").await.is_empty());
@@ -988,10 +988,17 @@ async fn a_code_counts_again_only_when_its_token_is_certain_to_be_as_it_was() {
         ("pat_action", "edit"),
         ("uid", token.uid.as_str()),
         ("label", "agent"),
-        ("packages:write", "1"),
+        ("permission:packages", "packages:write"),
         ("packages_in", "own"),
     ];
-    let wider = [&edit[..], &[("scopes", "acme/site:reporter"), ("repo:read", "1")]].concat();
+    let wider = [
+        &edit[..],
+        &[
+            ("scopes", "acme/site:reporter"),
+            ("permission:contents", "contents:read"),
+        ],
+    ]
+    .concat();
     assert!(code_left(&env, &secret, Undeletable::contested, &wider).await);
     // What the token may add to itself goes before the token is written.
     assert!(!code_left(&env, &secret, Undeletable::contested, &edit).await);

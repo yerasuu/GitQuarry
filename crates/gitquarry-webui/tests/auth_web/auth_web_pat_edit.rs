@@ -125,10 +125,13 @@ impl Env {
 }
 
 /// What the untouched form of [`Env::token`] posts.
-const AS_IT_IS: [(&str, &str); 5] = [
+const AS_IT_IS: [(&str, &str); 8] = [
     ("label", "agent"),
     ("repo_access:alice/proj", "write"),
-    ("repo:write", "1"),
+    ("permission:contents", "contents:write"),
+    ("permission:merge_requests", "merge_requests:write"),
+    ("permission:releases", "releases:write"),
+    ("permission:fork", "fork:write"),
     ("path_repo:0", "alice/proj"),
     ("path:0", "src"),
 ];
@@ -155,7 +158,7 @@ async fn the_form_opens_filled_in_with_the_token_and_saving_it_untouched_changes
         r#"id="edit-token""#,
         r#"name="pat_action" value="edit""#,
         r#"value="agent""#,
-        r#"name="repo:write" value="1" checked"#,
+        r#"<option value="contents:write" selected>"#,
         r#"<option value="write" selected>"#,
         r#"<option value="alice/proj" selected>"#,
         r#"name="path:0" value="src""#,
@@ -199,19 +202,22 @@ async fn where_a_token_creates_repos_survives_an_edit() {
 
     let html = env.form(&token).await;
     for filled in [
-        r#"name="repo:create" value="1" checked"#,
+        r#"<option value="repo:create" selected>"#,
         r#"<option value="listed" selected>"#,
-        r#"name="create_namespaces" size="60" value="team""#,
+        r#"name="create_at:team" value="1" checked"#,
     ] {
         assert!(html.contains(filled), "no {filled} in {html}");
     }
-    let base = [("label", "maker"), ("repo:create", "1")];
+    let base = [("label", "maker"), ("permission:repo", "repo:create")];
     let save = async |extra: &[(&str, &str)]| env.post(&token, &[&base, extra].concat()).await;
-    let html = save(&[("create_in", "listed"), ("create_namespaces", "team")]).await;
+    let html = save(&[("create_in", "listed"), ("create_at:team", "1")]).await;
     assert!(html.contains("flash-ok"), "{html}");
     assert!(env.edits().await.is_empty());
 
-    for wider in [&[("create_in", "own")][..], &[("create_namespaces", "team, alice")]] {
+    for wider in [
+        &[("create_in", "own")][..],
+        &[("create_at:team", "1"), ("create_at:alice", "1")],
+    ] {
         let html = save(wider).await;
         assert!(html.contains("flash-err"), "{html}");
     }
@@ -243,27 +249,27 @@ async fn where_a_token_reaches_packages_survives_an_edit() {
         let made = pat::create_api(&env.ctx, &alice, "npm", BTreeMap::new(), grant, Lifetime::Default).await;
         made.unwrap().unwrap().0
     };
-    let base = [("label", "npm"), ("packages:write", "1")];
+    let base = [("label", "npm"), ("permission:packages", "packages:write")];
 
     let place = Within::Listed(BTreeSet::from([team.uid.clone()]));
     let token = make(Some(place.clone())).await;
     let html = env.form(&token).await;
     for filled in [
-        r#"name="packages:write" value="1" checked"#,
+        r#"<option value="packages:write" selected>"#,
         r#"<option value="listed" selected>"#,
-        r#"name="package_namespaces" size="60" value="team""#,
+        r#"name="packages_at:team" value="1" checked"#,
     ] {
         assert!(html.contains(filled), "no {filled} in {html}");
     }
     let save =
         async |token: &PersonalAccessToken, extra: &[(&str, &str)]| env.post(token, &[&base, extra].concat()).await;
-    let html = save(&token, &[("packages_in", "listed"), ("package_namespaces", "team")]).await;
+    let html = save(&token, &[("packages_in", "listed"), ("packages_at:team", "1")]).await;
     assert!(html.contains("flash-ok"), "{html}");
     assert!(env.edits().await.is_empty());
 
     for refused in [
         &[("packages_in", "own")][..],
-        &[("package_namespaces", "team, alice")],
+        &[("packages_at:team", "1"), ("packages_at:alice", "1")],
         &[],
     ] {
         let html = save(&token, refused).await;
@@ -280,7 +286,7 @@ async fn where_a_token_reaches_packages_survives_an_edit() {
     let inherited = make(None).await;
     let html = env.form(&inherited).await;
     assert!(html.contains(r#"<option value="own" selected>"#), "{html}");
-    let html = save(&inherited, &[("package_namespaces", "team")]).await;
+    let html = save(&inherited, &[("packages_at:team", "1")]).await;
     assert!(html.contains("flash-ok"), "{html}");
     assert_eq!(held(&inherited).await, Some(place));
 }
@@ -297,8 +303,10 @@ async fn each_field_is_narrowed_without_a_password() {
             &with(&[
                 ("label", "reader"),
                 ("repo_access:alice/proj", "read"),
-                ("repo:write", ""),
-                ("repo:read", "1"),
+                ("permission:contents", "contents:read"),
+                ("permission:merge_requests", "merge_requests:read"),
+                ("permission:releases", "releases:read"),
+                ("permission:fork", ""),
                 ("path:0", "src/api"),
                 ("expires_days", "7"),
             ]),
@@ -328,7 +336,7 @@ async fn giving_more_asks_for_the_password_and_keeps_the_form_until_it_is_right(
     let env = Env::new(dir.path()).await;
 
     for wider in [
-        &[("tracker:read", "1")][..],
+        &[("permission:issues", "issues:read")][..],
         &[("repo_access:alice/web", "read")],
         &[("scopes", "alice/proj:owner")],
         &[("path:0", "lib")],
@@ -383,7 +391,7 @@ async fn wrong_passwords_are_counted_with_those_of_the_login() {
     let dir = tempfile::tempdir().unwrap();
     let env = Env::new(dir.path()).await;
     let token = env.token(&[]).await;
-    let fields = with(&[("tracker:read", "1")]);
+    let fields = with(&[("permission:issues", "issues:read")]);
     let mut guess = fields.clone();
     guess.push(("reauth", "guess"));
     // What the login takes before it slows down.
@@ -420,7 +428,7 @@ async fn only_the_owner_opens_and_saves_an_edit() {
             ("pat_action", "edit"),
             ("uid", token.uid.as_str()),
             ("label", "mine"),
-            ("repo:write", "1"),
+            ("permission:contents", "contents:write"),
             ("reauth", PASSWORD),
         ];
         let html = session.post(&env.app, PAT, &fields).await.body;
@@ -501,10 +509,16 @@ async fn the_summary_says_when_a_change_asks_for_the_password_and_writes_nothing
     assert!(same.contains("only inside <code>src</code>"), "{same}");
     assert!(same.contains(token.expires_at.as_deref().unwrap()), "{same}");
     assert!(!same.contains("more than it has now"), "{same}");
-    let wider = summary(&[("tracker:read", "1")]).await;
+    let wider = summary(&[("permission:issues", "issues:read")]).await;
     assert!(wider.contains("more than it has now"), "{wider}");
-    let nothing = summary(&[("repo:write", "")]).await;
-    assert!(nothing.contains("needs at least one scope"), "{nothing}");
+    let nothing = summary(&[
+        ("permission:contents", ""),
+        ("permission:merge_requests", ""),
+        ("permission:releases", ""),
+        ("permission:fork", ""),
+    ])
+    .await;
+    assert!(nothing.contains("needs at least one permission"), "{nothing}");
 
     assert_eq!(env.stored(&token).await.api, token.api);
     assert!(env.edits().await.is_empty());
@@ -523,14 +537,14 @@ async fn a_git_token_is_edited_as_one() {
         .unwrap();
 
     let html = env.form(&token).await;
-    // More than the list offers, so it is written by hand.
-    assert!(html.contains(r#"value="alice/proj:maintainer""#), "{html}");
-    assert!(!html.contains(r#"name="repo:read""#), "{html}");
+    assert!(html.contains(r#"<option value="maintainer" selected>"#), "{html}");
+    assert!(!html.contains(r#"name="permission:"#), "{html}");
+    assert!(!html.contains(r#"value="auto""#), "{html}");
 
     let fields = [
         ("label", "laptop"),
         ("kind", "api"),
-        ("admin:write", "1"),
+        ("permission:admin_users", "admin_users:write"),
         ("scopes", "alice/proj:reporter"),
     ];
     let html = env.post(&token, &fields).await;
@@ -558,14 +572,21 @@ async fn a_repo_admin_token_without_its_creation_is_saved_as_it_is() {
     let renewed = env.stored(&token).await;
 
     let html = env.form(&renewed).await;
-    assert!(html.contains(r#"name="repo:admin" value="1" checked"#), "{html}");
+    assert!(html.contains(r#"<option value="settings:write" selected>"#), "{html}");
+    assert!(!html.contains(r#"<option value="repo:create" selected>"#), "{html}");
     let html = env
         .post(
             &renewed,
             &[
                 ("label", "agent"),
                 ("repo_access:alice/proj", "write"),
-                ("repo:admin", "1"),
+                ("permission:contents", "contents:write"),
+                ("permission:merge_requests", "merge_requests:write"),
+                ("permission:releases", "releases:write"),
+                ("permission:fork", "fork:write"),
+                ("permission:merge", "merge:write"),
+                ("permission:settings", "settings:write"),
+                ("adds_created", "1"),
             ],
         )
         .await;

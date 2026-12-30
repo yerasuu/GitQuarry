@@ -10,10 +10,13 @@
 //! resolved server-side, same as every other `/_account/*` section — see
 //! `crate::webui::account_settings_page`'s own doc comment.
 
+mod catalogue;
 mod draft;
 mod editing;
 mod form;
+mod places;
 mod plan;
+mod presets;
 mod repos;
 mod summary;
 mod view;
@@ -30,11 +33,11 @@ use axum::extract::{Form, Query, State};
 use axum::http::{HeaderMap, HeaderName};
 use axum::response::{Html, IntoResponse, Response};
 use editing::{Editing, edit_refusal};
-use form::{PatForm, Preset, Preview};
+use form::{PatForm, Preview};
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain;
-use gitquarry_core::auth::domain::pat::{EditOutcome, EditedBy, Widening};
+use gitquarry_core::auth::domain::pat::{EditOutcome, EditedBy, Selection, Widening};
 use gitquarry_core::auth::entities::{ApiGrant, PersonalAccessToken, User};
 use gitquarry_core::storage::settings;
 use gitquarry_core::storage::uid::Uid;
@@ -43,6 +46,7 @@ use gitquarry_i18n::web::auth::pat as t;
 use gitquarry_wire::without_contents;
 use maud::html;
 use plan::{Plan, plan, refusal};
+use presets::Preset;
 use std::collections::{BTreeSet, HashMap};
 use summary::Summary;
 use view::{Maxima, Page};
@@ -191,19 +195,21 @@ async fn page(
 ) -> Result<maud::Html, AppError> {
     let tokens = access::list_tokens_for_owner(ctx.backend().as_ref(), &ctx.cipher, &me.uid).await?;
     let choices = repos::choices(ctx, me).await;
-    let untouched = shown.editing.map(|editing| editing.form(&choices)).unwrap_or_default();
+    let means = Means::of(ctx, me).await;
+    let untouched = shown.editing.map(Editing::form).unwrap_or_default();
     // An edit form nobody has typed in is already a token, the stored one.
     let opened;
     if let (Some(editing), None, Summary::Empty) = (shown.editing, shown.form, shown.summary) {
-        opened = Summary::of_edit(ctx, headers, me, &untouched, editing, locale).await;
+        opened = Summary::of_edit(ctx, headers, me, &untouched, editing, means, locale).await;
         shown.summary = &opened;
     }
     let page = Page {
         repo_names: &repo_uid_to_name_map(ctx, headers, &tokens).await,
+        place_names: &place_uid_to_name_map(ctx, &tokens).await,
         tokens: &tokens,
         form: shown.form.unwrap_or(&untouched),
         choices: &choices,
-        means: Means::of(ctx, me).await,
+        means,
         csrf: &csrf_field(headers),
         maxima: Maxima::of(ctx),
         shown,
@@ -259,6 +265,26 @@ async fn repo_uid_to_name_map(
     map
 }
 
+/// What each namespace `tokens` name is called, leaving out those that give
+/// their owner's token nothing any more. Fails to the uid unnamed, logged.
+async fn place_uid_to_name_map(ctx: &AppContext, tokens: &[PersonalAccessToken]) -> HashMap<Uid, String> {
+    let mut map = HashMap::new();
+    for token in tokens {
+        for place in token.namespaces.keys() {
+            match domain::pat::place_name(ctx, token, place).await {
+                Ok(Some(name)) => {
+                    map.insert(place.clone(), name);
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::error!(target: "gitquarry_webui::pat", error = %without_contents(&error), "couldn't name a token's namespace");
+                }
+            }
+        }
+    }
+    map
+}
+
 /// What the page says for a failure that isn't the user's to read; the cause
 /// goes to the log.
 fn failed(error: &anyhow::Error, locale: Locale) -> String {
@@ -285,9 +311,10 @@ pub(crate) async fn handler_pat_post(
     };
 
     if let Some(preview) = form.preview() {
+        let means = Means::of(&ctx, &me).await;
         let summary = match &editing {
-            None => Summary::of(&ctx, &headers, &me, &form, locale).await,
-            Some(Ok(editing)) => Summary::of_edit(&ctx, &headers, &me, &form, editing, locale).await,
+            None => Summary::of(&ctx, &headers, &me, &form, means, locale).await,
+            Some(Ok(editing)) => Summary::of_edit(&ctx, &headers, &me, &form, editing, means, locale).await,
             Some(Err(message)) => Summary::Refused(message.clone()),
         };
         if preview == Preview::Summary {
@@ -438,10 +465,11 @@ async fn create_token(
     let (by, confirmed) = reauth::confirm_identity(ctx, headers, me, means, form.reauth.trim(), locale)
         .await
         .map_err(|why| Failure::unconfirmed(why, means, t::create_asks_identity, locale))?;
-    let created = match grant.api {
-        Some(api) => domain::pat::create_api(ctx, &me.uid, label, grant.repos, api, lifetime).await,
-        None => domain::pat::create(ctx, &me.uid, label, grant.repos, lifetime).await,
+    let selection = Selection {
+        repos: grant.repos,
+        namespaces: grant.namespaces,
     };
+    let created = domain::pat::create_over(ctx, &me.uid, label, selection, grant.api, lifetime).await;
     confirmed
         .give_back_if(ctx, domain::pat::created_nothing(&created))
         .await;
@@ -466,7 +494,7 @@ async fn edit_token(
     editing: &Editing,
     locale: Locale,
 ) -> Result<String, Failure> {
-    let (change, _names) = editing.change(ctx, headers, me, form, locale).await?;
+    let (change, _asked) = editing.change(ctx, headers, me, form, locale).await?;
     let uid = editing.token.uid.as_str();
     let mut by = EditedBy::Session;
     let mut outcome = domain::pat::edit(ctx, &me.uid, uid, &change, Widening::Refused)

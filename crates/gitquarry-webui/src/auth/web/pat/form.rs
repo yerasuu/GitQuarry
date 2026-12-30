@@ -1,15 +1,37 @@
-//! What the create and edit forms post, and the uses it can start filled in for.
+//! What the create and edit forms post.
 
-use super::repos::RepoChoices;
-use gitquarry_core::auth::entities::{ApiScope, Permission};
-use std::collections::{BTreeMap, BTreeSet};
+use super::catalogue::resource;
+use gitquarry_core::auth::entities::Permission;
+use gitquarry_core::auth::token_permissions::{CATALOGUE, Level, Subject};
+use std::collections::BTreeMap;
 
 /// The prefix of a listed repo's access control, followed by its name.
 pub(super) const REPO_ACCESS: &str = "repo_access:";
+/// The same for a group or the personal namespace.
+pub(super) const PLACE_ACCESS: &str = "place_access:";
+/// The prefix of a resource's permission control, followed by the resource.
+pub(super) const PERMISSION: &str = "permission:";
+/// The prefixes of the boxes that say where `repo:create`, the permission on
+/// packages and the one on groups are held, followed by the place's name.
+pub(super) const CREATE_AT: &str = "create_at:";
+pub(super) const PACKAGES_AT: &str = "packages_at:";
+pub(super) const GROUPS_AT: &str = "groups_at:";
 /// The prefixes of the three controls of a path row, followed by its number.
 pub(super) const PATH_KIND: &str = "path_kind:";
 pub(super) const PATH_REPO: &str = "path_repo:";
 pub(super) const PATH: &str = "path:";
+
+const PREFIXES: [&str; 9] = [
+    REPO_ACCESS,
+    PLACE_ACCESS,
+    PERMISSION,
+    CREATE_AT,
+    PACKAGES_AT,
+    GROUPS_AT,
+    PATH_KIND,
+    PATH_REPO,
+    PATH,
+];
 
 /// More paths than this are written in the by-hand field, since every row
 /// holds the whole list of repos.
@@ -18,16 +40,40 @@ const MAX_FILLED_ROWS: usize = 8;
 /// The [`PATH_KIND`] of a single file; any other value is a directory.
 pub(super) const FILE: &str = "file";
 
-/// The `create_in` or `packages_in` of a token held to some namespaces only.
+/// The places of a permission held over some only.
 pub(super) const LISTED: &str = "listed";
-/// The `packages_in` of a token that reaches the packages of every namespace its
-/// owner does.
+/// Over all the places its owner reaches.
 pub(super) const OWN: &str = "own";
+/// Creating repos in any namespace, which takes an instance admin.
+pub(super) const INSTANCE: &str = "instance";
 
-/// The namespaces a form holds a token's packages to.
-pub(super) enum PackagePlaces<'a> {
+/// The access of a repo or place whose ceiling follows from the permissions.
+pub(super) const AUTO: &str = "auto";
+
+/// The values of an access control that set a ceiling.
+pub(super) const TIERS: [(&str, Permission); 5] = [
+    ("guest", Permission::Guest),
+    ("read", Permission::Reporter),
+    ("write", Permission::Developer),
+    ("maintainer", Permission::Maintainer),
+    ("owner", Permission::Owner),
+];
+
+pub(super) fn tier_value(tier: Permission) -> &'static str {
+    TIERS
+        .iter()
+        .find(|(_, known)| *known == tier)
+        .map_or("", |(value, _)| value)
+}
+
+/// Where one permission is to be held.
+pub(super) enum Where<'a> {
+    /// Nothing was answered, which gives nothing: a token must not reach every
+    /// namespace because nobody said.
+    Unsaid,
     Own,
-    /// By name; none of them when some were asked for and none written.
+    Instance,
+    /// By name; none of them when some were asked for and none ticked.
     Listed(Vec<&'a str>),
 }
 
@@ -51,6 +97,7 @@ pub(crate) struct PatForm {
     preview: String,
     #[serde(default)]
     pub(super) label: String,
+    /// Repos written by hand, offered only past the end of the list.
     #[serde(default)]
     pub(super) scopes: String,
     /// Empty for the default, or `30`, `90`, `max`, `never` or `custom`
@@ -65,56 +112,29 @@ pub(crate) struct PatForm {
     kind: String,
     #[serde(default)]
     pub(super) paths: String,
-    /// Where `repo:create` is held: [`LISTED`] for `create_namespaces` and
-    /// nowhere else, anything else for wherever its owner may.
+    /// [`OWN`], [`LISTED`] or [`INSTANCE`]; anything else is no answer.
     #[serde(default)]
-    create_in: String,
+    pub(super) create_in: String,
+    /// [`OWN`] or [`LISTED`].
     #[serde(default)]
-    pub(super) create_namespaces: String,
+    pub(super) packages_in: String,
+    /// [`OWN`] or [`LISTED`].
+    #[serde(default)]
+    pub(super) groups_in: String,
     /// Ticked for a token that may name the repos it creates.
     #[serde(default)]
     adds_created: String,
-    /// Where a permission on packages is held: [`OWN`], or [`LISTED`] for
-    /// `package_namespaces`. Anything else is no answer.
-    #[serde(default)]
-    packages_in: String,
-    #[serde(default)]
-    pub(super) package_namespaces: String,
     /// What its owner confirms who they are with, see
     /// [`crate::auth::web::reauth::confirm_identity`]; never sent back in an
     /// answer.
     #[serde(default, skip_serializing)]
     pub(super) reauth: String,
-    /// Ticked to take off the token the repos the form can't show.
+    /// Ticked to take off the token what the form can't show.
     #[serde(default)]
     drop_unseen: String,
-    /// The controls whose names aren't fixed: a box per API scope, named
-    /// after it, a [`REPO_ACCESS`] per listed repo and the path rows.
+    /// The controls whose names aren't fixed, one of [`PREFIXES`] each.
     #[serde(flatten)]
     named: BTreeMap<String, String>,
-}
-
-/// What a listed repo can be given.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Access {
-    Read,
-    Write,
-}
-
-impl Access {
-    pub(super) fn as_str(self) -> &'static str {
-        match self {
-            Access::Read => "read",
-            Access::Write => "write",
-        }
-    }
-
-    pub(super) fn ceiling(self) -> Permission {
-        match self {
-            Access::Read => Permission::Reporter,
-            Access::Write => Permission::Developer,
-        }
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -125,11 +145,6 @@ pub(super) enum Preview {
     Summary,
 }
 
-/// The scopes the form has a checkbox for, in its order, and the only ones it
-/// reads back. An edit saves what the form shows, so it takes any other scope
-/// from the token.
-pub(super) const OFFERED_SCOPES: &[ApiScope] = &ApiScope::ALL;
-
 /// One row of the path builder, as typed.
 #[derive(Clone, Copy, Default)]
 pub(super) struct PathRow<'a> {
@@ -139,15 +154,11 @@ pub(super) struct PathRow<'a> {
 }
 
 impl PatForm {
-    /// Drops what was posted under a name no control of the form has, so that
-    /// nothing else is kept with it.
+    /// Drops what was posted under a name no control of the form has, and every
+    /// control left alone, so that nothing else is kept with it.
     pub(super) fn forget_unknown(&mut self) {
-        self.named.retain(|name, _| {
-            OFFERED_SCOPES.iter().any(|scope| scope.as_str() == name)
-                || [REPO_ACCESS, PATH_KIND, PATH_REPO, PATH]
-                    .iter()
-                    .any(|prefix| name.starts_with(prefix))
-        });
+        self.named
+            .retain(|name, value| !value.is_empty() && PREFIXES.iter().any(|prefix| name.starts_with(prefix)));
     }
 
     pub(super) fn preview(&self) -> Option<Preview> {
@@ -163,31 +174,43 @@ impl PatForm {
         self.kind == "api"
     }
 
-    pub(super) fn has_scope(&self, scope: ApiScope) -> bool {
-        self.named.contains_key(scope.as_str())
+    pub(super) fn set_kind(&mut self, api: bool) {
+        self.kind = if api { "api" } else { "git" }.to_string();
     }
 
-    pub(super) fn api_scopes(&self) -> BTreeSet<ApiScope> {
-        OFFERED_SCOPES
+    /// What the control `prefix``name` says, empty for one left alone.
+    pub(super) fn value(&self, prefix: &str, name: &str) -> &str {
+        self.named.get(&format!("{prefix}{name}")).map_or("", String::as_str)
+    }
+
+    pub(super) fn set(&mut self, prefix: &str, name: &str, value: &str) {
+        self.named.insert(format!("{prefix}{name}"), value.to_string());
+    }
+
+    /// The controls of `prefix` that say something, by name, each with what it
+    /// says.
+    pub(super) fn picked<'a>(&'a self, prefix: &'a str) -> impl Iterator<Item = (&'a str, &'a str)> {
+        self.named
             .iter()
-            .copied()
-            .filter(|scope| self.has_scope(*scope))
+            .filter_map(move |(name, value)| Some((name.strip_prefix(prefix)?, value.as_str())))
+            .filter(|(_, value)| !value.is_empty())
+    }
+
+    /// The permissions asked for.
+    ///
+    /// # Errors
+    ///
+    /// The posted value that is no permission of its resource.
+    pub(super) fn levels(&self) -> Result<BTreeMap<Subject, Level>, String> {
+        self.picked(PERMISSION)
+            .map(|(name, value)| {
+                CATALOGUE
+                    .iter()
+                    .find(|entry| entry.name == value && resource(entry) == name)
+                    .map(|entry| (entry.subject, entry.level))
+                    .ok_or_else(|| value.to_string())
+            })
             .collect()
-    }
-
-    /// The listed repos given some access, by name, each with the value
-    /// posted for it.
-    pub(super) fn picked_repos(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.named
-            .iter()
-            .filter_map(|(name, access)| Some((name.strip_prefix(REPO_ACCESS)?, access.as_str())))
-            .filter(|(_, access)| !access.is_empty())
-    }
-
-    pub(super) fn access_to(&self, repo: &str) -> &str {
-        self.named
-            .get(&format!("{REPO_ACCESS}{repo}"))
-            .map_or("", String::as_str)
     }
 
     /// The path rows with something in them, in the order of the form. The
@@ -215,37 +238,18 @@ impl PatForm {
         !self.drop_unseen.is_empty()
     }
 
-    /// The namespaces `repo:create` is held to, by name; `None` for all of its
-    /// owner's. Names typed count whatever was chosen, and choosing them without
-    /// typing any is an empty list: neither may end up as everywhere.
-    pub(super) fn creates_only_in(&self) -> Option<Vec<&str>> {
-        let names = typed_names(&self.create_namespaces);
-        (self.create_in == LISTED || !names.is_empty()).then_some(names)
-    }
-
-    pub(super) fn holds_packages(&self) -> bool {
-        self.has_scope(ApiScope::PackagesRead) || self.has_scope(ApiScope::PackagesWrite)
-    }
-
-    /// Where the token's packages are held, `None` until that is said: a token
-    /// must not reach every namespace because nobody answered. Names typed count
-    /// whatever was chosen, as in [`Self::creates_only_in`].
-    pub(super) fn packages_in(&self) -> Option<PackagePlaces<'_>> {
-        let names = typed_names(&self.package_namespaces);
-        if self.packages_in == LISTED || !names.is_empty() {
-            return Some(PackagePlaces::Listed(names));
+    /// Where `choice` and the boxes of `prefix` say a permission is held.
+    /// Places ticked count whatever was chosen, so that they never end up as
+    /// everywhere.
+    pub(super) fn held_at<'a>(&'a self, choice: &str, prefix: &'a str) -> Where<'a> {
+        let names: Vec<_> = self.picked(prefix).map(|(name, _)| name).collect();
+        if !names.is_empty() || choice == LISTED {
+            return Where::Listed(names);
         }
-        (self.packages_in == OWN).then_some(PackagePlaces::Own)
-    }
-
-    /// Fills in where packages are held, `None` being everywhere.
-    pub(super) fn hold_packages(&mut self, only_in: Option<&[String]>) {
-        match only_in {
-            Some(names) => {
-                self.packages_in = LISTED.to_string();
-                self.package_namespaces = names.join(", ");
-            }
-            None => self.packages_in = OWN.to_string(),
+        match choice {
+            OWN => Where::Own,
+            INSTANCE => Where::Instance,
+            _ => Where::Unsaid,
         }
     }
 
@@ -253,51 +257,14 @@ impl PatForm {
         !self.adds_created.is_empty()
     }
 
-    /// Fills in where `repo:create` is held, `None` being everywhere, and whether
-    /// the token names what it creates.
-    pub(super) fn create_repos(&mut self, only_in: Option<&[String]>, adds_created: bool) {
-        if let Some(names) = only_in {
-            self.create_in = LISTED.to_string();
-            self.create_namespaces = names.join(", ");
-        }
-        if adds_created {
-            self.adds_created = "1".to_string();
-        }
+    pub(super) fn set_adds_created(&mut self) {
+        self.adds_created = "1".to_string();
     }
 
     /// Whether no lifetime was chosen, which in the edit form keeps the
     /// expiry the token has.
     pub(super) fn leaves_lifetime(&self) -> bool {
         self.lifetime.is_empty() && self.expires_days.trim().is_empty()
-    }
-
-    pub(super) fn tick(&mut self, scope: ApiScope) {
-        self.named.insert(scope.as_str().to_string(), "1".to_string());
-    }
-
-    /// Gives `repo` access up to `ceiling`: in the list, if it is there and
-    /// offers just that, and by hand otherwise.
-    pub(super) fn give(&mut self, repo: &str, ceiling: Permission, choices: &RepoChoices) {
-        let offered = choices
-            .listed
-            .iter()
-            .find(|choice| choice.name == repo)
-            .and_then(|choice| {
-                [Access::Read, Access::Write]
-                    .into_iter()
-                    .find(|access| access.ceiling() == ceiling && (choice.writable || *access == Access::Read))
-            });
-        match offered {
-            Some(access) => {
-                self.named
-                    .insert(format!("{REPO_ACCESS}{repo}"), access.as_str().to_string());
-            }
-            None => {
-                let separator = if self.scopes.is_empty() { "" } else { ", " };
-                let tier = format!("{ceiling:?}").to_lowercase();
-                self.scopes.push_str(&format!("{separator}{repo}:{tier}"));
-            }
-        }
     }
 
     /// Confines repos to `paths`, each a repo and a path in it.
@@ -308,82 +275,12 @@ impl PatForm {
             return;
         }
         for (row, (repo, path)) in paths.iter().enumerate() {
-            self.named.insert(format!("{PATH_REPO}{row}"), (*repo).to_string());
-            self.named.insert(format!("{PATH}{row}"), (*path).to_string());
+            self.set(PATH_REPO, &row.to_string(), repo);
+            self.set(PATH, &row.to_string(), path);
         }
     }
 
     pub(super) fn names_paths(&self) -> bool {
         !self.paths.trim().is_empty() || self.path_rows().next().is_some()
-    }
-}
-
-/// The names in a field that takes several, separated by commas.
-fn typed_names(field: &str) -> Vec<&str> {
-    field
-        .split(',')
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .collect()
-}
-
-/// A use the page can start the form filled in for, as `?use=` in its URL.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Preset {
-    Clone,
-    Ci,
-    Gq,
-    Create,
-    Packages,
-}
-
-impl Preset {
-    pub(super) const ALL: [Preset; 5] = [Preset::Clone, Preset::Ci, Preset::Gq, Preset::Create, Preset::Packages];
-
-    pub(super) fn as_str(self) -> &'static str {
-        match self {
-            Preset::Clone => "clone",
-            Preset::Ci => "ci",
-            Preset::Gq => "gq",
-            Preset::Create => "create",
-            Preset::Packages => "packages",
-        }
-    }
-
-    pub(super) fn find(name: &str) -> Option<Preset> {
-        Preset::ALL.into_iter().find(|preset| preset.as_str() == name)
-    }
-
-    /// The access its repos want; `None` for a use that needs no repo.
-    pub(super) fn access(self) -> Option<Access> {
-        match self {
-            Preset::Ci => Some(Access::Read),
-            Preset::Clone | Preset::Gq => Some(Access::Write),
-            Preset::Create | Preset::Packages => None,
-        }
-    }
-
-    /// The scopes of its API token, or none for a git one. `gq mcp` refuses a
-    /// token with `repo:merge`, `repo:admin`, `repo:create`, `account:*` or `admin:*`, so the
-    /// one for `gq` leaves them for its owner to add.
-    fn scopes(self) -> &'static [ApiScope] {
-        match self {
-            Preset::Clone | Preset::Ci => &[],
-            Preset::Gq => &[ApiScope::RepoWrite, ApiScope::TrackerWrite],
-            Preset::Create => &[ApiScope::RepoCreate],
-            Preset::Packages => &[ApiScope::PackagesWrite],
-        }
-    }
-
-    pub(super) fn form(self) -> PatForm {
-        let scopes = self.scopes();
-        PatForm {
-            kind: if scopes.is_empty() { "git" } else { "api" }.to_string(),
-            named: scopes
-                .iter()
-                .map(|scope| (scope.as_str().to_string(), "1".to_string()))
-                .collect(),
-            ..PatForm::default()
-        }
     }
 }

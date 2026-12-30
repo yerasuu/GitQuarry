@@ -27,7 +27,7 @@ const CREATE: [(&str, &str); 6] = [
     ("pat_action", "create"),
     ("label", "packages for ci"),
     ("kind", "api"),
-    ("packages:read", "1"),
+    ("permission:packages", "packages:read"),
     ("packages_in", "own"),
     ("expires_days", "17"),
 ];
@@ -274,16 +274,16 @@ async fn no_kind_of_account_makes_or_widens_a_token_unconfirmed() {
             ("pat_action", "edit"),
             ("uid", token.uid.as_str()),
             ("label", "agent"),
-            ("packages:read", "1"),
             ("packages_in", "own"),
-            ("packages:write", "1"),
+            ("permission:packages", "packages:write"),
         ];
         let page = session.post(&env.app, PAT, &wider).await;
         assert!(page.body.contains("flash-err"), "{name}: {}", page.body);
         assert_eq!(env.tokens(name).await[0].api, token.api, "{name}");
 
         // Nothing to confirm in giving it less.
-        let shorter = [&wider[..5], &[("expires_days", "2")]].concat();
+        let held = ("permission:packages", "packages:read");
+        let shorter = [&wider[..4], &[held, ("expires_days", "2")]].concat();
         let page = session.post(&env.app, PAT, &shorter).await;
         assert!(page.body.contains("flash-ok"), "{name}: {}", page.body);
     }
@@ -370,7 +370,7 @@ async fn an_oidc_account_signs_in_again_and_finds_its_form_as_it_was() {
     assert!(form.body.contains("flash-ok"), "{}", form.body);
     for filled in [
         r#"value="packages for ci""#,
-        r#"name="packages:read" value="1" checked"#,
+        r#"<option value="packages:read" selected>"#,
         r#"value="17""#,
     ] {
         assert!(form.body.contains(filled), "no {filled} in {}", form.body);
@@ -428,7 +428,7 @@ async fn the_audit_says_what_an_edit_was_confirmed_with() {
             ("pat_action", "edit"),
             ("uid", token.uid.as_str()),
             ("label", "agent"),
-            ("packages:write", "1"),
+            ("permission:packages", "packages:write"),
             ("packages_in", "own"),
             ("reauth", reauth.as_str()),
         ];

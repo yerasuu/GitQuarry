@@ -11,6 +11,7 @@ mod auth_web_keys;
 mod auth_web_login;
 mod auth_web_passkey;
 mod auth_web_pat;
+mod auth_web_pat_catalogue;
 mod auth_web_pat_edit;
 mod auth_web_pat_identity;
 mod auth_web_profile;

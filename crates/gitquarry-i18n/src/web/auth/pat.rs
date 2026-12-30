@@ -134,15 +134,15 @@ msg!(edit_no_creation_time() {
 });
 msg!(lifetime_kept(at: &str) { Locale::Es => "no cambiarla (hasta {at})", Locale::En => "leave it (until {at})" });
 msg!(lifetime_kept_never() { Locale::Es => "no cambiarla (sin caducidad)", Locale::En => "leave it (no expiry)" });
-/// What a lifetime chosen for a token that administers something is held to.
+/// What a lifetime chosen for a token with sensitive permissions is held to.
 fn risk_maxima(locale: Locale, sensitive: u32, admin: u32) -> String {
     let (sensitive, admin) = (day_count(locale, sensitive), day_count(locale, admin));
     match locale {
         Locale::Es => format!(
-            "Uno que administra repositorios o grupos (repo:admin) o los crea (repo:create) dura como mucho {sensitive}, y uno que administra la instancia (admin:read, admin:write), {admin}."
+            "Uno con permisos delicados dura como mucho {sensitive}, y uno que administra la instancia, {admin}."
         ),
         Locale::En => format!(
-            "One that administers repos or groups (repo:admin) or creates them (repo:create) lives at most {sensitive}, and one that administers the instance (admin:read, admin:write), {admin}."
+            "One with sensitive permissions lives at most {sensitive}, and one that administers the instance, {admin}."
         ),
     }
 }
@@ -198,11 +198,11 @@ pub fn lifetime_default(locale: Locale, days: u32) -> String {
         Locale::En => format!("default ({days})"),
     }
 }
-pub fn lifetime_default_admin(locale: Locale, days: u32, admin: u32) -> String {
+pub fn lifetime_default_risky(locale: Locale, days: u32, risky: u32) -> String {
     let days = day_count(locale, days);
     match locale {
-        Locale::Es => format!("por defecto ({days}, {admin} con scopes de administración)"),
-        Locale::En => format!("default ({days}, {admin} with admin scopes)"),
+        Locale::Es => format!("por defecto ({days}, {risky} con permisos delicados)"),
+        Locale::En => format!("default ({days}, {risky} with sensitive permissions)"),
     }
 }
 pub fn lifetime_days(locale: Locale, days: u32) -> String {
@@ -221,10 +221,10 @@ pub fn lifetime_hint_max(locale: Locale, max: u32, sensitive: u32, admin: u32) -
     let (max, risky) = (day_count(locale, max), risk_maxima(locale, sensitive, admin));
     match locale {
         Locale::Es => format!(
-            "Por defecto 90 días (30 con repo:admin, repo:create, admin:read o admin:write), o el máximo si es menor. Esta instancia no deja que un token viva más de {max}. {risky} Renovarlo por la API (/_api/v1/tokens/self/renew) lo alarga dentro de su máximo, contado desde que se creó. A medida, escribe un número entero de días."
+            "Por defecto 90 días (30 con permisos delicados o de administración), o el máximo si es menor. Esta instancia no deja que un token viva más de {max}. {risky} Renovarlo por la API (/_api/v1/tokens/self/renew) lo alarga dentro de su máximo, contado desde que se creó. A medida, escribe un número entero de días."
         ),
         Locale::En => format!(
-            "90 days by default (30 with repo:admin, repo:create, admin:read or admin:write), or the maximum if lower. This instance lets no token live longer than {max}. {risky} Renewing it through the API (/_api/v1/tokens/self/renew) extends it within its maximum, counted from its creation. For a custom lifetime, write a whole number of days."
+            "90 days by default (30 with sensitive or administration permissions), or the maximum if lower. This instance lets no token live longer than {max}. {risky} Renewing it through the API (/_api/v1/tokens/self/renew) extends it within its maximum, counted from its creation. For a custom lifetime, write a whole number of days."
         ),
     }
 }
@@ -232,10 +232,10 @@ pub fn lifetime_hint_open(locale: Locale, sensitive: u32, admin: u32) -> String 
     let risky = risk_maxima(locale, sensitive, admin);
     match locale {
         Locale::Es => format!(
-            "Por defecto 90 días (30 con repo:admin, repo:create, admin:read o admin:write). Esta instancia no fija un máximo para los demás, que también pueden no caducar nunca. {risky} A medida, escribe un número entero de días."
+            "Por defecto 90 días (30 con permisos delicados o de administración). Esta instancia no fija un máximo para los demás, que también pueden no caducar nunca. {risky} A medida, escribe un número entero de días."
         ),
         Locale::En => format!(
-            "90 days by default (30 with repo:admin, repo:create, admin:read or admin:write). This instance sets no maximum for the others, which may also never expire. {risky} For a custom lifetime, write a whole number of days."
+            "90 days by default (30 with sensitive or administration permissions). This instance sets no maximum for the others, which may also never expire. {risky} For a custom lifetime, write a whole number of days."
         ),
     }
 }
@@ -245,27 +245,6 @@ msg!(tokens_heading() { Locale::Es => "tus tokens", Locale::En => "your tokens" 
 msg!(kind_column_header() { Locale::Es => "tipo", Locale::En => "kind" });
 msg!(kind_git() { Locale::Es => "git (HTTPS)", Locale::En => "git (HTTPS)" });
 msg!(kind_api() { Locale::Es => "API", Locale::En => "API" });
-msg!(api_scopes_label() { Locale::Es => "scopes de la API", Locale::En => "API scopes" });
-msg!(api_scopes_hint() {
-    Locale::Es => "Marca solo lo que vaya a usar. Nunca dan más de lo que tú puedes hacer, ni más que el acceso puesto a cada repositorio.",
-    Locale::En => "Tick only what it will use. They never give more than you can do, nor more than the access set on each repo.",
-});
-msg!(scope_repo_read() {
-    Locale::Es => "Lee código, historial, merge requests y releases.",
-    Locale::En => "Reads code, history, merge requests and releases.",
-});
-msg!(scope_repo_write() {
-    Locale::Es => "Lo anterior, y además hace commits (salvo en la rama por defecto y las protegidas), abre merge requests, comenta, revisa, hace forks y publica releases. No fusiona.",
-    Locale::En => "All of that, and also commits (except to the default branch and protected ones), opens merge requests, comments, reviews, forks and publishes releases. It does not merge.",
-});
-msg!(scope_repo_merge() {
-    Locale::Es => "Lee el repositorio y fusiona merge requests. No hace commits ni comenta.",
-    Locale::En => "Reads the repo and merges merge requests. It does not commit or comment.",
-});
-msg!(scope_repo_create() {
-    Locale::Es => "Crea repositorios vacíos en tu espacio personal y en los grupos de los que eres owner. No lee ni cambia nada, tampoco lo que crea.",
-    Locale::En => "Creates empty repos in your personal namespace and in the groups you own. It reads and changes nothing, not even what it creates.",
-});
 msg!(create_in_label() { Locale::Es => "crear repositorios", Locale::En => "creating repos" });
 msg!(create_in_where() { Locale::Es => "dónde", Locale::En => "where" });
 msg!(create_in_own() {
@@ -273,15 +252,9 @@ msg!(create_in_own() {
     Locale::En => "in my personal namespace and every group I own, those to come included",
 });
 msg!(create_in_listed() { Locale::Es => "solo en estos", Locale::En => "only in these" });
-msg!(create_namespaces_label() { Locale::Es => "solo en", Locale::En => "only in" });
-msg!(create_namespaces_hint() {
-    Locale::Es => "Tu nombre de usuario o grupos de los que eres owner, separados por comas. Un grupo incluye sus subgrupos. Si escribes algo aquí, el token no crea en ningún otro sitio.",
-    Locale::En => "Your username or groups you own, separated by commas. A group includes its subgroups. With anything written here, the token creates nowhere else.",
-});
-msg!(create_namespaces_placeholder() { Locale::Es => "equipo, equipo/web", Locale::En => "team, team/web" });
 msg!(adds_created_label() {
-    Locale::Es => "Puede añadirse los repositorios que cree, para usar en ellos sus otros permisos.",
-    Locale::En => "It may add the repos it creates to itself, to use its other permissions on them.",
+    Locale::Es => "Puede añadirse los repositorios que cree o bifurque, para usar en ellos sus otros permisos.",
+    Locale::En => "It may add the repos it creates or forks to itself, to use its other permissions on them.",
 });
 msg!(creates_in_some(places: usize) {
     Locale::Es => "sitios donde crea: {places}",
@@ -293,53 +266,13 @@ msg!(packages_in_own() {
     Locale::Es => "en mi espacio personal y en todos mis grupos, también los que vengan",
     Locale::En => "in my personal namespace and all my groups, those to come included",
 });
-msg!(package_namespaces_hint() {
-    Locale::Es => "Tu nombre de usuario o grupos de los que eres miembro, separados por comas. Un grupo incluye sus subgrupos. Si escribes algo aquí, el token no llega a los paquetes de ningún otro sitio.",
-    Locale::En => "Your username or groups you are a member of, separated by commas. A group includes its subgroups. With anything written here, the token reaches no packages anywhere else.",
-});
 msg!(packages_in_some(places: usize) {
     Locale::Es => "sitios con paquetes: {places}",
     Locale::En => "places with packages: {places}",
 });
-msg!(scope_repo_admin() {
-    Locale::Es => "Todo lo del repositorio: leer, escribir, fusionar y cambiar sus ajustes. Mientras administres la instancia, también crea repositorios en cualquier sitio. Para los ajustes, da al repositorio maintainer u owner escribiéndolo a mano.",
-    Locale::En => "Everything in the repo: reading, writing, merging and changing its settings. While you are an instance admin, it creates repos anywhere too. For settings, give the repo maintainer or owner by writing it by hand.",
-});
-msg!(scope_tracker_read() {
-    Locale::Es => "Lee tareas, tablero e hitos.",
-    Locale::En => "Reads tasks, the board and milestones.",
-});
-msg!(scope_tracker_write() {
-    Locale::Es => "Lo anterior, y además crea, edita, comenta y mueve tareas.",
-    Locale::En => "All of that, and also creates, edits, comments on and moves tasks.",
-});
-msg!(scope_packages_read() {
-    Locale::Es => "Descarga paquetes de los espacios que elijas, entre los que puedas leer. No necesita repositorio.",
-    Locale::En => "Downloads packages of the namespaces you choose, among those you may read. Needs no repo.",
-});
-msg!(scope_packages_write() {
-    Locale::Es => "Lo anterior, y además publica paquetes y los borra, hasta donde llegue tu permiso en cada espacio. No necesita repositorio.",
-    Locale::En => "All of that, and also publishes packages and deletes them, as far as your permission in each namespace goes. Needs no repo.",
-});
-msg!(scope_account_read() {
-    Locale::Es => "Lee tu perfil, la lista de tus tokens (nunca su secreto) y tus grupos. No necesita repositorio.",
-    Locale::En => "Reads your profile, the list of your tokens (never a secret) and your groups. Needs no repo.",
-});
-msg!(scope_account_write() {
-    Locale::Es => "Lo anterior, y además cambia tus preferencias y edita, renueva y revoca tus tokens. No gestiona tus grupos. No necesita repositorio.",
-    Locale::En => "All of that, and also changes your preferences and edits, renews and revokes your tokens. It does not manage your groups. Needs no repo.",
-});
-msg!(scope_admin_read() {
-    Locale::Es => "Lee todos los usuarios, grupos y tokens de la instancia. Solo mientras eres administrador. No necesita repositorio.",
-    Locale::En => "Reads every user, group and token of the instance. Only while you are an admin. Needs no repo.",
-});
-msg!(scope_admin_write() {
-    Locale::Es => "Lo anterior, y además crea, cambia y borra usuarios y grupos, y revoca tokens. Solo mientras eres administrador. No necesita repositorio.",
-    Locale::En => "All of that, and also creates, changes and deletes users and groups, and revokes tokens. Only while you are an admin. Needs no repo.",
-});
 msg!(admin_scopes_warning() {
-    Locale::Es => "Con admin:read o admin:write, quien tenga este token llega a todos los usuarios, grupos y tokens de la instancia mientras seas administrador. Dale la duración más corta que te sirva.",
-    Locale::En => "With admin:read or admin:write, whoever holds this token reaches every user, group and token of the instance while you are an admin. Give it the shortest lifetime that works for you.",
+    Locale::Es => "Con un permiso de administración, quien tenga este token llega a toda la instancia en lo que ese permiso diga mientras seas administrador. Dale la duración más corta que te sirva.",
+    Locale::En => "With an administration permission, whoever holds this token reaches the whole instance in what the permission says while you are an admin. Give it the shortest lifetime that works for you.",
 });
 msg!(admin_token_expires(expires: &str) {
     Locale::Es => "Este token administra la instancia y vale hasta {expires}. Revócalo en cuanto dejes de necesitarlo.",
@@ -393,8 +326,8 @@ msg!(kind_api_hint() {
 
 msg!(repo_picker_label() { Locale::Es => "elegir repositorios", Locale::En => "choose repositories" });
 msg!(repo_picker_hint() {
-    Locale::Es => "Da acceso solo a los que necesite. Los tokens de paquetes, cuenta y administración no necesitan ninguno.",
-    Locale::En => "Give access only to the ones it needs. Package, account and admin tokens need none.",
+    Locale::Es => "Da acceso solo a los que necesite. Los permisos de paquetes, cuenta y administración no necesitan ninguno.",
+    Locale::En => "Give access only to the ones it needs. Package, account and admin permissions need none.",
 });
 msg!(repo_picker_empty() {
     Locale::Es => "No tienes permiso propio en ningún repositorio todavía.",
@@ -409,8 +342,8 @@ msg!(access_none() { Locale::Es => "sin acceso", Locale::En => "no access" });
 msg!(access_read() { Locale::Es => "leer", Locale::En => "read" });
 msg!(access_write() { Locale::Es => "leer y escribir", Locale::En => "read and write" });
 msg!(repos_by_hand() {
-    Locale::Es => "escribir repositorios a mano (otros permisos, o uno que no sale en la lista)",
-    Locale::En => "write repositories by hand (other permissions, or one not in the list)",
+    Locale::Es => "escribir un repositorio que no sale en la lista",
+    Locale::En => "write a repository that isn't in the list",
 });
 
 msg!(path_picker_label() {
@@ -489,8 +422,8 @@ msg!(summary_level_maintain() {
 });
 msg!(summary_only_paths() { Locale::Es => "solo dentro de", Locale::En => "only inside" });
 msg!(summary_level_too_low() {
-    Locale::Es => "Hay permisos marcados que piden escribir y aquí no podrán.",
-    Locale::En => "Some of the ticked permissions need to write, and can't here.",
+    Locale::Es => "Hay permisos elegidos que piden más y aquí no podrán.",
+    Locale::En => "Some of the chosen permissions need more than the token has here.",
 });
 msg!(summary_expires(at: &str) { Locale::Es => "Deja de funcionar el {at}.", Locale::En => "Stops working on {at}." });
 msg!(summary_never_expires() {
@@ -585,16 +518,16 @@ msg!(invalid_label(max: usize) {
     Locale::En => "a label can't be empty, longer than {max} bytes or hold control characters.",
 });
 msg!(no_repo_scope() {
-    Locale::Es => "repositorios: un token necesita al menos un repositorio. Escríbelo como propietario/repositorio:permiso.",
-    Locale::En => "repositories: a token needs at least one repo. Write it as owner/repo:permission.",
+    Locale::Es => "repositorios: un token necesita al menos un repositorio o grupo.",
+    Locale::En => "repositories: a token needs at least one repo or group.",
 });
 msg!(no_api_scope() {
-    Locale::Es => "scopes de la API: un token de API necesita al menos un scope. Marca al menos una casilla.",
-    Locale::En => "API scopes: an API token needs at least one scope. Tick at least one box.",
+    Locale::Es => "permisos: un token de API necesita al menos un permiso. Elige uno.",
+    Locale::En => "permissions: an API token needs at least one permission. Choose one.",
 });
 msg!(no_repo_for_scope() {
-    Locale::Es => "repositorios: un token con scopes de repositorio o de tracker necesita al menos un repositorio. Escríbelo como propietario/repositorio:permiso.",
-    Locale::En => "repositories: a token with repo or tracker scopes needs at least one repo. Write it as owner/repo:permission.",
+    Locale::Es => "repositorios: un token con permisos sobre repositorios necesita al menos un repositorio o grupo.",
+    Locale::En => "repositories: a token with permissions over repos needs at least one repo or group.",
 });
 msg!(path_repo_not_named() {
     Locale::Es => "rutas: una línea nombra un repositorio que el token no incluye. Añádelo al campo de repositorios como propietario/repositorio:permiso.",
@@ -609,12 +542,12 @@ msg!(create_namespace_not_owned(name: &str) {
     Locale::En => "creating repos: you own no namespace called \"{name}\".",
 });
 msg!(no_place_to_create() {
-    Locale::Es => "crear repositorios: has elegido «solo en estos» sin escribir ninguno.",
-    Locale::En => "creating repos: \"only in these\" is chosen and none is written.",
+    Locale::Es => "crear repositorios: elige dónde puede crearlos; con «solo en estos», marca alguno.",
+    Locale::En => "creating repos: choose where it may create them; with \"only in these\", tick some.",
 });
 msg!(no_place_for_packages() {
-    Locale::Es => "paquetes: elige dónde valen, en todos tus espacios o solo en los que escribas.",
-    Locale::En => "packages: choose where they are held, in all your namespaces or only in those you write.",
+    Locale::Es => "paquetes: elige dónde valen; con «solo en estos», marca alguno.",
+    Locale::En => "packages: choose where they are held; with \"only in these\", tick some.",
 });
 msg!(package_namespace_not_found(name: &str) {
     Locale::Es => "paquetes: no eres miembro de ningún espacio llamado «{name}».",
@@ -659,4 +592,68 @@ msg!(path_count(max: usize) {
 msg!(root_path() {
     Locale::Es => "rutas: una lista de rutas no puede llevar la raíz del repositorio. Escribe un directorio tras los dos puntos, o quita la línea para dar el repositorio entero.",
     Locale::En => "paths: a path list can't hold the repo root. Write a directory after the colon, or remove the line to give the whole repo.",
+});
+msg!(invalid_api_permission(permission: &str) {
+    Locale::Es => "permisos: permiso no válido: {permission}.",
+    Locale::En => "permissions: invalid permission: {permission}.",
+});
+msg!(auto_on_git_token() {
+    Locale::Es => "repositorios: un token de git no tiene permisos de los que deducir el acceso. Elige lectura, escritura u otro nivel.",
+    Locale::En => "repositories: a git token has no permissions to tell the access from. Choose read, write or another level.",
+});
+msg!(place_not_found(name: &str) {
+    Locale::Es => "grupos y espacio personal: no eres miembro de ningún espacio llamado «{name}».",
+    Locale::En => "groups and personal space: you are in no namespace called \"{name}\".",
+});
+msg!(no_place_for_groups() {
+    Locale::Es => "grupos: elige sobre cuáles vale; con «solo en estos», marca alguno.",
+    Locale::En => "groups: choose which ones it is held over; with \"only in these\", tick some.",
+});
+msg!(group_not_found(name: &str) {
+    Locale::Es => "grupos: no eres miembro de ningún grupo llamado «{name}».",
+    Locale::En => "groups: you are in no group called \"{name}\".",
+});
+msg!(preset_agent() { Locale::Es => "agente que crea sus repositorios", Locale::En => "agent that creates its repos" });
+msg!(preset_review() { Locale::Es => "revisor", Locale::En => "reviewer" });
+msg!(preset_release() { Locale::Es => "publicar versiones", Locale::En => "publish releases" });
+msg!(summary_places() {
+    Locale::Es => "En todos los repositorios de estos sitios, también los que se creen después:",
+    Locale::En => "On every repo of these places, those created later included:",
+});
+msg!(summary_creates_anywhere() {
+    Locale::Es => "Crea repositorios en cualquier espacio mientras administres la instancia.",
+    Locale::En => "Creates repos in any namespace while you are an instance admin.",
+});
+msg!(summary_groups_own() {
+    Locale::Es => "Sus permisos sobre grupos valen en todos tus grupos, también los que vengan.",
+    Locale::En => "Its permissions on groups are held over all your groups, those to come included.",
+});
+msg!(summary_groups_only_in() {
+    Locale::Es => "Sus permisos sobre grupos valen solo en",
+    Locale::En => "Its permissions on groups are held only over",
+});
+msg!(summary_class() { Locale::Es => "Clase del token:", Locale::En => "Class of the token:" });
+msg!(summary_confirm_secret() {
+    Locale::Es => "Para guardarlo confirmarás tu identidad con tu contraseña o un código 2FA.",
+    Locale::En => "To save it you confirm it is you with your password or a 2FA code.",
+});
+msg!(summary_confirm_passkey() {
+    Locale::Es => "Para guardarlo confirmarás tu identidad con una passkey.",
+    Locale::En => "To save it you confirm it is you with a passkey.",
+});
+msg!(summary_confirm_oidc() {
+    Locale::Es => "Para guardarlo confirmarás tu identidad entrando otra vez con OIDC, si no lo has hecho hace poco.",
+    Locale::En => "To save it you confirm it is you by signing in through OIDC again, unless you just did.",
+});
+msg!(summary_confirm_passkey_or_oidc() {
+    Locale::Es => "Para guardarlo confirmarás tu identidad con una passkey o entrando otra vez con OIDC.",
+    Locale::En => "To save it you confirm it is you with a passkey or by signing in through OIDC again.",
+});
+msg!(groups_in_some(places: usize) {
+    Locale::Es => "grupos a los que llega: {places}",
+    Locale::En => "groups it reaches: {places}",
+});
+msg!(place_column_entry(name: &str) {
+    Locale::Es => "todo {name}",
+    Locale::En => "all of {name}",
 });

@@ -1,6 +1,8 @@
-//! The repos the create form offers.
+//! What the create and edit forms offer to pick: repos, and with them the
+//! places of [`super::places`].
 
-use super::form::PatForm;
+use super::catalogue::Viewer;
+use super::places::{self, PlaceChoice};
 use crate::auth::web::profile::list_owned_repos;
 use anyhow::Result;
 use gitquarry_core::app::AppContext;
@@ -21,26 +23,31 @@ pub(super) struct RepoChoice {
     pub(super) name: String,
     /// As every listing shows it, see [`crate::webui::repo_label`].
     pub(super) label: String,
-    pub(super) writable: bool,
+    /// What the viewer has on it.
+    pub(super) tier: Permission,
 }
 
-#[derive(Default)]
-pub(super) struct RepoChoices {
-    pub(super) listed: Vec<RepoChoice>,
+pub(super) struct Choices {
+    pub(super) repos: Vec<RepoChoice>,
     pub(super) truncated: bool,
+    pub(super) places: Vec<PlaceChoice>,
+    pub(super) viewer: Viewer,
 }
 
-impl RepoChoices {
-    /// The listed repos `form` gives access to that aren't in this list, as
-    /// the by-hand field writes them, so that a refused form loses none.
-    pub(super) fn unlisted_picks(&self, form: &PatForm) -> Vec<String> {
-        form.picked_repos()
-            .filter(|(name, _)| !self.listed.iter().any(|choice| choice.name == *name))
-            .map(|(name, access)| {
-                let tier = if access == "write" { "developer" } else { "reporter" };
-                format!("{name}:{tier}")
-            })
-            .collect()
+/// Everything `me`'s form offers.
+pub(super) async fn choices(ctx: &AppContext, me: &User) -> Choices {
+    let places = places::choices(ctx, me).await;
+    let viewer = Viewer {
+        admin: me.is_admin,
+        in_a_group: places.iter().any(|place| !place.personal),
+        owns_a_group: places.iter().any(|place| !place.personal && place.owned),
+    };
+    let (repos, truncated) = repos(ctx, me).await;
+    Choices {
+        repos,
+        truncated,
+        places,
+        viewer,
     }
 }
 
@@ -52,16 +59,16 @@ impl RepoChoices {
 /// Fails to an empty list, logged: the page still has to list and revoke
 /// tokens while a group record can't be read, and any repo can be written by
 /// hand.
-pub(super) async fn choices(ctx: &AppContext, me: &User) -> RepoChoices {
+async fn repos(ctx: &AppContext, me: &User) -> (Vec<RepoChoice>, bool) {
     match reachable(ctx, me).await {
         Ok(mut listed) => {
             let truncated = listed.len() > MAX_LISTED;
             listed.truncate(MAX_LISTED);
-            RepoChoices { listed, truncated }
+            (listed, truncated)
         }
         Err(error) => {
             tracing::error!(target: "gitquarry_webui::pat", error = %without_contents(&error), "couldn't list the repos a token can name");
-            RepoChoices::default()
+            (Vec::new(), false)
         }
     }
 }
@@ -109,15 +116,17 @@ impl Found<'_> {
     /// `access::effective_permission_for_user`.
     fn add(&mut self, config: RepoConfig, inherited: Option<Permission>) {
         let tier = self.me.repos.get(&config.uid).copied().or(inherited);
-        let readable = tier >= Some(Permission::Reporter);
-        if !readable || config.deleted_at.is_some() || config.full_name.is_empty() {
+        let Some(tier) = tier.filter(|tier| *tier >= Permission::Reporter) else {
+            return;
+        };
+        if config.deleted_at.is_some() || config.full_name.is_empty() {
             return;
         }
         if self.seen.insert(config.uid) {
             self.listed.push(RepoChoice {
                 label: crate::webui::repo_label(&config.full_name, config.display_name.as_deref()),
                 name: config.full_name,
-                writable: tier >= Some(Permission::Developer),
+                tier,
             });
         }
     }

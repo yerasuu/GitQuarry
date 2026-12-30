@@ -4,7 +4,7 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use gitquarry_core::auth::access;
-use gitquarry_core::auth::token_permissions::{CreateIn, Within};
+use gitquarry_core::auth::token_permissions::{CATALOGUE, CreateIn, Within};
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::{audit, settings};
 use gitquarry_test_support::namespaces::{group_of, set_role};
@@ -202,12 +202,19 @@ async fn each_field_is_named_after_what_it_takes_and_shows_its_format() {
             "propietario/repositorio:directorio",
         ),
     ] {
-        let html = pat_page(&app, session).await;
+        // The by-hand field of repos is only on a form that already has some.
+        let fields = [
+            ("pat_action", "create"),
+            ("preview", "page"),
+            ("scopes", "alice/proj:reporter"),
+        ];
+        let html = post_pat(&app, session, &fields).await.body;
         let field = field_of(&html, name);
         assert!(field.contains(&format!(">{label}</label>")), "{field}");
         let (_, hint) = field.split_once(r#"<span class="hint">"#).expect("a hint");
         assert!(hint.contains(format), "{field}");
     }
+    assert!(!pat_page(&app, &session).await.contains(r#"name="scopes""#));
 }
 
 /// The first case is a repo typed under `paths`, as somebody did: its answer
@@ -256,7 +263,7 @@ async fn a_refusal_names_the_field_and_its_format() {
         (
             "scopes",
             "",
-            &["repositories: a token with repo", "owner/repo:permission"],
+            &["repositories: a token with permissions over repos needs at least one repo or group."],
         ),
         (
             "expires_days",
@@ -271,7 +278,7 @@ async fn a_refusal_names_the_field_and_its_format() {
             ("label", "agent"),
             ("kind", "api"),
             ("scopes", "alice/proj:developer"),
-            ("repo:read", "1"),
+            ("permission:contents", "contents:read"),
         ];
         fields.retain(|(field, _)| *field != name);
         fields.push((name, value));
@@ -309,7 +316,7 @@ async fn a_refused_token_is_shown_as_an_error_and_a_created_one_as_a_success() {
         ("pat_action", "create"),
         ("label", "ci"),
         ("kind", "api"),
-        ("repo:read", "1"),
+        ("permission:contents", "contents:read"),
         ("scopes", ""),
     ];
     let html = post_pat(&app, &session, &refused).await.body;
@@ -320,7 +327,7 @@ async fn a_refused_token_is_shown_as_an_error_and_a_created_one_as_a_success() {
         ("pat_action", "create"),
         ("label", "pkgs"),
         ("kind", "api"),
-        ("packages:read", "1"),
+        ("permission:packages", "packages:read"),
         ("packages_in", "own"),
     ];
     let html = post_pat(&app, &session, &created).await.body;
@@ -370,14 +377,14 @@ async fn an_api_token_is_created_with_its_scopes_and_paths() {
         ("label", "agent"),
         ("kind", "api"),
         ("scopes", "alice/proj:developer"),
-        ("repo:read", "1"),
-        ("tracker:write", "1"),
+        ("permission:contents", "contents:read"),
+        ("permission:issues", "issues:write"),
         ("paths", "alice/proj:services/api\r\nalice/proj:docs\r\n"),
     ];
     let html = post_pat(&app, &session, &fields).await.body;
     let secret = revealed_secret(&html).to_string();
     assert!(
-        html.contains("API <code>repo:read</code> <code>tracker:write</code>"),
+        html.contains("API <code>contents:read</code> <code>issues:write</code>"),
         "{html}"
     );
     assert!(
@@ -399,22 +406,25 @@ async fn an_api_token_is_created_with_its_scopes_and_paths() {
 }
 
 #[tokio::test]
-async fn the_merge_scope_has_a_box_of_its_own() {
+async fn merging_is_a_permission_of_its_own() {
     let dir = tempfile::tempdir().unwrap();
     let (app, session) = app_with_alice(dir.path()).await;
     let html = pat_page(&app, &session).await;
-    assert!(html.contains(r#"name="repo:merge""#), "{html}");
+    assert!(html.contains(r#"<option value="merge:write">"#), "{html}");
 
-    for (label, scope) in [("proposer", "repo:write"), ("merger", "repo:merge")] {
+    for (label, resource, permission) in [
+        ("proposer", "permission:contents", "contents:write"),
+        ("merger", "permission:merge", "merge:write"),
+    ] {
         let fields = [
             ("pat_action", "create"),
             ("label", label),
             ("kind", "api"),
             ("scopes", "alice/proj:developer"),
-            (scope, "1"),
+            (resource, permission),
         ];
         let html = post_pat(&app, &session, &fields).await.body;
-        assert!(html.contains(&format!("API <code>{scope}</code></td>")), "{html}");
+        assert!(html.contains(&format!("API <code>{permission}</code></td>")), "{html}");
     }
 }
 
@@ -429,7 +439,7 @@ async fn bad_paths_and_paths_on_a_git_token_are_refused() {
             ("label", "agent"),
             ("kind", "api"),
             ("scopes", "alice/proj:developer"),
-            ("repo:read", "1"),
+            ("permission:contents", "contents:read"),
             ("paths", paths),
         ]
     };
@@ -444,7 +454,7 @@ async fn bad_paths_and_paths_on_a_git_token_are_refused() {
         ("scopes", "alice/proj:developer"),
     ];
     let html = post_pat(&app, &session, &no_scope).await.body;
-    assert!(html.contains("at least one scope"), "{html}");
+    assert!(html.contains("at least one permission"), "{html}");
     let git = [
         ("pat_action", "create"),
         ("label", "laptop"),
@@ -468,7 +478,7 @@ async fn a_packages_token_is_created_without_a_repo() {
         ("label", "npm"),
         ("kind", "api"),
         ("scopes", ""),
-        ("packages:write", "1"),
+        ("permission:packages", "packages:write"),
         ("packages_in", "own"),
     ];
     let html = post_pat(&app, &session, &packages).await.body;
@@ -482,7 +492,7 @@ async fn a_packages_token_is_created_without_a_repo() {
             ("label", "agent"),
             ("kind", "api"),
             ("scopes", ""),
-            ("repo:read", "1"),
+            ("permission:contents", "contents:read"),
         ],
     ] {
         let html = post_pat(&app, &session, fields).await.body;
@@ -547,7 +557,7 @@ async fn without_a_maximum_the_form_offers_no_expiry_and_defaults_to_ninety_days
     let html = pat_page(&app, &session).await;
     assert!(html.contains(r#"<option value="30">30 days</option>"#), "{html}");
     assert!(
-        html.contains(r#"<option value="" selected>default (90 days, 30 with admin scopes)</option>"#),
+        html.contains(r#"<option value="" selected>default (90 days, 30 with sensitive permissions)</option>"#),
         "{html}"
     );
     assert!(html.contains(r#"<option value="90">90 days</option>"#), "{html}");
@@ -597,7 +607,7 @@ async fn under_a_maximum_the_form_offers_it_instead_of_no_expiry_and_refuses_mor
     assert!(html.contains(r#"<option value="30">30 days</option>"#), "{html}");
     assert!(!html.contains(r#"<option value="90""#), "{html}");
     assert!(
-        html.contains(r#"<option value="" selected>default (60 days, 30 with admin scopes)</option>"#),
+        html.contains(r#"<option value="" selected>default (60 days, 30 with sensitive permissions)</option>"#),
         "{html}"
     );
     assert!(
@@ -644,7 +654,7 @@ async fn an_absent_maximum_offers_a_year_and_no_token_without_an_expiry() {
 
     let html = pat_page(&app, &session).await;
     assert!(
-        html.contains(r#"<option value="" selected>default (90 days, 30 with admin scopes)</option>"#),
+        html.contains(r#"<option value="" selected>default (90 days, 30 with sensitive permissions)</option>"#),
         "{html}"
     );
     assert!(html.contains(r#"<option value="90">90 days</option>"#), "{html}");
@@ -683,37 +693,38 @@ async fn an_admin_token_lives_thirty_days_by_default_and_warns() {
     assert!(
         pat_page(&app, &session)
             .await
-            .contains("whoever holds this token reaches every user")
+            .contains("whoever holds this token reaches the whole instance")
     );
 
-    let create = async |scope: &str, lifetime: &str| {
+    let create = async |permission: &str, lifetime: &str| {
+        let resource = format!("permission:{}", permission.split(':').next().unwrap());
         let fields = [
             ("pat_action", "create"),
             ("label", "ops"),
             ("kind", "api"),
-            (scope, "1"),
+            (resource.as_str(), permission),
             ("lifetime", lifetime),
             ("expires_days", ""),
         ];
         post_pat(&app, &session, &fields).await.body
     };
     for lifetime in ["90", "max"] {
-        let html = create("admin:write", lifetime).await;
+        let html = create("admin_users:write", lifetime).await;
         assert!(html.contains("flash-err"), "{lifetime}: {html}");
         assert!(html.contains("at most 30 days"), "{lifetime}: {html}");
     }
     assert!(expiries(&ctx).await.is_empty());
     for (scope, lifetime, days) in [
-        ("admin:write", "", 30),
-        ("admin:read", "", 30),
-        ("admin:write", "30", 30),
+        ("admin_users:write", "", 30),
+        ("admin_audit:read", "", 30),
+        ("admin_users:write", "30", 30),
     ] {
         let html = create(scope, lifetime).await;
         assert!(html.contains("flash-ok"), "{scope}/{lifetime}: {html}");
         let warning = format!("administers the instance and is valid until {}", day_in(days));
         assert!(html.contains(&warning), "{scope}/{lifetime}: {html}");
     }
-    let html = create("account:write", "").await;
+    let html = create("profile:write", "").await;
     assert!(!html.contains("administers the instance and is valid"), "{html}");
 
     let mut stored: Vec<String> = expiries(&ctx)
@@ -734,7 +745,7 @@ async fn a_token_that_administers_repos_lives_ninety_days_at_most() {
             ("pat_action", "create"),
             ("label", "ops"),
             ("kind", "api"),
-            ("repo:admin", "1"),
+            ("permission:settings", "settings:write"),
             ("scopes", "alice/proj:owner"),
             ("lifetime", lifetime),
             ("expires_days", days),
@@ -788,7 +799,7 @@ async fn a_repo_the_session_cannot_open_answers_exactly_like_a_missing_one() {
             ("pat_action", "create"),
             ("label", "probe"),
             ("kind", kind),
-            ("repo:read", "1"),
+            ("permission:contents", "contents:read"),
             ("scopes", scopes.as_str()),
             ("paths", paths.as_str()),
         ];
@@ -873,7 +884,10 @@ async fn the_answers_follow_the_viewers_language() {
         (vec![("scopes", "alice/proj")], "entrada no válida: alice/proj"),
         (vec![("scopes", "alice/proj:boss")], "permiso no válido: boss"),
         (vec![("scopes", "*:owner")], "no puede abarcar todos los repositorios"),
-        (vec![("scopes", "")], "un token necesita al menos un repositorio."),
+        (
+            vec![("scopes", "")],
+            "un token necesita al menos un repositorio o grupo.",
+        ),
         (vec![("label", "")], "la etiqueta no puede estar vacía"),
         (vec![("expires_days", "0")], "un token vive al menos 1 día."),
         (vec![("expires_days", "9999")], "no 9999."),
@@ -884,13 +898,21 @@ async fn the_answers_follow_the_viewers_language() {
             vec![("paths", "alice/proj:docs")],
             "las rutas solo valen para tokens de API",
         ),
-        (vec![("kind", "api")], "un token de API necesita al menos un scope."),
+        (vec![("kind", "api")], "un token de API necesita al menos un permiso."),
         (
-            vec![("kind", "api"), ("repo:read", "1"), ("paths", "alice/proj:../x")],
+            vec![
+                ("kind", "api"),
+                ("permission:contents", "contents:read"),
+                ("paths", "alice/proj:../x"),
+            ],
             "ruta no válida: ../x",
         ),
         (
-            vec![("kind", "api"), ("repo:read", "1"), ("paths", "alice/proj:")],
+            vec![
+                ("kind", "api"),
+                ("permission:contents", "contents:read"),
+                ("paths", "alice/proj:"),
+            ],
             "no puede llevar la raíz del repositorio",
         ),
     ] {
@@ -1024,8 +1046,8 @@ async fn a_refused_form_keeps_what_was_typed_and_a_created_one_starts_over() {
         ("label", "my \"agent\""),
         ("kind", "api"),
         ("scopes", "alice/proj:maintainer"),
-        ("repo:read", "1"),
-        ("tracker:write", "1"),
+        ("permission:contents", "contents:read"),
+        ("permission:issues", "issues:write"),
         ("lifetime", "custom"),
         ("expires_days", "9999"),
         ("path_kind:0", "file"),
@@ -1038,8 +1060,8 @@ async fn a_refused_form_keeps_what_was_typed_and_a_created_one_starts_over() {
     for kept in [
         r#"value="my &quot;agent&quot;""#,
         r#"name="kind" value="api" checked"#,
-        r#"name="repo:read" value="1" checked"#,
-        r#"name="tracker:write" value="1" checked"#,
+        r#"<option value="contents:read" selected>"#,
+        r#"<option value="issues:write" selected>"#,
         r#"name="scopes" size="60" value="alice/proj:maintainer""#,
         r#"<option value="custom" selected>"#,
         r#"value="9999""#,
@@ -1050,7 +1072,7 @@ async fn a_refused_form_keeps_what_was_typed_and_a_created_one_starts_over() {
     ] {
         assert!(html.contains(kept), "no {kept} in {html}");
     }
-    assert!(!html.contains(r#"name="repo:write" value="1" checked"#), "{html}");
+    assert!(!html.contains(r#"<option value="contents:write" selected>"#), "{html}");
 
     fields.retain(|(name, _)| *name != "expires_days");
     fields.push(("expires_days", "7"));
@@ -1058,8 +1080,8 @@ async fn a_refused_form_keeps_what_was_typed_and_a_created_one_starts_over() {
     assert!(html.contains("flash-ok"), "{html}");
     let form = between(&html, r#"id="create-token""#, "</form>");
     assert!(!form.contains("my &quot;"), "{form}");
-    assert!(!form.contains("maintainer\""), "{form}");
-    assert!(!html.contains(r#"name="repo:read" value="1" checked"#), "{html}");
+    assert!(!form.contains("alice/proj:maintainer"), "{form}");
+    assert!(!html.contains(r#"<option value="contents:read" selected>"#), "{html}");
 }
 
 /// alice's own repo, one of a group she is in, one granted to her read-only,
@@ -1110,7 +1132,7 @@ async fn repos_and_paths_picked_from_the_lists_make_the_token() {
         ("pat_action", "create"),
         ("label", "agent"),
         ("kind", "api"),
-        ("repo:write", "1"),
+        ("permission:contents", "contents:write"),
         ("repo_access:alice/proj", "write"),
         ("path_kind:0", "directory"),
         ("path_repo:0", "alice/proj"),
@@ -1154,7 +1176,7 @@ async fn a_path_row_is_refused_by_what_is_wrong_with_it() {
             ("pat_action", "create"),
             ("label", "agent"),
             ("kind", "api"),
-            ("repo:read", "1"),
+            ("permission:contents", "contents:read"),
             ("repo_access:alice/proj", "read"),
             ("path_kind:0", kind),
             ("path_repo:0", repo),
@@ -1166,10 +1188,10 @@ async fn a_path_row_is_refused_by_what_is_wrong_with_it() {
     }
 }
 
-/// A repo picked and then no longer offered moves to the by-hand field,
-/// rather than vanishing from a form that was refused.
+/// A repo picked and then no longer offered keeps a control of its own, rather
+/// than vanishing from a form that was refused.
 #[tokio::test]
-async fn a_picked_repo_that_is_not_listed_is_kept_by_hand() {
+async fn a_picked_repo_that_is_not_listed_is_kept() {
     let dir = tempfile::tempdir().unwrap();
     let (app, session, _ctx) = app_with_bobs_repos(dir.path()).await;
     let fields = [
@@ -1178,10 +1200,8 @@ async fn a_picked_repo_that_is_not_listed_is_kept_by_hand() {
         ("repo_access:bob/open", "read"),
     ];
     let html = post_pat(&app, &session, &fields).await.body;
-    assert!(
-        html.contains(r#"name="scopes" size="60" value="bob/open:reporter""#),
-        "{html}"
-    );
+    let control = between(&html, r#"name="repo_access:bob/open""#, "</select>");
+    assert!(control.contains(r#"<option value="read" selected>"#), "{control}");
 }
 
 #[tokio::test]
@@ -1189,12 +1209,15 @@ async fn each_use_fills_the_form_in() {
     let dir = tempfile::tempdir().unwrap();
     let (app, session) = app_with_alice(dir.path()).await;
 
-    for (preset, kind, scopes) in [
+    for (preset, kind, permissions) in [
         ("clone", "git", &[][..]),
         ("ci", "git", &[]),
-        ("gq", "api", &["repo:write", "tracker:write"]),
+        ("gq", "api", &["contents:write", "merge_requests:write", "issues:write"]),
         ("create", "api", &["repo:create"]),
+        ("agent", "api", &["repo:create", "contents:write", "issues:write"]),
         ("packages", "api", &["packages:write"]),
+        ("review", "api", &["contents:read", "merge_requests:write"]),
+        ("release", "api", &["contents:read", "releases:write"]),
         ("nonsense", "git", &[]),
     ] {
         let page = session.get(&app, &format!("/_account/pat?use={preset}")).await;
@@ -1204,9 +1227,14 @@ async fn each_use_fills_the_form_in() {
             html.contains(&format!(r#"name="kind" value="{kind}" checked"#)),
             "{preset}: {html}"
         );
-        for scope in gitquarry_core::auth::entities::ApiScope::ALL {
-            let ticked = html.contains(&format!(r#"name="{}" value="1" checked"#, scope.as_str()));
-            assert_eq!(ticked, scopes.contains(&scope.as_str()), "{preset}: {}", scope.as_str());
+        for entry in CATALOGUE {
+            let chosen = html.contains(&format!(r#"<option value="{}" selected>"#, entry.name));
+            assert_eq!(chosen, permissions.contains(&entry.name), "{preset}: {}", entry.name);
+        }
+        // No use says where anything is held.
+        for place in ["create_in", "packages_in", "groups_in"] {
+            let control = between(&html, &format!(r#"name="{place}""#), "</select>");
+            assert!(!control.contains("selected"), "{preset}: {control}");
         }
         assert_eq!(html.contains("aria-current=\"true\""), preset != "nonsense", "{preset}");
     }
@@ -1234,9 +1262,12 @@ async fn the_audit_says_all_a_new_token_may_do() {
         ("scopes", "alice/mine:developer"),
         ("path_repo:0", "alice/mine"),
         ("path:0", "src"),
-        ("repo:write", "1"),
-        ("repo:create", "1"),
-        ("create_namespaces", "team"),
+        ("permission:contents", "contents:write"),
+        ("permission:merge_requests", "merge_requests:write"),
+        ("permission:releases", "releases:write"),
+        ("permission:fork", "fork:write"),
+        ("permission:repo", "repo:create"),
+        ("create_at:team", "1"),
         ("adds_created", "1"),
     ];
     let html = post_pat(&app, &session, &fields).await.body;
@@ -1266,7 +1297,7 @@ async fn a_token_that_only_creates_repos_is_made_without_any() {
     let (app, session, ctx) = app_with_bobs_repos(dir.path()).await;
     let create = async |extra: &[(&str, &str)]| {
         let mut fields = vec![("label", "maker"), ("pat_action", "create"), ("kind", "api")];
-        fields.push(("repo:create", "1"));
+        fields.push(("permission:repo", "repo:create"));
         fields.extend_from_slice(extra);
         post_pat(&app, &session, &fields).await.body
     };
@@ -1281,14 +1312,9 @@ async fn a_token_that_only_creates_repos_is_made_without_any() {
     let made = grant(&secret).await;
     assert_eq!((made.create_in, made.adds_created), (Some(CreateIn::Own), false));
 
-    // Names typed count, whatever was chosen: a browser without JavaScript posts
+    // Places ticked count, whatever was chosen: a browser without JavaScript posts
     // the choice it was left with.
-    let some = create(&[
-        ("create_in", "own"),
-        ("create_namespaces", " alice , "),
-        ("adds_created", "1"),
-    ])
-    .await;
+    let some = create(&[("create_in", "own"), ("create_at:alice", "1"), ("adds_created", "1")]).await;
     assert!(some.contains("places it creates in: 1"), "{some}");
     let made = grant(revealed_secret(&some)).await;
     let alice = access::get_user(ctx.backend().as_ref(), &ctx.cipher, "alice").await;
@@ -1297,25 +1323,25 @@ async fn a_token_that_only_creates_repos_is_made_without_any() {
     assert_eq!((made.create_in, made.adds_created), (Some(only), true));
 
     let empty = create(&[("create_in", "listed")]).await;
-    assert!(empty.contains("none is written"), "{empty}");
-    let bobs = create(&[("create_namespaces", "bob")]).await;
-    let nobodys = create(&[("create_namespaces", "nobody")]).await;
+    assert!(empty.contains("tick some"), "{empty}");
+    let bobs = create(&[("create_at:bob", "1")]).await;
+    let nobodys = create(&[("create_at:nobody", "1")]).await;
     assert!(bobs.contains("you own no namespace called"), "{bobs}");
     assert!(nobodys.contains("you own no namespace called"), "{nobodys}");
     assert_eq!(expiries(&ctx).await.len(), 2);
 
     let summary = async |extra: &[(&str, &str)]| {
         let mut fields = vec![("pat_action", "create"), ("preview", "summary"), ("kind", "api")];
-        fields.push(("repo:create", "1"));
+        fields.push(("permission:repo", "repo:create"));
         fields.extend_from_slice(extra);
         post_pat(&app, &session, &fields).await.body
     };
-    let alone = summary(&[]).await;
+    let alone = summary(&[("create_in", "own")]).await;
     assert!(alone.contains("in the groups you own."), "{alone}");
     assert!(alone.contains("reach those it creates"), "{alone}");
     assert!(alone.contains("It reaches no repo."), "{alone}");
     assert!(alone.contains(&day_in(30)), "{alone}");
-    let listed = summary(&[("create_namespaces", "alice"), ("adds_created", "1")]).await;
+    let listed = summary(&[("create_at:alice", "1"), ("adds_created", "1")]).await;
     assert!(listed.contains("only in <code>alice</code>."), "{listed}");
     assert!(listed.contains("It may add those it creates"), "{listed}");
 }
@@ -1335,7 +1361,7 @@ async fn a_packages_token_says_whose_packages_it_reaches() {
     group_of(&ctx, &bob, "hidden", None).await;
     let create = async |extra: &[(&str, &str)]| {
         let mut fields = vec![("label", "npm"), ("pat_action", "create"), ("kind", "api")];
-        fields.push(("packages:write", "1"));
+        fields.push(("permission:packages", "packages:write"));
         fields.extend_from_slice(extra);
         post_pat(&app, &session, &fields).await.body
     };
@@ -1344,21 +1370,27 @@ async fn a_packages_token_says_whose_packages_it_reaches() {
         (&[][..], "choose where they are held"),
         (&[("packages_in", "everywhere")], "choose where they are held"),
         (&[("packages_in", "listed")], "choose where they are held"),
+        // Places ticked for something else are not those of packages.
         (
-            &[("packages_in", "listed"), ("package_namespaces", " , ")],
+            &[("packages_in", "listed"), ("create_at:alice", "1")],
             "choose where they are held",
         ),
-        (&[("package_namespaces", "hidden")], "you are in no namespace called"),
-        (&[("package_namespaces", "nobody")], "you are in no namespace called"),
-        (&[("package_namespaces", "bob")], "you are in no namespace called"),
+        (&[("packages_at:hidden", "1")], "you are in no namespace called"),
+        (&[("packages_at:nobody", "1")], "you are in no namespace called"),
+        (&[("packages_at:bob", "1")], "you are in no namespace called"),
     ] {
         let html = create(nowhere).await;
         assert!(html.contains(why), "{nowhere:?}: {html}");
     }
     assert!(expiries(&ctx).await.is_empty());
 
-    // Names typed count, whatever was chosen.
-    let some = create(&[("packages_in", "own"), ("package_namespaces", " alice , team")]).await;
+    // Places ticked count, whatever was chosen.
+    let some = create(&[
+        ("packages_in", "own"),
+        ("packages_at:alice", "1"),
+        ("packages_at:team", "1"),
+    ])
+    .await;
     assert!(some.contains("places with packages: 2"), "{some}");
     let held = async |html: &str| {
         let token = access::resolve_by_secret(ctx.backend().as_ref(), &ctx.cipher, revealed_secret(html)).await;
@@ -1387,30 +1419,45 @@ async fn the_summary_says_what_the_token_would_do_and_creates_nothing() {
 
     let api = summary(&[
         ("kind", "api"),
-        ("repo:write", "1"),
+        ("permission:contents", "contents:write"),
         ("repo_access:alice/proj", "write"),
         ("path_repo:0", "alice/proj"),
         ("path:0", "docs"),
     ])
     .await;
-    assert!(api.contains("It does not merge."), "{api}");
+    assert!(api.contains("<code>contents:write</code>"), "{api}");
     assert!(
         api.contains("at most, read and write, only inside <code>docs</code>"),
         "{api}"
     );
-    assert!(!api.contains("can't here"), "{api}");
+    assert!(!api.contains("need more than the token has here"), "{api}");
 
-    // A scope that only reads isn't raised by the repo's permission, and one
+    // A permission that only reads isn't raised by the repo's permission, and one
     // that writes isn't served by a permission to read.
-    let reads = summary(&[("kind", "api"), ("repo:read", "1"), ("scopes", "alice/proj:owner")]).await;
+    let reads = summary(&[
+        ("kind", "api"),
+        ("permission:contents", "contents:read"),
+        ("scopes", "alice/proj:owner"),
+    ])
+    .await;
     assert!(reads.contains(": at most, read."), "{reads}");
-    let low = summary(&[("kind", "api"), ("repo:write", "1"), ("repo_access:alice/proj", "read")]).await;
-    assert!(low.contains("can't here"), "{low}");
+    let low = summary(&[
+        ("kind", "api"),
+        ("permission:contents", "contents:write"),
+        ("repo_access:alice/proj", "read"),
+    ])
+    .await;
+    assert!(low.contains("need more than the token has here"), "{low}");
     // Public, but alice holds no permission there for a token to pass on.
     let foreign = summary(&[("scopes", "bob/open:owner")]).await;
     assert!(foreign.contains("<code>bob/open</code>: nothing"), "{foreign}");
 
-    let packages = summary(&[("kind", "api"), ("packages:write", "1"), ("packages_in", "own")]).await;
+    let packages = summary(&[
+        ("kind", "api"),
+        ("permission:packages", "packages:write"),
+        ("packages_in", "own"),
+    ])
+    .await;
     assert!(packages.contains("It reaches no repo."), "{packages}");
     assert!(
         packages.contains("all your groups, those to come included."),
@@ -1418,14 +1465,14 @@ async fn the_summary_says_what_the_token_would_do_and_creates_nothing() {
     );
     let some = summary(&[
         ("kind", "api"),
-        ("packages:write", "1"),
-        ("package_namespaces", "alice"),
+        ("permission:packages", "packages:write"),
+        ("packages_at:alice", "1"),
     ])
     .await;
     assert!(some.contains("packages only in <code>alice</code>."), "{some}");
-    let unsaid = summary(&[("kind", "api"), ("packages:write", "1")]).await;
+    let unsaid = summary(&[("kind", "api"), ("permission:packages", "packages:write")]).await;
     assert!(unsaid.contains("choose where they are held"), "{unsaid}");
-    let admin = summary(&[("kind", "api"), ("admin:read", "1")]).await;
+    let admin = summary(&[("kind", "api"), ("permission:admin_audit", "admin_audit:read")]).await;
     assert!(admin.contains(&day_in(30)), "{admin}");
 
     let missing = summary(&[]).await;

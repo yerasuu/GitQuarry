@@ -1,16 +1,19 @@
 //! The edit form: the create form, filled in from a stored token.
 
+use super::catalogue::resource;
 use super::failed;
-use super::form::PatForm;
+use super::form::{
+    CREATE_AT, GROUPS_AT, INSTANCE, LISTED, OWN, PACKAGES_AT, PERMISSION, PLACE_ACCESS, PatForm, REPO_ACCESS,
+    tier_value,
+};
 use super::plan::{Grant, grant, refusal, requested_lifetime};
-use super::repos::RepoChoices;
 use crate::webui::repo::can_list_repo;
 use axum::http::HeaderMap;
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::pat::{Edit, EditError, RenewalError, place_name};
-use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, PersonalAccessToken, User};
-use gitquarry_core::auth::token_permissions::{CreateIn, Permissions, Subject, Within};
+use gitquarry_core::auth::entities::{Permission, PersonalAccessToken, User};
+use gitquarry_core::auth::token_permissions::{CATALOGUE, CreateIn, Permissions, Within};
 use gitquarry_core::domain;
 use gitquarry_core::storage::settings;
 use gitquarry_core::storage::uid::Uid;
@@ -23,13 +26,16 @@ pub(super) struct Editing {
     pub(super) token: PersonalAccessToken,
     /// The names of the repos it names that this session may see listed.
     names: BTreeMap<Uid, String>,
+    /// The names of the places it names that its owner is still in.
+    places: BTreeMap<Uid, String>,
     /// Those of the namespaces it creates repos in that its owner still owns, if
     /// it is held to some. Saving the form drops the others.
-    creates_in: Option<Vec<String>>,
+    creates_in: Vec<String>,
     /// Those of the namespaces its packages are held to that its owner is still
     /// in, if they are held to some. Saving the form drops the others.
-    packages_in: Option<Vec<String>>,
-    owner_is_admin: bool,
+    packages_in: Vec<String>,
+    /// The same for its permission on groups.
+    groups_in: Vec<String>,
 }
 
 impl Editing {
@@ -73,14 +79,34 @@ impl Editing {
                 names.insert(repo.clone(), config.full_name);
             }
         }
-        let creates_in = creates_in(ctx, me, &token).await.map_err(|e| failed(&e, locale))?;
-        let packages_in = packages_in(ctx, &token).await.map_err(|e| failed(&e, locale))?;
+        let mut places = BTreeMap::new();
+        for place in token.namespaces.keys() {
+            if let Some(name) = place_name(ctx, &token, place).await.map_err(|e| failed(&e, locale))? {
+                places.insert(place.clone(), name);
+            }
+        }
+        let held = token.api.as_ref().map(|grant| grant.translated().into_owned());
+        let creates_in = match held.as_ref().and_then(|grant| grant.create_in.as_ref()) {
+            Some(CreateIn::Listed(uids)) => owned_names(ctx, me, uids).await.map_err(|e| failed(&e, locale))?,
+            _ => Vec::new(),
+        };
+        let listed = async |within: Option<&Within>| match within {
+            Some(Within::Listed(uids)) => member_names(ctx, &token, uids).await,
+            _ => Ok(Vec::new()),
+        };
+        let packages_in = listed(held.as_ref().and_then(|grant| grant.packages_in.as_ref()))
+            .await
+            .map_err(|e| failed(&e, locale))?;
+        let groups_in = listed(held.as_ref().and_then(|grant| grant.groups.as_ref()))
+            .await
+            .map_err(|e| failed(&e, locale))?;
         Ok(Editing {
-            owner_is_admin: me.is_admin,
             token,
             names,
+            places,
             creates_in,
             packages_in,
+            groups_in,
         })
     }
 
@@ -90,7 +116,7 @@ impl Editing {
 
     /// The repos the token names that the form can't show, since the viewer
     /// may not see them any more or they are deleted.
-    pub(super) fn unseen(&self) -> impl Iterator<Item = (&Uid, Permission)> {
+    fn unseen_repos(&self) -> impl Iterator<Item = (&Uid, Permission)> {
         self.token
             .scopes
             .iter()
@@ -98,14 +124,29 @@ impl Editing {
             .map(|(repo, ceiling)| (repo, *ceiling))
     }
 
-    /// The form as the token is now.
-    pub(super) fn form(&self, choices: &RepoChoices) -> PatForm {
+    /// The places it names that are gone, or that its owner has left.
+    fn unseen_places(&self) -> impl Iterator<Item = (&Uid, Permission)> {
+        self.token
+            .namespaces
+            .iter()
+            .filter(|(place, _)| !self.places.contains_key(place))
+            .map(|(place, ceiling)| (place, *ceiling))
+    }
+
+    /// How many repos and places the token names that the form can't show.
+    pub(super) fn unseen(&self) -> usize {
+        self.unseen_repos().count() + self.unseen_places().count()
+    }
+
+    /// The form as the token is now, every permission it has included.
+    pub(super) fn form(&self) -> PatForm {
         let mut form = PatForm::default();
         form.label.clone_from(&self.token.label);
+        form.set_kind(self.is_api());
         let mut paths = Vec::new();
         for (repo, name) in &self.names {
             if let Some(&ceiling) = self.token.scopes.get(repo) {
-                form.give(name, ceiling, choices);
+                form.set(REPO_ACCESS, name, tier_value(ceiling));
             }
             let confined = self.token.api.as_ref().and_then(|grant| grant.paths.get(repo));
             paths.extend(
@@ -116,25 +157,49 @@ impl Editing {
             );
         }
         form.confine(&paths);
-        for scope in self.token.api.iter().flat_map(ApiGrant::names) {
-            form.tick(scope);
+        for (place, name) in &self.places {
+            if let Some(&ceiling) = self.token.namespaces.get(place) {
+                form.set(PLACE_ACCESS, name, tier_value(ceiling));
+            }
         }
-        // Shown by its name, or saving the form would take `settings:write`,
-        // which no other name says. For this owner, saving adds no creation.
-        if !self.owner_is_admin && self.token.api.as_ref().is_some_and(lost_creation) {
-            form.tick(ApiScope::RepoAdmin);
+        let Some(grant) = self.token.api.as_ref().map(|grant| grant.translated()) else {
+            return form;
+        };
+        for entry in CATALOGUE {
+            if grant.permissions.get(&entry.subject) == Some(&entry.level) {
+                form.set(PERMISSION, resource(entry), entry.name);
+            }
         }
-        if form.has_scope(ApiScope::RepoCreate) {
-            let adds_created = self.token.api.as_ref().is_some_and(|grant| grant.adds_created);
-            form.create_repos(self.creates_in.as_deref(), adds_created);
+        if grant.adds_created {
+            form.set_adds_created();
         }
-        if form.holds_packages() {
-            form.hold_packages(self.packages_in.as_deref());
+        let choice = |within: Option<&Within>| match within {
+            Some(Within::Own) => OWN,
+            Some(Within::Listed(_)) => LISTED,
+            None => "",
+        };
+        form.packages_in = choice(grant.packages_in.as_ref()).to_string();
+        form.groups_in = choice(grant.groups.as_ref()).to_string();
+        form.create_in = match grant.create_in {
+            Some(CreateIn::Instance) => INSTANCE,
+            Some(CreateIn::Own) => OWN,
+            Some(CreateIn::Listed(_)) => LISTED,
+            None => "",
+        }
+        .to_string();
+        for (prefix, names) in [
+            (CREATE_AT, &self.creates_in),
+            (PACKAGES_AT, &self.packages_in),
+            (GROUPS_AT, &self.groups_in),
+        ] {
+            for name in names {
+                form.set(prefix, name, "1");
+            }
         }
         form
     }
 
-    /// What `form` changes, and the name of every repo it gives access to.
+    /// What `form` changes, and the names of what it gives access to.
     ///
     /// # Errors
     ///
@@ -146,12 +211,21 @@ impl Editing {
         me: &User,
         form: &PatForm,
         locale: Locale,
-    ) -> Result<(Edit, BTreeMap<Uid, String>), String> {
+    ) -> Result<(Edit, Grant), String> {
         let label = form.label.trim();
         access::validate_pat_label(label).map_err(|_| t::invalid_label(locale, access::MAX_PAT_LABEL_LEN))?;
-        let Grant { mut repos, names, api } = grant(ctx, headers, me, form, self.is_api(), locale).await?;
-        let held = self.token.api.clone().unwrap_or_default();
-        let (permissions, paths) = match api {
+        // A token that already creates anywhere may go on saying so: saving it
+        // takes that off again if its owner is no longer an admin.
+        let anywhere = me.is_admin
+            || self
+                .token
+                .api
+                .as_ref()
+                .is_some_and(|grant| grant.translated().create_in == Some(CreateIn::Instance));
+        let asked = grant(ctx, headers, me, form, self.is_api(), anywhere, locale).await?;
+        let mut repos = asked.repos.clone();
+        let mut namespaces = asked.namespaces.clone();
+        let (permissions, paths) = match asked.api.clone() {
             Some(mut api) => {
                 // The form shows every path of these repos, so one it leaves
                 // out was taken off.
@@ -168,19 +242,16 @@ impl Editing {
                     groups: api.groups,
                     adds_created: api.adds_created,
                 };
-                // The form says itself where packages are held, unlike groups.
-                let packages_in = permissions.packages_in.clone();
-                let permissions = Permissions {
-                    packages_in,
-                    ..permissions.keeping_lists(&held)
-                };
                 (Some(permissions), paths)
             }
             None => (None, BTreeMap::new()),
         };
         if !form.drops_unseen() {
-            for (repo, ceiling) in self.unseen() {
+            for (repo, ceiling) in self.unseen_repos() {
                 repos.entry(repo.clone()).or_insert(ceiling);
+            }
+            for (place, ceiling) in self.unseen_places() {
+                namespaces.entry(place.clone()).or_insert(ceiling);
             }
         }
         let lifetime = if form.leaves_lifetime() {
@@ -195,40 +266,19 @@ impl Editing {
         let change = Edit {
             label: Some(label.to_string()),
             repos: Some(repos),
-            namespaces: None,
+            namespaces: Some(namespaces),
             permissions,
             paths,
             lifetime,
         };
-        Ok((change, names))
+        Ok((change, asked))
     }
 }
 
-/// Whether `grant` has all that `repo:admin` gives but making repos, as one an
-/// edit or a renewal took that from.
-fn lost_creation(grant: &ApiGrant) -> bool {
-    let repo_admin = ApiGrant {
-        scopes: BTreeSet::from([ApiScope::RepoAdmin]),
-        ..ApiGrant::default()
-    };
-    let held = grant.translated();
-    !held.permissions.contains_key(&Subject::RepoCreate)
-        && repo_admin
-            .translated()
-            .permissions
-            .iter()
-            .filter(|(subject, _)| **subject != Subject::RepoCreate)
-            .all(|(subject, level)| held.permissions.get(subject) >= Some(level))
-}
-
-/// [`Editing::creates_in`] of `token`, whose owner is `me`.
-async fn creates_in(ctx: &AppContext, me: &User, token: &PersonalAccessToken) -> anyhow::Result<Option<Vec<String>>> {
-    let grant = token.api.as_ref().map(ApiGrant::translated);
-    let Some(CreateIn::Listed(places)) = grant.and_then(|grant| grant.create_in.clone()) else {
-        return Ok(None);
-    };
-    let mut names = Vec::with_capacity(places.len());
-    for uid in &places {
+/// The names of those of `uids` that `me` may still create repos in.
+async fn owned_names(ctx: &AppContext, me: &User, uids: &BTreeSet<Uid>) -> anyhow::Result<Vec<String>> {
+    let mut names = Vec::with_capacity(uids.len());
+    for uid in uids {
         let name = if *uid == me.uid {
             Some(me.username.clone())
         } else {
@@ -245,22 +295,19 @@ async fn creates_in(ctx: &AppContext, me: &User, token: &PersonalAccessToken) ->
             names.push(name);
         }
     }
-    names.sort();
-    Ok(Some(names))
+    Ok(names)
 }
 
-/// [`Editing::packages_in`] of `token`.
-async fn packages_in(ctx: &AppContext, token: &PersonalAccessToken) -> anyhow::Result<Option<Vec<String>>> {
-    let grant = token.api.as_ref().map(ApiGrant::translated);
-    let Some(Within::Listed(places)) = grant.and_then(|grant| grant.packages_in.clone()) else {
-        return Ok(None);
-    };
-    let mut names = Vec::with_capacity(places.len());
-    for uid in &places {
+async fn member_names(
+    ctx: &AppContext,
+    token: &PersonalAccessToken,
+    uids: &BTreeSet<Uid>,
+) -> anyhow::Result<Vec<String>> {
+    let mut names = Vec::with_capacity(uids.len());
+    for uid in uids {
         names.extend(place_name(ctx, token, uid).await?);
     }
-    names.sort();
-    Ok(Some(names))
+    Ok(names)
 }
 
 pub(super) fn edit_refusal(refused: EditError, locale: Locale) -> String {

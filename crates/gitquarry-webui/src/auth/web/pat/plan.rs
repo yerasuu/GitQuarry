@@ -2,13 +2,15 @@
 //! written: what both saving a token and showing it beforehand start from.
 
 use super::failed;
-use super::form::{Access, FILE, PackagePlaces, PatForm};
+use super::form::{AUTO, FILE, PACKAGES_AT, PLACE_ACCESS, PatForm, REPO_ACCESS, TIERS, Where};
+use super::form::{CREATE_AT, GROUPS_AT};
 use crate::webui::repo::can_view_repo;
 use axum::http::HeaderMap;
 use gitquarry_core::app::AppContext;
+use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::pat::{self, GrantError, Lifetime, LifetimeError, Selection};
-use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, User};
-use gitquarry_core::auth::token_permissions::{CreateIn, Permissions, Within};
+use gitquarry_core::auth::entities::{ApiGrant, Permission, User};
+use gitquarry_core::auth::token_permissions::{CATALOGUE, CreateIn, Level, Permissions, Subject, Within};
 use gitquarry_core::domain;
 use gitquarry_core::storage::entities::OwnerRef;
 use gitquarry_core::storage::settings;
@@ -28,6 +30,9 @@ pub(super) struct Grant {
     pub(super) repos: BTreeMap<Uid, Permission>,
     /// The name of every repo in `repos`.
     pub(super) names: BTreeMap<Uid, String>,
+    pub(super) namespaces: BTreeMap<Uid, Permission>,
+    /// The name of every place in `namespaces`.
+    pub(super) places: BTreeMap<Uid, String>,
     /// `None` for a git token.
     pub(super) api: Option<ApiGrant>,
 }
@@ -44,11 +49,11 @@ pub(super) async fn plan(
     form: &PatForm,
     locale: Locale,
 ) -> Result<Plan, String> {
-    let grant = grant(ctx, headers, me, form, form.is_api(), locale).await?;
+    let grant = grant(ctx, headers, me, form, form.is_api(), me.is_admin, locale).await?;
     let lifetime = requested_lifetime(form, ctx.api_limits.max_token_lifetime_days(), locale)?;
     let selection = Selection {
         repos: grant.repos.clone(),
-        ..Selection::default()
+        namespaces: grant.namespaces.clone(),
     };
     pat::check_grant(&selection, grant.api.as_ref()).map_err(|e| refusal(&e, locale))?;
     lifetime
@@ -58,7 +63,8 @@ pub(super) async fn plan(
 }
 
 /// What `form` gives an API token, or a git one without `api`, resolved but
-/// not checked by [`pat::check_grant`].
+/// not checked by [`pat::check_grant`]. `anywhere` is whether it may say that
+/// repos are created in any namespace.
 ///
 /// # Errors
 ///
@@ -69,47 +75,216 @@ pub(super) async fn grant(
     me: &User,
     form: &PatForm,
     api: bool,
+    anywhere: bool,
     locale: Locale,
 ) -> Result<Grant, String> {
-    let mut repos = BTreeMap::new();
-    let mut names = BTreeMap::new();
-    let picked = form
-        .picked_repos()
-        .map(|(repo, access)| Ok((repo.to_string(), access_ceiling(access, locale)?)))
-        .collect::<Result<Vec<_>, String>>()?;
-    // What was written by hand goes last, to win over the list: it can say
-    // more than read or write.
-    for (repo, ceiling) in picked.into_iter().chain(parse_scopes_field(&form.scopes, locale)?) {
-        let (uid, name) = resolve_repo(ctx, headers, &repo, t::repo_not_found, locale).await?;
-        repos.insert(uid.clone(), ceiling);
-        names.insert(uid, name);
-    }
-    let api = if api {
-        let mut permissions = Permissions::from(form.api_scopes());
-        if form.has_scope(ApiScope::RepoCreate) {
-            permissions.create_in = Some(creation_places(ctx, me, form, locale).await?);
-            permissions.adds_created |= form.adds_created();
-        }
-        if form.holds_packages() {
-            permissions.packages_in = Some(package_places(ctx, me, form, locale).await?);
-        }
-        Some(ApiGrant {
-            paths: resolve_paths(ctx, headers, form, locale).await?,
-            ..ApiGrant::from(permissions)
-        })
-    } else if form.names_paths() {
-        return Err(t::paths_on_git_token(locale));
+    let levels = if api {
+        Some(
+            form.levels()
+                .map_err(|value| t::invalid_api_permission(locale, &value))?,
+        )
     } else {
         None
     };
-    Ok(Grant { repos, names, api })
+    let needed = levels.as_ref().map(needed_tier);
+    let mut repos = BTreeMap::new();
+    let mut names = BTreeMap::new();
+    let picked = form
+        .picked(REPO_ACCESS)
+        .map(|(repo, access)| Ok((repo.to_string(), Ceiling::parse(access, needed, locale)?)))
+        .collect::<Result<Vec<_>, String>>()?;
+    let by_hand = parse_scopes_field(&form.scopes, locale)?
+        .into_iter()
+        .map(|(repo, tier)| (repo, Ceiling::Tier(tier)));
+    // What was written by hand goes last, to win over the list.
+    for (repo, ceiling) in picked.into_iter().chain(by_hand) {
+        let (uid, name) = resolve_repo(ctx, headers, &repo, t::repo_not_found, locale).await?;
+        let ceiling = match ceiling {
+            Ceiling::Tier(tier) => tier,
+            Ceiling::Needed(needed) => {
+                let held = access::effective_permission_for_user(ctx.backend().as_ref(), &ctx.cipher, me, &name)
+                    .await
+                    .map_err(|e| failed(&e, locale))?;
+                within(needed, held)
+            }
+        };
+        repos.insert(uid.clone(), ceiling);
+        names.insert(uid, name);
+    }
+    let mut namespaces = BTreeMap::new();
+    let mut places = BTreeMap::new();
+    for (name, access) in form.picked(PLACE_ACCESS) {
+        let ceiling = Ceiling::parse(access, needed, locale)?;
+        let uid = place(ctx, me, name, t::place_not_found, locale).await?;
+        let ceiling = match ceiling {
+            Ceiling::Tier(tier) => tier,
+            Ceiling::Needed(needed) => {
+                let owner = if uid == me.uid {
+                    OwnerRef::User(uid.clone())
+                } else {
+                    OwnerRef::Group(uid.clone())
+                };
+                let held =
+                    access::effective_namespace_permission_for_user(ctx.backend().as_ref(), &ctx.cipher, me, &owner)
+                        .await
+                        .map_err(|e| failed(&e, locale))?;
+                within(needed, held)
+            }
+        };
+        namespaces.insert(uid.clone(), ceiling);
+        places.insert(uid, name.to_string());
+    }
+    let api = match levels {
+        Some(levels) => {
+            let permissions = permissions(ctx, me, form, levels, anywhere, locale).await?;
+            Some(ApiGrant {
+                paths: resolve_paths(ctx, headers, form, locale).await?,
+                ..ApiGrant::from(permissions)
+            })
+        }
+        None if form.names_paths() => return Err(t::paths_on_git_token(locale)),
+        None => None,
+    };
+    Ok(Grant {
+        repos,
+        names,
+        namespaces,
+        places,
+        api,
+    })
+}
+
+/// The ceiling one access control asks for.
+#[derive(Clone, Copy)]
+enum Ceiling {
+    Tier(Permission),
+    /// What the permissions over repos need.
+    Needed(Permission),
+}
+
+impl Ceiling {
+    fn parse(value: &str, needed: Option<Permission>, locale: Locale) -> Result<Self, String> {
+        if value == AUTO {
+            return needed.map(Ceiling::Needed).ok_or_else(|| t::auto_on_git_token(locale));
+        }
+        TIERS
+            .iter()
+            .find(|(known, _)| *known == value)
+            .map(|(_, tier)| Ceiling::Tier(*tier))
+            .ok_or_else(|| t::invalid_permission(locale, value))
+    }
+}
+
+/// The most any permission over repos in `levels` asks of its owner there.
+fn needed_tier(levels: &BTreeMap<Subject, Level>) -> Permission {
+    CATALOGUE
+        .iter()
+        .filter(|entry| entry.subject.place() == gitquarry_core::auth::token_permissions::Place::Repos)
+        .filter(|entry| levels.get(&entry.subject) == Some(&entry.level))
+        .filter_map(|entry| entry.role)
+        .max()
+        .unwrap_or(Permission::Reporter)
+}
+
+/// `needed`, no higher than what the owner `held`, and never below the lowest
+/// ceiling that opens anything.
+fn within(needed: Permission, held: Option<Permission>) -> Permission {
+    held.map_or(needed, |held| needed.min(held)).max(Permission::Reporter)
+}
+
+/// The permissions `levels` asks for and where `form` holds them.
+async fn permissions(
+    ctx: &AppContext,
+    me: &User,
+    form: &PatForm,
+    levels: BTreeMap<Subject, Level>,
+    anywhere: bool,
+    locale: Locale,
+) -> Result<Permissions, String> {
+    let create_in = if levels.contains_key(&Subject::RepoCreate) {
+        Some(creation_places(ctx, me, form, anywhere, locale).await?)
+    } else {
+        None
+    };
+    let packages_in = if levels.contains_key(&Subject::Packages) {
+        let held = form.held_at(&form.packages_in, PACKAGES_AT);
+        let missing = t::no_place_for_packages(locale);
+        Some(held_within(ctx, me, held, missing, true, t::package_namespace_not_found, locale).await?)
+    } else {
+        None
+    };
+    let groups = if levels.contains_key(&Subject::Groups) {
+        let held = form.held_at(&form.groups_in, GROUPS_AT);
+        let missing = t::no_place_for_groups(locale);
+        Some(held_within(ctx, me, held, missing, false, t::group_not_found, locale).await?)
+    } else {
+        None
+    };
+    let makes_repos = levels.contains_key(&Subject::RepoCreate) || levels.contains_key(&Subject::Fork);
+    Ok(Permissions {
+        adds_created: makes_repos && form.adds_created(),
+        levels,
+        create_in,
+        packages_in,
+        groups,
+    })
+}
+
+async fn held_within(
+    ctx: &AppContext,
+    me: &User,
+    held: Where<'_>,
+    missing: String,
+    personal: bool,
+    not_found: fn(Locale, &str) -> String,
+    locale: Locale,
+) -> Result<Within, String> {
+    let names = match held {
+        Where::Own => return Ok(Within::Own),
+        Where::Listed(names) if !names.is_empty() => names,
+        Where::Listed(_) | Where::Unsaid | Where::Instance => return Err(missing),
+    };
+    let mut places = BTreeSet::new();
+    for name in names {
+        let uid = place(ctx, me, name, not_found, locale).await?;
+        if !personal && uid == me.uid {
+            return Err(not_found(locale, name));
+        }
+        places.insert(uid);
+    }
+    Ok(Within::Listed(places))
+}
+
+/// The uid of the place `name` of `me`'s. One `me` is not in gets the answer of
+/// one that doesn't exist.
+async fn place(
+    ctx: &AppContext,
+    me: &User,
+    name: &str,
+    not_found: fn(Locale, &str) -> String,
+    locale: Locale,
+) -> Result<Uid, String> {
+    pat::place_named(ctx, me, name)
+        .await
+        .map_err(|e| failed(&e, locale))?
+        .ok_or_else(|| not_found(locale, name))
 }
 
 /// Where `form` lets a token of `me` create repos. A namespace `me` doesn't own
 /// gets the answer of one that doesn't exist.
-async fn creation_places(ctx: &AppContext, me: &User, form: &PatForm, locale: Locale) -> Result<CreateIn, String> {
-    let Some(names) = form.creates_only_in() else {
-        return Ok(CreateIn::Own);
+async fn creation_places(
+    ctx: &AppContext,
+    me: &User,
+    form: &PatForm,
+    anywhere: bool,
+    locale: Locale,
+) -> Result<CreateIn, String> {
+    let names = match form.held_at(&form.create_in, CREATE_AT) {
+        Where::Own => return Ok(CreateIn::Own),
+        Where::Instance if anywhere => return Ok(CreateIn::Instance),
+        Where::Instance => return Err(t::owner_not_admin(locale)),
+        Where::Listed(names) if !names.is_empty() => names,
+        Where::Listed(_) | Where::Unsaid => return Err(t::no_place_to_create(locale)),
     };
     let mut places = BTreeSet::new();
     for name in names {
@@ -122,34 +297,6 @@ async fn creation_places(ctx: &AppContext, me: &User, form: &PatForm, locale: Lo
     }
     Ok(CreateIn::Listed(places))
 }
-
-/// Where `form` holds the packages of a token of `me`. A namespace `me` is not in
-/// gets the answer of one that doesn't exist.
-async fn package_places(ctx: &AppContext, me: &User, form: &PatForm, locale: Locale) -> Result<Within, String> {
-    let names = match form.packages_in() {
-        Some(PackagePlaces::Own) => return Ok(Within::Own),
-        Some(PackagePlaces::Listed(names)) if !names.is_empty() => names,
-        Some(PackagePlaces::Listed(_)) | None => return Err(t::no_place_for_packages(locale)),
-    };
-    let mut places = BTreeSet::new();
-    for name in names {
-        let uid = pat::place_named(ctx, me, name)
-            .await
-            .map_err(|e| failed(&e, locale))?
-            .ok_or_else(|| t::package_namespace_not_found(locale, name))?;
-        places.insert(uid);
-    }
-    Ok(Within::Listed(places))
-}
-
-fn access_ceiling(access: &str, locale: Locale) -> Result<Permission, String> {
-    [Access::Read, Access::Write]
-        .into_iter()
-        .find(|known| known.as_str() == access)
-        .map(Access::ceiling)
-        .ok_or_else(|| t::invalid_permission(locale, access))
-}
-
 /// Parses the create form's `repo:permission, repo2:permission2` text —
 /// same syntax `/_users`' bulk per-repo grants already use
 /// (`auth::domain::user::parse_repos_field`) — into a scope map. `"*"` is
