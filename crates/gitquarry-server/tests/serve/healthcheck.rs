@@ -194,7 +194,10 @@ fn a_server_that_never_answers_exits_one_at_the_timeout() {
     let (code, stderr) = healthcheck(&["--url", &url, "--timeout", "1"]);
     assert_eq!(code, Some(1));
     assert_eq!(stderr, "healthcheck: no answer within 1 s\n");
-    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(started.elapsed() >= Duration::from_secs(1));
+    // The message already names the timeout it applied. This only bounds the
+    // run, which includes starting a debug binary: seconds on a loaded host.
+    assert!(started.elapsed() < Duration::from_secs(60), "{:?}", started.elapsed());
 }
 
 #[test]

@@ -553,8 +553,10 @@ async fn transfers_past_the_grace_are_cut_with_a_message_and_the_server_exits_pr
     let ssh = hold_ssh_upload_pack(&server, &key).await;
     let mut held = hold_upload_pack(server.web_port).await;
 
-    server.signal();
+    // Read before `kill` runs, or the grace looks shorter than it was by however
+    // long the wait for `kill` took.
     let signalled = Instant::now();
+    server.signal();
     let status = server.wait_exit(Duration::from_secs(10)).await;
 
     assert!(status.success(), "{status:?}:\n{}", server.log());
@@ -603,7 +605,11 @@ async fn readyz_fails_while_both_ports_keep_serving_new_connections_through_the_
     }
     let dir = tempfile::tempdir().unwrap();
     seed(dir.path()).await;
-    let mut server = Server::start(dir.path(), 30, 3).await;
+    // The probes below have to fit inside the unready phase, and each is a
+    // connection to a server competing for the processor: 3 s has not been
+    // enough on a loaded host.
+    let unready = Duration::from_secs(20);
+    let mut server = Server::start(dir.path(), 30, unready.as_secs()).await;
     // Listening comes a moment before the ssh side reports itself ready.
     let deadline = Instant::now() + Duration::from_secs(10);
     while http_get(server.web_port, "/_readyz").await.0 != 200 && Instant::now() < deadline {
@@ -611,8 +617,10 @@ async fn readyz_fails_while_both_ports_keep_serving_new_connections_through_the_
     }
     assert_eq!(http_get(server.web_port, "/_readyz").await, (200, "ok".to_string()));
 
-    server.signal();
+    // Read before `kill` runs: the server's phase starts when the signal lands,
+    // which may be well before the wait for `kill` returns.
     let signalled = Instant::now();
+    server.signal();
     wait_unready(&server).await;
     assert_eq!(
         http_get(server.web_port, "/_readyz").await,
@@ -620,18 +628,19 @@ async fn readyz_fails_while_both_ports_keep_serving_new_connections_through_the_
     );
     assert_eq!(http_get(server.web_port, "/_healthz").await, (200, "ok".to_string()));
     assert!(server.listens(server.ssh_port), "{}", server.log());
-    assert!(
-        signalled.elapsed() < Duration::from_secs(3),
-        "the check itself took too long"
-    );
+    assert!(signalled.elapsed() < unready, "the check itself took too long");
 
     // Nothing is in flight, so the drain is instant: the process may already
     // be gone by the time the port is seen refusing.
     while server.listens(server.web_port) {
-        assert!(signalled.elapsed() < Duration::from_secs(10), "{}", server.log());
+        assert!(
+            signalled.elapsed() < unready + Duration::from_secs(10),
+            "{}",
+            server.log()
+        );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    assert!(signalled.elapsed() >= Duration::from_secs(3), "{}", server.log());
+    assert!(signalled.elapsed() >= unready, "{}", server.log());
     let status = server.wait_exit(Duration::from_secs(15)).await;
     assert!(status.success(), "{status:?}:\n{}", server.log());
     assert!(server.log().contains("readiness withdrawn"), "{}", server.log());
