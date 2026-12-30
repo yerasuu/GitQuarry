@@ -6,7 +6,8 @@
 //! in the token's own trail (`storage::token_audit`), which [`list`] reads.
 //! The token's copy holds no address, user agent, detail or other principal,
 //! and a repo by uid only, so each read decides again, from the token's
-//! access at that moment, which events it may still see.
+//! access at that moment, which events it may still see. The instance-wide
+//! trail is [`super::instance_audit`]'s to answer.
 
 use super::auth::{ApiPrincipal, Area};
 use super::cursor::{self, Page, PageRequest};
@@ -141,10 +142,10 @@ struct EventBody {
     outcome: &'static str,
 }
 
-struct Filters {
+pub(super) struct Filters {
     /// Unix seconds.
-    since: Option<u64>,
-    action: Option<String>,
+    pub since: Option<u64>,
+    pub action: Option<String>,
 }
 
 fn invalid(message: &'static str, hint: &'static str) -> ApiError {
@@ -152,7 +153,7 @@ fn invalid(message: &'static str, hint: &'static str) -> ApiError {
 }
 
 /// `?since=` and `?action=`, checked at the edge; empty is absent.
-fn filters(query: Option<&str>) -> Result<Filters, ApiError> {
+pub(super) fn filters(query: Option<&str>) -> Result<Filters, ApiError> {
     let mut filters = Filters {
         since: None,
         action: None,

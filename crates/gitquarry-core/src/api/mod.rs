@@ -22,6 +22,7 @@ mod code;
 pub mod cursor;
 pub mod error;
 pub mod idempotency;
+mod instance_audit;
 pub mod limits;
 mod merges;
 pub(crate) mod packages;

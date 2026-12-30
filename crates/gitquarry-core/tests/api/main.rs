@@ -8,6 +8,7 @@ mod api_batch;
 mod api_code;
 mod api_commit;
 mod api_error_codes;
+mod api_instance_audit;
 mod api_limits;
 mod api_links;
 mod api_lost_access;

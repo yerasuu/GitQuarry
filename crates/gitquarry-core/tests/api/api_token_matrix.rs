@@ -1,7 +1,7 @@
 //! What each scope name lets a token do, over every operation of the route
-//! table: the twelve that releases up to 0.8.0 stored, and `repo:create`. The table here is the contract: however the
-//! server decides, a token made before keeps this reach and gains nothing. It
-//! lost that `account:write` ran its owner's groups, and that `admin:write`
+//! table: the twelve that releases up to 0.8.0 stored, and `repo:create`. The
+//! table here is the contract: however the server decides, a token made before
+//! keeps this reach and gains nothing. It lost that `account:write` ran its owner's groups, and that `admin:write`
 //! changed the members of any group and who is an instance admin.
 
 use ApiScope::{
@@ -25,6 +25,7 @@ use gitquarry_core::migrations::{Mode, token_permissions};
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_i18n::Locale;
+use gitquarry_test_support::namespaces::group_of;
 use gitquarry_test_support::{Page, account, send};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -249,6 +250,8 @@ const CASES: &[Case] = &[
     case("revoke_token_by_uid", "/tokens/{my_token}", ACCOUNT_WRITE).or_admin(ADMIN_WRITE),
     case("revoke_token_by_uid", "/tokens/{bobs_token}", NONE).or_admin(ADMIN_WRITE),
     case("renew_token_by_uid", "/tokens/{self}/renew", ACCOUNT_WRITE),
+    // Newer than every scope, so none stands for it, an instance admin's included.
+    case("list_audit", "/audit", NONE),
 ];
 
 /// How the token of a request got to be stored as it is.
@@ -573,6 +576,81 @@ async fn each_account_permission_reaches_its_own_area_and_no_other() {
                     "{held:?} {level:?} on {operation}: {}",
                     page.body
                 );
+            }
+        }
+    }
+}
+
+/// What `admin:write` was in one, and the audit log beside it, each of its parts
+/// reaches alone; and nothing once the token's owner is no instance admin.
+#[tokio::test]
+async fn each_admin_permission_reaches_its_own_area_and_no_other() {
+    use Level::{Read, Write};
+    use Subject::{AdminAudit, AdminGroups, AdminTokens, AdminUsers};
+    let quota = r#"{"storage_quota_bytes":1}"#;
+    let requests = [
+        (AdminUsers, Read, "list_users", "/users", ""),
+        (AdminUsers, Read, "list_users", "/users?username=bob", ""),
+        (AdminUsers, Read, "get_user", "/users/{bob}", ""),
+        (AdminUsers, Write, "create_user", "/users", r#"{"username":"carol"}"#),
+        (AdminUsers, Write, "update_user", "/users/{bob}", quota),
+        (AdminGroups, Read, "list_groups", "/groups", ""),
+        (AdminGroups, Read, "get_group", "/groups/{others}", ""),
+        (AdminGroups, Write, "create_group", "/groups", r#"{"name":"fresh"}"#),
+        (AdminGroups, Write, "update_group", "/groups/{others}", quota),
+        (AdminTokens, Read, "list_user_tokens", "/users/{bob}/tokens", ""),
+        (AdminTokens, Read, "get_token", "/tokens/{bobs_token}", ""),
+        (AdminTokens, Write, "revoke_token_by_uid", "/tokens/{bobs_token}", ""),
+        (AdminAudit, Read, "list_audit", "/audit", ""),
+    ];
+    // Left to the web, or to a permission of the owner's own.
+    let refused = [
+        ("update_user", "/users/{bob}", r#"{"is_admin":true}"#),
+        ("delete_user", "/users/{bob}", ""),
+        ("delete_group", "/groups/{others}", ""),
+        (
+            "add_group_member",
+            "/groups/{others}/members",
+            r#"{"user":"{bob}","role":"guest"}"#,
+        ),
+        ("list_tokens", "/tokens", ""),
+        ("get_repo", "/repos/{uid}", ""),
+    ];
+    for owner_is_admin in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut fx = fixture(dir.path(), owner_is_admin, Form::Made).await;
+        let bob = Uid::from(fx.fill("{bob}", &fx.owner));
+        let others = group_of(&fx.ctx, &bob, "others", None).await;
+        fx.captures.push(("{others}", others.uid.to_string()));
+        let methods = fx.operations().await;
+        for held in [AdminUsers, AdminGroups, AdminTokens, AdminAudit] {
+            for level in [Read, Write] {
+                let grant = ApiGrant {
+                    permissions: BTreeMap::from([(held, level)]),
+                    ..ApiGrant::default()
+                };
+                let repos = BTreeMap::from([(fx.repo.clone(), Permission::Owner)]);
+                let made = domain::pat::create_api(&fx.ctx, &fx.owner, "agent", repos, grant, Lifetime::Default);
+                let (token, secret) = made.await.unwrap().unwrap();
+                let ask = async |operation: &'static str, path: &'static str, body: &'static str| {
+                    let method = &methods[operation];
+                    let query = if method == "GET" { "" } else { "?dry_run=true" };
+                    let uri = format!("{}{query}", fx.fill(path, &token.uid));
+                    let page = fx.call(method, &uri, &secret, fx.fill(body, &token.uid)).await;
+                    (fx.let_through(&case(operation, path, NONE), &page), page.body)
+                };
+                for (subject, needed, operation, path, body) in requests {
+                    let (passed, answer) = ask(operation, path, body).await;
+                    assert_eq!(
+                        passed,
+                        owner_is_admin && subject == held && level >= needed,
+                        "admin {owner_is_admin}, {held:?} {level:?} on {operation} {path}: {answer}"
+                    );
+                }
+                for (operation, path, body) in refused {
+                    let (passed, answer) = ask(operation, path, body).await;
+                    assert!(!passed, "{held:?} {level:?} on {operation}: {answer}");
+                }
             }
         }
     }

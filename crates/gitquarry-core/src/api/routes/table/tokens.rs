@@ -1,8 +1,8 @@
 use super::{CURSOR, LIMIT};
-use crate::api::routes::Access::AddsCreated;
+use crate::api::routes::Access::{AddsCreated, Held};
 use crate::api::routes::Kind::{Text, Time};
 use crate::api::routes::{Answer, Body, Op, Param, Route};
-use crate::api::{audit, token_lifetime, tokens};
+use crate::api::{audit, instance_audit, token_lifetime, tokens};
 
 const AUDIT_QUERY: &[Param] = &[
     Param::optional("since", Time, "Only the events at or after this time."),
@@ -67,4 +67,23 @@ pub(super) fn token_routes() -> Vec<Route> {
             ],
         ),
     ]
+}
+
+pub(super) fn audit_routes() -> Vec<Route> {
+    vec![Route::new(
+        "/audit",
+        "audit",
+        vec![
+            Op::get("list_audit", instance_audit::list, Answer::json("InstanceAuditPage"))
+                .doc(
+                    "List what was done on the instance",
+                    "The audit log `/_audit` shows, whole and newest first, for an instance admin. It names private \
+                     repos too, but gives no access to them. Never a secret: what looks like one in what somebody \
+                     typed is `(hidden)`. With `action`, a page can hold fewer than `limit` items and still have a \
+                     `next_cursor`.",
+                )
+                .needs(Held("admin_audit:read"))
+                .query(AUDIT_QUERY),
+        ],
+    )]
 }

@@ -9,10 +9,13 @@
 //! that shape.
 
 use super::uid::Uid;
+use super::undecodable::is_undecodable;
 use super::{Backend, Cas, get_json, list_all_keys};
 use crate::crypto::Cipher;
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
+use futures::stream::{self, StreamExt};
 use gitquarry_wire::time::{civil_from_days, unix_secs};
+use gitquarry_wire::without_contents;
 use s3db::Collection;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -229,4 +232,224 @@ pub async fn list_recent(backend: &Arc<dyn Backend>, cipher: &Cipher) -> Result<
 pub async fn list_recent_for(backend: &Arc<dyn Backend>, cipher: &Cipher, target: &str) -> Result<Vec<AuditEntry>> {
     let entries = list_recent(backend, cipher).await?;
     Ok(entries.into_iter().filter(|e| e.target == target).collect())
+}
+
+const PAGE_READS_AT_ONCE: usize = 16;
+
+/// Some entries of the whole trail, newest first.
+#[derive(Debug, Default)]
+pub struct TrailPage {
+    pub entries: Vec<AuditEntry>,
+    /// How many of these entries were left out because they are damaged.
+    pub unreadable: usize,
+    /// What [`page`] resumes after, `None` once there is nothing older.
+    pub next: Option<String>,
+}
+
+/// The up to `limit` entries that come after `after`, a [`TrailPage::next`],
+/// newest first and none recorded before `since` (Unix seconds). An entry
+/// recorded meanwhile never moves the ones of a later page.
+///
+/// It lists the months the page takes and not the whole trail, unlike
+/// [`list_recent`], which stops at [`LIST_LIMIT`].
+///
+/// # Errors
+///
+/// A listing or a read that failed, or an entry that can't be decrypted;
+/// `limit` of 0 and an `after` that is no position are errors too.
+pub async fn page(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    after: Option<&str>,
+    since: Option<u64>,
+    limit: usize,
+) -> Result<TrailPage> {
+    anyhow::ensure!(limit > 0, "a page holds at least one entry");
+    let mut positions = page_positions(backend, after, since, limit).await?;
+    let more = positions.len() > limit;
+    positions.truncate(limit);
+    let next = positions.last().filter(|_| more).cloned();
+
+    let mut reads = stream::iter(positions)
+        .map(|position| async move {
+            let key = format!("{AUDIT_PREFIX}{position}.json");
+            let read = get_json::<AuditEntry>(backend, &key, cipher).await;
+            read.with_context(|| format!("couldn't read the audit entry {position}"))
+        })
+        .buffered(PAGE_READS_AT_ONCE);
+    let mut page = TrailPage {
+        next,
+        ..TrailPage::default()
+    };
+    while let Some(read) = reads.next().await {
+        match read {
+            // Without an etag it is gone since it was listed.
+            Ok((entry, etag)) => page.entries.extend(etag.map(|_| entry)),
+            Err(e) if is_undecodable(&e) => {
+                warn!(error = %without_contents(&e), "a damaged audit entry is left out of a listing");
+                page.unreadable += 1;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(page)
+}
+
+/// What a folder of the trail holds: a month's entries, or, in the one named
+/// `""`, those from before there were months, all of them older.
+struct Folder {
+    month: String,
+    /// Newest first.
+    names: Vec<String>,
+}
+
+impl Folder {
+    async fn read(backend: &dyn Backend, month: String) -> Result<Folder> {
+        let mut names = match month.as_str() {
+            "" => flat_names(backend).await?,
+            month => audit_collection(month).list_names(backend).await?,
+        };
+        names.sort_unstable_by(|a, b| b.cmp(a));
+        Ok(Folder { month, names })
+    }
+
+    fn position(&self, name: &str) -> String {
+        match self.month.as_str() {
+            "" => name.to_string(),
+            month => format!("{month}/{name}"),
+        }
+    }
+}
+
+/// The positions of up to one more entry than `limit`, as [`page`] orders them.
+async fn page_positions(
+    backend: &dyn Backend,
+    after: Option<&str>,
+    since: Option<u64>,
+    limit: usize,
+) -> Result<Vec<String>> {
+    let (month, resume) = match after {
+        Some(position) => {
+            let (month, name) = position.split_once('/').unwrap_or(("", position));
+            anyhow::ensure!(
+                month.is_empty() || is_month(month),
+                "that is no position in the audit trail"
+            );
+            (month.to_string(), Some(name))
+        }
+        None => {
+            // A clock that was wrong for a while may have left later ones.
+            let current = month_bucket(unix_secs());
+            let later = last_month(backend, Some(&current), None).await?;
+            (later.unwrap_or(current), None)
+        }
+    };
+    let since_millis = since.map(|secs| u128::from(secs) * 1000);
+    let since_month = since.map(month_bucket);
+    let mut folder = Folder::read(backend, month).await?;
+    if let Some(resume) = resume {
+        folder.names.retain(|name| name.as_str() < resume);
+    }
+    let mut positions = Vec::with_capacity(limit + 1);
+    loop {
+        let recent = folder
+            .names
+            .iter()
+            .filter(|name| since_millis.is_none_or(|since| recorded_millis(name) >= Some(since)));
+        positions.extend(
+            recent
+                .take(limit + 1 - positions.len())
+                .map(|name| folder.position(name)),
+        );
+        let reached_since = since_month.as_ref().is_some_and(|since| folder.month <= *since);
+        if positions.len() > limit || reached_since || folder.month.is_empty() {
+            return Ok(positions);
+        }
+        folder = older(backend, &folder.month).await?;
+    }
+}
+
+/// The newest folder before that of `month` with anything in it, or the flat
+/// one.
+async fn older(backend: &dyn Backend, month: &str) -> Result<Folder> {
+    // Nearly always the calendar's, so the months before it aren't looked for.
+    if let Some(previous) = calendar_month_before(month) {
+        let folder = Folder::read(backend, previous).await?;
+        if !folder.names.is_empty() {
+            return Ok(folder);
+        }
+    }
+    let found = last_month(backend, None, Some(month)).await?;
+    Folder::read(backend, found.unwrap_or_default()).await
+}
+
+fn calendar_month_before(month: &str) -> Option<String> {
+    let (year, month) = month.split_once('-')?;
+    let (year, month, _) = prev_month((year.parse().ok()?, month.parse().ok()?, 1));
+    Some(format!("{year:04}-{month:02}"))
+}
+
+/// The last month with entries, of those not before `from` and before `until`.
+/// Asks for one key a month, since a listing only goes forward.
+async fn last_month(backend: &dyn Backend, from: Option<&str>, until: Option<&str>) -> Result<Option<String>> {
+    // Past the flat entries, whose names start with a zero for a few millennia.
+    let mut after = format!("{AUDIT_PREFIX}{}", from.unwrap_or("1"));
+    let mut last = None;
+    loop {
+        let listed = backend.list_page(AUDIT_PREFIX, Some(&after), 1).await?;
+        let Some((key, _size)) = listed.entries.into_iter().next() else {
+            return Ok(last);
+        };
+        let folder = key
+            .strip_prefix(AUDIT_PREFIX)
+            .and_then(|rest| rest.split_once('/'))
+            .map(|(folder, _)| folder.to_string());
+        let Some(folder) = folder else {
+            after = key;
+            continue;
+        };
+        if until.is_some_and(|until| folder.as_str() >= until) {
+            return Ok(last);
+        }
+        // `0` is what follows `/`, so this is past every key of the folder.
+        after = format!("{AUDIT_PREFIX}{folder}0");
+        if is_month(&folder) {
+            last = Some(folder);
+        }
+    }
+}
+
+fn is_month(folder: &str) -> bool {
+    let digits = |part: &str, len: usize| part.len() == len && part.bytes().all(|b| b.is_ascii_digit());
+    folder
+        .split_once('-')
+        .is_some_and(|(year, month)| digits(year, 4) && digits(month, 2))
+}
+
+/// The names of the entries right under [`AUDIT_PREFIX`], which come before
+/// every month in a listing.
+async fn flat_names(backend: &dyn Backend) -> Result<Vec<String>> {
+    const KEYS_AT_ONCE: usize = 1000;
+    let mut names = Vec::new();
+    let mut after = None;
+    loop {
+        let listed = backend.list_page(AUDIT_PREFIX, after.as_deref(), KEYS_AT_ONCE).await?;
+        for (key, _size) in &listed.entries {
+            let rest = key.strip_prefix(AUDIT_PREFIX).unwrap_or(key);
+            if rest.contains('/') {
+                return Ok(names);
+            }
+            names.extend(rest.strip_suffix(".json").map(str::to_string));
+        }
+        after = listed.next_after;
+        if after.is_none() {
+            return Ok(names);
+        }
+    }
+}
+
+/// When the entry `name` was recorded, in milliseconds since the Unix epoch;
+/// `None` for a name [`entry_name`] did not make.
+fn recorded_millis(name: &str) -> Option<u128> {
+    name.split_once('-')?.0.parse().ok()
 }

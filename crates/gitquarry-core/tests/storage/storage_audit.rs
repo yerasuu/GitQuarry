@@ -1,5 +1,6 @@
+use gitquarry_core::storage::Backend;
 use gitquarry_core::storage::audit::*;
-use gitquarry_test_support::{backend, cipher};
+use gitquarry_test_support::{backend, cipher, files_backend};
 use s3db::Collection;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -183,4 +184,131 @@ async fn list_recent_for_filters_by_target() {
     let entries = list_recent_for(&backend, &cipher, "alice/one").await.unwrap();
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].actor, "alice");
+}
+
+/// An entry named after `millis` in `month`, or in none, which is how they were
+/// stored before there were months. Its target is `millis`.
+async fn stored_at(backend: &dyn Backend, month: Option<&str>, millis: u64) {
+    let folder = month.map_or(".conf/audit".to_string(), |month| format!(".conf/audit/{month}"));
+    let name = format!("{millis:020}-00000000");
+    let _ = Collection::new_owned(folder)
+        .without_history()
+        .put(backend, &cipher(), &name, &entry(&millis.to_string()), None)
+        .await
+        .unwrap();
+}
+
+/// The targets of every page of `limit`, following `next` to the end.
+async fn paged(backend: &dyn Backend, since: Option<u64>, limit: usize) -> Vec<String> {
+    let mut targets = Vec::new();
+    let mut after = None;
+    loop {
+        let read = page(backend, &cipher(), after.as_deref(), since, limit).await.unwrap();
+        assert!(read.entries.len() <= limit);
+        targets.extend(read.entries.into_iter().map(|e| e.target));
+        after = read.next;
+        if after.is_none() {
+            return targets;
+        }
+    }
+}
+
+const JANUARY_2024: u64 = 1_704_067_200;
+const DAY: u64 = 86_400;
+
+#[tokio::test]
+async fn a_page_goes_through_the_whole_trail_over_empty_months_and_years() {
+    let dirs = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    for backend in [backend(dirs.0.path()), files_backend(dirs.1.path())] {
+        let backend = backend.as_ref();
+        let millis = |days_from_january: i64, nth: u64| {
+            JANUARY_2024.checked_add_signed(days_from_january * 86_400).unwrap() * 1000 + nth
+        };
+        // Newest first: a clock once in the future, two months either side of a
+        // new year, one after two years of nothing, and two from before months.
+        let trail = [
+            (Some("2999-05"), 32_482_944_000_000),
+            (Some("2024-01"), millis(3, 2)),
+            (Some("2024-01"), millis(3, 1)),
+            (Some("2024-01"), millis(0, 0)),
+            (Some("2023-12"), millis(-1, 5)),
+            (Some("2021-11"), millis(-780, 0)),
+            (None, 2000),
+            (None, 1000),
+        ];
+        for (month, millis) in trail {
+            stored_at(backend, month, millis).await;
+        }
+        let all: Vec<String> = trail.iter().map(|(_, millis)| millis.to_string()).collect();
+        for limit in [1, 2, 3, 7, 8, 100] {
+            assert_eq!(paged(backend, None, limit).await, all, "pages of {limit}");
+        }
+        for (since, kept) in [
+            (JANUARY_2024 + 3 * DAY, 3),
+            (JANUARY_2024, 4),
+            (JANUARY_2024 - 1, 4),
+            (JANUARY_2024 - DAY, 5),
+            (2, 7),
+            (0, 8),
+        ] {
+            for limit in [1, 3, 100] {
+                assert_eq!(paged(backend, Some(since), limit).await, all[..kept], "since {since}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_entry_recorded_between_two_pages_moves_none_of_the_second() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = backend(dir.path());
+    let backend = backend.as_ref();
+    for nth in 0..4 {
+        stored_at(backend, Some("2024-01"), JANUARY_2024 * 1000 + nth).await;
+    }
+    let first = page(backend, &cipher(), None, None, 2).await.unwrap();
+    record(backend, &cipher(), "alice", "repo.create", "alice/one", None).await;
+    let second = page(backend, &cipher(), first.next.as_deref(), None, 2).await.unwrap();
+    let targets = |page: &TrailPage| page.entries.iter().map(|e| e.target.clone()).collect::<Vec<_>>();
+    let nth = |n: u64| (JANUARY_2024 * 1000 + n).to_string();
+    assert_eq!(targets(&first), [nth(3), nth(2)]);
+    assert_eq!(targets(&second), [nth(1), nth(0)]);
+    assert_eq!(second.next, None);
+}
+
+#[tokio::test]
+async fn a_page_counts_a_damaged_entry_and_fails_on_one_moved_from_elsewhere() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = backend(dir.path());
+    let backend = backend.as_ref();
+    let at = JANUARY_2024 * 1000;
+    stored_at(backend, Some("2024-01"), at).await;
+    let damaged = format!(".conf/audit/2024-01/{:020}-00000000.json", at + 1);
+    let sealed = cipher()
+        .seal(&damaged, b"not an entry", s3db::CompressionStrategy::None)
+        .unwrap();
+    let _ = backend.put_cas(&damaged, sealed, None).await.unwrap();
+    let read = page(backend, &cipher(), None, None, 10).await.unwrap();
+    assert_eq!((read.entries.len(), read.unreadable), (1, 1));
+
+    let (moved, _) = backend.get(&damaged).await.unwrap();
+    let elsewhere = format!(".conf/audit/2024-01/{:020}-00000000.json", at + 2);
+    let _ = backend.put_cas(&elsewhere, moved, None).await.unwrap();
+    assert!(page(backend, &cipher(), None, None, 10).await.is_err());
+}
+
+#[tokio::test]
+async fn a_page_of_an_empty_trail_is_empty_and_a_made_up_position_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = backend(dir.path());
+    let backend = backend.as_ref();
+    let read = page(backend, &cipher(), None, None, 10).await.unwrap();
+    assert!(read.entries.is_empty() && read.next.is_none());
+    for after in ["../users/alice", "2024/x", "2024-1/x"] {
+        assert!(
+            page(backend, &cipher(), Some(after), None, 10).await.is_err(),
+            "{after}"
+        );
+    }
+    assert!(page(backend, &cipher(), None, None, 0).await.is_err());
 }

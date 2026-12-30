@@ -19,7 +19,8 @@ without changing them (see [Managing groups](#managing-groups));
 `admin:*` every user, group and token, and only while the owner is an
 instance admin: the check is made on each request, so a demoted admin's
 tokens lose it at once. Neither needs a repo, and neither reaches into a
-repo.
+repo. `admin:*` stands for three permissions, each over its own area only (see
+[Administering the instance](#administering-the-instance)).
 
 Git and Git LFS over HTTPS take a git token, or a federation token from
 `/_account/tokens`, in either field of the credentials they ask for: as the
@@ -97,7 +98,7 @@ On the web anybody signed in creates repos on `/_new`, in the same places as wit
 Creating a subgroup, editing a group's description and adding, changing or
 removing its members need the `groups:write` permission, and an owner of the
 group or of one it is inside. An instance admin does the first two with
-`admin:write`, but not the members.
+`admin_groups:write`, but not the members.
 
 No token gives power in a group. It gives a role up to `developer`, and doesn't
 change or remove a `maintainer` or an `owner`, nor remove a user whose default
@@ -114,13 +115,35 @@ A token has `groups:write` over all the groups its owner runs, or over chosen
 ones and those inside them; the others are `not_found` to it. No page or command
 gives it yet, so for now a group's owner manages it on `/_groups`.
 
+### Administering the instance
+
+Each of these reaches only what it names, and only while the token's owner is an
+instance admin, which every request checks:
+
+| Permission | What it reaches |
+| --- | --- |
+| `admin_users:read` | Every user, with their account |
+| `admin_users:write` | Also creates users and sets their storage quota |
+| `admin_groups:read` | Every group |
+| `admin_groups:write` | Also creates top-level groups and subgroups, and sets the description and storage quota of any; never its members |
+| `admin_tokens:read` | Everyone's tokens, never a secret |
+| `admin_tokens:write` | Also revokes any, and gives less access or time to those the calling token covers |
+| `admin_audit:read` | The instance's [audit log](#audit-log) |
+
+`admin:read` stands for the first, third and fifth, and `admin:write` for all but
+the last: no token made with either reads the audit log. No page or command gives
+one of these alone, nor `admin_audit:read`, yet.
+
+No token deletes a user or a group or makes an instance admin: that is done on
+`/_users` and `/_groups`, which confirm who you are.
+
 ### Lifetime
 
 How long a token may live depends on the most powerful thing it can do:
 
 | Token with | Default | Maximum | `[api]` key |
 | --- | --- | --- | --- |
-| `admin:read` or `admin:write` | 30 days | 30 days | `max_admin_token_lifetime_days` |
+| `admin:read`, `admin:write` or any `admin_*` | 30 days | 30 days | `max_admin_token_lifetime_days` |
 | `repo:admin`, `repo:create` or `groups:write` | 30 days | 90 days | `max_sensitive_token_lifetime_days` |
 | anything else, git tokens included | 90 days | 365 days | `max_token_lifetime_days` |
 
@@ -158,9 +181,9 @@ through the API too:
 | Request | What it does |
 | --- | --- |
 | `GET /_api/v1/tokens` | The owner's tokens, git and API, this one marked `current` (`account:read`) |
-| `GET /_api/v1/users/{user_uid}/tokens` | One user's tokens: your own with `account:read`, anyone's for an admin with `admin:read` |
-| `PATCH /_api/v1/tokens/{token_uid}` `{"label", "scopes", "repos", "expires_days"}` | Change one of your own tokens (`account:write`) that has no more than the calling token, and give it no more than that; an admin with `admin:write` gives less access or time to anyone's that the calling token covers (see [Editing a token](#editing-a-token)) |
-| `GET`, `DELETE /_api/v1/tokens/{token_uid}` | One token; revoke it (your own with `account:write`, anyone's for an admin with `admin:write`) |
+| `GET /_api/v1/users/{user_uid}/tokens` | One user's tokens: your own with `account:read`, anyone's for an admin with `admin_tokens:read` |
+| `PATCH /_api/v1/tokens/{token_uid}` `{"label", "scopes", "repos", "expires_days"}` | Change one of your own tokens (`account:write`) that has no more than the calling token, and give it no more than that; an admin with `admin_tokens:write` gives less access or time to anyone's that the calling token covers (see [Editing a token](#editing-a-token)) |
+| `GET`, `DELETE /_api/v1/tokens/{token_uid}` | One token; revoke it (your own with `account:write`, anyone's for an admin with `admin_tokens:write`) |
 | `POST /_api/v1/tokens/{token_uid}/renew` `{"days": N}` | Renew another token of yours (`account:write`), only one that reaches no further than the calling token: no scope that its own don't include (`repo:write` includes `repo:read`), and no repo, place, higher ceiling or path outside its own. Never past the calling token's expiry: more days than that is `forbidden`, and so is a renewal without `days` of a token that already lasts longer; otherwise the default stops there. After it, no token renews the other past that date, itself included. An expired token is never renewed |
 
 A token answer has `owner_uid`, `label`, `kind` (`git` or `api`), `scopes`,
@@ -170,7 +193,7 @@ A token answer has `owner_uid`, `label`, `kind` (`git` or `api`), `scopes`,
 never a secret or hash. `scopes`, here and in `whoami`, leaves
 out those that another one in the list includes: a token made with `repo:read`
 and `repo:write` answers `repo:write`. Another user's token is the same
-`not_found` as a missing one unless an admin with `admin:read` asks.
+`not_found` as a missing one unless an admin with `admin_tokens:read` asks.
 
 Under a maximum, renewing can't keep a token alive for good: however often
 it renews, it expires at the latest its maximum after it was created, and a
@@ -230,7 +253,7 @@ renames one: do it on `/_account/pat` or with `gitquarry token edit`. A repo or
 subgroup inside a group the calling token covers counts as its own; a whole group
 never does because its repos are named one by one. Revoking
 doesn't take covering: `account:write` revokes any token of yours, and
-`admin:write` anyone's.
+`admin_tokens:write` anyone's.
 
 To give the other more, all of this must hold too:
 
@@ -244,7 +267,7 @@ To give the other more, all of this must hold too:
 - It isn't the same token: none gives itself more.
 
 An instance admin gives another user's token less access or less time through
-the API with `admin:write`, never more, nor another label, and only if the
+the API with `admin_tokens:write`, never more, nor another label, and only if the
 calling token covers it as above; one it doesn't, it can revoke. In a
 `PATCH`, `scopes` and `repos` each replace the whole list. A repo there is
 `{"repo_uid", "ceiling", "paths"}`: without `paths` it keeps the list it has,
@@ -306,23 +329,25 @@ changes, and everything in a repo below it:
 | `GET`, `DELETE /_api/v1/repos/{uid}/releases/{tag}/assets/{name}` | Download an asset, delete it |
 | `POST /_api/v1/tokens/self/repos` `{"repos": [uid...], "ceiling"}` | Add repos this token created or forked to its own scope (`adds_created`: `repo:admin`, or `repo:create` [with that option](#creating-repos); 32 per request, 256 per token; a repeat changes nothing) |
 
-Users and groups, by uid, with the web UI's rules (`/_users`, `/_groups`):
+Users and groups, by uid, with the web UI's rules (`/_users`, `/_groups`).
+`admin:read` and `admin:write` include the `admin_*` permissions named here
+(see [Administering the instance](#administering-the-instance)):
 
 | Request | What it does |
 | --- | --- |
-| `GET /_api/v1/users?username=` | Look a user up (`account:read`); without `username`, every user, for an admin with `admin:read` |
-| `POST /_api/v1/users` `{username}` | Create a user, whom nobody can sign in as until an admin adds a password, a key or an email on `/_users` (admin, `admin:write`). A token can't give any of them, nor make an instance admin: `email`, `pubkey` or `is_admin` here is `403 forbidden` |
-| `GET`, `PATCH`, `DELETE /_api/v1/users/{user_uid}` | One user; your own preferences (`text_size`, `theme`, `density`, `locale`, `favorites_public`; `account:write`); `storage_quota_bytes` (admin, `admin:write`); `is_admin` is `403 forbidden`, an admin changes it on `/_users`. No token deletes a user: `DELETE` is `403 forbidden`, and an admin does it on `/_users`, confirming who they are |
-| `GET /_api/v1/groups?name=` | The groups you belong to and their subgroups (`account:read`), every group for an admin (`admin:read`); `name` looks one up by path |
-| `POST /_api/v1/groups` `{name, parent, description}` | A subgroup of a group you own ([`groups:write`](#managing-groups)), or a top-level group (admin, `admin:write`); you become its owner |
-| `GET`, `PATCH`, `DELETE /_api/v1/groups/{group_uid}` | One group (`account:read`); its description (its owners, `groups:write`, or an admin, `admin:write`), `storage_quota_bytes` (admin, `admin:write`). No token deletes a group: `DELETE` is `403 forbidden`, and an admin does it on `/_groups`, confirming who they are |
+| `GET /_api/v1/users?username=` | Look a user up (`account:read`); without `username`, every user, for an admin with `admin_users:read` |
+| `POST /_api/v1/users` `{username}` | Create a user, whom nobody can sign in as until an admin adds a password, a key or an email on `/_users` (admin, `admin_users:write`). A token can't give any of them, nor make an instance admin: `email`, `pubkey` or `is_admin` here is `403 forbidden` |
+| `GET`, `PATCH`, `DELETE /_api/v1/users/{user_uid}` | One user; your own preferences (`text_size`, `theme`, `density`, `locale`, `favorites_public`; `account:write`); `storage_quota_bytes` (admin, `admin_users:write`); `is_admin` is `403 forbidden`, an admin changes it on `/_users`. No token deletes a user: `DELETE` is `403 forbidden`, and an admin does it on `/_users`, confirming who they are |
+| `GET /_api/v1/groups?name=` | The groups you belong to and their subgroups (`account:read`), every group for an admin (`admin_groups:read`); `name` looks one up by path |
+| `POST /_api/v1/groups` `{name, parent, description}` | A subgroup of a group you own ([`groups:write`](#managing-groups)), or a top-level group (admin, `admin_groups:write`); you become its owner |
+| `GET`, `PATCH`, `DELETE /_api/v1/groups/{group_uid}` | One group (`account:read`); its description (its owners, `groups:write`, or an admin, `admin_groups:write`), `storage_quota_bytes` (admin, `admin_groups:write`). No token deletes a group: `DELETE` is `403 forbidden`, and an admin does it on `/_groups`, confirming who they are |
 | `POST /_api/v1/groups/{group_uid}/members` `{user, role}` | Add a member, or set the role of one, up to `developer` (the group's owners, [`groups:write`](#managing-groups)) |
 | `PATCH`, `DELETE /_api/v1/groups/{group_uid}/members/{user_uid}` | Change the role of a member up to `developer`, or remove them (the group's owners, [`groups:write`](#managing-groups)) |
 
 A user answer always has `username`; its `account` (email, admin flag,
 quota, preferences, whether a password and 2FA are set, never their
 secrets) is `null` unless it is your own with `account:read` or you are an
-admin with `admin:read`. A group answer has `name` (its path),
+admin with `admin_users:read`. A group answer has `name` (its path),
 `parent_uid`, `description`, `storage_quota_bytes`, your own `role` (the
 highest over its chain) and its `members`, by username. A group you can't see is the same
 `not_found` as a missing one.
@@ -384,6 +409,22 @@ any other version answers `precondition_failed` (412) and writes nothing;
 too, and its tag covers the source head, so a push since the read is 412.
 `If-Match` is optional: without it the write applies to the version the
 request read, and a change landing in between is `edit_conflict` (409).
+
+### Audit log
+
+`GET /_api/v1/audit` reads the instance's whole audit log, the one `/_audit` shows,
+with `admin_audit:read` and an owner who is an instance admin:
+`{items: [{at, actor, action, target, detail}], next_cursor, unreadable}`, newest
+first. It takes `limit`, `cursor`, `?since=` (RFC 3339, inclusive) and `?action=`
+(such as `repo.create`); with `action`, a page can hold fewer than `limit` items,
+even none, and still have a `next_cursor`. `unreadable` counts the entries of the
+page left out because they are damaged.
+
+It names the users, groups, tokens and private repos of everybody, but gives no
+access to them. It never holds a secret: what looks like a token, or the
+credentials of a URL, in what somebody typed comes as `(hidden)`. Nothing in the
+API changes or deletes an entry. What a token itself did is in its own trail,
+`GET /_api/v1/tokens/self/audit`, which needs no scope.
 
 ### The issue tracker
 

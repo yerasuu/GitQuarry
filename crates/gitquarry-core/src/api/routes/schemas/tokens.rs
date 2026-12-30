@@ -1,4 +1,4 @@
-use super::{count, input, object, page, reference, text, time, time_or_null, uid};
+use super::{count, input, next_cursor, object, page, reference, text, time, time_or_null, uid};
 use crate::api::tokens::MAX_REPOS_PER_REQUEST;
 use crate::auth::domain::pat::{DEFAULT_LIFETIME_DAYS, MAX_REPOS_PER_TOKEN, RISK_DEFAULT_LIFETIME_DAYS};
 use serde_json::{Value, json};
@@ -60,6 +60,20 @@ pub(super) fn tokens() -> Vec<(&'static str, Value)> {
                 "request_id": { "type": ["string", "null"], "description": "The write's `Idempotency-Key`." },
                 "outcome": { "type": "string", "const": "ok" },
             }))),
+        ),
+        (
+            "InstanceAuditPage",
+            object(json!({
+                "items": { "type": "array", "items": object(json!({
+                    "at": time(),
+                    "actor": { "type": "string", "description": "Who did it: a username, `mirror:ID`, `sister:NAME` or whoever ran a command on the server." },
+                    "action": text(),
+                    "target": { "type": "string", "description": "What it was done to, as it was called then." },
+                    "detail": { "type": ["string", "null"], "description": "Starts with `by=token:UID` when a token did it in the actor's name." },
+                })) },
+                "next_cursor": next_cursor(),
+                "unreadable": { "type": "integer", "minimum": 0, "description": "Entries of this page left out because they are damaged; the server's log names them." },
+            })),
         ),
     ]
 }

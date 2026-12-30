@@ -42,6 +42,7 @@ pub(in crate::api) fn routes() -> Vec<Route> {
     routes.extend(account::token_uid_routes());
     routes.extend(account::user_routes());
     routes.extend(account::group_routes());
+    routes.extend(tokens::audit_routes());
     routes
 }
 
