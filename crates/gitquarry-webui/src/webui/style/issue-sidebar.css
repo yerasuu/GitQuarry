@@ -128,21 +128,16 @@ details.dropdown.issue-more summary::after { content: none; }
 table.linked-issues td { overflow-wrap: anywhere; vertical-align: middle; }
 table.linked-issues td.linked-issue-closes { white-space: nowrap; }
 
-/* Issue list: labels wrap under a long title instead of widening the table,
-   and the filter row stacks on a phone. */
-table.list td .decoration { white-space: nowrap; }
-@media (max-width: 640px) {
-  table.list td { overflow-wrap: anywhere; }
-  .issue-filters select, .issue-filters input { max-width: 100%; }
-}
-
 /* Keyboard focus on controls the global outline list does not name. */
 summary:focus-visible, .task-box:focus-visible, .alert-dismiss:focus-visible {
   outline: 2px solid var(--accent); outline-offset: 1px;
 }
 .alert-dismiss { cursor: pointer; }
 
+table.list td .decoration { white-space: nowrap; }
+
 @media (max-width: 640px) {
+  table.list td { overflow-wrap: anywhere; }
   /* Rows become stacked blocks so the list needs no sideways scroll; the
      header row stays for assistive tech but is clipped out of sight. */
   table.issue-rows, table.issue-rows tbody, table.issue-rows tr, table.issue-rows td { display: block; width: auto; }
@@ -153,8 +148,6 @@ summary:focus-visible, .task-box:focus-visible, .alert-dismiss:focus-visible {
   table.issue-rows tr { padding: 0.4rem 0; border-bottom: 1px solid var(--border); }
   table.issue-rows td { padding: 0.15rem 0; border: 0; }
   table.issue-rows td input[type="checkbox"] { width: 24px; height: 24px; margin: 8px; }
-  .issue-filters { display: flex; flex-direction: column; align-items: stretch; gap: 0.4rem; }
-  .issue-filters select, .issue-filters input:not([type="hidden"]) { width: 100%; box-sizing: border-box; min-height: 40px; }
   #content button, #content .btn, #content summary { min-height: 40px; }
   /* The hit area grows past the 1em box without changing how it draws. */
   .task-box { position: relative; }

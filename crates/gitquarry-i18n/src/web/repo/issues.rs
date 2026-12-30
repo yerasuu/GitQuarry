@@ -5,7 +5,6 @@ use super::super::super::{Locale, msg};
 msg!(number_column() { Locale::Es => "#", Locale::En => "#" });
 msg!(title_column() { Locale::Es => "título", Locale::En => "title" });
 msg!(status_column() { Locale::Es => "estado", Locale::En => "status" });
-msg!(author_column() { Locale::Es => "autor", Locale::En => "author" });
 msg!(no_issues_yet_hint() { Locale::Es => "(sin tareas aún)", Locale::En => "(no tasks yet)" });
 msg!(no_matches_hint() { Locale::Es => "(sin resultados)", Locale::En => "(no matches)" });
 msg!(search_button() { Locale::Es => "buscar", Locale::En => "search" });
@@ -16,6 +15,24 @@ msg!(bulk_add_label_option() { Locale::Es => "poner la etiqueta", Locale::En => 
 msg!(bulk_remove_label_option() { Locale::Es => "quitar la etiqueta", Locale::En => "remove label" });
 msg!(bulk_set_assignee_option() { Locale::Es => "asignar a", Locale::En => "set assignee" });
 msg!(bulk_set_milestone_option() { Locale::Es => "mover al milestone", Locale::En => "set milestone" });
+msg!(bulk_set_priority_option() { Locale::Es => "cambiar la prioridad", Locale::En => "set priority" });
+msg!(bulk_set_kind_option() { Locale::Es => "cambiar el tipo", Locale::En => "set kind" });
+msg!(bulk_selected_template() { Locale::Es => "marcadas: {{n}}", Locale::En => "selected: {{n}}" });
+msg!(select_all_label() { Locale::Es => "marcar todas", Locale::En => "select all" });
+msg!(updated_column() { Locale::Es => "actualizada", Locale::En => "updated" });
+msg!(views_menu() { Locale::Es => "vistas", Locale::En => "views" });
+/// `set` is how many of the folded filters narrow the list.
+pub fn more_filters(locale: Locale, set: usize) -> String {
+    let label = match locale {
+        Locale::Es => "más filtros",
+        Locale::En => "more filters",
+    };
+    if set == 0 {
+        label.to_string()
+    } else {
+        format!("{label} ({set})")
+    }
+}
 msg!(bulk_assignee_placeholder() {
     Locale::Es => "usuario (vacío desasigna)",
     Locale::En => "user (empty unassigns)",

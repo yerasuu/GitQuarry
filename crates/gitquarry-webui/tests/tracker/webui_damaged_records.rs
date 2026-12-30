@@ -12,6 +12,7 @@ use gitquarry_i18n::Locale;
 use gitquarry_test_support::{Page, Session, TrackerFixture, blank_board, git, tracker_fixture};
 use gitquarry_tracker::domain::{board, issue, milestone};
 use gitquarry_tracker::storage::board::CardRef;
+use gitquarry_tracker::storage::issues;
 use s3db::{Collection, Singleton};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -441,14 +442,22 @@ async fn a_merge_request_cannot_be_moved_onto_a_closed_milestone() {
     assert_eq!(stored_mr(&f, mr).await, ("Renamed".to_string(), Some(closed)));
 }
 
-/// An author whose record couldn't be decrypted passed for one with no
-/// account or no picture (#1061).
+/// An account a page draws an avatar for, whose record couldn't be decrypted,
+/// passed for one with no account or no picture (#1061).
 #[tokio::test]
 async fn pages_with_avatars_fail_on_an_author_that_cannot_be_decrypted() {
     let f = tracker_fixture(&[("a.txt", "a\n")]).await;
     // The address the fixture's commits carry.
     gitquarry_test_support::account(&f.ctx, "alice", Some("test@example.com")).await;
-    file(&f, "Bug", "b").await;
+    let number = file(&f, "Bug", "b").await;
+    // The issue list draws its assignees' avatars rather than the author's.
+    let (backend, cipher) = (f.tracker.backend.as_ref(), &f.tracker.cipher);
+    let (issue, etag) = issues::get_issue(backend, cipher, &f.repo.uid, number).await.unwrap();
+    let mut issue = issue.unwrap();
+    issue.assignees = vec!["alice".to_string()];
+    let _ = issues::put_issue(backend, cipher, &f.repo.uid, &issue, etag.as_deref())
+        .await
+        .unwrap();
     let mr = open_mr(&f).await;
     let pages = [
         "view=issues".to_string(),

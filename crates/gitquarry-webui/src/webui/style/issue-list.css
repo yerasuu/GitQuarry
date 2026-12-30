@@ -1,0 +1,81 @@
+/* The issue list (`repo::issues::list`): a toolbar of filters, then the table,
+   which stacks into cards where its nine columns no longer fit. */
+.issue-toolbar { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 0.4rem; margin-bottom: 0.4rem; }
+.issue-filters { display: flex; flex: 1 1 30rem; flex-wrap: wrap; align-items: center; gap: 0.4rem; min-width: 0; margin: 0; }
+/* The vendored sheet makes selects and text inputs full width. */
+#content .issue-toolbar input:not([type="hidden"]), #content .issue-toolbar select {
+  width: auto; max-width: 100%; box-sizing: border-box; margin: 0; }
+#content .issue-filters > select { max-width: 12rem; }
+#content .issue-filters #issue-query { flex: 1 1 10rem; min-width: 0; }
+details.dropdown.issue-menu { position: relative; }
+details.issue-menu > summary { display: inline-block; border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+                               padding: var(--pad-y-sm) var(--pad-x-sm); }
+details.dropdown.issue-more-filters .dropdown-menu { left: 0; right: auto; }
+details.dropdown.issue-views .dropdown-menu { left: auto; right: 0; }
+details.dropdown.issue-menu .dropdown-menu { width: max-content; max-width: min(22rem, 90vw); padding: 0.5rem; }
+#content .issue-more-filters .dropdown-menu > select, #content .issue-more-filters .dropdown-menu > input {
+  display: block; width: 100%; margin-bottom: 0.3rem; }
+.issue-views .saved-filters { list-style: none; margin: 0 0 0.4rem; padding: 0; }
+.issue-views li { display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; }
+.issue-views li a { overflow-wrap: anywhere; }
+.issue-actions-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.4rem; }
+.issue-actions-row .quick-filters { margin: 0.2rem 0; }
+
+table.issue-list th { white-space: nowrap; }
+table.issue-list th.issue-title-head { width: 100%; }
+table.issue-list td { overflow-wrap: normal; white-space: nowrap; }
+table.issue-list td.issue-title-cell { white-space: normal; overflow-wrap: anywhere; min-width: 12rem; }
+table.issue-list td.issue-milestone { white-space: normal; overflow-wrap: anywhere; min-width: 9rem; }
+.issue-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem; margin-top: 0.15rem; font-size: var(--fs-sm); }
+.issue-meta .decoration { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.issue-assignee { display: inline-block; margin-right: 0.15rem; }
+
+.issue-bulk { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; border: 1px solid var(--border-strong);
+              border-radius: var(--radius); background: var(--surface-3); padding: 0.4rem 0.6rem; }
+#content .issue-bulk select, #content .issue-bulk input { width: auto; max-width: 100%; box-sizing: border-box; margin: 0; }
+/* With scripts on, the bar waits for a ticked row and shows only the value the
+   chosen action reads. */
+.has-js form:not(:has(input[name="numbers"]:checked)) .issue-bulk { display: none; }
+.has-js .issue-bulk .bulk-value { display: none; }
+.has-js .issue-bulk:has(option[value="add_label"]:checked) .bulk-value-label,
+.has-js .issue-bulk:has(option[value="remove_label"]:checked) .bulk-value-label,
+.has-js .issue-bulk:has(option[value="set_assignee"]:checked) .bulk-value-assignee,
+.has-js .issue-bulk:has(option[value="set_milestone"]:checked) .bulk-value-milestone,
+.has-js .issue-bulk:has(option[value="set_priority"]:checked) .bulk-value-priority,
+.has-js .issue-bulk:has(option[value="set_kind"]:checked) .bulk-value-kind { display: inline-block; }
+
+@media (min-width: 901px) {
+  .has-js .issue-bulk { position: sticky; bottom: 0; }
+}
+
+@media (max-width: 900px) {
+  /* The menus open in the flow: an overlay would reach past the screen. */
+  details.dropdown.issue-menu[open] { flex: 1 1 100%; }
+  details.dropdown.issue-menu .dropdown-menu, details.dropdown.issue-more-filters .dropdown-menu { position: static; width: auto; max-width: none; }
+  table.issue-list, table.issue-list tbody { display: block; width: auto; }
+  /* Undoes the clipping of the whole header row in `issue-sidebar.css`. */
+  table.issue-list tr:has(> th) { position: static; width: auto; height: auto; margin: 0; overflow: visible;
+                                  clip: auto; white-space: normal; }
+  table.issue-list tr { display: flex; flex-wrap: wrap; align-items: center; gap: 0.2rem 0.6rem;
+                        padding: 0.4rem 0; border-bottom: 1px solid var(--border); }
+  table.issue-list td, table.issue-list th { display: block; width: auto; min-width: 0; border: 0; padding: 0.15rem 0; }
+  table.issue-list td { white-space: normal; overflow-wrap: anywhere; }
+  table.issue-list td.issue-title-cell, table.issue-list td.issue-milestone { min-width: 0; }
+  /* Title on a line of its own, between the number and the other fields. */
+  table.issue-list td.issue-title-cell { flex: 1 0 100%; }
+  table.issue-list td.issue-blank { display: none; }
+  table.issue-list td[colspan] { flex: 1 0 100%; }
+  table.issue-list td input[type="checkbox"], table.issue-list th input[type="checkbox"] { width: 24px; height: 24px; margin: 8px; }
+  /* Of the header only what can be used stays: the sort links and the box that
+     ticks every row. The rest is clipped, still read by assistive tech. */
+  table.issue-list th:not(:has(a, input:not([hidden]))) {
+    position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden;
+    clip: rect(0, 0, 0, 0); white-space: nowrap; }
+}
+
+@media (max-width: 640px) {
+  .issue-filters { flex: 1 1 100%; flex-direction: column; align-items: stretch; }
+  #content .issue-filters #issue-query { flex: 0 0 auto; }
+  #content .issue-filters input:not([type="hidden"]), #content .issue-filters select { width: 100%; max-width: 100%; min-height: 40px; }
+  details.issue-menu > summary { display: flex; align-items: center; justify-content: center; }
+}

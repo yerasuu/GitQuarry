@@ -675,6 +675,37 @@ if (window.hljs) {
   }
 }
 
+// The issue list's bulk form: the header box that ticks every row, and how
+// many are ticked. Both ship `hidden`, since neither does anything without
+// this.
+document.querySelectorAll("form[data-bulk]").forEach((form) => {
+  const rows = form.querySelectorAll('input[name="numbers"]');
+  const all = form.querySelector("[data-bulk-all]");
+  const count = form.querySelector("[data-bulk-count]");
+  const sync = () => {
+    const ticked = form.querySelectorAll('input[name="numbers"]:checked').length;
+    if (all) {
+      all.checked = ticked > 0 && ticked === rows.length;
+      all.indeterminate = ticked > 0 && ticked < rows.length;
+    }
+    if (count) count.textContent = count.dataset.bulkCount.replace("{n}", ticked);
+  };
+  if (all) {
+    all.hidden = rows.length === 0;
+    all.addEventListener("change", () => {
+      rows.forEach((row) => {
+        row.checked = all.checked;
+      });
+    });
+  }
+  if (count) count.hidden = false;
+  // Runs after the box's own listener above, so it counts the new state.
+  form.addEventListener("change", sync);
+  // A page restored by "back" keeps its ticks but not this text.
+  window.addEventListener("pageshow", sync);
+  sync();
+});
+
 // Issue-tracker keyboard shortcuts. Every target and every text comes from
 // markup the server renders on the issue pages (`data-shortcut`,
 // `#issue-shortcuts`); on any other page there is no help panel and nothing

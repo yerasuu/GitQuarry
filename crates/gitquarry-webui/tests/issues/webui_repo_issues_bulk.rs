@@ -247,3 +247,73 @@ async fn the_list_offers_the_bulk_field_actions_to_a_developer() {
         );
     }
 }
+
+#[tokio::test]
+async fn bulk_sets_and_clears_priority_and_kind() {
+    let f = tracker_fixture(&[]).await;
+    issues(&f, 2).await;
+    let (app, carol) = developer_session(&f).await;
+
+    for action in [
+        [("action", "set_priority"), ("priority", "high")],
+        [("action", "set_kind"), ("kind", "bug")],
+    ] {
+        let page = bulk(&app, &carol, &action, &[1, 2]).await;
+        assert_eq!(flash(&page), (true, "applied to 2 of 2 tasks".to_string()));
+    }
+    for number in 1..=2 {
+        let issue = stored(&f, number).await;
+        assert_eq!(issue.priority.as_deref(), Some("high"), "#{number}");
+        assert_eq!(issue.kind.as_deref(), Some("bug"), "#{number}");
+    }
+
+    let page = bulk(&app, &carol, &[("action", "set_priority"), ("priority", "")], &[1]).await;
+    assert!(flash(&page).0);
+    assert_eq!(stored(&f, 1).await.priority, None);
+    assert_eq!(stored(&f, 1).await.kind.as_deref(), Some("bug"));
+    assert_eq!(stored(&f, 2).await.priority.as_deref(), Some("high"));
+}
+
+/// A malformed id is refused outright; one the repo doesn't list is tracker's
+/// to refuse, issue by issue.
+#[tokio::test]
+async fn bulk_refuses_a_priority_or_kind_the_repo_does_not_have() {
+    let f = tracker_fixture(&[]).await;
+    issues(&f, 1).await;
+    let (app, carol) = developer_session(&f).await;
+
+    for action in [
+        [("action", "set_priority"), ("priority", "Not An Id")],
+        [("action", "set_kind"), ("kind", "Not An Id")],
+    ] {
+        let page = bulk(&app, &carol, &action, &[1]).await;
+        assert_eq!(page.status, StatusCode::BAD_REQUEST, "{action:?}: {}", page.body);
+    }
+    for action in [
+        [("action", "set_priority"), ("priority", "whenever")],
+        [("action", "set_kind"), ("kind", "chore")],
+    ] {
+        let page = bulk(&app, &carol, &action, &[1]).await;
+        let (ok, text) = flash(&page);
+        assert!(!ok, "{action:?}: {text}");
+        assert!(text.contains("#1 ("), "{text}");
+    }
+    let issue = stored(&f, 1).await;
+    assert_eq!((issue.priority, issue.kind), (None, None));
+}
+
+#[tokio::test]
+async fn bulk_priority_needs_developer() {
+    let f = tracker_fixture(&[]).await;
+    issues(&f, 1).await;
+    gitquarry_test_support::user(&f.ctx, "rita", false).await;
+    let _ = user::set_repo_perm(&f.ctx, "rita", "team/proj", Some(Permission::Reporter), Locale::En)
+        .await
+        .unwrap();
+    let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
+    let rita = Session::login(&app, "rita").await;
+
+    let page = bulk(&app, &rita, &[("action", "set_priority"), ("priority", "high")], &[1]).await;
+    assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.body);
+    assert_eq!(stored(&f, 1).await.priority, None);
+}

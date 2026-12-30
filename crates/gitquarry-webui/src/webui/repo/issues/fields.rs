@@ -4,7 +4,7 @@
 use gitquarry_core::storage::entities::{IssueChoice, RepoConfig};
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::issues as t;
-use gitquarry_wire::tracker::{IssueSummary, kind_nests_under};
+use gitquarry_wire::tracker::kind_nests_under;
 use maud::{Html, html};
 use std::borrow::Cow;
 
@@ -170,6 +170,23 @@ impl<'a> FieldChoices<'a> {
         }
     }
 
+    /// The bulk form's `<select>` named `priority`/`kind`: "none", which
+    /// clears the field, then each entry.
+    pub(super) fn bulk_select(&self, field: IssueField, locale: Locale) -> Html {
+        let (name, label) = match field {
+            IssueField::Priority => ("priority", t::priority_label(locale)),
+            IssueField::Kind => ("kind", t::kind_label(locale)),
+        };
+        html! {
+            select name=(name) aria-label=(label) {
+                option value="" { (t::no_choice_option(locale)) }
+                @for c in self.list(field) {
+                    option value=(c.id) { (self.name(field, &c.id, locale)) }
+                }
+            }
+        }
+    }
+
     /// One entry as the badge the issue views show it in.
     pub(in crate::webui::repo) fn badge(&self, field: IssueField, id: &str, locale: Locale) -> Html {
         let (class, title) = match field {
@@ -177,19 +194,6 @@ impl<'a> FieldChoices<'a> {
             IssueField::Kind => ("badge info issue-kind", t::kind_label(locale)),
         };
         html! { span class=(class) title=(title) { (self.name(field, id, locale)) } }
-    }
-
-    /// Priority and kind badges, each preceded by a space, or nothing for
-    /// an issue with neither.
-    pub(super) fn badges(&self, issue: &IssueSummary, locale: Locale) -> Html {
-        html! {
-            @if let Some(id) = &issue.priority {
-                " " (self.badge(IssueField::Priority, id, locale))
-            }
-            @if let Some(id) = &issue.kind {
-                " " (self.badge(IssueField::Kind, id, locale))
-            }
-        }
     }
 }
 

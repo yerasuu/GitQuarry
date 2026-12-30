@@ -170,16 +170,19 @@ async fn the_edit_form_round_trips_priority_and_kind() {
 }
 
 #[tokio::test]
-async fn the_issues_list_shows_priority_and_kind_badges() {
+async fn the_issues_list_shows_priority_and_kind_in_their_columns() {
     let f = tracker_fixture(&[]).await;
     issue_with(&f, "Crash", Some("urgent"), Some("bug")).await;
     issue_with(&f, "Plain", None, None).await;
     let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
     let html = page(&app, None, "/team/proj?view=issues").await;
-    assert!(
-        html.contains(r#"Crash</a> <span class="badge warn issue-priority" title="priority">Urgent</span> <span class="badge info issue-kind" title="kind">Bug</span>"#),
-        "{html}"
-    );
+    for cell in [
+        r#"<td><span class="badge info issue-kind" title="kind">Bug</span></td>"#,
+        r#"<td><span class="badge warn issue-priority" title="priority">Urgent</span></td>"#,
+        r#"<td class="issue-blank"></td>"#,
+    ] {
+        assert!(html.contains(cell), "{cell}: {html}");
+    }
     assert!(html.contains("Plain</a></td>"), "{html}");
 }
 

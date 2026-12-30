@@ -53,7 +53,8 @@ enum BulkAction {
 }
 
 impl BulkAction {
-    /// Reads the action's own fields (`label`, `assignee`, `milestone`)
+    /// Reads the action's own fields (`label`, `assignee`, `milestone`,
+    /// `priority`, `kind`)
     /// from the raw body, which [`BulkForm`] leaves alone since only this
     /// list has them.
     fn parse(action: &str, body: &[u8], actor: &str, locale: Locale) -> Result<Self, AppError> {
@@ -77,6 +78,14 @@ impl BulkAction {
                 actor: actor.to_string(),
                 change,
             })
+        };
+        // Whether the repo has such an entry, and fits it, is tracker's to say.
+        let choice = |key: &str| -> Result<Option<String>, AppError> {
+            let id = Some(field(key)).filter(|id| !id.is_empty());
+            if let Some(id) = &id {
+                gitquarry_core::validate::validate_issue_choice_id(id).map_err(bad)?;
+            }
+            Ok(id)
         };
         Ok(match action {
             "close" => Self::Close,
@@ -102,6 +111,8 @@ impl BulkAction {
                 };
                 change(IssueFieldChange::SetMilestone(milestone))
             }
+            "set_priority" => change(IssueFieldChange::SetPriority(choice("priority")?)),
+            "set_kind" => change(IssueFieldChange::SetKind(choice("kind")?)),
             other => {
                 return Err(bad(anyhow::anyhow!(
                     "{}",
@@ -125,6 +136,8 @@ impl BulkAction {
                     number.map_or_else(|| "none".to_string(), |n| n.to_string())
                 )
             }
+            IssueFieldChange::SetPriority(id) => format!(", priority {}", id.as_deref().unwrap_or("none")),
+            IssueFieldChange::SetKind(id) => format!(", kind {}", id.as_deref().unwrap_or("none")),
             _ => String::new(),
         }
     }
