@@ -7,7 +7,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use common::{test_state, test_target};
 use gitquarry_i18n::Locale;
-use gitquarry_tracker::domain::issue::{self, RelationsEdit};
+use gitquarry_tracker::domain::issue::{self, RelatedEdit, RelationsEdit};
 use gitquarry_tracker::state::{TrackerState, TrackerTarget};
 use gitquarry_tracker::storage::issue_index;
 use gitquarry_tracker::storage::issues::{IssueMeta, get_issue, issues_collection, put_issue};
@@ -312,4 +312,151 @@ async fn a_partly_built_marker_that_does_not_decrypt_is_left_in_place() {
     assert!(unbuilt.is_err());
     assert_eq!(state.backend.get(&marker).await.unwrap().0, junk);
     assert_eq!(around(&state, &target, 1).await, json!([[], [2], [], [3], 1]));
+}
+
+fn relations_of_one<'a>(parent: Option<u64>, blocked_by: &'a [u64]) -> RelationsEdit<'a> {
+    RelationsEdit {
+        actor: "alice",
+        is_moderator: true,
+        parent,
+        blocks: &[],
+        blocked_by,
+        estimate: None,
+    }
+}
+
+async fn stored(state: &TrackerState, target: &TrackerTarget, number: u64) -> IssueMeta {
+    let (issue, _) = get_issue(state.backend.as_ref(), &state.cipher, &target.uid, number)
+        .await
+        .unwrap();
+    issue.unwrap()
+}
+
+/// `POST /_internal/issues/1/relations`.
+async fn save_relations(state: &Arc<TrackerState>, target: &TrackerTarget, blocked_by: &[u64]) -> (StatusCode, Value) {
+    let body = json!({
+        "actor": "alice", "is_moderator": true, "parent": null,
+        "blocks": [], "blocked_by": blocked_by, "estimate": null,
+    });
+    let request = Request::post(format!("/_internal/issues/1/relations?uid={}", target.uid))
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let resp = gitquarry_tracker::web::router(Arc::clone(state))
+        .oneshot(request)
+        .await
+        .unwrap();
+    let status = resp.status();
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&bytes).unwrap_or_default())
+}
+
+/// A damaged issue made every relation edit of the repo answer a bare 500,
+/// with no way to remove the link to it (#1477).
+#[tokio::test]
+async fn a_link_to_a_damaged_issue_can_be_removed_and_nothing_else_is_written_around_it() {
+    for built in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, _fake) = test_state(dir.path()).await;
+        let target = test_target();
+        for number in 1..=4 {
+            put_bare(&state, &target, bare(number, None, "")).await;
+        }
+        // Built first: a rebuild that the edit below overlapped would give up.
+        if built {
+            around(&state, &target, 1).await;
+            wait_until_trusted(&state, &target).await;
+        }
+        let _ = issue::edit_relations(&state, &target, 1, relations_of_one(None, &[2, 3]), Locale::En)
+            .await
+            .unwrap();
+        damage(&state, &target, 2).await;
+        let record = |state: &Arc<TrackerState>| {
+            let (backend, cipher) = (Arc::clone(&state.backend), Arc::clone(&state.cipher));
+            let collection = issues_collection(&target.uid);
+            async move { collection.get::<Value>(backend.as_ref(), &cipher, "2").await.unwrap().0 }
+        };
+        let damaged = record(&state).await;
+
+        // Removing the healthy link, or adding one, would write around #2.
+        for blocked_by in [&[2][..], &[2, 3, 4][..], &[4][..]] {
+            let (status, body) = save_relations(&state, &target, blocked_by).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{built} {blocked_by:?}: {body}");
+            assert!(body["error"].as_str().unwrap().contains("task #2 is damaged"), "{body}");
+        }
+        assert_eq!(stored(&state, &target, 1).await.blocked_by, [2, 3], "{built}");
+        assert!(stored(&state, &target, 4).await.blocks.is_empty(), "{built}");
+
+        let (status, body) = save_relations(&state, &target, &[3]).await;
+        assert_eq!((status, &body), (StatusCode::OK, &json!(true)), "{built}");
+        assert_eq!(stored(&state, &target, 1).await.blocked_by, [3], "{built}");
+        assert_eq!(stored(&state, &target, 3).await.blocks, [1], "{built}");
+        assert_eq!(record(&state).await, damaged, "{built}: #2 was written");
+    }
+}
+
+#[tokio::test]
+async fn a_damaged_parent_can_be_removed_but_not_set() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    for number in 1..=3 {
+        put_bare(&state, &target, bare(number, (number == 1).then_some(2), "")).await;
+    }
+    damage(&state, &target, 2).await;
+
+    let edit = relations_of_one(None, &[]);
+    let _ = issue::edit_relations(&state, &target, 1, edit, Locale::En)
+        .await
+        .unwrap();
+    assert_eq!(stored(&state, &target, 1).await.parent, None);
+    for number in [1, 3] {
+        let refused = issue::change(
+            &state,
+            &target,
+            number,
+            "alice",
+            issue::IssueChange::SetParent(Some(2)),
+            Locale::En,
+        )
+        .await
+        .unwrap_err();
+        assert!(refused.to_string().contains("task #2 is damaged"), "{refused:#}");
+    }
+}
+
+#[tokio::test]
+async fn a_damaged_related_issue_is_named_and_a_moderator_can_unrelate_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    for number in 1..=2 {
+        let issue = IssueMeta {
+            author: "alice".to_string(),
+            ..bare(number, None, "")
+        };
+        put_bare(&state, &target, issue).await;
+    }
+    let edit = |is_moderator, add, remove| RelatedEdit {
+        actor: "alice",
+        is_moderator,
+        add,
+        remove,
+        dry_run: false,
+    };
+    let _ = issue::edit_related(&state, &target, 1, edit(true, &[2], &[]), Locale::En)
+        .await
+        .unwrap();
+    damage(&state, &target, 2).await;
+
+    let (status, body) = get(&state, &target, "issues/1/relations").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["related_unreadable"], json!([2]), "{body}");
+
+    let refused = issue::edit_related(&state, &target, 1, edit(false, &[], &[2]), Locale::En).await;
+    assert!(refused.is_err());
+    let left = issue::edit_related(&state, &target, 1, edit(true, &[], &[2]), Locale::En)
+        .await
+        .unwrap();
+    assert_eq!((left.issues.len(), left.unreadable), (0, 0));
 }

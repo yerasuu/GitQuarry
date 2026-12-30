@@ -268,6 +268,9 @@ pub struct IssueRelationsDto {
     pub blocks: Vec<IssueRefDto>,
     #[serde(default)]
     pub related: Vec<IssueRefDto>,
+    /// Related issues missing from `related` because they are damaged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub related_unreadable: Vec<u64>,
     /// Issues whose body mentions this issue's `#N`.
     #[serde(default)]
     pub mentioned_in: IssueRefsDto,

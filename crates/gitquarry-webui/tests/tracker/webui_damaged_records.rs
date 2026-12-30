@@ -157,9 +157,9 @@ async fn issue_and_merge_request_pages_warn_of_a_damaged_issue() {
 }
 
 /// The tracker takes whole lists, so an edit built without the damaged issue
-/// would unlink it (#930).
+/// would unlink it (#930). Only asking for that very link to go does (#1477).
 #[tokio::test]
-async fn a_link_to_a_damaged_issue_keeps_its_row_and_no_change_drops_it() {
+async fn a_link_to_a_damaged_issue_keeps_its_row_until_it_is_the_one_removed() {
     let f = tracker_fixture(&[]).await;
     let (one, two, three) = (
         file(&f, "One", "").await,
@@ -201,10 +201,25 @@ async fn a_link_to_a_damaged_issue_keeps_its_row_and_no_change_drops_it() {
     ];
     let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
     let page = session.post(&app, "/_issues/relations/remove", &fields).await;
-    // The tracker writes no dependency around an issue it can't read.
-    assert_eq!(page.status, StatusCode::INTERNAL_SERVER_ERROR, "{}", page.body);
+    // The tracker writes no dependency around an issue it can't read, and the
+    // page it sends the user back to says why.
+    assert!(page.location().contains(&format!("number={one}")), "{:?}", page.headers);
+    let flash = page.cookie("gq_flash");
+    assert!(flash.contains("is+damaged"), "{flash}");
     let stored = issue::get(&f.tracker, &f.target, one).await.unwrap().unwrap();
     assert_eq!(stored.blocked_by, [two, three]);
+
+    let damaged = two.to_string();
+    let fields = [
+        ("repo", "team/proj"),
+        ("number", &number),
+        ("kind", "blocked_by"),
+        ("other", &damaged),
+    ];
+    let page = session.post(&app, "/_issues/relations/remove", &fields).await;
+    assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
+    let stored = issue::get(&f.tracker, &f.target, one).await.unwrap().unwrap();
+    assert_eq!(stored.blocked_by, [three]);
 }
 
 /// One damaged issue behind a card took the whole board down (#931).

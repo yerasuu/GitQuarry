@@ -70,6 +70,10 @@ impl LinkKind {
                 return issue.parent.map(|number| (number, known(number))).into_iter().collect();
             }
         };
+        let stored = match self {
+            Self::Related => &relations.related_unreadable,
+            _ => stored,
+        };
         let unlisted = stored
             .iter()
             .filter(|number| relations.unreadable > 0 && !refs.iter().any(|other| other.number == **number));

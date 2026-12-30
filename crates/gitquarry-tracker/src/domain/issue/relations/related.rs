@@ -1,8 +1,8 @@
 //! "Related to": a link between two issues with no effect on either, stored
 //! apart from both (`storage::issue_links`).
 
-use super::may_mirror_onto;
 use super::view::{IssueRef, issue_ref};
+use super::{damaged, may_mirror_onto};
 use crate::domain::DomainError;
 use crate::domain::issue::events;
 use crate::i18n;
@@ -134,12 +134,21 @@ pub async fn edit_related(
     let add: Vec<u64> = edit.add.iter().copied().filter(|n| !related.contains(n)).collect();
     let remove: Vec<u64> = edit.remove.iter().copied().filter(|n| related.contains(n)).collect();
 
-    let added = issues::get_issues(backend, &state.cipher, &target.uid, &add).await?;
+    let found = issues::get_readable_issues(backend, &state.cipher, &target.uid, &add).await?;
+    if !found.unreadable.is_empty() {
+        bail!(damaged::refusal(&found.unreadable, locale));
+    }
+    let added = found.issues;
     if let Some(missing) = add.iter().find(|n| !added.iter().any(|issue| issue.number == **n)) {
         bail!(DomainError::Invalid(i18n::relation_unknown_issue(locale, *missing)));
     }
     if !edit.is_moderator {
-        let removed = issues::get_issues(backend, &state.cipher, &target.uid, &remove).await?;
+        let found = issues::get_readable_issues(backend, &state.cipher, &target.uid, &remove).await?;
+        // Whose it is and whether it is locked can't be told.
+        if let Some(&damaged) = found.unreadable.first() {
+            bail!(DomainError::Forbidden(i18n::related_forbidden(locale, damaged)));
+        }
+        let removed = found.issues;
         let out_of_reach = |issue: &&IssueMeta| !may_mirror_onto(issue, edit.actor);
         if let Some(refused) = std::iter::once(&issue).chain(&added).chain(&removed).find(out_of_reach) {
             bail!(DomainError::Forbidden(i18n::related_forbidden(locale, refused.number)));

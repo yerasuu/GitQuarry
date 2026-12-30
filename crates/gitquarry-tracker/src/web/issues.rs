@@ -266,6 +266,7 @@ pub(super) async fn handler_issue_relations(
             blocked_by: relations.blocked_by.into_iter().map(issue_ref_dto).collect(),
             blocks: relations.blocks.into_iter().map(issue_ref_dto).collect(),
             related: relations.related.into_iter().map(issue_ref_dto).collect(),
+            related_unreadable: relations.related_unreadable,
             mentioned_in: issue_refs_dto(relations.mentioned_in),
             unreadable: relations.unreadable,
         })

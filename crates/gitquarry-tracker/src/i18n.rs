@@ -312,3 +312,10 @@ gitquarry_i18n::msg!(
         Locale::En => "this repo already has {max} pinned tasks ({pinned}); unpin one first",
     }
 );
+
+gitquarry_i18n::msg!(
+    issue_damaged(numbers: &str) {
+        Locale::Es => "no se ha guardado nada: no se puede leer la tarea {numbers}, que está dañada y podría estar enlazada con esta. Hasta que un administrador la repare solo se pueden quitar los vínculos con ella",
+        Locale::En => "nothing was saved: task {numbers} is damaged and can't be read, and it may be linked to this one. Until an administrator repairs it, only links to it can be removed",
+    }
+);

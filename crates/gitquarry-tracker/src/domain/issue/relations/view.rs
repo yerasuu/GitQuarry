@@ -75,6 +75,9 @@ pub struct IssueRelations {
     pub blocks: Vec<IssueRef>,
     /// Lowest number first.
     pub related: Vec<IssueRef>,
+    /// Related issues that can't be parsed, lowest number first: named so the
+    /// link, which is stored apart from both, can still be removed.
+    pub related_unreadable: Vec<u64>,
     /// Issues whose body mentions `#N` for this issue, newest first (see
     /// `mentions` for what is and isn't read).
     pub mentioned_in: IssueRefs,
@@ -388,6 +391,7 @@ async fn by_index(
         blocked_by: refs(&mut blocked_by.iter().filter(|other| **other != number)),
         blocks: refs(&mut blocks.iter().filter(|other| **other != number)),
         related: refs(&mut related.iter()),
+        related_unreadable: related.intersection(&unreadable).copied().collect(),
         mentioned_in: IssueRefs {
             issues: refs(&mut mentioned.iter()),
             partial: links.mentioned_by.len() > MAX_MENTIONS_SHOWN,
@@ -427,8 +431,8 @@ async fn by_scan(
     number: u64,
     related: &BTreeSet<u64>,
 ) -> Result<Option<IssueRelations>> {
-    let listed = issues::list_readable_issues(&state.backend, &state.cipher, &target.uid).await?;
-    let all = listed.items;
+    let listed = issues::scan_readable_issues(&state.backend, &state.cipher, &target.uid).await?;
+    let all = listed.issues;
     let states = crate::domain::issue::workflow_states(state, target).await?;
     let by_number: HashMap<u64, &IssueMeta> = all.iter().map(|issue| (issue.number, issue)).collect();
     let Some(issue) = by_number.get(&number) else {
@@ -483,7 +487,8 @@ async fn by_scan(
             .filter_map(|other| by_number.get(other))
             .map(|other| to_ref(other))
             .collect(),
+        related_unreadable: related.intersection(&listed.unreadable).copied().collect(),
         mentioned_in: mentions::mentioned_in(&all, number, &states),
-        unreadable: listed.unreadable,
+        unreadable: listed.unreadable.len(),
     }))
 }

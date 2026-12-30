@@ -15,6 +15,7 @@ use s3db::Cas;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap};
 
+mod damaged;
 mod related;
 mod view;
 
@@ -85,14 +86,15 @@ fn check_parent(number: u64, parent: u64, by_number: &HashMap<u64, IssueMeta>, l
 }
 
 /// Adds to `by_number` the issues from `parent` up that it lacks, as far as
-/// [`check_parent`] walks them for `number`.
+/// [`check_parent`] walks them for `number`. Stops at one that can't be parsed
+/// and answers its number: a loop through it can't be ruled out.
 async fn read_chain(
     state: &TrackerState,
     target: &TrackerTarget,
     number: u64,
     parent: Option<u64>,
     by_number: &mut HashMap<u64, IssueMeta>,
-) -> Result<()> {
+) -> Result<Option<u64>> {
     let mut next = parent;
     for _ in 0..MAX_ISSUE_PARENT_DEPTH {
         let Some(current) = next.filter(|n| *n != number) else {
@@ -101,16 +103,19 @@ async fn read_chain(
         next = match by_number.entry(current) {
             Entry::Occupied(known) => known.get().parent,
             Entry::Vacant(slot) => {
-                let (found, _etag) =
-                    issues::get_issue(state.backend.as_ref(), &state.cipher, &target.uid, current).await?;
-                let Some(found) = found else {
+                let found =
+                    issues::get_readable_issues(state.backend.as_ref(), &state.cipher, &target.uid, &[current]).await?;
+                if found.unreadable.contains(&current) {
+                    return Ok(Some(current));
+                }
+                let Some(found) = found.issues.into_iter().next() else {
                     break;
                 };
                 slot.insert(found).parent
             }
         };
     }
-    Ok(())
+    Ok(None)
 }
 
 /// Refuses `parent` as the new parent of `number` for what [`edit_relations`]
@@ -127,7 +132,9 @@ pub(super) async fn check_new_parent(
         bail!(DomainError::Invalid(i18n::relation_to_itself(locale)));
     }
     let mut by_number = HashMap::new();
-    read_chain(state, target, number, Some(parent), &mut by_number).await?;
+    if let Some(damaged) = read_chain(state, target, number, Some(parent), &mut by_number).await? {
+        bail!(damaged::refusal(&BTreeSet::from([damaged]), locale));
+    }
     check_parent(number, parent, &by_number, locale)?;
     match by_number.remove(&parent) {
         Some(parent) => Ok(parent),
@@ -333,6 +340,9 @@ struct Around {
     in_blocked_by: BTreeSet<u64>,
     /// Issues whose `blocks` lists the edited issue.
     in_blocks: BTreeSet<u64>,
+    /// Issues of the repo that can't be parsed; any of them may belong in the
+    /// three fields above.
+    damaged: BTreeSet<u64>,
 }
 
 impl Around {
@@ -346,7 +356,8 @@ impl Around {
 
 /// Every issue of the repo, read once.
 async fn around_by_scan(state: &TrackerState, target: &TrackerTarget, number: u64) -> Result<Around> {
-    let all = issues::list_issues(&state.backend, &state.cipher, &target.uid).await?;
+    let found = issues::scan_readable_issues(&state.backend, &state.cipher, &target.uid).await?;
+    let all = found.issues;
     let listing = |mirror: Mirror| {
         all.iter()
             .filter(|other| mirror.list(other).contains(&number))
@@ -357,6 +368,7 @@ async fn around_by_scan(state: &TrackerState, target: &TrackerTarget, number: u6
         in_blocked_by: listing(Mirror::BlockedBy),
         in_blocks: listing(Mirror::Blocks),
         by_number: all.into_iter().map(|issue| (issue.number, issue)).collect(),
+        damaged: found.unreadable,
     })
 }
 
@@ -373,7 +385,7 @@ async fn around_by_index(
     };
     if !unread.is_empty() {
         // One of them may list this issue, and the edit would leave that half
-        // of the pair behind; the scan refuses instead.
+        // of the pair behind; the scan tells which edits are safe.
         return Ok(None);
     }
     let named: Vec<u64> = edit
@@ -381,23 +393,34 @@ async fn around_by_index(
         .iter()
         .chain(edit.blocks)
         .chain(edit.blocked_by)
+        // Those the edit may write without naming them: one damaged since the
+        // index last saw it has to be found before anything is written.
+        .chain(&issue.blocks)
+        .chain(&issue.blocked_by)
+        .chain(&links.listed_in_blocks)
+        .chain(&links.listed_in_blocked_by)
         .copied()
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-    let mut by_number: HashMap<u64, IssueMeta> =
-        issues::get_issues(state.backend.as_ref(), &state.cipher, &target.uid, &named)
-            .await?
-            .into_iter()
-            .map(|other| (other.number, other))
-            .collect();
+    let found = issues::get_readable_issues(state.backend.as_ref(), &state.cipher, &target.uid, &named).await?;
+    if !found.unreadable.is_empty() {
+        return Ok(None);
+    }
+    let mut by_number: HashMap<u64, IssueMeta> = found.issues.into_iter().map(|other| (other.number, other)).collect();
     let number = issue.number;
     by_number.insert(number, issue.clone());
-    read_chain(state, target, number, edit.parent, &mut by_number).await?;
+    if read_chain(state, target, number, edit.parent, &mut by_number)
+        .await?
+        .is_some()
+    {
+        return Ok(None);
+    }
     Ok(Some(Around {
         by_number,
         in_blocked_by: links.listed_in_blocked_by,
         in_blocks: links.listed_in_blocks,
+        damaged: BTreeSet::new(),
     }))
 }
 
@@ -418,6 +441,13 @@ async fn around_by_index(
 /// finishes it, since the pairs rewritten here are every pair either side
 /// mentions, not only those this edit changed. `Cas::Conflict` means this
 /// issue changed under the edit and nothing at all was written.
+///
+/// While some issue of the repo can't be parsed, the only edit made is one
+/// that does nothing but take links to such issues off `number` itself: it
+/// writes no other issue, so whatever the damaged one holds is still there
+/// once it is repaired. Any other is refused with [`DomainError::Invalid`]
+/// naming the damaged issues, since one of them may hold the other half of a
+/// pair the edit would have to rewrite.
 ///
 /// Reads only the issues the edit names, their parent chain and the issue
 /// index (`super::index`); when the index can't answer, every issue of the
@@ -456,6 +486,9 @@ pub async fn edit_relations(
         Some(around) => around,
         None => around_by_scan(state, target, number).await?,
     };
+    if !around.damaged.is_empty() {
+        return damaged::unlink(state, target, issue, etag, &edit, &around, locale).await;
+    }
     let by_number = &around.by_number;
     if !by_number.contains_key(&number) {
         bail!(DomainError::NotFound(i18n::issue_not_found(locale, number)));
