@@ -172,7 +172,13 @@ pub(super) fn account() -> Vec<(&'static str, Value)> {
                         ],
                         "description": "Where `repo:create` is held; needed when the token gets it. `instance` only for an instance admin's token.",
                     },
-                    "packages_in": { "type": "string", "enum": ["own"], "description": "Where `packages` is held; needed when the token gets it." },
+                    "packages_in": {
+                        "oneOf": [
+                            { "type": "string", "enum": ["own"] },
+                            input(&["listed"], json!({ "listed": places() })),
+                        ],
+                        "description": "Where `packages` is held; needed when the token gets it. Only groups its owner is in, with those inside them, and the owner for their personal namespace.",
+                    },
                     "groups": {
                         "oneOf": [
                             { "type": "string", "enum": ["own"] },

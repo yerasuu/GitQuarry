@@ -58,6 +58,8 @@ pub enum Subject {
     Members,
     /// Making an empty repo. Where is [`Reach::create_in`]'s to say.
     RepoCreate,
+    /// The packages of users' and groups' namespaces. Of which is
+    /// [`Reach::packages_in`]'s to say.
     Packages,
     Profile,
     /// The owner's own tokens.
@@ -246,7 +248,7 @@ impl CreateIn {
 pub enum Within {
     /// All of them, those to come included.
     Own,
-    /// Those with these uids.
+    /// Those with these uids, and the groups inside them.
     Listed(BTreeSet<Uid>),
 }
 
@@ -357,6 +359,7 @@ impl From<BTreeSet<ApiScope>> for Permissions {
 pub struct Reach {
     permissions: BTreeMap<Subject, Level>,
     create_in: Option<CreateIn>,
+    packages_in: Option<Within>,
     groups: Option<Within>,
     adds_created: bool,
 }
@@ -373,6 +376,14 @@ impl Reach {
         self.create_in
             .as_ref()
             .filter(|_| self.holds(Subject::RepoCreate, Level::Write))
+    }
+
+    /// The namespaces its permission on packages is held over, the groups inside
+    /// each included; `None` for none.
+    pub fn packages_in(&self) -> Option<&Within> {
+        self.packages_in
+            .as_ref()
+            .filter(|_| self.holds(Subject::Packages, Level::Read))
     }
 
     /// The groups its permission on groups is held over, those inside each
@@ -410,18 +421,16 @@ impl From<&ApiGrant> for Reach {
             scopes: _,
             paths: _,
         } = grant.translated().into_owned();
-        // TODO(#1344): no endpoint asks which namespace a permission on packages
-        // is held over yet. Until it does, one held over anything but all of them
-        // is not held, or its list would be passed over.
         permissions.retain(|subject, _| match subject.place() {
             Place::Namespaces if *subject == Subject::RepoCreate => create_in.is_some(),
-            Place::Namespaces => packages_in == Some(Within::Own),
+            Place::Namespaces => packages_in.is_some(),
             Place::Groups => groups.is_some(),
             Place::Repos | Place::Account | Place::Instance => true,
         });
         Reach {
             permissions,
             create_in,
+            packages_in,
             groups,
             adds_created,
         }
@@ -538,9 +547,11 @@ impl ApiGrant {
 
     /// The fewest [`ApiScope`] names that say what it holds, for the surfaces
     /// that still speak them: one that another of them implies is left out, as
-    /// is whatever no name says. `repo:create` stands for any list of places too.
+    /// is whatever no name says. `repo:create` and those on packages stand for any
+    /// list of places too.
     pub fn names(&self) -> BTreeSet<ApiScope> {
-        let create_in = &self.translated().create_in;
+        let translated = self.translated();
+        let (create_in, packages_in) = (&translated.create_in, &translated.packages_in);
         let held: Vec<_> = ApiScope::ALL
             .into_iter()
             .filter(|&scope| {
@@ -548,6 +559,9 @@ impl ApiGrant {
                 named.give(scope);
                 if named.create_in.is_some() && matches!(create_in, Some(CreateIn::Own | CreateIn::Listed(_))) {
                     named.create_in.clone_from(create_in);
+                }
+                if named.packages_in.is_some() && packages_in.is_some() {
+                    named.packages_in.clone_from(packages_in);
                 }
                 self.permits_all_of(&named)
             })
@@ -604,7 +618,12 @@ impl ApiGrant {
     /// it. Says nothing of the repos of either, nor of [`Self::paths`].
     pub(crate) fn permits_all_of(&self, inner: &ApiGrant) -> bool {
         let (outer, inner_grant) = (self.translated(), inner.translated());
-        self.permits_wherever_groups(inner)
+        self.permits_somewhere(inner)
+            && covers_place(
+                outer.packages_in.as_ref(),
+                inner_grant.packages_in.as_ref(),
+                Within::covers,
+            )
             && covers_place(outer.groups.as_ref(), inner_grant.groups.as_ref(), Within::covers)
             && covers_place(
                 outer.create_in.as_ref(),
@@ -613,18 +632,16 @@ impl ApiGrant {
             )
     }
 
-    /// [`Self::permits_all_of`] but for which groups the ones on groups and on
-    /// making repos are held over, for a caller that compares those by what is
-    /// inside each.
-    pub(crate) fn permits_wherever_groups(&self, inner: &ApiGrant) -> bool {
+    /// [`Self::permits_all_of`] but for where the ones on groups, on packages and
+    /// on making repos are held, for a caller that compares those by what is inside
+    /// each group.
+    pub(crate) fn permits_somewhere(&self, inner: &ApiGrant) -> bool {
         let (outer, inner) = (self.translated(), inner.translated());
         let permissions = inner
             .permissions
             .iter()
             .all(|(subject, level)| outer.permissions.get(subject) >= Some(level));
-        permissions
-            && covers_place(outer.packages_in.as_ref(), inner.packages_in.as_ref(), Within::covers)
-            && (outer.adds_created || !inner.adds_created)
+        permissions && (outer.adds_created || !inner.adds_created)
     }
 
     /// The highest of its permissions'. One [`CATALOGUE`] doesn't have, which a

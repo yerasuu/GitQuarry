@@ -253,9 +253,10 @@ pub fn covers(outer: &PersonalAccessToken, inner: &PersonalAccessToken) -> bool 
 
 /// [`covers`], with a group covering those inside it, at whatever depth: for one
 /// token to renew another or give it more. The ceiling that counts over a group is
-/// that of the closest one `outer` names. The groups a permission on them, or on
-/// making repos, is held over go by the same rule. A repo `outer` names for some paths, and has as one of
-/// a group as well, counts at what the group leaves it there.
+/// that of the closest one `outer` names. The places a permission on groups, on
+/// packages or on making repos is held over go by the same rule. A repo `outer`
+/// names for some paths, and has as one of a group as well, counts at what the
+/// group leaves it there.
 ///
 /// # Errors
 ///
@@ -266,17 +267,23 @@ pub async fn covers_with_groups(
     inner: &PersonalAccessToken,
 ) -> Result<bool> {
     Ok(covers_but_groups(outer, inner)
-        && covers_groups_run(ctx, outer, inner).await?
+        && covers_within(ctx, outer, inner, |grant| grant.groups.clone()).await?
+        && covers_within(ctx, outer, inner, |grant| grant.packages_in.clone()).await?
         && covers_creation(ctx, outer, inner).await?
         && places::covered(ctx, outer, inner).await?
         && !places::exceeds_place(ctx, outer, inner).await?)
 }
 
-/// Whether every group `inner` has a permission on is one `outer` has, or is
-/// inside one.
-async fn covers_groups_run(ctx: &AppContext, outer: &PersonalAccessToken, inner: &PersonalAccessToken) -> Result<bool> {
-    let groups = |token: &PersonalAccessToken| token.api.as_ref().and_then(|grant| grant.translated().groups.clone());
-    let (outer, inner) = match (groups(outer), groups(inner)) {
+/// Whether each of the places `held` gives of `inner` is one of those it gives of
+/// `outer`, or is inside one.
+async fn covers_within(
+    ctx: &AppContext,
+    outer: &PersonalAccessToken,
+    inner: &PersonalAccessToken,
+    held: impl Fn(&ApiGrant) -> Option<Within>,
+) -> Result<bool> {
+    let places = |token: &PersonalAccessToken| token.api.as_ref().and_then(|grant| held(&grant.translated()));
+    let (outer, inner) = match (places(outer), places(inner)) {
         (_, None) | (Some(Within::Own), Some(_)) => return Ok(true),
         (None, Some(_)) | (Some(Within::Listed(_)), Some(Within::Own)) => return Ok(false),
         (Some(Within::Listed(outer)), Some(Within::Listed(inner))) => (outer, inner),
@@ -311,12 +318,12 @@ async fn covers_listed(ctx: &AppContext, outer: &BTreeSet<Uid>, inner: &BTreeSet
     Ok(true)
 }
 
-/// [`covers`] in all but the namespaces and groups named, which can be inside
-/// one another.
+/// [`covers`] in all but the namespaces and groups named, for their repos or for a
+/// permission, which can be inside one another.
 fn covers_but_groups(outer: &PersonalAccessToken, inner: &PersonalAccessToken) -> bool {
     let permitted = match (&outer.api, &inner.api) {
         (None, None) => true,
-        (Some(outer), Some(inner)) => outer.permits_wherever_groups(inner),
+        (Some(outer), Some(inner)) => outer.permits_somewhere(inner),
         (Some(_), None) | (None, Some(_)) => false,
     };
     permitted && covers_repos(outer, inner)

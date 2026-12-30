@@ -32,11 +32,13 @@
 //! credentials exactly as `/_api/v1` does
 //! ([`gitquarry_core::api::auth::ApiPrincipal`]). Downloading needs
 //! `packages:read`, publishing and unpublishing `packages:write`; without
-//! them the answer is a 403. The permission that applies is the lower of the
+//! them the answer is a 403, and in a namespace the token doesn't hold them over
+//! that of a name nobody has. The permission that applies is the lower of the
 //! token's and the owner's (kb #197, #233): the token's is checked here, the
 //! owner's by artifacts, which asks core about the namespace. Both are checked
-//! again once a publish's body is in. Basic credentials are not taken: a password sent on every package request would
-//! sit in `.npmrc` files, which is what tokens are for.
+//! again once a publish's body is in. Basic credentials are not taken: a password
+//! sent on every package request would sit in `.npmrc` files, which is what tokens
+//! are for.
 //!
 //! Without `Authorization` the browser session counts, with the user's own
 //! permission. Publishing or deleting with a cookie can't be driven
@@ -276,15 +278,32 @@ impl Credential {
                 .with_hint("create an API token with the packages scope this request needs"),
         )
     }
+
+    /// Whether this credential goes for the packages of `namespace` at all,
+    /// whatever its user may do there.
+    async fn reaches(&self, ctx: &AppContext, namespace: &OwnerRef) -> anyhow::Result<bool> {
+        match self {
+            Credential::Session => Ok(true),
+            Credential::Token(principal) => Ok(principal.packages_ceiling_in(ctx, namespace).await?.is_some()),
+        }
+    }
 }
 
-/// The credential a publish came in with, to be looked at again once its body
-/// has passed: that takes as long as the sender likes, and artifacts, which
-/// asks about the owner's permission again, knows nothing of tokens or sessions.
+/// The answer for a name nobody has, and for a namespace the caller must not
+/// tell from one.
+fn no_such_namespace() -> ApiError {
+    ApiError::new(ErrorCode::NotFound, "no such namespace")
+        .with_hint("check the name, that you can read that namespace, and which ones the token's `packages_in` reaches")
+}
+
+/// The credential a publish to `owner` came in with, to be looked at again once
+/// its body has passed: that takes as long as the sender likes, and a session is
+/// nothing artifacts, which asks about the rest again, knows of.
 struct Admission {
     ctx: Arc<AppContext>,
     headers: HeaderMap,
     credential: Credential,
+    owner: OwnerRef,
 }
 
 impl Admission {
@@ -303,7 +322,13 @@ impl Admission {
                     ),
                 },
                 Credential::Token(principal) => {
-                    Credential::Token(Box::new(principal.as_stored_now(ctx).await?)).require(PUBLISH)
+                    let now = Credential::Token(Box::new(principal.as_stored_now(ctx).await?));
+                    now.require(PUBLISH)?;
+                    match now.reaches(ctx, &self.owner).await {
+                        Ok(true) => Ok(()),
+                        Ok(false) => Err(no_such_namespace()),
+                        Err(e) => Err(ApiError::internal(&e)),
+                    }
                 }
             }
         })
@@ -412,18 +437,29 @@ fn idle_bounded(
     .fuse()
 }
 
-/// The owner `namespace` names, or `None` for a group `user` holds no role in,
-/// which has to look like, and count against the lookup limit as, a name
-/// nobody has. Being a global admin raises nothing over packages, so it
-/// doesn't here either.
-async fn visible_owner(ctx: &AppContext, user: &User, namespace: &str) -> anyhow::Result<Option<OwnerRef>> {
-    let owner = gitquarry_core::domain::repo::resolve_owner_ref(ctx, namespace).await?;
-    let Some(group @ OwnerRef::Group(_)) = &owner else {
-        return Ok(owner);
+/// The owner `namespace` names, or `None` for a group `user` holds no role in and
+/// for a namespace `credential` doesn't reach, which have to look like, and count
+/// against the lookup limit as, a name nobody has. Being a global admin raises
+/// nothing over packages, so it doesn't here either.
+async fn visible_owner(
+    ctx: &AppContext,
+    user: &User,
+    credential: &Credential,
+    namespace: &str,
+) -> anyhow::Result<Option<OwnerRef>> {
+    let Some(owner) = gitquarry_core::domain::repo::resolve_owner_ref(ctx, namespace).await? else {
+        return Ok(None);
+    };
+    if !credential.reaches(ctx, &owner).await? {
+        return Ok(None);
+    }
+    let group = match &owner {
+        OwnerRef::User(_) => return Ok(Some(owner)),
+        group @ OwnerRef::Group(_) => group,
     };
     let role =
         access::effective_namespace_permission_for_user(ctx.backend().as_ref(), &ctx.cipher, user, group).await?;
-    Ok(owner.filter(|_| role.is_some()))
+    Ok(role.map(|_| owner))
 }
 
 /// Every `/_packages/*` request. See the module doc for the URL shape and
@@ -476,7 +512,7 @@ pub(crate) async fn proxy(axum::extract::State(ctx): State_, req: Request) -> Re
     if let Err(e) = credential.require(needed) {
         return e.into_response();
     }
-    let lookup = visible_owner(&ctx, &user, &namespace);
+    let lookup = visible_owner(&ctx, &user, &credential, &namespace);
     // The caller's own namespace gives nothing away, so being over the limit
     // must not cut them off from their own packages.
     let found = if namespace == user.username {
@@ -485,8 +521,7 @@ pub(crate) async fn proxy(axum::extract::State(ctx): State_, req: Request) -> Re
         ctx.username_lookups.find(&user.username, lookup).await
     };
     let owner = match found {
-        Ok(Lookup::Found(OwnerRef::User(uid))) => NamespaceOwner::User(uid),
-        Ok(Lookup::Found(OwnerRef::Group(uid))) => NamespaceOwner::Group(uid),
+        Ok(Lookup::Found(owner)) => owner,
         Ok(Lookup::Refused { retry_after }) => {
             return gitquarry_core::api::limits::too_many_unknown_names(retry_after);
         }
@@ -496,25 +531,32 @@ pub(crate) async fn proxy(axum::extract::State(ctx): State_, req: Request) -> Re
                 .with_hint(NO_SUCH_PACKAGE_HINT)
                 .into_response();
         }
-        Ok(Lookup::Unknown) => return ApiError::new(ErrorCode::NotFound, "no such namespace").into_response(),
+        Ok(Lookup::Unknown) => return no_such_namespace().into_response(),
         Err(e) => return ApiError::internal(&e).into_response(),
     };
 
     let mut headers = forwarded_headers(&parts.headers);
-    let (Ok(caller), Ok(owner), Ok(namespace)) = (
+    let addressed = match owner.clone() {
+        OwnerRef::User(uid) => NamespaceOwner::User(uid),
+        OwnerRef::Group(uid) => NamespaceOwner::Group(uid),
+    };
+    let token = match &credential {
+        Credential::Session => None,
+        Credential::Token(principal) => Some(HeaderValue::from_str(principal.token().uid.as_str())),
+    };
+    let (Ok(caller), Ok(token), Ok(addressed), Ok(namespace)) = (
         HeaderValue::from_str(&user.username),
-        HeaderValue::from_str(&owner.to_string()),
+        token.transpose(),
+        HeaderValue::from_str(&addressed.to_string()),
         HeaderValue::from_str(&utf8_percent_encode(&namespace, NAMESPACE_ENCODE).to_string()),
     ) else {
         return ApiError::new(ErrorCode::InvalidParameter, "the caller can't be named in a header").into_response();
     };
     headers.insert(CALLER_HEADER, caller);
-    if let Credential::Token(principal) = &credential
-        && let Ok(token) = HeaderValue::from_str(principal.token().uid.as_str())
-    {
+    if let Some(token) = token {
         headers.insert(CALLER_TOKEN_HEADER, token);
     }
-    headers.insert(OWNER_HEADER, owner);
+    headers.insert(OWNER_HEADER, addressed);
     headers.insert(NAMESPACE_HEADER, namespace);
     if url.is_npm {
         client_url::settle_host(&mut parts.headers, &parts.uri);
@@ -529,6 +571,7 @@ pub(crate) async fn proxy(axum::extract::State(ctx): State_, req: Request) -> Re
         ctx: Arc::clone(&ctx),
         headers: parts.headers,
         credential,
+        owner,
     };
     forward(artifacts, parts.method, url.upstream, headers, body, admission).await
 }

@@ -4,14 +4,19 @@
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::group;
-use gitquarry_core::auth::entities::{Group, User};
+use gitquarry_core::auth::domain::pat::{self, Edit, EditOutcome, Lifetime, Widening};
+use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Group, Permission, PersonalAccessToken, User};
+use gitquarry_core::auth::token_permissions::{Permissions, Within};
 use gitquarry_core::storage::audit;
+use gitquarry_core::storage::uid::Uid;
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::in_process;
+use gitquarry_test_support::namespaces::{group_of, owned_repo, set_role};
 use gitquarry_wire::ipc::{AcceptedTokens, SignedRequestBuilderExt};
 use reqwest::StatusCode;
 use s3db::Entity;
 use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 const TOKEN: &str = "artifacts-test-token";
@@ -135,6 +140,106 @@ async fn a_group_member_holds_their_tier_in_the_group_and_its_subgroups() {
         assert!(server.decide("bob", "group", uid, "developer").await);
         assert!(!server.decide("bob", "group", uid, "maintainer").await);
         assert!(!server.decide("carol", "group", uid, "guest").await);
+    }
+}
+
+/// What the token had when the request came in may be gone by the time artifacts
+/// asks, so core judges the one that is stored.
+#[tokio::test]
+async fn a_request_by_a_token_is_held_to_what_that_token_holds_now() {
+    let server = Server::start().await;
+    let ctx = &server.ctx;
+    let alice = gitquarry_test_support::account(ctx, "alice", None).await;
+    let bob = gitquarry_test_support::account(ctx, "bob", None).await;
+    let team = group_of(ctx, &alice.uid, "team", None).await;
+    let web = group_of(ctx, &alice.uid, "web", Some(&team)).await;
+    let other = group_of(ctx, &alice.uid, "other", None).await;
+    set_role(ctx, &team, "bob", Some("developer")).await;
+
+    let make = async |owner: &User, scope: ApiScope, places: Within| {
+        let grant = ApiGrant::from(Permissions {
+            packages_in: Some(places),
+            ..Permissions::from(BTreeSet::from([scope]))
+        });
+        let made = pat::create_api(ctx, &owner.uid, "ci", BTreeMap::new(), grant, Lifetime::Default).await;
+        made.unwrap().unwrap().0.uid
+    };
+    let holds = async |username: &str, token: &Uid, group: &Group, require: &str| {
+        let owner = json!({ "kind": "group", "uid": group.uid });
+        let body = json!({ "username": username, "token": token, "owner": owner, "require": require });
+        let (status, answer) = server.ask(&body).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        answer.unwrap()["ok"].as_bool().unwrap()
+    };
+    let in_team = || Within::Listed([team.uid.clone()].into());
+
+    let writer = make(&alice, ApiScope::PackagesWrite, in_team()).await;
+    // `packages:write` is all a delete asks of a token, whatever it asks of its owner.
+    for require in ["reporter", "developer", "maintainer"] {
+        assert!(holds("alice", &writer, &team, require).await, "{require}");
+        assert!(holds("alice", &writer, &web, require).await, "{require}");
+        assert!(!holds("alice", &writer, &other, require).await, "{require}");
+    }
+    let reader = make(&alice, ApiScope::PackagesRead, in_team()).await;
+    assert!(holds("alice", &reader, &team, "reporter").await);
+    assert!(!holds("alice", &reader, &team, "developer").await);
+    let everywhere = make(&alice, ApiScope::PackagesWrite, Within::Own).await;
+    assert!(holds("alice", &everywhere, &other, "maintainer").await);
+
+    // Its owner's own permission still caps it.
+    let bobs = make(&bob, ApiScope::PackagesWrite, Within::Own).await;
+    assert!(holds("bob", &bobs, &team, "developer").await);
+    assert!(!holds("bob", &bobs, &team, "maintainer").await);
+    assert!(!holds("bob", &bobs, &other, "reporter").await);
+
+    // Nor does somebody else's count, a git one, or one that isn't there.
+    assert!(!holds("bob", &writer, &team, "developer").await);
+    let repo = owned_repo(ctx, "alice/app").await.uid;
+    let git = pat::create(
+        ctx,
+        &alice.uid,
+        "git",
+        [(repo, Permission::Owner)].into(),
+        Lifetime::Default,
+    )
+    .await;
+    assert!(!holds("alice", &git.unwrap().unwrap().0.uid, &team, "reporter").await);
+    assert!(!holds("alice", &Uid::new(), &team, "reporter").await);
+
+    let narrowed = Edit {
+        permissions: Some(Permissions {
+            packages_in: Some(Within::Listed([other.uid.clone()].into())),
+            ..Permissions::from(BTreeSet::from([ApiScope::PackagesWrite]))
+        }),
+        ..Edit::default()
+    };
+    let edited = pat::edit(ctx, &alice.uid, everywhere.as_str(), &narrowed, Widening::Refused).await;
+    assert!(matches!(edited.unwrap(), EditOutcome::Edited(_)));
+    assert!(!holds("alice", &everywhere, &team, "developer").await);
+    pat::revoke(ctx, &alice.uid, writer.as_str(), false).await.unwrap();
+    assert!(!holds("alice", &writer, &team, "developer").await);
+
+    let backend = ctx.backend();
+    let (stored, etag) = PersonalAccessToken::get(backend.as_ref(), &ctx.cipher, reader.as_str())
+        .await
+        .unwrap();
+    let mut expired = stored.unwrap();
+    expired.expires_at = Some("2020-01-01T00:00:00Z".to_string());
+    let _ = expired
+        .put(backend.as_ref(), &ctx.cipher, etag.as_deref())
+        .await
+        .unwrap();
+    assert!(!holds("alice", &reader, &team, "reporter").await);
+
+    // One that can't be read is a fault, and no session either.
+    server
+        .corrupt(&PersonalAccessToken::COLLECTION.key(bobs.as_str()).unwrap())
+        .await;
+    let mut body = json!({ "username": "bob", "token": bobs, "owner": { "kind": "group", "uid": team.uid }, "require": "developer" });
+    assert_eq!(server.ask(&body).await.0, StatusCode::INTERNAL_SERVER_ERROR);
+    for malformed in [json!(""), json!("../x"), json!(7)] {
+        body["token"] = malformed;
+        assert_eq!(server.ask(&body).await.0, StatusCode::BAD_REQUEST, "{body}");
     }
 }
 

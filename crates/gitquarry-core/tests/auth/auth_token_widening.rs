@@ -12,6 +12,7 @@ use gitquarry_core::auth::token_permissions::{Level, Permissions, Subject, Withi
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::account;
+use gitquarry_test_support::namespaces::group_of;
 use s3db::Entity;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -425,7 +426,10 @@ async fn a_group_does_not_cover_a_repo_named_by_itself_nor_a_repo_its_group() {
 async fn a_permission_over_some_places_gives_it_over_no_others() {
     let dir = tempfile::tempdir().unwrap();
     let env = Env::new(dir.path()).await;
-    let (here, there) = (Uid::new(), Uid::new());
+    let here = group_of(&env.ctx, &env.alice, "here", None).await;
+    let inside = group_of(&env.ctx, &env.alice, "inside", Some(&here)).await.uid;
+    let there = group_of(&env.ctx, &env.alice, "there", None).await.uid;
+    let here = here.uid;
     let packages = |within: Within| {
         let mut permissions = Permissions::from(BTreeSet::from([ApiScope::AccountWrite]));
         permissions.levels.insert(Subject::Packages, Level::Write);
@@ -450,6 +454,8 @@ async fn a_permission_over_some_places_gives_it_over_no_others() {
     for wider in [Within::Own, listed(&[&there]), listed(&[&here, &there])] {
         assert_eq!(env.denied(&giver, &target, &to(wider)).await, TokenRefusal::Reach);
     }
+    // One inside another is part of it.
+    env.given(env.edit(&giver, &target, &to(listed(&[&inside]))).await);
     env.given(env.edit(&giver, &target, &to(listed(&[&here]))).await);
 
     // Nor does it give what only a token told to has.

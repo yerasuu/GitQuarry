@@ -3,14 +3,15 @@
 //! `gitquarry-artifacts` over its loopback API.
 //!
 //! Two things must allow a delete, and each is checked where it is known.
-//! The token must hold `packages:write`, checked here before anything else.
-//! The token's owner must be at least a maintainer of the namespace, which
-//! artifacts asks core about ([`crate::artifacts_api`]) as it does for every
-//! package request; more than publishing asks, since a delete can't be
-//! undone.
+//! The token must hold `packages:write`, checked here before anything else, and
+//! hold it over that namespace, checked once it is looked up. The token's owner
+//! must be at least a maintainer of the namespace, which artifacts asks core
+//! about ([`crate::artifacts_api`]) as it does for every package request; more
+//! than publishing asks, since a delete can't be undone.
 //!
-//! A namespace, package or version that doesn't exist and one the owner
-//! can't read answer the same `not_found`, word for word.
+//! A namespace, package or version that doesn't exist, one the owner can't
+//! read and one the token doesn't reach answer the same `not_found`, word for
+//! word.
 
 use super::audit;
 use super::auth::ApiPrincipal;
@@ -147,7 +148,7 @@ async fn delete(
     let response = write
         .run(ctx, principal, |mode, body| async move {
             parse::<NoFields>(&body)?;
-            let owner = namespace_owner(ctx, &target.namespace).await?;
+            let owner = namespace_owner(ctx, principal, &target.namespace).await?;
             let removal = call(link, principal, &owner, target.url(link, mode)?).await?;
             if mode == Mode::Apply {
                 let action = removal_action(&removal);
@@ -160,18 +161,33 @@ async fn delete(
     Ok(response)
 }
 
-async fn namespace_owner(ctx: &AppContext, namespace: &str) -> Result<NamespaceOwner, ApiError> {
+/// # Errors
+///
+/// `not_found` alike for a namespace nobody has and one whose packages the token
+/// may not delete, `internal` on storage failures.
+async fn namespace_owner(
+    ctx: &AppContext,
+    principal: &ApiPrincipal,
+    namespace: &str,
+) -> Result<NamespaceOwner, ApiError> {
     if validate::validate_package_namespace(namespace).is_err() {
         return Err(no_such_package());
     }
     let owner = resolve_owner_ref(ctx, namespace)
         .await
+        .map_err(|e| ApiError::internal(&e))?
+        .ok_or_else(no_such_package)?;
+    let ceiling = principal
+        .packages_ceiling_in(ctx, &owner)
+        .await
         .map_err(|e| ApiError::internal(&e))?;
-    match owner {
-        Some(OwnerRef::User(uid)) => Ok(NamespaceOwner::User(uid)),
-        Some(OwnerRef::Group(uid)) => Ok(NamespaceOwner::Group(uid)),
-        None => Err(no_such_package()),
+    if ceiling < Some(Permission::Developer) {
+        return Err(no_such_package());
     }
+    Ok(match owner {
+        OwnerRef::User(uid) => NamespaceOwner::User(uid),
+        OwnerRef::Group(uid) => NamespaceOwner::Group(uid),
+    })
 }
 
 /// The audit action a delete is recorded under, in both trails.

@@ -8,7 +8,7 @@ use super::{GrantError, owner};
 use crate::app::AppContext;
 use crate::auth::access;
 use crate::auth::domain::group;
-use crate::auth::entities::{ApiGrant, Group, Permission, PersonalAccessToken};
+use crate::auth::entities::{ApiGrant, Group, Permission, PersonalAccessToken, User};
 use crate::auth::token_permissions::{CreateIn, Place, Within};
 use crate::storage::entities::OwnerRef;
 use crate::storage::settings;
@@ -85,7 +85,11 @@ pub(super) async fn refusal(
     if creates_elsewhere(ctx, before, after).await? {
         return Ok(Some(GrantError::UnknownPlaceToCreate));
     }
-    if runs_elsewhere(ctx, before, after).await? {
+    let groups = |grant: &ApiGrant| grant.groups.clone();
+    let packages_in = |grant: &ApiGrant| grant.packages_in.clone();
+    if held_elsewhere(ctx, before, after, groups, false).await?
+        || held_elsewhere(ctx, before, after, packages_in, true).await?
+    {
         return Ok(Some(GrantError::UnknownPlace));
     }
     if before.is_none_or(|before| before.namespaces != after.namespaces) && lowers_inside(ctx, after).await? {
@@ -151,20 +155,24 @@ async fn creates_elsewhere(
     Ok(false)
 }
 
-/// Whether `after` holds its permission on groups over one, which `before` didn't,
-/// that its owner isn't in.
-async fn runs_elsewhere(
+/// Whether the places `held` gives of `after` have one, which those of `before`
+/// didn't, that its owner reaches nothing in: not a group they are in, nor, where
+/// personal namespaces count (`personal`), their own.
+async fn held_elsewhere(
     ctx: &AppContext,
     before: Option<&PersonalAccessToken>,
     after: &PersonalAccessToken,
+    held: impl Fn(&ApiGrant) -> Option<Within>,
+    personal: bool,
 ) -> Result<bool> {
-    let listed = |token: &PersonalAccessToken| match token.api.as_ref().map(|grant| grant.translated().groups.clone()) {
-        Some(Some(Within::Listed(groups))) => groups,
+    let listed = |token: &PersonalAccessToken| match token.api.as_ref().map(|grant| held(&grant.translated())) {
+        Some(Some(Within::Listed(places))) => places,
         Some(None | Some(Within::Own)) | None => BTreeSet::new(),
     };
     let had = before.map(listed).unwrap_or_default();
-    for group in listed(after).difference(&had) {
-        if group_in_reach(ctx, after, group).await?.is_none() {
+    for place in listed(after).difference(&had) {
+        let own = personal && *place == after.owner_uid;
+        if !own && group_in_reach(ctx, after, place).await?.is_none() {
             return Ok(true);
         }
     }
@@ -298,6 +306,25 @@ pub async fn place_name(ctx: &AppContext, token: &PersonalAccessToken, namespace
         return Ok(owner.map(|owner| owner.username));
     }
     Ok(group_in_reach(ctx, token, namespace).await?.map(|group| group.name))
+}
+
+/// The place called `name` that a token of `owner` may be given: their personal
+/// namespace or a group they are a member of. `None` alike for any other and for
+/// one that doesn't exist.
+///
+/// # Errors
+///
+/// Storage or decryption failures.
+pub async fn place_named(ctx: &AppContext, owner: &User, name: &str) -> Result<Option<Uid>> {
+    if name == owner.username {
+        return Ok(Some(owner.uid.clone()));
+    }
+    let backend = ctx.backend();
+    let Some(group) = access::get_group(backend.as_ref(), &ctx.cipher, name).await?.0 else {
+        return Ok(None);
+    };
+    let enclosing = access::enclosing_groups(backend.as_ref(), &ctx.cipher, &group.name, &group.uid).await?;
+    Ok(access::is_group_member(&owner.uid, &enclosing).then_some(group.uid))
 }
 
 /// Every repo `token` names and every one its places may hold, for a listing to

@@ -194,12 +194,6 @@ impl GrantChange {
                 .transpose()
         };
         let packages_in = within(packages_in, "packages_in")?;
-        // TODO(#1344): a permission on packages held over some namespaces opens none yet.
-        if matches!(packages_in, Some(Within::Listed(_))) {
-            return Err(invalid(
-                "`packages_in` is only `own` for now: a token's packages can't be held to some namespaces yet",
-            ));
-        }
         let groups = within(groups, "groups")?;
         let create_in = create_in
             .map(|places| match places {

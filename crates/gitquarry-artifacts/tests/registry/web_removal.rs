@@ -47,10 +47,13 @@ type Reports = Arc<Mutex<Vec<PackageRemovalReport>>>;
 
 /// In acme, max is a maintainer, dev a developer and guest can't read. zoe is a
 /// maintainer who is removed from the group once core has been asked about her.
+/// Nobody holds anything unless asked about with the token they came with.
 async fn fake_core(reports: Reports) -> String {
     let removed = Arc::new(AtomicBool::new(false));
     let permission = move |body: axum::Json<NamespacePermissionRequest>| async move {
+        let came_with = format!("token-of-{}", body.username);
         let held = match body.username.as_str() {
+            _ if body.token.as_ref().map(Uid::as_str) != Some(came_with.as_str()) => 0,
             "max" => 4,
             "dev" => 3,
             "zoe" if !removed.swap(true, Ordering::SeqCst) => 4,
@@ -230,6 +233,24 @@ async fn npm_unpublish_of_one_version_deletes_it_and_moves_latest() {
     assert!(report.complete);
     assert_eq!(report.removal.versions, ["2.0.0"]);
     assert_eq!(report.removal.freed_bytes, Some(before - env.used().await));
+}
+
+/// It would pass for a session, which no token's limits hold.
+#[tokio::test]
+async fn a_token_that_can_not_be_read_is_refused_and_not_left_out() {
+    let env = Env::new().await;
+    for token in [&b""[..], b"\xff"] {
+        let request = Request::get(PAD)
+            .header(INTERNAL_TOKEN_HEADER, TOKEN)
+            .header(WIRE_VERSION_HEADER, WIRE_PROTOCOL_VERSION)
+            .header(OWNER_HEADER, acme().to_string())
+            .header(CALLER_HEADER, "dev")
+            .header(CALLER_TOKEN_HEADER, token)
+            .body(Body::empty())
+            .unwrap();
+        let response = env.app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{token:?}");
+    }
 }
 
 #[tokio::test]

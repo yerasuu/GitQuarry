@@ -10,6 +10,7 @@ use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::pat::{self, Lifetime, Selection};
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Group, Permission, PersonalAccessToken};
 use gitquarry_core::auth::token_permissions::{CATALOGUE, CreateIn, Level, Permissions, Subject, Within};
+use gitquarry_core::storage::audit;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_test_support::namespaces::{group_of, owned_repo, set_role};
 use gitquarry_test_support::{Page, account, send, set_admin, stored_by_names};
@@ -299,6 +300,9 @@ async fn an_edit_that_makes_no_sense_or_reaches_too_far_is_refused() {
     let place = |uid: &str| json!({ "uid": uid, "ceiling": "reporter" });
     let groups = |places: Value| json!({ "permissions": { "contents": "read", "groups": "read" }, "groups": places });
 
+    let packages =
+        |places: Value| json!({ "permissions": { "contents": "read", "packages": "read" }, "packages_in": places });
+
     let bad = StatusCode::BAD_REQUEST;
     for (body, why) in [
         (json!({ "permissions": { "contents": "admin" } }), "`contents:admin`"),
@@ -331,10 +335,10 @@ async fn an_edit_that_makes_no_sense_or_reaches_too_far_is_refused() {
         (groups(json!({ "listed": many })), "at most"),
         (groups(json!("instance")), "`own` or `listed`"),
         (groups(json!({ "listed": [team], "own": null })), ""),
-        (
-            json!({ "permissions": { "packages": "read" }, "packages_in": { "listed": [team] } }),
-            "only `own`",
-        ),
+        (packages(json!({ "listed": [] })), "at least one place"),
+        (packages(json!({ "listed": many })), "at most"),
+        (packages(json!("instance")), "`own` or `listed`"),
+        (json!({ "packages_in": "own" }), "`packages`"),
         (
             json!({ "permissions": { "repo": "create" }, "create_in": "instance" }),
             "instance admin",
@@ -355,6 +359,7 @@ async fn an_edit_that_makes_no_sense_or_reaches_too_far_is_refused() {
     for body in [
         groups(json!({ "listed": ["../../conf/pat"] })),
         groups(json!({ "listed": [""] })),
+        packages(json!({ "listed": ["../../conf/pat"] })),
         json!({ "permissions": { "repo": "create" }, "create_in": { "listed": ["x"] } }),
         json!({ "namespaces": [place("../x")] }),
     ] {
@@ -362,6 +367,16 @@ async fn an_edit_that_makes_no_sense_or_reaches_too_far_is_refused() {
     }
     // A group the owner isn't in, whichever way it is named, tells nothing of itself.
     let unknown = Uid::new();
+    let mut packages_of = Vec::new();
+    for uid in [other, &unknown, &env.bob] {
+        let page = env.patch(&giver, &agent, &packages(json!({ "listed": [uid] }))).await;
+        packages_of.push((page.status, page.body.replace(uid.as_str(), "")));
+    }
+    assert!(packages_of[0].0.is_client_error(), "{packages_of:?}");
+    assert!(
+        packages_of.iter().all(|answer| *answer == packages_of[0]),
+        "{packages_of:?}"
+    );
     for uid in [other, &unknown] {
         for body in [
             groups(json!({ "listed": [uid] })),
@@ -419,6 +434,77 @@ async fn a_token_gives_no_permission_or_place_it_does_not_have() {
     let more = json!({ "permissions": { "tokens": "write", "contents": "write", "issues": "write" } });
     env.assert_refused(&giver, &giver, &more, StatusCode::FORBIDDEN, "")
         .await;
+}
+
+#[tokio::test]
+async fn packages_are_given_over_some_namespaces_and_shown_as_given() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path()).await;
+    let web = group_of(&env.ctx, &env.alice, "web", Some(&env.team)).await.uid;
+    let (alice, team) = (&env.alice, &env.team.uid);
+    let to = |places: &[&Uid]| json!({ "permissions": { "contents": "read", "packages": "write" }, "packages_in": { "listed": places } });
+    let shown = |token: &Value| {
+        let listed = token["packages_in"]["listed"].as_array().unwrap().clone();
+        listed
+            .into_iter()
+            .map(|uid| uid.as_str().unwrap().to_string())
+            .collect::<BTreeSet<_>>()
+    };
+    let named = |places: &[&Uid]| places.iter().map(|uid| uid.to_string()).collect::<BTreeSet<_>>();
+
+    let giver = env.giver().await;
+    let agent = env.token(scopes(&[ApiScope::RepoRead])).await;
+    let answer = env.patched(&giver, &agent, &to(&[alice, team])).await;
+    assert_eq!(shown(&answer), named(&[alice, team]));
+    assert_eq!(shown(&env.get("/whoami", &agent).await["token"]), named(&[alice, team]));
+    let trail = audit::list_recent(&env.ctx.backend(), &env.ctx.cipher).await.unwrap();
+    let edit = trail.iter().find(|entry| entry.action == "pat.edit").unwrap();
+    let detail = edit.detail.as_deref().unwrap();
+    let grant = detail.split_once("grant: ").unwrap().1;
+    for place in [format!("{alice}(\"alice\")"), format!("{team}(\"team\")")] {
+        assert!(grant.contains(&place), "no {place} in {grant}");
+    }
+
+    // It narrows itself, and never back.
+    assert_eq!(shown(&env.patched(&agent, &agent, &to(&[team])).await), named(&[team]));
+    for wider in [
+        to(&[alice, team]),
+        json!({ "permissions": { "contents": "read", "packages": "write" }, "packages_in": "own" }),
+    ] {
+        env.assert_refused(&agent, &agent, &wider, StatusCode::FORBIDDEN, "")
+            .await;
+    }
+
+    // One token edits another only when it reaches all the packages that one does.
+    let holder = async |places: &[&Uid]| {
+        env.token(Permissions {
+            levels: BTreeMap::from([
+                (Subject::Tokens, Level::Write),
+                (Subject::Contents, Level::Write),
+                (Subject::Packages, Level::Write),
+            ]),
+            packages_in: Some(Within::Listed(places.iter().map(|uid| (*uid).clone()).collect())),
+            ..Permissions::default()
+        })
+        .await
+    };
+    env.patched(&giver, &agent, &to(&[&web])).await;
+    let (of_team, of_alice) = (holder(&[team]).await, holder(&[alice]).await);
+    let label = json!({ "label": "renamed" });
+    env.assert_refused(&of_alice, &agent, &label, StatusCode::FORBIDDEN, "")
+        .await;
+    env.patched(&of_team, &agent, &label).await;
+    env.assert_refused(&of_team, &agent, &to(&[team, alice]), StatusCode::FORBIDDEN, "reach")
+        .await;
+    env.patched(&of_team, &agent, &to(&[team])).await;
+
+    // A token of before this could be said reaches all it did, until it is held to some.
+    let inherited = env.token(scopes(&[ApiScope::RepoRead, ApiScope::PackagesWrite])).await;
+    let token = &env.get("/whoami", &inherited).await["token"];
+    assert_eq!(token["packages_in"], "own");
+    env.assert_refused(&of_team, &inherited, &label, StatusCode::FORBIDDEN, "")
+        .await;
+    env.patched(&inherited, &inherited, &to(&[team])).await;
 }
 
 /// `auth_token_owner` has the same of every other way to make or edit a token.

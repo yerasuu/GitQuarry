@@ -1,15 +1,16 @@
 //! What the selection of a [`PersonalAccessToken`] gives on a repo: the repos
 //! it names, and those in the groups and the personal namespace it names
-//! ([`PersonalAccessToken::namespaces`]).
+//! ([`PersonalAccessToken::namespaces`]); and whose packages it reaches.
 //!
-//! Which place a repo is in is read from the bucket each time and told by uid
+//! Which place a repo or a namespace is in is read from the bucket each time and told by uid
 //! all the way up. A name says nothing: another group or account can have taken
 //! it, and with it the repos somebody left there.
 
-use super::groups::enclosing_groups;
+use super::groups::{enclosing_groups, resolve_group_uid};
 use super::permissions::is_group_member;
 use super::users::get_user;
 use crate::auth::entities::{Permission, PersonalAccessToken};
+use crate::auth::token_permissions::Within;
 use crate::crypto::Cipher;
 use crate::storage::Backend;
 use crate::storage::entities::{OwnerRef, RepoConfig};
@@ -110,4 +111,32 @@ pub(crate) async fn place_holding(
         // owner on record can't be told by uid from one somebody left there.
         Some(OwnerRef::User(_)) | None => Ok(None),
     }
+}
+
+/// Whether `owner`, whose namespace a package belongs to, is one of `places` or a
+/// group inside one. Anybody is [`Within::Own`]: how far the token's own owner
+/// reaches is for the caller to ask.
+///
+/// # Errors
+///
+/// The group or one it is inside can't be read.
+pub(crate) async fn is_place_within(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    places: &Within,
+    owner: &OwnerRef,
+) -> Result<bool> {
+    let places = match places {
+        Within::Own => return Ok(true),
+        Within::Listed(places) => places,
+    };
+    let group = match owner {
+        OwnerRef::User(uid) => return Ok(places.contains(uid)),
+        OwnerRef::Group(uid) => resolve_group_uid(backend, cipher, uid).await?,
+    };
+    let Some(group) = group else {
+        return Ok(false);
+    };
+    let enclosing = enclosing_groups(backend, cipher, &group.name, &group.uid).await?;
+    Ok(enclosing.iter().any(|group| places.contains(&group.uid)))
 }

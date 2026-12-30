@@ -19,7 +19,7 @@ use crate::auth::access;
 use crate::auth::domain::pat::path_covers;
 use crate::auth::entities::{Group, Permission, PersonalAccessToken, User};
 use crate::auth::token_permissions::{CreateIn, Level, Place, Reach, Subject, Within};
-use crate::storage::entities::RepoConfig;
+use crate::storage::entities::{OwnerRef, RepoConfig};
 use crate::storage::remote::{AccessLost, WriteGuard};
 use crate::storage::uid::Uid;
 use crate::validate;
@@ -143,6 +143,20 @@ impl ApiPrincipal {
         }
     }
 
+    /// The principal of the token `uid` for a request it opened earlier, by the
+    /// backend in scope; `None` unless it is a live API token of `user`. A uid is
+    /// no credential: only for one that core itself handed out.
+    ///
+    /// # Errors
+    ///
+    /// The token can't be read.
+    pub(crate) async fn of_token(ctx: &AppContext, uid: &Uid, user: User) -> Result<Option<Self>> {
+        let token = access::get_pat(ctx.backend().as_ref(), &ctx.cipher, uid.as_str()).await?;
+        Ok(token
+            .filter(|token| token.owner_uid == user.uid && !access::has_expired(token))
+            .and_then(|token| ApiPrincipal::new(user, token, None)))
+    }
+
     pub fn user(&self) -> &User {
         &self.user
     }
@@ -182,16 +196,31 @@ impl ApiPrincipal {
         tier(&self.reach, area)
     }
 
-    /// The most this token allows over any package namespace by itself;
-    /// `None` without a `packages` permission. Not tied to the repos the
-    /// token names: a package belongs to a user or group. The caller still
-    /// needs the owner's own permission over the namespace, and acts on the
-    /// lower of the two.
+    /// The most this token's permission on packages allows, before where it is
+    /// held applies; `None` without one. Never enough by itself to act on a
+    /// package: that takes [`Self::packages_ceiling_in`].
     pub fn packages_ceiling(&self) -> Option<Permission> {
         // What pushing to the namespace's repos takes and what cloning them
         // does, the tiers `gitquarry-artifacts` asks core for when it
         // publishes and downloads.
         read_or(&self.reach, Subject::Packages, Permission::Developer)
+    }
+
+    /// The most this token allows over the packages of `namespace` by itself;
+    /// `None` without a permission on packages, or with one held elsewhere. Not
+    /// tied to the repos the token names: a package belongs to a user or group.
+    /// The caller still needs the owner's own permission over the namespace, and
+    /// acts on the lower of the two.
+    ///
+    /// # Errors
+    ///
+    /// Storage failures reading the group or those it is inside.
+    pub async fn packages_ceiling_in(&self, ctx: &AppContext, namespace: &OwnerRef) -> Result<Option<Permission>> {
+        let Some(places) = self.reach.packages_in() else {
+            return Ok(None);
+        };
+        let within = access::is_place_within(ctx.backend().as_ref(), &ctx.cipher, places, namespace).await?;
+        Ok(self.packages_ceiling().filter(|_| within))
     }
 
     /// What this request may do in `area` on the repo: the owner's current

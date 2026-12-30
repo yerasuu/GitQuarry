@@ -13,13 +13,16 @@ use axum::http::{HeaderMap, Request, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use gitquarry_core::app::{AppContext, ArtifactsLink};
 use gitquarry_core::auth::access;
-use gitquarry_core::auth::domain::pat::{self, Lifetime};
+use gitquarry_core::auth::domain::pat::{self, Edit, EditOutcome, Lifetime, Widening};
 use gitquarry_core::auth::domain::user as accounts;
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, User};
+use gitquarry_core::auth::token_permissions::{Permissions, Within};
 use gitquarry_core::auth::username_lookups::MISSES_PER_MINUTE;
+use gitquarry_core::storage::uid::Uid;
 use gitquarry_i18n::Locale;
+use gitquarry_test_support::namespaces::group_of;
 use gitquarry_test_support::{Page, Session, ctx, send, user};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
@@ -157,6 +160,22 @@ async fn token(ctx: &AppContext, scopes: &[ApiScope]) -> String {
         .unwrap()
         .unwrap()
         .1
+}
+
+/// The uid and secret of a token of alice's with `packages:write` over `places`.
+async fn token_over(ctx: &AppContext, places: &[&Uid]) -> (Uid, String) {
+    let grant = ApiGrant::from(packages_in(places));
+    let owner = alice(ctx).await.uid;
+    let made = pat::create_api(ctx, &owner, "npm", BTreeMap::new(), grant, Lifetime::Default).await;
+    let (token, secret) = made.unwrap().unwrap();
+    (token.uid, secret)
+}
+
+fn packages_in(places: &[&Uid]) -> Permissions {
+    Permissions {
+        packages_in: Some(Within::Listed(places.iter().map(|uid| (*uid).clone()).collect())),
+        ..Permissions::from(BTreeSet::from([ApiScope::PackagesWrite]))
+    }
 }
 
 fn bearer(secret: &str) -> String {
@@ -737,6 +756,104 @@ async fn a_group_the_caller_is_not_in_answers_like_an_unknown_namespace() {
     }
     assert_eq!(get("team").await.status, StatusCode::TOO_MANY_REQUESTS);
     assert_nothing_forwarded(&mut rx, "a group the caller isn't in");
+}
+
+/// In any other, a token held to some namespaces gets the answer of a name nobody
+/// has, its owner's own included, and artifacts hears nothing.
+#[tokio::test]
+async fn a_token_held_to_some_namespaces_reaches_packages_in_no_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, app, mut rx) = wired(dir.path(), 1 << 20).await;
+    let owner = alice(&ctx).await.uid;
+    let team = group_of(&ctx, &owner, "team", None).await;
+    let web = group_of(&ctx, &owner, "web", Some(&team)).await;
+    group_of(&ctx, &owner, "other", None).await;
+    let (uid, secret) = token_over(&ctx, &[&team.uid]).await;
+    let send_to = async |method: &str, namespace: &str, rest: &str| {
+        let request = Request::builder()
+            .method(method)
+            .uri(format!("/_packages/{namespace}/{rest}"))
+            .header(header::HOST, "packages.example")
+            .header(header::AUTHORIZATION, bearer(&secret))
+            .body(Body::from("bytes"))
+            .unwrap();
+        send(&app, request).await
+    };
+    let requests = [
+        ("GET", "raw/tool/1.0.0/tool.bin"),
+        ("PUT", "raw/tool/1.0.0/tool.bin"),
+        ("GET", "npm/left-pad"),
+        ("PUT", "npm/left-pad"),
+        ("DELETE", "npm/left-pad/-rev/1-a"),
+    ];
+    for (method, rest) in requests {
+        for (namespace, group) in [("team", &team), ("team%2Fweb", &web)] {
+            let page = send_to(method, namespace, rest).await;
+            assert_eq!(
+                page.status,
+                StatusCode::CREATED,
+                "{method} {namespace}/{rest}: {}",
+                page.body
+            );
+            let got = received(&mut rx);
+            assert_eq!(
+                got.only("x-gitquarry-owner"),
+                Some(format!("group:{}", group.uid).as_str())
+            );
+            assert_eq!(got.only("x-gitquarry-caller-token"), Some(uid.as_str()));
+        }
+        // Not `other` here: those count against the limit on unknown names.
+        let own = send_to(method, "alice", rest).await;
+        let unknown = send_to(method, "nobody", rest).await;
+        assert_eq!(own.status, StatusCode::NOT_FOUND, "{method} {rest}: {}", own.body);
+        assert_eq!(
+            (own.status, own.body),
+            (unknown.status, unknown.body),
+            "{method} {rest}"
+        );
+        assert_nothing_forwarded(&mut rx, "a namespace the token doesn't reach");
+    }
+    for _ in (0..MISSES_PER_MINUTE).skip(requests.len()) {
+        let page = send_to("GET", "other", requests[0].1).await;
+        assert_eq!(page.status, StatusCode::NOT_FOUND, "{}", page.body);
+    }
+    let page = send_to("GET", "other", requests[0].1).await;
+    assert_eq!(page.status, StatusCode::TOO_MANY_REQUESTS, "{}", page.body);
+    assert_nothing_forwarded(&mut rx, "a namespace the token doesn't reach");
+}
+
+#[tokio::test]
+async fn a_publish_by_a_token_moved_to_other_namespaces_meanwhile_is_cut_off() {
+    for moved in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (ctx, app, mut rx) = wired(dir.path(), 1 << 20).await;
+        let owner = alice(&ctx).await.uid;
+        let team = group_of(&ctx, &owner, "team", None).await.uid;
+        let (uid, secret) = token_over(&ctx, &[&owner, &team]).await;
+        let change = async move {
+            let to = if moved { &team } else { &owner };
+            let edit = Edit {
+                permissions: Some(packages_in(&[to])),
+                ..Edit::default()
+            };
+            let edited = pat::edit(&ctx, &owner, uid.as_str(), &edit, Widening::Refused).await;
+            assert!(matches!(edited.unwrap(), EditOutcome::Edited(_)));
+        };
+        let request = Request::put("/_packages/alice/raw/tool/1.0.0/tool.bin")
+            .header(header::AUTHORIZATION, bearer(&secret))
+            .body(late("bytes", change))
+            .unwrap();
+
+        let page = send(&app, request).await;
+
+        if moved {
+            assert_nothing_forwarded(&mut rx, "a publish by a token that lost the namespace");
+            assert_eq!(page.status, StatusCode::NOT_FOUND, "{}", page.body);
+        } else {
+            assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+            assert_eq!(&received(&mut rx).body[..], b"bytes");
+        }
+    }
 }
 
 /// `CompressionLayer` polls a finished body once more; the relayed stream

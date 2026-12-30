@@ -7,14 +7,18 @@ use axum::extract::State;
 use axum::http::{HeaderMap, Request, StatusCode, Uri, header};
 use gitquarry_core::api;
 use gitquarry_core::app::{AppContext, ArtifactsLink};
+use gitquarry_core::auth::domain::group;
 use gitquarry_core::auth::domain::pat::{self, Lifetime};
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, User};
+use gitquarry_core::auth::token_permissions::{Permissions, Within};
 use gitquarry_core::storage::token_audit;
 use gitquarry_core::storage::uid::Uid;
+use gitquarry_i18n::Locale;
+use gitquarry_test_support::namespaces::group_of;
 use gitquarry_test_support::{Page, account, send};
 use gitquarry_wire::artifacts::{NO_SUCH_PACKAGE, NO_SUCH_PACKAGE_HINT};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 const PACKAGE: &str = "/_api/v1/packages/alice/npm/pad";
@@ -102,6 +106,23 @@ impl Env {
         .unwrap()
         .unwrap();
         (token.uid, secret)
+    }
+
+    /// The secret of a token with `packages:write` over `places`.
+    async fn token_over(&self, places: Within) -> String {
+        let grant = ApiGrant::from(Permissions {
+            packages_in: Some(places),
+            ..Permissions::from(BTreeSet::from([ApiScope::PackagesWrite]))
+        });
+        let made = pat::create_api(
+            &self.ctx,
+            &self.alice.uid,
+            "ci",
+            BTreeMap::new(),
+            grant,
+            Lifetime::Default,
+        );
+        made.await.unwrap().unwrap().1
     }
 
     async fn delete(&self, uri: &str, secret: Option<&str>, key: Option<&str>) -> Page {
@@ -222,6 +243,58 @@ async fn what_is_missing_answers_alike() {
     assert_eq!(answers[0]["hint"], NO_SUCH_PACKAGE_HINT);
     assert!(answers.iter().all(|answer| *answer == answers[0]), "{answers:?}");
     assert_eq!(env.asked().len(), 2);
+}
+
+/// Elsewhere is answered as a name nobody has, before artifacts hears of it.
+#[tokio::test]
+async fn a_token_held_to_some_namespaces_deletes_in_no_other() {
+    let env = Env::new().await;
+    let alice = env.alice.uid.clone();
+    let team = group_of(&env.ctx, &alice, "team", None).await;
+    let web = group_of(&env.ctx, &alice, "web", Some(&team)).await;
+    group_of(&env.ctx, &alice, "other", None).await;
+    let listed = |uid: &Uid| Within::Listed([uid.clone()].into());
+    let of = |namespace: &str| format!("/_api/v1/packages/{namespace}/npm/pad");
+    let reached = async |secret: &str| {
+        let mut reached = Vec::new();
+        let mut refused = vec![env.delete(&of("nobody"), Some(secret), None).await];
+        for namespace in ["alice", "team", "team%2Fweb", "other"] {
+            for uri in [format!("{}?dry_run=true", of(namespace)), of(namespace)] {
+                let page = env.delete(&uri, Some(secret), None).await;
+                match page.status {
+                    StatusCode::OK => reached.push(namespace),
+                    _ => refused.push(page),
+                }
+            }
+        }
+        for page in &refused {
+            assert_eq!(page.status, StatusCode::NOT_FOUND, "{}", page.body);
+            assert_eq!(page.body, refused[0].body);
+        }
+        assert_eq!(env.asked().len(), reached.len());
+        reached.dedup();
+        reached
+    };
+
+    let by_team = env.token_over(listed(&team.uid)).await;
+    assert_eq!(reached(&by_team).await, ["team", "team%2Fweb"]);
+    let by_web = env.token_over(listed(&web.uid)).await;
+    assert_eq!(reached(&by_web).await, ["team%2Fweb"]);
+    let personal = env.token_over(listed(&alice)).await;
+    assert_eq!(reached(&personal).await, ["alice"]);
+    let everywhere = ["alice", "team", "team%2Fweb", "other"];
+    assert_eq!(reached(&env.token_over(Within::Own).await).await, everywhere);
+    let (_, inherited) = env.token(ApiScope::PackagesWrite).await;
+    assert_eq!(reached(&inherited).await, everywhere);
+
+    // The name of a deleted group, taken again, is another group.
+    for name in ["team/web", "team"] {
+        group::delete(&env.ctx, name, Locale::En).await.unwrap();
+    }
+    let again = group_of(&env.ctx, &alice, "team", None).await;
+    group_of(&env.ctx, &alice, "web", Some(&again)).await;
+    assert!(reached(&by_team).await.is_empty());
+    assert!(reached(&by_web).await.is_empty());
 }
 
 /// What is wrong with the request itself is answered the same whether the

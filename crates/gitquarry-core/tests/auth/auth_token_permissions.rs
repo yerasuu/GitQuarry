@@ -151,11 +151,8 @@ fn a_translated_grant_is_named_by_what_it_came_from() {
     }
 }
 
-/// Until the endpoints ask which namespace a permission on packages is held over,
-/// a token that holds it over some only must not have it over all of them. The one
-/// that creates repos asks.
 #[test]
-fn a_permission_held_over_a_list_of_places_is_not_held_everywhere() {
+fn a_permission_held_over_a_list_of_places_says_which_and_one_held_nowhere_is_none() {
     let everything = ApiGrant {
         permissions: CATALOGUE.iter().map(|entry| (entry.subject, Level::Write)).collect(),
         create_in: Some(CreateIn::Instance),
@@ -167,12 +164,12 @@ fn a_permission_held_over_a_list_of_places_is_not_held_everywhere() {
     let whole = Reach::from(&everything);
     assert!(confined.iter().all(|&subject| whole.holds(subject, Level::Write)));
 
-    let some = || Within::Listed(BTreeSet::from([Uid::new()]));
+    let some = Within::Listed(BTreeSet::from([Uid::new()]));
     let create_in = CreateIn::Listed(BTreeSet::from([Uid::new()]));
     let listed = ApiGrant {
         create_in: Some(create_in.clone()),
-        packages_in: Some(some()),
-        groups: Some(some()),
+        packages_in: Some(some.clone()),
+        groups: Some(some.clone()),
         ..everything.clone()
     };
     let nowhere = ApiGrant {
@@ -181,9 +178,14 @@ fn a_permission_held_over_a_list_of_places_is_not_held_everywhere() {
         groups: None,
         ..everything
     };
-    for (grant, create_in) in [(listed, Some(&create_in)), (nowhere, None)] {
-        let reach = Reach::from(&grant);
-        assert!(!reach.holds(Subject::Packages, Level::Read));
+    assert!(listed.names().contains(&ApiScope::PackagesWrite));
+    for (reach, create_in, packages_in) in [
+        (whole, Some(&CreateIn::Instance), Some(&Within::Own)),
+        (Reach::from(&listed), Some(&create_in), Some(&some)),
+        (Reach::from(&nowhere), None, None),
+    ] {
+        assert_eq!(reach.holds(Subject::Packages, Level::Write), packages_in.is_some());
+        assert_eq!(reach.packages_in(), packages_in);
         assert_eq!(reach.holds(Subject::RepoCreate, Level::Write), create_in.is_some());
         assert_eq!(reach.create_in(), create_in);
         assert!(reach.holds(Subject::Contents, Level::Write));

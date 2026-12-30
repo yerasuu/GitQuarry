@@ -23,7 +23,7 @@ const DELETE: PermissionLevel = PermissionLevel::Maintainer;
 
 pub(crate) struct Caller {
     username: Option<String>,
-    /// [`CALLER_TOKEN_HEADER`], only for the audit trail.
+    /// [`CALLER_TOKEN_HEADER`], for core: what it may do, and the audit trail.
     pub(crate) token: Option<Uid>,
     /// The namespace the request addresses: the one a new package is
     /// published under, and the one an existing package must belong to.
@@ -40,7 +40,7 @@ impl Caller {
     /// 401 when the request lacks the internal token: the router's layer
     /// already refuses those, and this check keeps the headers untrusted even
     /// on a route mounted outside it. 400 for a missing or malformed owner,
-    /// which core's proxy should never forward.
+    /// or a malformed caller or token, which core's proxy should never forward.
     pub(crate) fn from_headers(headers: &HeaderMap, state: &ArtifactsState) -> Result<Self, ApiError> {
         if !state.accepted_tokens.matches(headers) {
             return Err(ApiError::new(
@@ -65,10 +65,18 @@ impl Caller {
                     .to_string(),
             ),
         };
-        let token = headers
-            .get(CALLER_TOKEN_HEADER)
-            .and_then(|v| v.to_str().ok())
-            .map(|uid| Uid::from(uid.to_string()));
+        // Without one the caller is a session, which a token's limits don't hold:
+        // one that can't be read must not pass for none.
+        let token = match headers.get(CALLER_TOKEN_HEADER) {
+            None => None,
+            Some(raw) => Some(
+                raw.to_str()
+                    .ok()
+                    .filter(|uid| !uid.is_empty())
+                    .map(|uid| Uid::from(uid.to_string()))
+                    .ok_or_else(|| ApiError::new(ErrorCode::InvalidParameter, "invalid caller token"))?,
+            ),
+        };
         let namespace = headers
             .get(NAMESPACE_HEADER)
             .and_then(|v| v.to_str().ok())
@@ -165,6 +173,7 @@ impl Caller {
     fn permission_request(&self, username: &str, level: PermissionLevel) -> NamespacePermissionRequest {
         NamespacePermissionRequest {
             username: username.to_string(),
+            token: self.token.clone(),
             owner: self.owner.clone(),
             require: level,
         }

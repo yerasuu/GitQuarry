@@ -18,8 +18,8 @@ use std::str::FromStr;
 pub const CALLER_HEADER: &str = "x-gitquarry-caller";
 
 /// Uid of the API token the caller authenticated with, absent for a session.
-/// Artifacts only hands it back in [`PackageRemovalReport::token`]. Same trust
-/// rule as [`CALLER_HEADER`].
+/// Artifacts only hands it back, in [`NamespacePermissionRequest::token`] and
+/// [`PackageRemovalReport::token`]. Same trust rule as [`CALLER_HEADER`].
 pub const CALLER_TOKEN_HEADER: &str = "x-gitquarry-caller-token";
 
 /// The namespace the request's URL addresses, resolved by core's proxy to
@@ -99,12 +99,15 @@ pub enum PermissionLevel {
     Owner,
 }
 
-/// `POST /_internal/artifacts/namespace-permission`: does `username` hold at
-/// least `require` over `owner`? Core makes the decision; artifacts never
+/// `POST /_internal/artifacts/namespace-permission`: does `username`, through
+/// `token` if there is one, hold at least `require` over `owner`? Core makes the decision; artifacts never
 /// receives the user's actual permission.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NamespacePermissionRequest {
     pub username: String,
+    /// [`CALLER_TOKEN_HEADER`] of the request being decided; `None` for a session.
+    #[serde(default)]
+    pub token: Option<Uid>,
     pub owner: NamespaceOwner,
     pub require: PermissionLevel,
 }

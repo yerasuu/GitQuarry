@@ -19,7 +19,7 @@ pub use edit::{
     edit_confirmed, preview_edit,
 };
 use edit::{hold_to, lasts_longer};
-pub use places::{MAX_PLACES_PER_TOKEN, Selection, candidate_repos, place_name};
+pub use places::{MAX_PLACES_PER_TOKEN, Selection, candidate_repos, place_name, place_named};
 pub use trail::{record_created, record_edited, record_renewed, record_revoked};
 
 use crate::app::AppContext;

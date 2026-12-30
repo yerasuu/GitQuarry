@@ -15,12 +15,14 @@
 //! Artifacts never receives a [`Permission`] or a `User` over this API: core
 //! makes every access decision and answers only yes or no.
 
+use crate::api::auth::ApiPrincipal;
 use crate::api::packages::removal_action;
-use crate::app::AppContext;
+use crate::app::{AppContext, REQUEST_BACKEND};
 use crate::auth::access;
-use crate::auth::entities::Permission;
+use crate::auth::entities::{Permission, User};
 use crate::storage::audit;
 use crate::storage::entities::OwnerRef;
+use crate::storage::uid::Uid;
 use crate::validate;
 use anyhow::{Context, Result};
 use axum::Router;
@@ -100,13 +102,26 @@ fn decision(ok: bool) -> Response {
     (StatusCode::OK, [(header::CONTENT_TYPE, "application/json")], body).into_response()
 }
 
+/// Whether the token `uid` of `user` lets them have `needed` over `owner`, by the
+/// backend in scope. No permission on packages is above writing them, which is
+/// all a delete asks of a token.
+async fn token_allows(ctx: &AppContext, uid: &Uid, user: &User, owner: &OwnerRef, needed: Permission) -> Result<bool> {
+    let Some(principal) = ApiPrincipal::of_token(ctx, uid, user.clone()).await? else {
+        return Ok(false);
+    };
+    let ceiling = principal.packages_ceiling_in(ctx, owner).await?;
+    Ok(ceiling >= Some(needed.min(Permission::Developer)))
+}
+
 /// `POST /_internal/artifacts/namespace-permission` — does `username` hold at
 /// least `require` over `owner`? Decided by
-/// [`access::effective_namespace_permission_for_user`].
+/// [`access::effective_namespace_permission_for_user`], and for a request that
+/// came with an API token by what is left of that token too: it may have been
+/// revoked or narrowed since the request was let through.
 ///
-/// A user or group that doesn't exist is `ok: false`, not a 404: artifacts
-/// treats every non-2xx as core being unavailable, and a missing account
-/// holds no permission anywhere. A malformed request is a 400.
+/// A user, group or token that doesn't exist is `ok: false`, not a 404:
+/// artifacts treats every non-2xx as core being unavailable, and a missing
+/// account holds no permission anywhere. A malformed request is a 400.
 async fn handler_namespace_permission(State(ctx): State<Arc<AppContext>>, body: Bytes) -> Response {
     let Ok(request) = serde_json::from_slice::<NamespacePermissionRequest>(&body) else {
         return json_error(StatusCode::BAD_REQUEST, "invalid JSON body");
@@ -118,9 +133,15 @@ async fn handler_namespace_permission(State(ctx): State<Arc<AppContext>>, body: 
     if let Err(e) = validate::validate_owner_uid(uid.as_str()) {
         return json_error(StatusCode::BAD_REQUEST, &e.to_string());
     }
+    if let Some(token) = &request.token
+        && let Err(e) = validate::validate_owner_uid(token.as_str())
+    {
+        return json_error(StatusCode::BAD_REQUEST, &e.to_string());
+    }
     // More than a reader's level is asked for a publish or a delete, which must
     // not rest on a membership that another process has just removed.
-    let backend = match permission(request.require) >= Permission::Developer {
+    let needed = permission(request.require);
+    let backend = match needed >= Permission::Developer {
         true => ctx.latest_backend(),
         false => ctx.backend(),
     };
@@ -130,8 +151,16 @@ async fn handler_namespace_permission(State(ctx): State<Arc<AppContext>>, body: 
         Err(e) => return storage_failure("reading the user", &e),
     };
     let owner = owner_ref(request.owner);
+    if let Some(token) = &request.token {
+        let allowed = token_allows(&ctx, token, &user, &owner, needed);
+        match REQUEST_BACKEND.scope(Arc::clone(&backend), allowed).await {
+            Ok(true) => {}
+            Ok(false) => return decision(false),
+            Err(e) => return storage_failure("reading the token", &e),
+        }
+    }
     match access::effective_namespace_permission_for_user(backend.as_ref(), &ctx.cipher, &user, &owner).await {
-        Ok(effective) => decision(effective >= Some(permission(request.require))),
+        Ok(effective) => decision(effective >= Some(needed)),
         Err(e) => storage_failure("resolving the namespace permission", &e),
     }
 }

@@ -18,7 +18,9 @@
 //! - [`gitquarry_wire::artifacts::CALLER_HEADER`]: the username core
 //!   authenticated, or no header for an anonymous client.
 //! - [`gitquarry_wire::artifacts::CALLER_TOKEN_HEADER`]: the uid of the API
-//!   token they used, for the audit trail; no header for a session.
+//!   token they used, which goes back to core with every question about the
+//!   caller and with the audit trail; no header for a session. A malformed one
+//!   is a 400, never a session.
 //! - [`gitquarry_wire::artifacts::OWNER_HEADER`]: the namespace the public
 //!   URL addresses (`/_packages/<namespace>/...`), resolved by core to
 //!   `user:<uid>` or `group:<uid>`. An unknown namespace is core's 404 to
@@ -42,9 +44,10 @@
 //! [`crate::core_client::CoreClient::namespace_permission`], whether the
 //! caller holds the tier it needs over that namespace (`caller::READ` to
 //! download, `caller::PUBLISH` to publish, `caller::DELETE` to delete); a username is never taken as
-//! permission by itself. A personal access token's `packages:*` scopes are
-//! core's to enforce before it forwards the request: artifacts sees only the
-//! identity core settled on.
+//! permission by itself. What a personal access token holds on packages, and in
+//! which namespaces, is core's to enforce, before it forwards the request and
+//! again in each of those answers: artifacts sees only the identity core
+//! settled on.
 //!
 //! Errors are `{"code", "message", "hint"}` JSON (`error`).
 
