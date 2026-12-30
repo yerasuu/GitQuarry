@@ -779,7 +779,10 @@ async fn a_stalled_peer_is_left_alone_also_when_its_visitor_goes_away() {
 #[tokio::test]
 async fn a_fetch_goes_on_without_its_visitor_and_its_peer_is_not_left_alone() {
     let _turn = HANGING_PEERS.lock().await;
-    let count = 40_000;
+    // Enough to overflow the pipe to `git update-ref`, so it is still there to
+    // be frozen, and no more: every ref is a file written and then packed, and
+    // tens of thousands take longer than `wait_for_tasks` allows on a busy disk.
+    let count = 4_000;
     let base = many_refs_remote(ManyRefs::new(count, "refs/heads/b")).await;
     let dir = tempfile::tempdir().unwrap();
     let ctx = Arc::new(gitquarry_test_support::lab_peers(dir.path()));
