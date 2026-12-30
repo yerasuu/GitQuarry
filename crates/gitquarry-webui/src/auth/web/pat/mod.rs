@@ -448,13 +448,16 @@ async fn create_token(
     let label = form.label.trim();
     access::validate_pat_label(label).map_err(|_| t::invalid_label(locale, access::MAX_PAT_LABEL_LEN))?;
     let means = Means::of(ctx, me).await;
-    let by = reauth::confirm_identity(ctx, headers, me, means, form.reauth.trim(), locale)
+    let (by, confirmed) = reauth::confirm_identity(ctx, headers, me, means, form.reauth.trim(), locale)
         .await
         .map_err(|why| Failure::unconfirmed(why, means, t::create_asks_identity, locale))?;
     let created = match grant.api {
         Some(api) => domain::pat::create_api(ctx, &me.uid, label, grant.repos, api, lifetime).await,
         None => domain::pat::create(ctx, &me.uid, label, grant.repos, lifetime).await,
     };
+    confirmed
+        .give_back_if(ctx, domain::pat::created_nothing(&created))
+        .await;
     match created.map_err(|e| refusal(&e, locale))? {
         Some((token, secret)) => {
             domain::pat::record_created(ctx, &me.username, &token, by).await;
@@ -477,19 +480,22 @@ async fn edit_token(
     locale: Locale,
 ) -> Result<String, Failure> {
     let (change, _names) = editing.change(ctx, headers, me, form, locale).await?;
-    let edit = async |widening| {
-        domain::pat::edit(ctx, &me.uid, editing.token.uid.as_str(), &change, widening)
-            .await
-            .map_err(|e| failed(&e, locale))
-    };
+    let uid = editing.token.uid.as_str();
     let mut by = EditedBy::Session;
-    let mut outcome = edit(Widening::Refused).await?;
+    let mut outcome = domain::pat::edit(ctx, &me.uid, uid, &change, Widening::Refused)
+        .await
+        .map_err(|e| failed(&e, locale))?;
     if matches!(outcome, EditOutcome::Widens(_)) {
         let means = Means::of(ctx, me).await;
-        by = reauth::confirm_identity(ctx, headers, me, means, form.reauth.trim(), locale)
+        let (confirmed_by, confirmed) = reauth::confirm_identity(ctx, headers, me, means, form.reauth.trim(), locale)
             .await
             .map_err(|why| Failure::unconfirmed(why, means, t::edit_asks_identity, locale))?;
-        outcome = edit(Widening::Confirmed).await?;
+        // An error leaves the code spent: the edit may have been stored.
+        let (ended, unwritten) = domain::pat::edit_confirmed(ctx, &me.uid, uid, &change)
+            .await
+            .map_err(|e| failed(&e, locale))?;
+        confirmed.give_back_if(ctx, unwritten).await;
+        (by, outcome) = (confirmed_by, ended);
     }
     match outcome {
         EditOutcome::Edited(edited) => {

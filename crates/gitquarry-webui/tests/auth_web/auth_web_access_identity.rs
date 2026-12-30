@@ -938,3 +938,65 @@ async fn a_code_stays_spent_when_its_change_was_stored_and_not_settled() {
     assert_eq!(env.user("nothing").await.email.as_deref(), Some("new@example.com"));
     assert_eq!(env.user("code").await.totp_last_step, step);
 }
+
+/// Posts to `/_account/pat` of a server over the bucket as `broken` leaves the
+/// tokens in it, with a code that counted before, and answers whether it still
+/// does.
+async fn code_left(
+    env: &Env,
+    secret: &str,
+    broken: fn(Arc<dyn Backend>, &str) -> Arc<dyn Backend>,
+    fields: &[(&str, &str)],
+) -> bool {
+    let (code, step) = fresh_code(env, secret).await;
+    let session = env.session("code", None).await;
+    let (app, _scratch) = over(env, broken(Arc::clone(&env.ctx.backend), ".conf/pat/"));
+    let page = session
+        .post(&app, "/_account/pat", &[fields, &[("reauth", code.as_str())]].concat())
+        .await;
+    assert!(page.body.contains("flash-err"), "{fields:?}: {}", page.body);
+    assert!(!page.body.contains("gqpat_"), "{fields:?}: {}", page.body);
+    env.user("code").await.totp_last_step < step
+}
+
+/// A token of `code`'s over one repo, and the edits that take the code: one that
+/// only gives it more, and one that takes the repo off it as well.
+#[tokio::test]
+async fn a_code_counts_again_only_when_its_token_is_certain_to_be_as_it_was() {
+    let env = admins().await;
+    acme_site(&env).await;
+    let secret = env.set_totp("code", true).await;
+    let create = [
+        ("pat_action", "create"),
+        ("label", "agent"),
+        ("kind", "api"),
+        ("scopes", "acme/site:reporter"),
+        ("repo:read", "1"),
+    ];
+    assert!(code_left(&env, &secret, Undeletable::contested, &create).await);
+    assert!(env.tokens("code").await.is_empty());
+    for broken in [Undeletable::failing, Undeletable::unanswered] {
+        assert!(!code_left(&env, &secret, broken, &create).await);
+    }
+
+    let (code, _) = fresh_code(&env, &secret).await;
+    let session = env.session("code", None).await;
+    let html = submit(&env, &session, "/_account/pat", &create, &code).await;
+    assert!(html.contains("gqpat_"), "{html}");
+    let token = env.tokens("code").await.pop().unwrap();
+    let edit = [
+        ("pat_action", "edit"),
+        ("uid", token.uid.as_str()),
+        ("label", "agent"),
+        ("packages:write", "1"),
+    ];
+    let wider = [&edit[..], &[("scopes", "acme/site:reporter"), ("repo:read", "1")]].concat();
+    assert!(code_left(&env, &secret, Undeletable::contested, &wider).await);
+    // What the token may add to itself goes before the token is written.
+    assert!(!code_left(&env, &secret, Undeletable::contested, &edit).await);
+    assert!(!code_left(&env, &secret, Undeletable::failing, &wider).await);
+    let stored = env.tokens("code").await;
+    let stored = stored.iter().find(|stored| stored.uid == token.uid).unwrap();
+    assert_eq!((&stored.scopes, &stored.api), (&token.scopes, &token.api));
+    assert!(!code_left(&env, &secret, Undeletable::unanswered, &wider).await);
+}

@@ -140,7 +140,7 @@ pub(crate) async fn confirm_credential_change(
     locale: Locale,
 ) -> Result<Confirmed, String> {
     let means = Means::of(ctx, me).await;
-    confirm_at_a_cost(ctx, headers, me, means, attempt.trim(), locale)
+    confirm_identity(ctx, headers, me, means, attempt.trim(), locale)
         .await
         .map(|(_by, confirmed)| confirmed)
         .map_err(|why| why.message(means, security::reauth_asks, locale))
@@ -239,22 +239,10 @@ impl Unconfirmed {
 ///
 /// `attempt` is the form's `reauth` field: the password, a code, or the proof
 /// `passkey.js` got. It is spent here, so call this last, once nothing else
-/// can refuse the form. Answers what they confirmed it with, for the audit trail.
+/// can refuse the form. Answers what they confirmed it with, for the audit
+/// trail, and what it cost, to give back if nothing is written after all
+/// ([`Confirmed::give_back_if`]).
 pub(super) async fn confirm_identity(
-    ctx: &AppContext,
-    headers: &HeaderMap,
-    me: &User,
-    means: Means,
-    attempt: &str,
-    locale: Locale,
-) -> Result<EditedBy<'static>, Unconfirmed> {
-    confirm_at_a_cost(ctx, headers, me, means, attempt, locale)
-        .await
-        .map(|(by, _spent)| by)
-}
-
-/// [`confirm_identity`], with what it cost.
-async fn confirm_at_a_cost(
     ctx: &AppContext,
     headers: &HeaderMap,
     me: &User,

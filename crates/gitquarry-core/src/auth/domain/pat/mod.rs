@@ -15,7 +15,7 @@ mod trail;
 pub(crate) use edit::path_covers;
 pub use edit::{
     Edit, EditError, EditOutcome, Edited, EditedBy, TokenRefusal, Widening, covers, covers_with_groups, edit,
-    plan_edit, preview_edit,
+    edit_confirmed, plan_edit, preview_edit,
 };
 use edit::{hold_to, lasts_longer};
 pub use places::{MAX_PLACES_PER_TOKEN, Selection, candidate_repos, place_name};
@@ -30,6 +30,7 @@ use crate::storage::Cas;
 use crate::storage::audit::format_unix_secs;
 use crate::storage::token_audit;
 use crate::storage::uid::Uid;
+use crate::unwritten::Unwritten;
 use crate::validate;
 use anyhow::{Context, Result};
 use gitquarry_wire::time::unix_secs;
@@ -365,7 +366,7 @@ pub fn check_grant(selection: &Selection, api: Option<&ApiGrant>) -> Result<()> 
             if path.is_empty() {
                 return Err(GrantError::RootPath.into());
             }
-            validate::validate_tree_path(path)?;
+            validate::validate_tree_path(path).map_err(Unwritten::from_check)?;
         }
     }
     Ok(())
@@ -438,7 +439,7 @@ pub async fn create_over(
     lifetime: Lifetime,
 ) -> Result<Option<(PersonalAccessToken, String)>> {
     check_grant(&selection, api.as_ref())?;
-    access::validate_pat_label(label)?;
+    access::validate_pat_label(label).map_err(Unwritten::from_check)?;
     let expires_at = lifetime.expires_at(ctx, api.as_ref())?;
 
     let secret = access::generate_secret();
@@ -474,6 +475,17 @@ pub async fn create_over(
     }
     access::add_owner_index(ctx.backend().as_ref(), &ctx.cipher, owner_uid, &token.uid).await;
     Ok(Some((token, secret)))
+}
+
+/// Whether [`create`], [`create_api`] or [`create_over`], ended in `result`, is
+/// certain to have made no token. A bucket that failed may have stored it and
+/// lost the answer; every refusal of what was asked for comes before any write
+/// of it.
+pub fn created_nothing(result: &Result<Option<(PersonalAccessToken, String)>>) -> bool {
+    match result {
+        Ok(created) => created.is_none(),
+        Err(e) => e.is::<Unwritten>() || e.is::<GrantError>() || e.is::<LifetimeError>(),
+    }
 }
 
 /// The most repos [`add_created_repos`] lets one token name. Tokens made in

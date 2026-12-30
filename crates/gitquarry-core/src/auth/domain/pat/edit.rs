@@ -676,6 +676,39 @@ pub async fn edit(
     change: &Edit,
     widening: Widening<'_>,
 ) -> Result<EditOutcome> {
+    attempt_edit(ctx, owner_uid, token_uid, change, widening, &mut false).await
+}
+
+/// [`edit`] with [`Widening::Confirmed`], and whether it is certain to have
+/// written nothing: for a caller whose user confirmed it with something that
+/// counts once, to give it back. An edit that takes a repo off the token never
+/// is, even one that lost its race: the token can't add that repo again.
+///
+/// # Errors
+///
+/// As [`edit`]; it may have written.
+pub async fn edit_confirmed(
+    ctx: &AppContext,
+    owner_uid: &Uid,
+    token_uid: &str,
+    change: &Edit,
+) -> Result<(EditOutcome, bool)> {
+    let mut forgot = false;
+    let outcome = attempt_edit(ctx, owner_uid, token_uid, change, Widening::Confirmed, &mut forgot).await?;
+    let unwritten = !forgot && !matches!(outcome, EditOutcome::Edited(_));
+    Ok((outcome, unwritten))
+}
+
+/// Sets `forgot` once it takes a repo out of those the token may add to itself,
+/// which is written before the token is.
+async fn attempt_edit(
+    ctx: &AppContext,
+    owner_uid: &Uid,
+    token_uid: &str,
+    change: &Edit,
+    widening: Widening<'_>,
+    forgot: &mut bool,
+) -> Result<EditOutcome> {
     const MAX_ATTEMPTS: u32 = 5;
     let backend = ctx.backend();
     for attempt in 1..=MAX_ATTEMPTS {
@@ -697,6 +730,7 @@ pub async fn edit(
         // otherwise name a repo it made again, right after losing it.
         for repo in edited.before.scopes.keys() {
             if !edited.after.scopes.contains_key(repo) {
+                *forgot = true;
                 access::forget_created_repo(backend.as_ref(), &ctx.cipher, &edited.before.uid, repo).await?;
             }
         }
