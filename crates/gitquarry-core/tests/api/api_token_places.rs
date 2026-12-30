@@ -11,7 +11,7 @@ use gitquarry_core::auth::domain::group;
 use gitquarry_core::auth::domain::pat::{self, Lifetime, Selection};
 use gitquarry_core::auth::entities::Permission::{Developer, Owner, Reporter};
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Group, GroupIndexes, Permission};
-use gitquarry_core::auth::token_permissions::{CreateIn, Permissions};
+use gitquarry_core::auth::token_permissions::{CreateIn, Permissions, Within};
 use gitquarry_core::domain::repo;
 use gitquarry_core::storage::entities::OwnerRef;
 use gitquarry_core::storage::uid::Uid;
@@ -729,4 +729,51 @@ async fn a_repo_out_of_the_places_costs_the_bucket_what_a_missing_one_does() {
         }
     }
     assert_eq!(view(&reached, "").await.0, StatusCode::OK);
+}
+
+/// The same of a group that a token would give another.
+#[tokio::test]
+async fn a_group_out_of_the_places_costs_the_bucket_what_a_missing_one_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path()).await;
+    let ctx = &env.ctx;
+    let other = group_of(ctx, &env.alice, "other", None).await;
+    let nested = group_of(ctx, &env.alice, "nested", Some(&other)).await;
+    let team = || BTreeSet::from([env.team.uid.clone()]);
+    let make = async |scopes: &[ApiScope], place: &Uid| {
+        let grant = ApiGrant {
+            groups: Some(Within::Listed(team())),
+            ..ApiGrant::from(Permissions::from(scopes.iter().copied().collect::<BTreeSet<_>>()))
+        };
+        let selection = Selection {
+            namespaces: BTreeMap::from([(place.clone(), Developer)]),
+            ..Selection::default()
+        };
+        let made = pat::create_over(ctx, &env.bob, "agent", selection, Some(grant), Lifetime::Default).await;
+        made.unwrap().unwrap()
+    };
+    let (_, secret) = make(&[ApiScope::RepoRead, ApiScope::AccountWrite], &env.team.uid).await;
+    let (agent, _) = make(&[ApiScope::RepoRead, ApiScope::AccountRead], &env.web.uid).await;
+
+    let counted = Counted::over(&env, &dir.path().join("counted"));
+    let uri = format!("/tokens/{}?dry_run=true", agent.uid);
+    let give = async |body: &Value| counted.call(Method::PATCH, &uri, &secret, &body.to_string()).await;
+    let in_repos = |uid: &Uid| json!({ "namespaces": [{ "uid": uid, "ceiling": "reporter" }] });
+    let in_groups =
+        |uid: &Uid| json!({ "permissions": { "contents": "read", "groups": "read" }, "groups": { "listed": [uid] } });
+    for body in [&in_repos as &dyn Fn(&Uid) -> Value, &in_groups] {
+        // Fills the caches with what any of these requests reads.
+        give(&body(&Uid::new())).await;
+        let missing = give(&body(&Uid::new())).await;
+        assert_eq!(missing.0, StatusCode::FORBIDDEN, "{}", missing.1);
+        for group in [&other, &nested] {
+            for _ in 0..2 {
+                assert_eq!(give(&body(&group.uid)).await, missing, "{}", group.name);
+            }
+        }
+        for group in [&env.team, &env.web] {
+            let given = give(&body(&group.uid)).await;
+            assert_eq!(given.0, StatusCode::OK, "{}: {}", group.name, given.1);
+        }
+    }
 }
