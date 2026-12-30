@@ -35,6 +35,7 @@ What to give it (the names of the permissions on that page):
   contents:read, merge_requests:read, issues:read     look at them
   contents:write, merge_requests:write, issues:write  change them, except merging
   merge:write                                         `gq mr merge`
+  refs:write                                          `gq branch` and `gq tag`: create and delete them
   releases:write                                      publish releases
   settings:write                                      a repo's settings
   repo:create                                         `gq repo create` in your namespace and groups, no repo needed

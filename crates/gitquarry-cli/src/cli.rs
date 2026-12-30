@@ -3,7 +3,9 @@
 //! module under [`crate::commands`].
 
 use crate::client::RepoName;
-use crate::commands::{api, auth, board, code, group, issue, mcp, milestone, mr, release, repo, search, token, user};
+use crate::commands::{
+    api, auth, board, code, group, issue, mcp, milestone, mr, refs, release, repo, search, token, user,
+};
 use crate::error::EXIT_CODES_HELP;
 use clap::{Args, Parser, Subcommand};
 
@@ -81,6 +83,12 @@ pub enum Command {
     /// Read a repo without cloning it (tree, cat, log, diff, search) and commit to a branch
     #[command(subcommand)]
     Code(code::Command),
+    /// Create and delete branches
+    #[command(subcommand)]
+    Branch(refs::BranchCommand),
+    /// Create and delete tags
+    #[command(subcommand)]
+    Tag(refs::TagCommand),
     /// Merge requests: list, view, create, comment, review, edit, merge
     #[command(subcommand)]
     Mr(mr::Command),
