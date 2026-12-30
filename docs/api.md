@@ -40,6 +40,31 @@ authentication on can use its tokens this way; its password is refused.
 git clone https://alice@git.example.com/alice/proj.git   # paste the token as the password
 ```
 
+### Logging in from a program
+
+`gq auth login --web` gets an API token its user approves in the browser. These are
+the two requests it makes, which take no credential. They take JSON, answer
+[errors](#api-errors) as the API does, and exist only with the web UI on:
+
+| Request | What it does |
+| --- | --- |
+| `POST /_login/gq` `{"challenge", "use", "repos", "groups", "device"}` | Starts a login. `challenge` is the SHA-256, in lowercase hex, of a random verifier the program keeps to itself. `use` is `gq`, `create`, `agent`, `packages`, `review` or `release`; it, and `repos` and `groups` (optional, 20 names each at most), only fill the page in. `device` (optional) is the host name the page shows. Answers `{code, confirmation, expires_in, interval}`, the last two in seconds |
+| `POST /_login/gq/token` `{"code", "verifier"}` | What became of it, to be asked every `interval` seconds: `{"status": "pending"}`, `{"status": "denied"}`, or once, when it is approved, `{"status": "approved", token, token_uid, label, user, expires_at}`. `404` when it expired, was collected or never was, and for a verifier that isn't its own |
+
+The user approves it on `/_account/pat/authorize?code=CODE`, signed in, typing the
+`confirmation` and confirming their identity as for any new token. The program shows
+the confirmation and never puts it in the address: whoever only follows a link
+hasn't got it.
+
+A login waits 10 minutes to be approved, and an approved one 2 minutes to be
+collected. No token exists before that, and signing out of every session in between
+cancels it. Five wrong confirmations end a login. One client address may start 10 a
+minute, have 30 waiting and get 20 codes wrong a minute; past that the answer is
+`429` with `Retry-After`. Behind a reverse proxy set `trust_forwarded_for`, or
+everybody shares those limits. The logins under way are in the memory of the server's
+process: a restart ends them, and with several processes behind one address the
+program and the browser have to reach the same one.
+
 ### What a token may do
 
 The API names what a token may do by permissions, each a resource and a level. An

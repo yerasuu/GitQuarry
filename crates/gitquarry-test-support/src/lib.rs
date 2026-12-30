@@ -112,6 +112,7 @@ pub fn ctx(root: &Path) -> AppContext {
         tracker_write_rate_limiter: Default::default(),
         remote_merges_rate_limiter: Default::default(),
         login_attempts: Default::default(),
+        gq_logins: Default::default(),
         username_lookups: Default::default(),
         git_rate_limiter: Default::default(),
         suggest_rate_limiter: Default::default(),

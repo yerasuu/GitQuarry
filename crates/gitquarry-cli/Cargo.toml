@@ -24,8 +24,15 @@ reqwest = { workspace = true, features = ["stream"] }
 rmcp = { workspace = true, features = ["server", "transport-io"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
+# The challenge of `gq auth login --web`.
+sha2 = { workspace = true }
 tokio = { workspace = true, features = ["rt", "macros", "fs", "io-std", "io-util", "sync", "time"] }
 toml = { workspace = true }
+
+# The host name `gq auth login --web` tells the server; Windows has it in the
+# environment.
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["system"] }
 
 [target.'cfg(windows)'.dependencies]
 keyring-core = { workspace = true }
@@ -40,6 +47,8 @@ futures = { workspace = true }
 gitquarry-core = { workspace = true, features = ["default"] }
 gitquarry-i18n = { workspace = true }
 gitquarry-test-support = { workspace = true }
+# Its pages, where the logins of `gq auth login --web` are approved.
+gitquarry-webui = { workspace = true, features = ["tracker"] }
 s3db = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "process"] }
 

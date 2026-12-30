@@ -5,6 +5,7 @@ mod auth_web_appearance;
 mod auth_web_avatar;
 mod auth_web_credential_identity;
 mod auth_web_favorites;
+mod auth_web_gq_login;
 mod auth_web_group;
 mod auth_web_groups;
 mod auth_web_keys;

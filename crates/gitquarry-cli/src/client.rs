@@ -55,7 +55,8 @@ impl fmt::Display for RepoName {
 pub struct Client {
     http: reqwest::Client,
     host: Url,
-    auth: HeaderValue,
+    /// `None` for [`Client::anonymous`].
+    auth: Option<HeaderValue>,
     out: Output,
 }
 
@@ -72,6 +73,19 @@ impl Client {
         let mut auth = HeaderValue::from_str(&format!("Bearer {}", token.expose()))
             .map_err(|_| Error::config("the token holds characters an HTTP header can't carry"))?;
         auth.set_sensitive(true);
+        Client::build(host, Some(auth), out)
+    }
+
+    /// One that sends no token, for [`Self::post_outside_api`].
+    ///
+    /// # Errors
+    ///
+    /// `config` for a client the TLS stack can't build.
+    pub fn anonymous(host: Url, out: Output) -> Result<Client> {
+        Client::build(host, None, out)
+    }
+
+    fn build(host: Url, auth: Option<HeaderValue>, out: Output) -> Result<Client> {
         let mut builder = reqwest::Client::builder()
             .user_agent(concat!("gq/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(CONNECT_TIMEOUT)
@@ -90,13 +104,28 @@ impl Client {
 
     /// `<host>/_api/v1/<segments>`, each segment percent-encoded.
     pub fn url(&self, segments: &[&str]) -> Result<Url> {
+        let mut url = self.page(&["_api", "v1"])?;
+        url.path_segments_mut()
+            .map_err(|()| Error::config(format!("{} can't take a path", self.host)))?
+            .extend(segments);
+        Ok(url)
+    }
+
+    /// `<host>/<segments>`, each segment percent-encoded.
+    pub fn page(&self, segments: &[&str]) -> Result<Url> {
         let mut url = self.host.clone();
         url.path_segments_mut()
             .map_err(|()| Error::config(format!("{} can't take a path", self.host)))?
             .pop_if_empty()
-            .extend(["_api", "v1"])
             .extend(segments);
         Ok(url)
+    }
+
+    /// The JSON that `POST <host>/<segments>` answers to `body`, for what isn't
+    /// under `/_api/v1`. Sent once.
+    pub async fn post_outside_api(&self, segments: &[&str], body: &Value) -> Result<Value> {
+        let request = self.request(Method::POST, self.page(segments)?).json(body);
+        json(checked(self.send(request).await?).await?).await
     }
 
     /// The uid of `repo`, looked up by name with `GET /repos?full_name=`,
@@ -300,7 +329,11 @@ impl Client {
 
     fn request(&self, method: Method, url: Url) -> reqwest::RequestBuilder {
         self.out.trace(&format!("> {method} {url}"));
-        self.http.request(method, url).header(AUTHORIZATION, self.auth.clone())
+        let request = self.http.request(method, url);
+        match &self.auth {
+            Some(auth) => request.header(AUTHORIZATION, auth.clone()),
+            None => request,
+        }
     }
 
     async fn send(&self, request: reqwest::RequestBuilder) -> Result<Response> {

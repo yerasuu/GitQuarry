@@ -46,7 +46,9 @@ sha256. The macOS and Windows ones carry no Apple or Microsoft signature, so
 the system may warn the first time.
 
 ```sh
-# Mint an API token on /_account/pat, where "gq (command line)" fills the form in, or on the server with
+gq auth login --host https://git.example.com --web   # approve a new token in the browser
+
+# Or mint an API token on /_account/pat, where "gq (command line)" fills the form in, or on the server with
 # `gitquarry token create --user NAME --label TEXT --use gq --repo OWNER/NAME:developer --out token.txt`, then:
 gq auth login --host https://git.example.com --with-token < token.txt
 gq auth status
@@ -54,6 +56,7 @@ gq auth status
 
 | Command | What it does |
 | --- | --- |
+| `gq auth login --web [--use USE] [--repo REPO]... [--group GROUP]... [--no-browser]` | Get a token by approving it in the browser (see [below](#logging-in-through-the-browser)) and store it |
 | `gq auth login --with-token` / `status` / `logout` | Store (from stdin, checked against `/whoami`; in the system keyring if there is one), show, forget a token |
 | `gq repo list` / `view` / `create` / `fork` / `edit` | Repos the token names; create needs `repo:create`, in your namespace or a group you own (or, with `create_in` at `instance`, an instance admin in any). `edit` makes a repo private or archives it; another visibility, or unarchiving, is done in its settings on the web |
 | `gq code tree` / `cat` / `log` / `diff` / `search` | Read a repo at any revision; `cat --lines A:B`, `search` is a fixed string |
@@ -102,7 +105,34 @@ being forked or starred. A repo created before 0.7.0 answers `null` for
 `created_at`, and for `updated_at` until its config is next written; nothing
 backfills them.
 
-**Server and token.** The host is `--host`, else `GQ_HOST`, else the host last
+### Logging in through the browser
+
+`gq auth login --web` gets a token without showing it anywhere: not in the
+terminal, nor in an address, nor on a page.
+
+1. `gq` prints an address, a code and a confirmation, and opens the address in the
+   browser. Where there is no screen, over SSH for one, or with `--no-browser`, open
+   it yourself, on that computer or another.
+2. The page, once you are signed in, shows the code, which computer asks and from
+   which address, and the form of a new token. `--use` (`gq`, the default, `create`,
+   `agent`, `packages`, `review` or `release`), `--repo` and `--group` only fill it
+   in: change what you like, and what you approve is what the token gets.
+3. To approve it, type the confirmation of your terminal and confirm it is you, as
+   for any new token.
+4. `gq` collects the token, checks it and stores it as below. If it can't store it,
+   it revokes it.
+
+A login waits 10 minutes to be approved and works once. **Approve only a login you
+have just started yourself.** Whoever starts it gets the token, so if somebody sends
+you such an address, or asks for the confirmation or tells you one, deny it. Your
+tokens are on `/_account/pat`, where you can revoke them.
+
+It takes a server with its web UI on, from GitQuarry 0.9.0. Use `--with-token` with
+any other, and in CI.
+
+### Server and token
+
+The host is `--host`, else `GQ_HOST`, else the host last
 logged in to. The token is `GQ_TOKEN`, else the one `gq auth login` stored for
 that host. `--token-store` (or `GQ_TOKEN_STORE`) says where login puts it:
 

@@ -12,6 +12,7 @@
 //!   call into `gitquarry-federation`'s loopback API, kept separate from
 //!   `webui::federation_client`'s browse-page lookups since it's needed by
 //!   git-serving itself, not presentation.
+//! - [`gq_login`]: the logins of `gq auth login --web` under way.
 //! - [`token_permissions`]: what an API token may do, and how the scope names
 //!   it is stored with are read as that.
 //!
@@ -31,6 +32,7 @@ pub mod access;
 pub mod domain;
 pub mod entities;
 pub mod federation_token;
+pub mod gq_login;
 pub mod password;
 mod revoked_tokens;
 pub mod token_permissions;
