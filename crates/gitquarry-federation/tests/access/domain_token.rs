@@ -88,6 +88,29 @@ async fn revoking_a_token_leaves_no_copy_of_its_hash() {
 }
 
 #[tokio::test]
+async fn revoking_a_token_archives_nothing_of_its_owner_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = backend(dir.path());
+    let backend = backend.as_ref();
+    let cipher = cipher();
+    let repos = BTreeSet::from([Uid::from("team/proj".to_string())]);
+    let (token, _secret) = create(backend, &cipher, "alice", "my token", repos, false, None)
+        .await
+        .unwrap()
+        .unwrap();
+    let index = ".conf/index/token-owner/alice/";
+    let entry = format!("{index}{}.json", token.uid);
+    assert!(list_all_keys(backend, index).await.unwrap().contains(&entry));
+
+    assert!(revoke(backend, &cipher, "alice", token.uid.as_str()).await.unwrap());
+
+    let mut left = list_all_keys(backend, index).await.unwrap();
+    // The record that something was deleted, and when.
+    left.retain(|key| !key.contains("/.deleted/"));
+    assert_eq!(left, Vec::<String>::new());
+}
+
+#[tokio::test]
 async fn revoking_a_token_purges_the_copy_an_earlier_revocation_left() {
     let dir = tempfile::tempdir().unwrap();
     let backend = backend(dir.path());

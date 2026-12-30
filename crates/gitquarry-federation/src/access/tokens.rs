@@ -68,8 +68,12 @@ pub(crate) async fn add_owner_index(backend: &dyn Backend, cipher: &Cipher, owne
         .await;
 }
 
+/// Best-effort, as [`add_owner_index`]. No copy of the entry is archived, since
+/// no later revocation would purge it.
 pub(crate) async fn remove_owner_index(backend: &dyn Backend, cipher: &Cipher, owner: &str, token_uid: &Uid) {
-    let _ = owner_index(owner).delete(backend, cipher, token_uid.as_str()).await;
+    let _ = owner_index(owner)
+        .delete_without_archive(backend, cipher, token_uid.as_str())
+        .await;
 }
 
 /// Every [`AccessToken`] `owner` currently owns, via the owner index then a

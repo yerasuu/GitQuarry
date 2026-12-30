@@ -203,6 +203,11 @@ struct StoredToken {
     token_hash: String,
 }
 
+/// The tokens of `owner`, as `gitquarry_federation::access` indexes them.
+fn owner_index(owner: &str) -> Collection {
+    Collection::new_owned(format!("{INDEX_PREFIX}/token-owner/{owner}")).without_history()
+}
+
 impl HashedToken for StoredToken {
     fn hash(&self) -> &str {
         &self.token_hash
@@ -253,7 +258,7 @@ pub async fn revoke_stored_tokens_of(
     owner: &str,
     revoked: &mut Vec<Uid>,
 ) -> anyhow::Result<()> {
-    let by_owner = Collection::new_owned(format!("{INDEX_PREFIX}/token-owner/{owner}")).without_history();
+    let by_owner = owner_index(owner);
     for uid in StoredToken::list_keys(backend).await? {
         let (Some(token), _etag) = StoredToken::get(backend, cipher, &uid).await? else {
             continue;
@@ -274,8 +279,8 @@ pub async fn revoke_stored_tokens_of(
         revoked.push(token.uid.clone());
         // Found again by the archived copy.
         let _ = token.release_token_hash(backend, cipher).await;
-        // Only a listing hint, as in federation itself.
-        let _ = by_owner.delete(backend, cipher, &uid).await;
+        // Only a listing hint, and with no archived copy, as in federation itself.
+        let _ = by_owner.delete_without_archive(backend, cipher, &uid).await;
     }
     Ok(())
 }

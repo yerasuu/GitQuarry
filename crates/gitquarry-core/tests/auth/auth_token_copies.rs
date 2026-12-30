@@ -4,6 +4,7 @@
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::domain::pat::{self, ArchivedTraces, Edit, EditOutcome};
 use gitquarry_core::auth::entities::{Permission, PersonalAccessToken};
+use gitquarry_core::auth::federation_token::revoke_stored_tokens_of;
 use gitquarry_core::backup::replica_mark;
 use gitquarry_core::storage::token_audit::{self, TokenEvent};
 use gitquarry_core::storage::uid::Uid;
@@ -12,7 +13,7 @@ use gitquarry_test_support::undeletable::{Undeletable, refusing_deletes};
 use gitquarry_test_support::{account, git_tokens, namespaces::owned_repo};
 use s3db::{Cas, Collection, Entity};
 use serde_json::json;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 struct Env {
@@ -408,4 +409,25 @@ async fn taking_a_repo_off_a_token_archives_nothing() {
     assert!(left.is_empty(), "{left:?}");
     let keys = env.keys().await;
     assert!(!keys.iter().any(|key| is_index_copy_of(key, &token.uid)), "{keys:?}");
+}
+
+/// Core does it by itself on a server without federation.
+#[tokio::test]
+async fn core_archives_nothing_of_the_owner_index_of_a_federation_token() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path()).await;
+    let repos = BTreeSet::from([env.app.clone()]);
+    let made =
+        gitquarry_federation::domain::token::create(env.backend(), &env.ctx.cipher, "alice", "t", repos, false, None);
+    let (token, _secret) = made.await.unwrap().unwrap();
+    let mut revoked = Vec::new();
+
+    revoke_stored_tokens_of(env.backend(), &env.ctx.cipher, "alice", &mut revoked)
+        .await
+        .unwrap();
+
+    assert_eq!(revoked, [token.uid]);
+    let mut left = env.keys().await;
+    left.retain(|key| key.starts_with(".conf/index/token-owner/") && !key.contains("/.deleted/"));
+    assert!(left.is_empty(), "{left:?}");
 }
