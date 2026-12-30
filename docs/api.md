@@ -238,10 +238,12 @@ had then (see [Editing a token](#editing-a-token)).
 
 When somebody stops being an instance admin, on `/_users` or with `gitquarry user
 admin set NAME off`, every token of theirs with any `admin_*` permission (or the
-older `admin:read` or `admin:write`) is revoked whole, whatever else it could do,
-and each is in the audit log as `pat.revoke`. If one can't be revoked, its `admin_*`
-permissions do nothing, and its owner isn't made an instance admin again until it
-is. Their other tokens stay.
+older `admin:read` or `admin:write`), or with `create_in` `"instance"` (which
+[`repo:admin`](#creating-repos) gives), is revoked whole, whatever else it could do,
+and each is in the audit log as `pat.revoke`. If one can't be revoked, neither
+works meanwhile, and `admin set NAME off` again retries. Those left are revoked
+before their owner is made an instance admin again, except the ones from
+`repo:admin`. Their other tokens stay.
 
 While its owner isn't an instance admin, a token with any `admin_*` permission,
 or with `create_in` `"instance"`, isn't renewed, by itself or by another token:

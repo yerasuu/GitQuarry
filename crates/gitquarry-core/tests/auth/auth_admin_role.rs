@@ -3,15 +3,15 @@
 
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
-use gitquarry_core::auth::domain::pat::{self, Lifetime, Renewal};
+use gitquarry_core::auth::domain::pat::{self, Lifetime};
 use gitquarry_core::auth::domain::user::{self, AdminTokensKept};
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, PersonalAccessToken};
-use gitquarry_core::auth::token_permissions::{Level, Permissions, Subject};
+use gitquarry_core::auth::token_permissions::{CreateIn, Level, Permissions, Subject};
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::undeletable::refusing_deletes;
-use gitquarry_test_support::{account, namespaces::owned_repo, set_admin};
+use gitquarry_test_support::{account, namespaces::owned_repo, set_admin, stored_by_names};
 use s3db::{Collection, Entity};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -26,6 +26,17 @@ fn reads_users_and_code() -> ApiGrant {
     let levels = BTreeMap::from([(Subject::Contents, Level::Read), (Subject::AdminUsers, Level::Read)]);
     Permissions {
         levels,
+        ..Permissions::default()
+    }
+    .into()
+}
+
+fn creates(create_in: CreateIn) -> ApiGrant {
+    let levels = BTreeMap::from([(Subject::RepoCreate, Level::Write)]);
+    Permissions {
+        levels,
+        create_in: Some(create_in),
+        adds_created: true,
         ..Permissions::default()
     }
     .into()
@@ -76,7 +87,19 @@ async fn an_admin_who_stops_being_one_loses_every_token_over_the_instance_and_no
         .unwrap();
     let listed = access::list_tokens_for_owner(ctx.backend().as_ref(), &ctx.cipher, &alice).await;
     assert_eq!(listed.unwrap().len(), 2);
-    let ordinary = made(&ctx, &alice, &app, older(&[ApiScope::RepoAdmin])).await;
+    let anywhere = made(&ctx, &alice, &app, creates(CreateIn::Instance)).await;
+    let by_repo_admin = made(&ctx, &alice, &app, older(&[ApiScope::RepoAdmin])).await;
+    let as_stored_before = made(&ctx, &alice, &app, older(&[ApiScope::RepoAdmin])).await;
+    let backend = ctx.backend();
+    stored_by_names(
+        backend.as_ref(),
+        &ctx.cipher,
+        &as_stored_before.uid,
+        &[ApiScope::RepoAdmin],
+    )
+    .await;
+    let in_own = made(&ctx, &alice, &app, creates(CreateIn::Own)).await;
+    let ordinary = made(&ctx, &alice, &app, older(&[ApiScope::RepoWrite])).await;
     let of_root = made(&ctx, &root, &app, reads_users_and_code()).await;
 
     // Saying again that they are one takes nothing from them.
@@ -86,28 +109,28 @@ async fn an_admin_who_stops_being_one_loses_every_token_over_the_instance_and_no
 
     let (revoked, set) = role(&ctx, "alice", false).await;
     set.unwrap();
-    let gone = [&by_permission, &by_scope, &unlisted];
+    let gone = [
+        &by_permission,
+        &by_scope,
+        &unlisted,
+        &anywhere,
+        &by_repo_admin,
+        &as_stored_before,
+    ];
     assert_eq!(revoked, gone.iter().map(|token| token.uid.clone()).collect());
     assert!(!is_admin(&ctx, "alice").await);
 
     let (revoked, set) = role(&ctx, "alice", false).await;
     set.unwrap();
     assert!(revoked.is_empty() && !is_admin(&ctx, "alice").await, "{revoked:?}");
-    let Renewal::Renewed { change, .. } = pat::renew(&ctx, &ordinary.uid, None).await.unwrap() else {
-        panic!("an ordinary token isn't renewed")
-    };
-    let changes = change.changes();
-    assert!(
-        changes.iter().any(|told| told == "create_in: instance -> none"),
-        "{changes:?}"
-    );
 
     role(&ctx, "alice", true).await.1.unwrap();
     for token in gone {
         assert!(stored(&ctx, token).await.is_none());
     }
-    assert!(stored(&ctx, &ordinary).await.is_some());
-    assert!(stored(&ctx, &of_root).await.is_some());
+    for token in [&in_own, &ordinary, &of_root] {
+        assert!(stored(&ctx, token).await.is_some());
+    }
 }
 
 #[tokio::test]
@@ -137,6 +160,26 @@ async fn nobody_is_an_admin_again_before_the_tokens_left_from_the_last_time_are_
     assert!(stored(&ctx, &token).await.is_none());
 }
 
+/// Releases up to 0.8.0 let everybody's `repo:admin` token say that it creates
+/// anywhere, so having one is no sign of a role taken off.
+#[tokio::test]
+async fn becoming_an_admin_costs_nobody_their_older_repo_admin_token() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+    let alice = account(&ctx, "alice", None).await.uid;
+    let app = owned_repo(&ctx, "alice/app").await.uid;
+    let token = made(&ctx, &alice, &app, older(&[ApiScope::RepoAdmin])).await;
+    stored_by_names(ctx.backend().as_ref(), &ctx.cipher, &token.uid, &[ApiScope::RepoAdmin]).await;
+
+    let (revoked, set) = role(&ctx, "alice", true).await;
+    set.unwrap();
+    assert!(revoked.is_empty(), "{revoked:?}");
+
+    let (revoked, set) = role(&ctx, "alice", false).await;
+    set.unwrap();
+    assert_eq!(revoked, BTreeSet::from([token.uid]));
+}
+
 /// As an earlier version left it, or a request that was making the token while the
 /// role was taken off.
 #[tokio::test]
@@ -147,6 +190,7 @@ async fn a_token_over_the_instance_of_somebody_who_is_no_admin_goes_when_they_be
     let app = owned_repo(&ctx, "alice/app").await.uid;
     set_admin(&ctx, "alice", true).await;
     let token = made(&ctx, &alice, &app, reads_users_and_code()).await;
+    let anywhere = made(&ctx, &alice, &app, creates(CreateIn::Instance)).await;
     set_admin(&ctx, "alice", false).await;
     let damaged = PersonalAccessToken::COLLECTION.key(Uid::new().as_str()).unwrap();
     let put = ctx.backend().put_cas(&damaged, b"not a token".to_vec(), None).await;
@@ -155,7 +199,7 @@ async fn a_token_over_the_instance_of_somebody_who_is_no_admin_goes_when_they_be
     let (revoked, set) = role(&ctx, "alice", true).await;
 
     set.unwrap();
-    assert_eq!(revoked, BTreeSet::from([token.uid.clone()]));
+    assert_eq!(revoked, BTreeSet::from([token.uid.clone(), anywhere.uid.clone()]));
     assert!(is_admin(&ctx, "alice").await);
-    assert!(stored(&ctx, &token).await.is_none());
+    assert!(stored(&ctx, &token).await.is_none() && stored(&ctx, &anywhere).await.is_none());
 }

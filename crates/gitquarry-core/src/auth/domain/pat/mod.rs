@@ -964,10 +964,12 @@ pub async fn revoke(ctx: &AppContext, owner_uid: &Uid, uid: &str, caller_is_admi
         .context(ArchivedTokenKept)
 }
 
-/// Revokes, whole, every token of `owner_uid` with a permission over the instance,
-/// for when they aren't an instance admin: it would do all it says again the day
-/// they were made one. Adds each to `revoked` as it goes, also when it fails.
-/// Whoever asked has to audit them ([`record_revoked`]).
+/// Revokes, whole, every token of `owner_uid` with a permission over the instance or
+/// that creates repos in any namespace, for when they aren't an instance admin: it
+/// would do all it says again the day they were made one. With `promoting`, for when
+/// they are about to be, all but those that `repo:admin` lets create anywhere. Adds
+/// each to `revoked` as it goes, also when it fails. Whoever asked has to audit them
+/// ([`record_revoked`]).
 ///
 /// The archived copies of revoked tokens open nothing, so not purging them now is
 /// only logged: the next revocation retries it.
@@ -978,13 +980,14 @@ pub async fn revoke(ctx: &AppContext, owner_uid: &Uid, uid: &str, caller_is_admi
 pub(in crate::auth) async fn revoke_administering(
     ctx: &AppContext,
     owner_uid: &Uid,
+    promoting: bool,
     revoked: &mut Vec<PersonalAccessToken>,
 ) -> Result<()> {
     let tokens = access::read_every_token_of(ctx.latest_backend().as_ref(), &ctx.cipher, owner_uid).await?;
     let mut kept = None;
     let before = revoked.len();
     for token in tokens {
-        if !token.api.as_ref().is_some_and(ApiGrant::administers_instance) {
+        if !owner::reaches_instance(&token, promoting) {
             continue;
         }
         match delete(ctx, &token).await {

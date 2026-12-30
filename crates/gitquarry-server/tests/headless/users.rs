@@ -8,7 +8,7 @@ use gitquarry_core::auth::domain::pat::{self, Lifetime};
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, User};
 use gitquarry_core::storage::audit;
 use gitquarry_test_support::authenticator::{Authenticator, Key, UP, UV, live_code};
-use gitquarry_test_support::{GpgHome, PASSWORD};
+use gitquarry_test_support::{GpgHome, PASSWORD, namespaces::owned_repo};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// An initialised instance with the account `bob`.
@@ -312,13 +312,25 @@ async fn taking_the_admin_role_off_revokes_the_tokens_over_the_instance() {
     let owner = bob(&instance).await.uid;
     let made = pat::create_api(&ctx, &owner, "agent", BTreeMap::new(), grant, Lifetime::Default).await;
     let token = made.unwrap().unwrap().0.uid;
+    let repo = owned_repo(&ctx, "bob/app").await.uid;
+    let grant = ApiGrant {
+        scopes: BTreeSet::from([ApiScope::RepoAdmin]),
+        ..ApiGrant::default()
+    };
+    let repos = BTreeMap::from([(repo, Permission::Owner)]);
+    let made = pat::create_api(&ctx, &owner, "agent", repos, grant, Lifetime::Default).await;
+    let anywhere = made.unwrap().unwrap().0.uid;
 
-    instance.ok(&["user", "admin", "set", "bob", "off"], "");
+    let out = instance.run(&["user", "admin", "set", "bob", "off"], "");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success() && said.contains("2 token(s)"), "{said}");
     instance.ok(&["user", "admin", "set", "bob", "off"], "");
 
     let ctx = instance.ctx().await;
-    let left = access::get_pat(ctx.backend().as_ref(), &ctx.cipher, token.as_str()).await;
-    assert!(left.unwrap().is_none());
+    for token in [&token, &anywhere] {
+        let left = access::get_pat(ctx.backend().as_ref(), &ctx.cipher, token.as_str()).await;
+        assert!(left.unwrap().is_none());
+    }
     let revoked = audit::list_recent_for(&ctx.backend(), &ctx.cipher, token.as_str())
         .await
         .unwrap();

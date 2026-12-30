@@ -723,16 +723,16 @@ pub async fn set_storage_quota(
 }
 
 /// Context of the error of [`set_admin`] that left tokens with permissions over the
-/// instance to somebody who isn't an instance admin. They do nothing meanwhile, and
-/// [`set_admin`] makes nobody an admin before they are gone.
+/// instance, or that create repos in any namespace, to somebody who isn't an instance
+/// admin. Neither does anything meanwhile.
 #[derive(Debug, Clone, Copy)]
 pub struct AdminTokensKept;
 
 impl std::fmt::Display for AdminTokensKept {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(
-            "the account is no instance admin, but some of its tokens with admin permissions couldn't be revoked: they \
-             do nothing meanwhile, and taking the role off again retries",
+            "the account is no instance admin, but some of its tokens with admin permissions, or that create repos in \
+             any namespace, couldn't be revoked: neither works meanwhile, and taking the role off again retries",
         )
     }
 }
@@ -740,12 +740,15 @@ impl std::fmt::Display for AdminTokensKept {
 /// Makes `username` an instance admin or, with `on` unset, no longer one. Either
 /// can be repeated.
 ///
-/// Whoever stops being one loses their tokens with permissions over the instance
-/// ([`pat::revoke_administering`]), whole, once the role is gone and no other can be
-/// made. Those left by a failure, or by a request that was making one meanwhile, go
+/// Whoever stops being one loses their tokens with permissions over the instance or
+/// that create repos in any namespace ([`pat::revoke_administering`]), whole, once
+/// the role is gone and no other can be made. Those left by a failure, or by a request that was making one meanwhile, go
 /// before the account is an admin again, or it doesn't become one: otherwise they
-/// would work again, forgotten. Adds them all to `revoked`, also when it fails:
-/// whoever asked has to audit them ([`pat::record_revoked`]).
+/// would work again, forgotten. Not so those that only `repo:admin` lets create
+/// anywhere, which somebody who never was an admin may have from an older release:
+/// saying again that the account is no admin revokes them. Adds them all to
+/// `revoked`, also when it fails: whoever asked has to audit them
+/// ([`pat::record_revoked`]).
 ///
 /// # Errors
 ///
@@ -765,7 +768,7 @@ pub async fn set_admin(
         let mut user = user.with_context(|| gitquarry_i18n::shared::auth::user_not_found(locale, username))?;
         if user.is_admin != on {
             if on {
-                pat::revoke_administering(ctx, &user.uid, revoked)
+                pat::revoke_administering(ctx, &user.uid, true, revoked)
                     .await
                     .context(AdminTokensKept)?;
             }
@@ -776,7 +779,7 @@ pub async fn set_admin(
             }
         }
         if !on {
-            pat::revoke_administering(ctx, &user.uid, revoked)
+            pat::revoke_administering(ctx, &user.uid, false, revoked)
                 .await
                 .context(AdminTokensKept)?;
         }

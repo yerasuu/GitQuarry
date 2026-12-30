@@ -8,6 +8,7 @@ use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain;
 use gitquarry_core::auth::domain::pat::{self, Lifetime};
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, User, UserIndexes};
+use gitquarry_core::auth::token_permissions::{CreateIn, Level, Permissions, Subject};
 use gitquarry_core::crypto::CompressionStrategy;
 use gitquarry_core::storage::audit;
 use gitquarry_core::storage::uid::Uid;
@@ -749,22 +750,40 @@ async fn taking_the_admin_role_off_revokes_the_tokens_over_the_instance() {
     carol.post(&app, "/_users", &role("alice", "1")).await;
     assert!(user(&ctx, "alice").await.is_admin);
     let token = admin_token(&ctx, "alice").await;
+    let anywhere = Permissions {
+        levels: BTreeMap::from([(Subject::RepoCreate, Level::Write)]),
+        create_in: Some(CreateIn::Instance),
+        ..Permissions::default()
+    };
+    let alice = user(&ctx, "alice").await.uid;
+    let made = pat::create_api(
+        &ctx,
+        &alice,
+        "maker",
+        BTreeMap::new(),
+        anywhere.into(),
+        Lifetime::Default,
+    )
+    .await;
+    let anywhere = made.unwrap().unwrap().0.uid;
 
     let page = users_page(&app, &carol, "/_users").await;
     assert!(
-        page.contains("their tokens with any admin_* permission are revoked"),
+        page.contains("their tokens with any admin_* permission, or that create repos in any namespace, are revoked"),
         "{page}"
     );
     let page = carol.post(&app, "/_users", &role("alice", "0")).await;
     assert!(page.body.contains("flash-ok"), "{}", page.body);
 
     assert!(!user(&ctx, "alice").await.is_admin);
-    let left = access::get_pat(ctx.backend().as_ref(), &ctx.cipher, token.as_str()).await;
-    assert!(left.unwrap().is_none());
+    for token in [&token, &anywhere] {
+        let left = access::get_pat(ctx.backend().as_ref(), &ctx.cipher, token.as_str()).await;
+        assert!(left.unwrap().is_none());
+    }
     let revoked = audited(&ctx, "pat.revoke").await;
-    assert_eq!(revoked.len(), 1, "{revoked:?}");
-    let (target, detail) = &revoked[0];
-    assert_eq!(target, token.as_str());
+    assert_eq!(revoked.len(), 2, "{revoked:?}");
+    assert!(revoked.iter().any(|(target, _)| target == anywhere.as_str()));
+    let (_, detail) = revoked.iter().find(|(target, _)| target == token.as_str()).unwrap();
     assert!(
         detail.contains(" by=password") && detail.contains("admin_users:read"),
         "{detail}"
