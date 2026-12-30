@@ -53,13 +53,26 @@ impl Env {
     }
 
     async fn token(&self, grant: impl Into<ApiGrant>) -> Token {
+        self.token_for(20, grant).await
+    }
+
+    /// A [`Self::token`] that can widen the others: a token can't widen one that
+    /// lasts longer than itself, and with the same days each, the one made later
+    /// does as soon as the clock's second changes between the two.
+    async fn outliving(&self, grant: impl Into<ApiGrant>) -> Token {
+        self.token_for(21, grant).await
+    }
+
+    async fn token_for(&self, days: u32, grant: impl Into<ApiGrant>) -> Token {
         let repos = BTreeMap::from([(self.app.clone(), Permission::Owner)]);
-        let made = pat::create_api(&self.ctx, &self.alice, "agent", repos, grant.into(), Lifetime::Days(20)).await;
+        let lifetime = Lifetime::Days(days);
+        let made = pat::create_api(&self.ctx, &self.alice, "agent", repos, grant.into(), lifetime).await;
         let (token, secret) = made.unwrap().unwrap();
         Token { uid: token.uid, secret }
     }
 
     /// One with [`everything`], over all of alice's places and not only `app`.
+    /// It lasts as long as [`Self::outliving`], for the same reason.
     async fn giver(&self) -> Token {
         let places = [&self.alice, &self.team.uid].map(|place| (place.clone(), Permission::Owner));
         let reach = Selection {
@@ -67,7 +80,7 @@ impl Env {
             namespaces: BTreeMap::from(places),
         };
         let grant = Some(everything().into());
-        let made = pat::create_over(&self.ctx, &self.alice, "giver", reach, grant, Lifetime::Days(20)).await;
+        let made = pat::create_over(&self.ctx, &self.alice, "giver", reach, grant, Lifetime::Days(21)).await;
         let (token, secret) = made.unwrap().unwrap();
         Token { uid: token.uid, secret }
     }
@@ -409,7 +422,7 @@ async fn a_token_gives_no_permission_or_place_it_does_not_have() {
         groups: listed(&env.team),
         ..Permissions::default()
     };
-    let giver = env.token(giver).await;
+    let giver = env.outliving(giver).await;
     let agent = env
         .token(Permissions {
             levels: BTreeMap::from([(Subject::Contents, Level::Read)]),
@@ -515,7 +528,7 @@ async fn no_edit_gives_what_the_owner_may_not_or_a_ceiling_that_opens_nothing() 
     let env = Env::new(dir.path()).await;
     set_admin(&env.ctx, "alice", true).await;
     let holds = [ApiScope::AccountWrite, ApiScope::AdminWrite, ApiScope::RepoRead];
-    let giver = env.token(scopes(&holds)).await;
+    let giver = env.outliving(scopes(&holds)).await;
     let agent = env.token(scopes(&[ApiScope::RepoRead])).await;
     set_admin(&env.ctx, "alice", false).await;
 
