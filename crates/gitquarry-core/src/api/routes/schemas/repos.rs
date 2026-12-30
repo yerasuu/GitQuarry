@@ -1,5 +1,52 @@
-use super::{enveloped, flag, input, object, page, reference, text, text_or_null};
+use super::{enveloped, flag, input, object, page, reference, text, text_or_null, texts};
 use serde_json::{Value, json};
+
+/// A list of a [`rules`] body: it takes the place of the whole one stored.
+fn names(about: &str) -> Value {
+    json!({ "type": "array", "items": text(), "maxItems": 1000, "description": about })
+}
+
+pub(super) fn rules() -> Vec<(&'static str, Value)> {
+    vec![
+        (
+            "Rules",
+            enveloped(json!({
+                "topics": texts(),
+                "is_template": { "type": "boolean", "description": "Whether new repos can be made from it." },
+                "lfs_max_blob_size": { "type": ["string", "null"], "description": "A push with a larger file outside LFS is refused; `null` for no limit." },
+                "protected_branches": { "type": "array", "items": text(), "description": "Never force-pushed nor deleted, and pushed to by the repo's owners only." },
+                "protected_tags": { "type": "array", "items": text(), "description": "Never moved nor deleted." },
+                "require_signed_commits": { "type": "array", "items": text(), "description": "The branches that take only commits signed with a registered key." },
+                "required_reviewers": { "type": "array", "items": text(), "description": "The usernames that must approve every merge request." },
+            })),
+        ),
+        (
+            "RulesUpdate",
+            input(
+                &[],
+                json!({
+                    "topics": { "type": "array", "items": { "type": "string", "pattern": "^[a-z0-9-]{1,32}$" }, "maxItems": 1000 },
+                    "is_template": flag(),
+                    "lfs_max_blob_size": { "type": "string", "maxLength": 32, "description": "Such as `50M`: a whole number and `B`, `K`, `M` or `G`. `\"\"` takes the limit off." },
+                    "protected_branches": names("Without `refs/heads/`. Each one added is a branch the repo has."),
+                    "protected_tags": names("Without `refs/tags/`. Each one added is a tag the repo has."),
+                    "require_signed_commits": names("Branches, without `refs/heads/`. Each one added is a branch the repo has."),
+                    "required_reviewers": names("Usernames. Each one added has at least reporter on the repo."),
+                }),
+            ),
+        ),
+        ("DefaultBranch", enveloped(json!({ "default_branch": text() }))),
+        (
+            "DefaultBranchUpdate",
+            input(
+                &["default_branch"],
+                json!({
+                    "default_branch": { "type": "string", "minLength": 1, "description": "A branch the repo has, without `refs/heads/`." },
+                }),
+            ),
+        ),
+    ]
+}
 
 pub(super) fn repos() -> Vec<(&'static str, Value)> {
     vec![

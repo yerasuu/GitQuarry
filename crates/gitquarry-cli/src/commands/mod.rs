@@ -13,6 +13,7 @@ pub mod mr;
 pub mod refs;
 pub mod release;
 pub mod repo;
+pub mod rules;
 pub mod search;
 pub mod token;
 mod tracker;
@@ -53,6 +54,7 @@ pub async fn run(cli: Cli, out: Output) -> Result<()> {
         Command::Code(command) => code::run(command, &ctx).await,
         Command::Branch(command) => refs::branch(command, &ctx).await,
         Command::Tag(command) => refs::tag(command, &ctx).await,
+        Command::Rules(command) => rules::run(command, &ctx).await,
         Command::Mr(command) => mr::run(command, &ctx).await,
         Command::Release(command) => release::run(command, &ctx).await,
         Command::Search(args) => search::run(args, &ctx).await,

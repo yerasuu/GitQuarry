@@ -14,19 +14,42 @@ use std::path::Path;
 /// 30 s settings cache staleness (kb #213).
 const MANIFEST_MAX_ATTEMPTS: u32 = 4;
 
+/// [`set_default_branch`] refused because the repo has no such branch. Displays
+/// in the locale of the request it refused.
+#[derive(Debug)]
+pub struct NotABranch {
+    branch: String,
+    locale: gitquarry_i18n::Locale,
+}
+
+impl std::fmt::Display for NotABranch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&gitquarry_i18n::shared::repo::not_a_branch(self.locale, &self.branch))
+    }
+}
+
+impl std::error::Error for NotABranch {}
+
 /// The default branch isn't cosmetic metadata: it's `Manifest::head` (not
 /// `RepoConfig` at all), the same field `mirror::sync_bare_repo_from_s3`
 /// sets a mirror's actual `HEAD` symref from — `git clone`/`ls-remote` over
-/// any transport see the new default too, not just the web UI. `Err` if
-/// `branch` isn't one of the repo's actual branches, or the repo is archived
-/// ([`crate::domain::release::RejectionKind::Archived`]).
+/// any transport see the new default too, not just the web UI.
+///
+/// # Errors
+///
+/// [`NotABranch`], or [`crate::domain::release::RejectionKind::Archived`] if the
+/// repo is archived.
 pub async fn set_default_branch(resolved: &ResolvedRepo, branch: &str, locale: gitquarry_i18n::Locale) -> Result<Cas> {
     require_unarchived(resolved, locale).await?;
     let target = format!("refs/heads/{branch}");
     for attempt in 1..=MANIFEST_MAX_ATTEMPTS {
         let (mut manifest, etag) = resolved.remote.get_manifest_with([&target]).await?;
         if !manifest.refs.contains_key(&target) {
-            bail!("{}", gitquarry_i18n::shared::repo::not_a_branch(locale, branch));
+            return Err(NotABranch {
+                branch: branch.to_string(),
+                locale,
+            }
+            .into());
         }
         manifest.head = Some(target.clone());
         match resolved.remote.store().put_manifest(&manifest, etag.as_deref()).await? {

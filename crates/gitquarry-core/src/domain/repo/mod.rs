@@ -26,6 +26,7 @@ mod owners;
 mod protection;
 mod refs;
 mod rename;
+mod rules;
 mod upkeep;
 
 pub use conf::{
@@ -49,6 +50,7 @@ pub use protection::{
     set_require_signed_commits, set_required_reviewers,
 };
 pub(crate) use refs::delete_branch_at;
-pub use refs::{TagHasRelease, create_tag, delete_branch, delete_tag, set_default_branch};
+pub use refs::{NotABranch, TagHasRelease, create_tag, delete_branch, delete_tag, set_default_branch};
 pub use rename::{MoveOverQuota, MoveUnsettled, NameTrouble, audited_new_name, rename, rename_over};
+pub(crate) use rules::{RulesPatch, checked_rules};
 pub use upkeep::{toggle_star, toggle_watch, update_primary_language, update_search_index};

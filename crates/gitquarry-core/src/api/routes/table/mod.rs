@@ -33,6 +33,7 @@ const PAGE_QUERY: &[Param] = &[LIMIT, CURSOR];
 pub(in crate::api) fn routes() -> Vec<Route> {
     let mut routes = discovery_routes();
     routes.extend(repos::repo_routes());
+    routes.extend(repos::rules_routes());
     routes.extend(repos::code_routes());
     routes.extend(refs::ref_routes());
     routes.extend(merges::merge_routes());

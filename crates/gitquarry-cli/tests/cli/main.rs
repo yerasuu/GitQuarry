@@ -19,6 +19,7 @@ mod proxy;
 mod refs;
 mod release;
 mod repo;
+mod rules;
 mod search;
 mod server;
 mod token;

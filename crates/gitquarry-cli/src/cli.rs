@@ -4,7 +4,7 @@
 
 use crate::client::RepoName;
 use crate::commands::{
-    api, auth, board, code, group, issue, mcp, milestone, mr, refs, release, repo, search, token, user,
+    api, auth, board, code, group, issue, mcp, milestone, mr, refs, release, repo, rules, search, token, user,
 };
 use crate::error::EXIT_CODES_HELP;
 use clap::{Args, Parser, Subcommand};
@@ -89,6 +89,9 @@ pub enum Command {
     /// Create and delete tags
     #[command(subcommand)]
     Tag(refs::TagCommand),
+    /// A repo's rules: default branch, protected branches and tags, signatures, reviewers, LFS limit, topics
+    #[command(subcommand)]
+    Rules(rules::Command),
     /// Merge requests: list, view, create, comment, review, edit, merge
     #[command(subcommand)]
     Mr(mr::Command),

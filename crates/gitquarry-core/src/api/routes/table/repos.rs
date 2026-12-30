@@ -136,6 +136,54 @@ pub(super) fn repo_routes() -> Vec<Route> {
     ]
 }
 
+const UPDATE_RULES: &str = "The fields given, in one write, the rest left as they are; a list takes the place of the \
+whole one. It can take a protection, a required signature or a required reviewer off, as the settings pages can. \
+Each branch, tag or reviewer added has to be one: a branch or tag the repo has, an account that may read its code. \
+An archived repo takes it too. A change landing between this request's read and its write is `edit_conflict`, never \
+overwritten. A token confined to paths in the repo can't.";
+
+const SET_DEFAULT_BRANCH: &str = "The branch a clone checks out and the web UI opens on. It has to be a branch the \
+repo has; an archived repo keeps the one it has (`forbidden`). A token confined to paths in the repo can't.";
+
+pub(super) fn rules_routes() -> Vec<Route> {
+    let maintains = Repo("rules:write", Maintainer);
+    vec![
+        Route::new(
+            "/repos/{uid}/rules",
+            "repo.rules",
+            vec![
+                Op::get("get_rules", repos::view_rules, Answer::json("Rules").etag())
+                    .doc(
+                        "View a repo's rules",
+                        "Its topics, whether it is a template, its LFS limit, and its protected branches and tags, \
+                         required signatures and required reviewers, with an `ETag` that `If-Match` on its `PATCH` \
+                         takes back. A token confined to paths in the repo can't.",
+                    )
+                    .needs(maintains),
+                Op::patch("update_rules", repos::update_rules, Answer::json("Rules").etag())
+                    .doc("Change a repo's rules", UPDATE_RULES)
+                    .needs(maintains)
+                    .body(Body::Json("RulesUpdate"))
+                    .if_match(),
+            ],
+        ),
+        Route::new(
+            "/repos/{uid}/default-branch",
+            "repo.default_branch",
+            vec![
+                Op::patch(
+                    "set_default_branch",
+                    repos::set_default_branch,
+                    Answer::json("DefaultBranch"),
+                )
+                .doc("Change a repo's default branch", SET_DEFAULT_BRANCH)
+                .needs(maintains)
+                .body(Body::Json("DefaultBranchUpdate")),
+            ],
+        ),
+    ]
+}
+
 const COMMIT_DOC: &str = "One commit of `changes` on top of `base_sha`, moved onto `branch` the way a git push \
 moves it: the same compare-and-swap, quota, `require_signed_commits` and `lfs_max_blob_size` checks, and a \
 `push` webhook event. Never on the default branch or a protected one, whatever the token's permission: \
