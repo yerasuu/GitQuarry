@@ -90,13 +90,13 @@ pub async fn get(backend: &dyn Backend, cipher: &Cipher, token_uid: &Uid, name: 
 }
 
 /// Best-effort: an entry left behind belongs to a token uid that is never
-/// reused, so nothing can read it again.
+/// reused, so nothing can read it again. For the same reason no copy is archived.
 pub async fn clear(backend: &dyn Backend, cipher: &Cipher, token_uid: &Uid) {
     let index = events(token_uid);
     let Ok(names) = index.list_names(backend).await else {
         return;
     };
     for name in names {
-        let _ = index.delete(backend, cipher, &name).await;
+        let _ = index.delete_without_archive(backend, cipher, &name).await;
     }
 }

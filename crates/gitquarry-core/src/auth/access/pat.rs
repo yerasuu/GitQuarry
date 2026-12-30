@@ -72,9 +72,12 @@ pub(crate) fn owner_index_op(owner_uid: &Uid, token_uid: &Uid) -> Result<TxnOp> 
 }
 
 /// Best-effort: an entry left behind names a token that no longer exists, which
-/// whoever reads the index passes over.
+/// whoever reads the index passes over. No copy of it is archived, since nothing
+/// would ever purge one.
 pub(crate) async fn remove_owner_index(backend: &dyn Backend, cipher: &Cipher, owner_uid: &Uid, token_uid: &Uid) {
-    let _ = owner_index(owner_uid).delete(backend, cipher, token_uid.as_str()).await;
+    let _ = owner_index(owner_uid)
+        .delete_without_archive(backend, cipher, token_uid.as_str())
+        .await;
 }
 
 /// One entry per repo an API token created or forked, keyed by the token's
@@ -152,15 +155,15 @@ pub(crate) async fn forget_created_repo(
     Ok(())
 }
 
-/// Best-effort, as [`remove_owner_index`]: an entry left behind names a
-/// token that no longer resolves.
+/// Best-effort and with no archived copy, as [`remove_owner_index`]: an entry
+/// left behind names a token that no longer resolves.
 pub(crate) async fn clear_created_repos(backend: &dyn Backend, cipher: &Cipher, token_uid: &Uid) {
     let index = created_index(token_uid);
     let Ok(names) = index.list_names(backend).await else {
         return;
     };
     for name in names {
-        let _ = index.delete(backend, cipher, &name).await;
+        let _ = index.delete_without_archive(backend, cipher, &name).await;
     }
 }
 
