@@ -89,6 +89,10 @@ icu_normalizer = { version = "2.4.0", default-features = false, features = ["com
 # with no libdbus or OpenSSL to link, the macOS Keychain, or Windows'
 # Credential Manager.
 keyring = { version = "4.2.0", default-features = false, features = ["v1"] }
+# The library under `keyring`, which doesn't let a caller choose how long and
+# where Windows keeps a credential. Its major version has to be the one
+# `keyring` uses: both share the store that `keyring` opens.
+keyring-core = "1.1.1"
 lru = "0.19.2"
 maud = "0.28.0"
 openidconnect = { version = "4.1.0", features = ["reqwest"] }

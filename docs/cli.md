@@ -105,7 +105,11 @@ On Windows the token is only ever kept in Credential Manager: `gq` can't check
 there who else can read a file. `auto` fails instead of falling back to the
 hosts file, and a token found in that file is refused until you log in again
 (revoke it if others could read it). Where Credential Manager is out of reach,
-as in some remote sessions, set `GQ_TOKEN`.
+as in some remote sessions, set `GQ_TOKEN`. The credential stays on that
+computer: it doesn't follow a roaming profile to others of the domain, so log in
+on each one. One that an earlier development build of `gq` let roam is made
+local the first time it is used; copies already made elsewhere are out of reach,
+so revoke that token if that matters.
 
 The keyring is the Secret Service on Linux (GNOME Keyring, KWallet, KeePassXC),
 the Keychain on macOS and Credential Manager on Windows. Servers and CI rarely

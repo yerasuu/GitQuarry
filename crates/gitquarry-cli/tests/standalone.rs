@@ -158,3 +158,154 @@ mod windows_keeps_tokens_out_of_the_hosts_file {
         assert!(!home.path().join("config").exists());
     }
 }
+
+/// Against the real Credential Manager. Each credential is named after a
+/// temporary hosts file, so the developer's own are never touched.
+#[cfg(windows)]
+mod windows_credentials_stay_on_this_machine {
+    use super::*;
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    use std::process::Stdio;
+
+    /// Deletes the credential also when the test fails.
+    struct Credential(keyring::Entry);
+
+    impl Credential {
+        /// The one `gq` uses for `host` with its configuration under `home`,
+        /// opened with the library's default persistence.
+        fn of(home: &Path, host: &str) -> Credential {
+            let hosts_file = home.join("config").join("gq").join("hosts.toml");
+            let name = format!("{host} ({})", hosts_file.display());
+            Credential(keyring::Entry::new("gq", &name).unwrap())
+        }
+
+        fn persistence(&self) -> String {
+            self.0.inner.get_attributes().unwrap()["persistence"].clone()
+        }
+    }
+
+    impl Drop for Credential {
+        fn drop(&mut self) {
+            let _ = self.0.delete_credential();
+        }
+    }
+
+    /// A server that answers every request as `/whoami` would for `token`,
+    /// and 401 when it is sent any other.
+    fn whoami_server(token: &'static str) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let authorized = BufReader::new(&stream)
+                    .lines()
+                    .map(|line| line.unwrap())
+                    .take_while(|line| !line.is_empty())
+                    .filter(|line| line.contains(token))
+                    .count()
+                    > 0;
+                let (status, body) = if authorized {
+                    ("200 OK", r#"{"user":{"username":"alice"},"token":{}}"#)
+                } else {
+                    ("401 Unauthorized", "{}")
+                };
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        url
+    }
+
+    fn login(home: &Path, host: &str, token: &str) -> Output {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_gq"))
+            .args(["auth", "login", "--host", host, "--with-token", "--json"])
+            .env_clear()
+            .env("XDG_CONFIG_HOME", home.join("config"))
+            .envs(std::env::var_os("SystemRoot").map(|root| ("SystemRoot", root)))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(token.as_bytes()).unwrap();
+        child.wait_with_output().unwrap()
+    }
+
+    /// The hosts file a login that stored its token as `credential` left.
+    fn write_hosts(home: &Path, host: &str) {
+        let dir = home.join("config").join("gq");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("hosts.toml"),
+            format!("default = \"{host}\"\n\n[hosts.\"{host}\"]\nstore = \"keyring\"\n"),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn login_stores_one_that_does_not_roam_and_logout_deletes_it() {
+        let home = tempfile::tempdir().unwrap();
+        let host = whoami_server("gqpat_new");
+        let credential = Credential::of(home.path(), &host);
+
+        let out = login(home.path(), &host, "gqpat_new");
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(credential.persistence(), "Local");
+        let out = gq(home.path(), &["auth", "status", "--json"]);
+        assert!(out.status.success(), "{out:?}");
+
+        let out = gq(home.path(), &["auth", "logout", "--json"]);
+        assert!(out.status.success(), "{out:?}");
+        assert!(matches!(credential.0.get_password(), Err(keyring::Error::NoEntry)));
+    }
+
+    #[test]
+    fn reading_a_roaming_one_uses_it_and_makes_it_local() {
+        let home = tempfile::tempdir().unwrap();
+        let host = whoami_server("gqpat_old");
+        write_hosts(home.path(), &host);
+        let credential = Credential::of(home.path(), &host);
+        credential.0.set_password("gqpat_old").unwrap();
+        assert_eq!(credential.persistence(), "Enterprise");
+
+        for _ in 0..2 {
+            let out = gq(home.path(), &["auth", "status", "--json"]);
+            assert!(out.status.success(), "{out:?}");
+            assert_eq!(credential.persistence(), "Local");
+            assert_eq!(credential.0.get_password().unwrap(), "gqpat_old");
+        }
+    }
+
+    #[test]
+    fn login_replaces_a_roaming_one() {
+        let home = tempfile::tempdir().unwrap();
+        let host = whoami_server("gqpat_new");
+        write_hosts(home.path(), &host);
+        let credential = Credential::of(home.path(), &host);
+        credential.0.set_password("gqpat_old").unwrap();
+
+        let out = login(home.path(), &host, "gqpat_new");
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(credential.persistence(), "Local");
+        assert_eq!(credential.0.get_password().unwrap(), "gqpat_new");
+    }
+
+    #[test]
+    fn logout_deletes_a_roaming_one() {
+        let home = tempfile::tempdir().unwrap();
+        let host = "https://one.example";
+        write_hosts(home.path(), host);
+        let credential = Credential::of(home.path(), host);
+        credential.0.set_password("gqpat_old").unwrap();
+
+        let out = gq(home.path(), &["auth", "logout", "--json"]);
+        assert!(out.status.success(), "{out:?}");
+        assert!(matches!(credential.0.get_password(), Err(keyring::Error::NoEntry)));
+    }
+}
