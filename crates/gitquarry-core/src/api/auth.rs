@@ -280,40 +280,23 @@ impl ApiPrincipal {
 
     /// Whether the token opens `path` in `repo_uid`, as [`Self::require_path`]
     /// asks; never for one that isn't a tree path.
-    async fn opens_path(&self, ctx: &AppContext, repo_uid: &Uid, path: &str) -> Result<bool> {
-        let Some(grant) = self.token.api.as_ref() else {
-            return Ok(false);
-        };
-        if validate::validate_tree_path(path).is_err() {
-            return Ok(false);
-        }
-        let Some(allowed) = grant.paths.get(repo_uid) else {
-            return Ok(true);
-        };
-        if allowed.iter().any(|prefix| path_covers(prefix, path)) {
-            return Ok(true);
-        }
-        let place = access::token_place_ceiling(ctx.backend().as_ref(), &ctx.cipher, &self.token, repo_uid).await?;
-        Ok(place.is_some())
+    fn opens_path(&self, repo_uid: &Uid, path: &str) -> bool {
+        self.token.api.is_some()
+            && validate::validate_tree_path(path).is_ok()
+            && self
+                .confined_to(repo_uid)
+                .is_none_or(|allowed| allowed.iter().any(|prefix| path_covers(prefix, path)))
     }
 
-    /// The paths of `repo_uid` the token is confined to right now; `None` when it
-    /// opens all of the repo, or none of it.
-    ///
-    /// # Errors
-    ///
-    /// Storage failures reading where the repo is.
-    pub async fn confined_to(&self, ctx: &AppContext, repo_uid: &Uid) -> Result<Option<&BTreeSet<String>>> {
-        let paths = self.token.api.as_ref().and_then(|grant| grant.paths.get(repo_uid));
-        Ok(match paths {
-            Some(_) if self.opens_path(ctx, repo_uid, "").await? => None,
-            paths => paths,
-        })
+    /// The paths of `repo_uid` the token is confined to, wherever the repo is now;
+    /// `None` when it opens all of the repo, or none of it.
+    pub fn confined_to(&self, repo_uid: &Uid) -> Option<&BTreeSet<String>> {
+        self.token.api.as_ref().and_then(|grant| grant.paths.get(repo_uid))
     }
 
     /// Checks that `path` (a tree path in `repo_uid`, `""` for the root) is
-    /// inside the token's path list for that repo, if it has one and no place of
-    /// the token's holds the repo, which opens all of it. A listed
+    /// inside the token's path list for that repo, if it has one, also when a
+    /// place of the token's holds the repo. A listed
     /// path covers itself and everything under it, matched by whole
     /// segments: `src/api` covers `src/api/v1.rs`, never `src/apis`. With a
     /// list, the root is outside it, since listing it would show the names
@@ -322,12 +305,10 @@ impl ApiPrincipal {
     /// # Errors
     ///
     /// `invalid_parameter` for a path `validate::validate_tree_path`
-    /// rejects; `forbidden` for a path outside the list; `internal` on storage
-    /// failures.
-    pub async fn require_path(&self, ctx: &AppContext, repo_uid: &Uid, path: &str) -> Result<(), ApiError> {
+    /// rejects; `forbidden` for a path outside the list.
+    pub fn require_path(&self, repo_uid: &Uid, path: &str) -> Result<(), ApiError> {
         validate::validate_tree_path(path).map_err(|e| ApiError::new(ErrorCode::InvalidParameter, e.to_string()))?;
-        let inside = self.opens_path(ctx, repo_uid, path).await;
-        if inside.map_err(|e| ApiError::internal(&e))? {
+        if self.opens_path(repo_uid, path) {
             Ok(())
         } else {
             Err(ApiError::new(
@@ -343,11 +324,9 @@ impl ApiPrincipal {
     ///
     /// # Errors
     ///
-    /// `forbidden` for a token confined to paths there, `internal` on storage
-    /// failures.
-    pub async fn require_whole_repo(&self, ctx: &AppContext, repo_uid: &Uid, spans: &str) -> Result<(), ApiError> {
-        let whole = self.opens_path(ctx, repo_uid, "").await;
-        if whole.map_err(|e| ApiError::internal(&e))? {
+    /// `forbidden` for a token confined to paths there.
+    pub fn require_whole_repo(&self, repo_uid: &Uid, spans: &str) -> Result<(), ApiError> {
+        if self.opens_path(repo_uid, "") {
             return Ok(());
         }
         Err(ApiError::new(
@@ -490,7 +469,7 @@ impl ApiPrincipal {
             return Err(AccessLost::Permission.into());
         }
         for path in paths {
-            if !principal.opens_path(ctx, uid, path).await? {
+            if !principal.opens_path(uid, path) {
                 return Err(AccessLost::Permission.into());
             }
         }

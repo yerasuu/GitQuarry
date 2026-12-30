@@ -246,7 +246,7 @@ async fn a_path_outside_the_list_is_a_403() {
     let alice = principal(&ctx, &secret).await.unwrap();
 
     for inside in ["services/api", "services/api/main.rs", "services/api/v1/x.rs"] {
-        assert!(alice.require_path(&ctx, &mono, inside).await.is_ok(), "{inside}");
+        assert!(alice.require_path(&mono, inside).is_ok(), "{inside}");
     }
     for outside in [
         "",
@@ -255,7 +255,7 @@ async fn a_path_outside_the_list_is_a_403() {
         "services/apix/main.rs",
         "web/index.html",
     ] {
-        let err = alice.require_path(&ctx, &mono, outside).await.unwrap_err();
+        let err = alice.require_path(&mono, outside).unwrap_err();
         assert_eq!(err.code(), ErrorCode::Forbidden, "{outside}");
         assert_eq!(err.code().status(), StatusCode::FORBIDDEN, "{outside}");
     }
@@ -265,12 +265,12 @@ async fn a_path_outside_the_list_is_a_403() {
         "services//api",
         "services/api\n",
     ] {
-        let err = alice.require_path(&ctx, &mono, invalid).await.unwrap_err();
+        let err = alice.require_path(&mono, invalid).unwrap_err();
         assert_eq!(err.code(), ErrorCode::InvalidParameter, "{invalid:?}");
     }
     // A repo without a list is open in full.
-    assert!(alice.require_path(&ctx, &open, "").await.is_ok());
-    assert!(alice.require_path(&ctx, &open, "web/index.html").await.is_ok());
+    assert!(alice.require_path(&open, "").is_ok());
+    assert!(alice.require_path(&open, "web/index.html").is_ok());
 }
 
 #[tokio::test]

@@ -254,9 +254,7 @@ pub(in crate::api) async fn fork(
 ) -> Result<Response, ApiError> {
     let (source, _) = repo(&ctx, &principal, Area::Contents, uid, Operation::Read).await?;
     // The copy would hand the token the subtrees it is kept out of.
-    principal
-        .require_whole_repo(&ctx, &source.resolved.uid, "a fork spans")
-        .await?;
+    principal.require_whole_repo(&source.resolved.uid, "a fork spans")?;
     if !principal.may(Subject::Fork, Level::Write) {
         return Err(
             ApiError::new(ErrorCode::Forbidden, "forking a repo needs the `fork:write` permission")
@@ -453,9 +451,7 @@ pub(in crate::api) async fn update(
 ) -> Result<Response, ApiError> {
     let (target, permission) = repo(&ctx, &principal, Area::Repo, uid, Operation::Admin).await?;
     // They could open to anyone the subtrees the token is kept out of.
-    principal
-        .require_whole_repo(&ctx, &target.resolved.uid, "a change of its settings spans")
-        .await?;
+    principal.require_whole_repo(&target.resolved.uid, "a change of its settings spans")?;
     let (ctx, principal, headers) = (&ctx, &principal, &headers);
     let response = write
         .run(ctx, principal, |mode, body| async move {

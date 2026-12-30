@@ -128,7 +128,8 @@ impl Edited {
     }
 
     /// Whether whoever holds the secret gets anything they didn't have: a
-    /// scope, a repo, a namespace, a higher ceiling, a path, or more time. Going
+    /// scope, a repo, a namespace, a higher ceiling, a path, or more time. So may
+    /// a repo taken off with its path list, in a token with a namespace. Going
     /// from a group to one inside it counts too, which takes reading them to tell.
     pub fn widens(&self) -> bool {
         self.widens_reach() || lasts_longer(self.after.expires_at.as_deref(), self.before.expires_at.as_deref())
@@ -191,7 +192,7 @@ fn scopes(token: &PersonalAccessToken) -> String {
 }
 
 /// `None` when the whole repo is open to the token.
-fn paths<'a>(token: &'a PersonalAccessToken, repo: &Uid) -> Option<&'a BTreeSet<String>> {
+pub(super) fn paths<'a>(token: &'a PersonalAccessToken, repo: &Uid) -> Option<&'a BTreeSet<String>> {
     token.api.as_ref().and_then(|grant| grant.paths.get(repo))
 }
 
@@ -242,6 +243,10 @@ pub(crate) fn path_covers(prefix: &str, path: &str) -> bool {
 /// even one that is in it now, since `inner` would keep the repo once it left the
 /// group and `outer` wouldn't. Nor does it cover a group inside it here, which
 /// takes reading the groups: [`covers_with_groups`] does.
+///
+/// A repo `outer` is confined to paths of has to be named by an `inner` with any
+/// namespace: one that holds the repo, now or once it is moved, opens all of it to
+/// a token that doesn't.
 pub fn covers(outer: &PersonalAccessToken, inner: &PersonalAccessToken) -> bool {
     let within = |(namespace, ceiling)| outer.namespaces.get(namespace) >= Some(ceiling);
     let permitted = match (&outer.api, &inner.api) {
@@ -254,9 +259,7 @@ pub fn covers(outer: &PersonalAccessToken, inner: &PersonalAccessToken) -> bool 
 /// [`covers`], with a group covering those inside it, at whatever depth: for one
 /// token to renew another or give it more. The ceiling that counts over a group is
 /// that of the closest one `outer` names. The places a permission on groups, on
-/// packages or on making repos is held over go by the same rule. A repo `outer`
-/// names for some paths, and has as one of a group as well, counts at what the
-/// group leaves it there.
+/// packages or on making repos is held over go by the same rule.
 ///
 /// # Errors
 ///
@@ -270,8 +273,7 @@ pub async fn covers_with_groups(
         && covers_within(ctx, outer, inner, |grant| grant.groups.clone()).await?
         && covers_within(ctx, outer, inner, |grant| grant.packages_in.clone()).await?
         && covers_creation(ctx, outer, inner).await?
-        && places::covered(ctx, outer, inner).await?
-        && !places::exceeds_place(ctx, outer, inner).await?)
+        && places::covered(ctx, outer, inner).await?)
 }
 
 /// Whether each of the places `held` gives of `inner` is one of those it gives of
@@ -330,6 +332,11 @@ fn covers_but_groups(outer: &PersonalAccessToken, inner: &PersonalAccessToken) -
 }
 
 fn covers_repos(outer: &PersonalAccessToken, inner: &PersonalAccessToken) -> bool {
+    let mut confined = outer.api.iter().flat_map(|grant| grant.paths.keys());
+    let keeps_confined = inner.namespaces.is_empty() || confined.all(|repo| inner.scopes.contains_key(repo));
+    if !keeps_confined {
+        return false;
+    }
     inner.scopes.iter().all(|(repo, ceiling)| {
         let within = outer.scopes.get(repo).is_some_and(|most| most >= ceiling);
         within
@@ -545,13 +552,6 @@ impl fmt::Display for TokenRefusal {
 
 impl std::error::Error for TokenRefusal {}
 
-/// Whether dropping a place gives the token back a higher ceiling it has on some
-/// paths of a repo there, which the place kept from it.
-async fn uncovers_paths(ctx: &AppContext, edited: &Edited) -> Result<bool> {
-    let Edited { before, after } = edited;
-    Ok(before.namespaces != after.namespaces && places::exceeds_place(ctx, before, after).await?)
-}
-
 /// Why `caller` may not do to the token what `edited` does, if it may not.
 async fn token_refusal(
     ctx: &AppContext,
@@ -563,8 +563,7 @@ async fn token_refusal(
     // Not left to `covers`: `caller` was read before the token was, which may
     // have been narrowed in between.
     if caller.uid == after.uid {
-        let gains = widens || uncovers_paths(ctx, edited).await?;
-        return Ok(gains.then_some(TokenRefusal::Itself));
+        return Ok(widens.then_some(TokenRefusal::Itself));
     }
     let own = caller.owner_uid == after.owner_uid;
     if widens && !own {
@@ -664,7 +663,7 @@ pub async fn preview_edit(
         Err(refused) => return Ok(EditOutcome::Refused(refused)),
     };
     match widening {
-        Widening::Refused if edited.widens() || uncovers_paths(ctx, &edited).await? => {
+        Widening::Refused if edited.widens() => {
             return Ok(EditOutcome::Widens(edited));
         }
         Widening::Refused | Widening::Confirmed => {}

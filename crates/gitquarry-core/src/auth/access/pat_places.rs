@@ -23,8 +23,8 @@ use anyhow::Result;
 /// permissions and the owner's own access cap it further.
 ///
 /// A repo the token names and that is also in a place of its has the higher of
-/// the two ceilings, unless the token is confined to paths there: then the place
-/// decides alone, as nothing keeps the higher ceiling to those paths.
+/// the two ceilings, unless the token is confined to paths there: then it is as
+/// if no place held the repo, or moving it into one would open all of it.
 ///
 /// # Errors
 ///
@@ -36,16 +36,19 @@ pub async fn token_ceiling(
     repo_uid: &Uid,
 ) -> Result<Option<Permission>> {
     let named = token.scopes.get(repo_uid).copied();
-    let place = token_place_ceiling(backend, cipher, token, repo_uid).await?;
     let confined = token
         .api
         .as_ref()
         .is_some_and(|grant| grant.paths.contains_key(repo_uid));
-    Ok(if confined { place.or(named) } else { named.max(place) })
+    if confined {
+        return Ok(named);
+    }
+    Ok(named.max(token_place_ceiling(backend, cipher, token, repo_uid).await?))
 }
 
-/// The part of [`token_ceiling`] that the places of `token` give, which is
-/// always on the whole repo.
+/// The ceiling the places of `token` have over the repo `repo_uid`. Being of all
+/// of it, it doesn't count where the token is confined to paths, which
+/// [`token_ceiling`] sees to.
 ///
 /// # Errors
 ///

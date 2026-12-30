@@ -290,9 +290,10 @@ follows is how a token that has one behaves.
 - If a place holds another that the token also covers, the closest one's ceiling
   counts, and it can't be the lower.
 - A repo that is both named and in a place has the higher ceiling of the two. One
-  named for some paths can't be in a place of the same token. If it is moved into
-  one later, the place decides: the whole repo, at the place's ceiling, until it
-  leaves.
+  named for some paths can't be in a place of the same token when they are given.
+  If it is moved into one later, the token keeps to those paths, at the repo's own
+  ceiling: the place adds nothing there. Taking such a repo off a token that covers
+  any place counts as giving it more, since the place may open all of it.
 
 ### Packages
 

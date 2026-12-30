@@ -130,17 +130,13 @@ pub(super) async fn handler(
         } else {
             (None, None, None)
         };
-        let paths = principal
-            .confined_to(&ctx, repo_uid)
-            .await
-            .map_err(|e| ApiError::internal(&e))?;
         items.push(NamedRepo {
             repo_uid: repo_uid.clone(),
             repo,
             ceiling,
             permission,
             tracker_permission,
-            paths,
+            paths: principal.confined_to(repo_uid),
         });
     }
     let next_cursor = match (remaining.next(), items.last()) {

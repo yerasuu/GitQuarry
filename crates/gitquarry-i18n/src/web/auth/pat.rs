@@ -534,8 +534,8 @@ msg!(path_repo_not_named() {
     Locale::En => "paths: a line names a repo the token does not. Add it to the repositories field as owner/repo:permission.",
 });
 msg!(path_repo_in_place() {
-    Locale::Es => "rutas: el token llega a un grupo o espacio personal entero que contiene ese repositorio, así que una lista de rutas no lo limitaría. Quita la línea.",
-    Locale::En => "paths: the token reaches a whole group or personal namespace holding that repo, so a path list would not confine it. Remove the line.",
+    Locale::Es => "rutas: el token llega a un grupo o espacio personal entero que contiene ese repositorio, y no se le puede dar además una lista de rutas suya. Quita la línea.",
+    Locale::En => "paths: the token reaches a whole group or personal namespace holding that repo, and can't be given a path list for it as well. Remove the line.",
 });
 msg!(create_namespace_not_owned(name: &str) {
     Locale::Es => "crear repositorios: no eres owner de ningún espacio llamado «{name}».",

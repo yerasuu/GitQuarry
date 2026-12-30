@@ -111,7 +111,8 @@ pub enum GrantError {
     RepoCeiling,
     /// A group with a lower ceiling than one it is inside.
     LowerInside,
-    /// A path list for a repo in a place of the token's, which opens all of it.
+    /// A path list for a repo in a place of the token's, which reads as if it
+    /// reached all of it.
     PathRepoInPlace,
     /// Making repos, and nowhere to make them.
     NoPlaceToCreate,
@@ -144,7 +145,7 @@ impl fmt::Display for GrantError {
             ),
             GrantError::PathRepoInPlace => write!(
                 f,
-                "a path list can't confine the token in a repo of a group or namespace it names, which opens it whole"
+                "a path list can't be given for a repo in a group or namespace the token names"
             ),
             GrantError::NoPlaceToCreate => {
                 write!(f, "a token that makes repos needs at least one place to make them in")

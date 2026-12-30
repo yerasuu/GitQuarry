@@ -304,9 +304,7 @@ pub(super) async fn search(
     if let Some(raw) = query.repo.as_deref() {
         let (target, permission) = repo(&ctx, &principal, scan.area(), RepoUid::parse(raw), Operation::Read).await?;
         if scan.spans_tree() {
-            principal
-                .require_whole_repo(&ctx, &target.resolved.uid, "its merge requests and commits span")
-                .await?;
+            principal.require_whole_repo(&target.resolved.uid, "its merge requests and commits span")?;
         }
         let uid = target.resolved.uid.clone();
         let found = hits(&ctx, &headers, &query, scan, target, permission).await?;
@@ -397,11 +395,8 @@ async fn readable_hits(
         Err(e) if matches!(e.code(), ErrorCode::NotFound | ErrorCode::Forbidden) => return Ok(all(Vec::new())),
         Err(e) => return Err(e),
     };
-    if scan.spans_tree() {
-        let confined = principal.confined_to(ctx, uid).await;
-        if confined.map_err(|e| ApiError::internal(&e))?.is_some() {
-            return Ok(all(Vec::new()));
-        }
+    if scan.spans_tree() && principal.confined_to(uid).is_some() {
+        return Ok(all(Vec::new()));
     }
     hits(ctx, headers, query, scan, target, permission).await
 }

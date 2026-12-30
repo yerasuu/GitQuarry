@@ -234,48 +234,92 @@ async fn a_token_gives_another_only_places_inside_its_own() {
     );
 }
 
-/// The repo was moved into the group after: until it leaves, the group decides,
-/// so what the paths had above it is nobody's to give or take back.
+/// Without the entry that confines it, the place would open the whole repo, now or
+/// once it is moved there.
 #[tokio::test]
-async fn paths_a_place_took_over_are_not_given_on() {
+async fn a_token_confined_to_paths_gives_no_place_that_would_open_the_rest() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = gitquarry_test_support::ctx(dir.path());
     let alice = account(&ctx, "alice", None).await.uid;
     let team = group_of(&ctx, &alice, "team", None).await;
-    let other = group_of(&ctx, &alice, "other", None).await;
     let app = owned_repo(&ctx, "alice/app").await;
-    let places = [(&team.uid, Reporter), (&other.uid, Reporter)];
-    let grant = || Some(confined(&app.uid, &["src"]));
-    let target = made(&ctx, &alice, &[(&app.uid, Reporter)], &[], grant()).await.unwrap();
-    // Last, so that it lasts as long.
-    let giver = made(&ctx, &alice, &[(&app.uid, Developer)], &places, grant())
+    let other = owned_repo(&ctx, "alice/other").await;
+    let place = [(&team.uid, Reporter)];
+    let grant = |paths: &[&str]| Some(confined(&app.uid, paths));
+    let plain = ApiGrant {
+        paths: BTreeMap::new(),
+        ..confined(&app.uid, &[])
+    };
+    let repos = [(&app.uid, Developer), (&other.uid, Reporter)];
+    let unconfined = made(&ctx, &alice, &[(&other.uid, Reporter)], &place, Some(plain))
         .await
         .unwrap();
-    let raise = Edit {
-        repos: Some(ceilings(&[(&app.uid, Developer)])),
+    let narrower = made(&ctx, &alice, &repos[..1], &place, grant(&["src/api"]))
+        .await
+        .unwrap();
+    // Last, so that it lasts as long.
+    let giver = made(&ctx, &alice, &repos, &place, grant(&["src"])).await.unwrap();
+    let without_app = Edit {
+        repos: Some(ceilings(&[(&other.uid, Reporter)])),
         ..Edit::default()
     };
-    move_repo(&ctx, &app, "alice/app", "team/app").await;
+    let rename = Edit {
+        label: Some("renamed".to_string()),
+        ..Edit::default()
+    };
 
-    let outcome = edit(&ctx, &target, &raise, Widening::ByToken(&giver)).await;
-    assert!(
-        matches!(outcome, EditOutcome::Denied(TokenRefusal::Reach)),
-        "{outcome:?}"
-    );
-    let drop_team = to_places(&[(&other.uid, Reporter)]);
-    let outcome = edit(&ctx, &giver, &drop_team, Widening::ByToken(&giver)).await;
+    for moved in [false, true] {
+        if moved {
+            move_repo(&ctx, &app, "alice/app", "team/app").await;
+        }
+        let outcome = edit(&ctx, &giver, &without_app, Widening::ByToken(&giver)).await;
+        assert!(
+            matches!(outcome, EditOutcome::Denied(TokenRefusal::Itself)),
+            "{moved}: {outcome:?}"
+        );
+        let outcome = edit(&ctx, &giver, &without_app, Widening::Refused).await;
+        assert!(matches!(outcome, EditOutcome::Widens(_)), "{moved}: {outcome:?}");
+        assert!(!pat::covers_with_groups(&ctx, &giver, &unconfined).await.unwrap());
+        assert!(pat::covers_with_groups(&ctx, &giver, &narrower).await.unwrap());
+        let outcome = edit(&ctx, &unconfined, &rename, Widening::ByToken(&giver)).await;
+        assert!(
+            matches!(outcome, EditOutcome::Denied(TokenRefusal::Uncovered)),
+            "{moved}: {outcome:?}"
+        );
+    }
+
+    // With no place left, nothing opens the rest.
+    let nowhere = Edit {
+        namespaces: Some(BTreeMap::new()),
+        ..without_app
+    };
+    let outcome = edit(&ctx, &giver, &nowhere, Widening::ByToken(&giver)).await;
+    assert!(matches!(outcome, EditOutcome::Edited(_)), "{outcome:?}");
+}
+
+#[tokio::test]
+async fn the_paths_of_a_repo_moved_into_a_place_can_still_be_narrowed() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+    let alice = account(&ctx, "alice", None).await.uid;
+    let team = group_of(&ctx, &alice, "team", None).await;
+    let app = owned_repo(&ctx, "alice/app").await;
+    let place = [(&team.uid, Reporter)];
+    let grant = Some(confined(&app.uid, &["src"]));
+    let token = made(&ctx, &alice, &[(&app.uid, Developer)], &place, grant)
+        .await
+        .unwrap();
+    move_repo(&ctx, &app, "alice/app", "team/app").await;
+    let to_paths = |paths: &[&str]| Edit {
+        paths: confined(&app.uid, paths).paths,
+        ..Edit::default()
+    };
+
+    let outcome = edit(&ctx, &token, &to_paths(&["src/api"]), Widening::ByToken(&token)).await;
+    assert!(matches!(outcome, EditOutcome::Edited(_)), "{outcome:?}");
+    let outcome = edit(&ctx, &token, &to_paths(&["src"]), Widening::ByToken(&token)).await;
     assert!(
         matches!(outcome, EditOutcome::Denied(TokenRefusal::Itself)),
         "{outcome:?}"
     );
-    let outcome = edit(&ctx, &giver, &drop_team, Widening::Refused).await;
-    assert!(matches!(outcome, EditOutcome::Widens(_)), "{outcome:?}");
-
-    let drop_other = to_places(&[(&team.uid, Reporter)]);
-    let outcome = edit(&ctx, &giver, &drop_other, Widening::ByToken(&giver)).await;
-    assert!(matches!(outcome, EditOutcome::Edited(_)), "{outcome:?}");
-
-    move_repo(&ctx, &app, "team/app", "alice/app").await;
-    let outcome = edit(&ctx, &target, &raise, Widening::ByToken(&giver)).await;
-    assert!(matches!(outcome, EditOutcome::Edited(_)), "{outcome:?}");
 }

@@ -200,7 +200,8 @@ async fn lowers_inside(ctx: &AppContext, token: &PersonalAccessToken) -> Result<
 }
 
 /// Whether `after` confines itself to paths of a repo in a place of its, which
-/// opens all of it, where `before` didn't already.
+/// reads as if it reached all of it, where `before` wasn't already: a repo can be
+/// moved into a place later, and its paths can still be changed then.
 async fn confined_in_place(
     ctx: &AppContext,
     before: Option<&PersonalAccessToken>,
@@ -210,17 +211,22 @@ async fn confined_in_place(
         return Ok(false);
     };
     let backend = ctx.backend();
-    let had_paths = before.and_then(|before| before.api.as_ref()).map(|grant| &grant.paths);
-    for (repo, paths) in &grant.paths {
+    for repo in grant.paths.keys() {
         let Some((config, _etag)) = settings::find_repo_config(backend.as_ref(), repo.as_str(), &ctx.cipher).await?
         else {
             continue;
         };
-        let Some((place, ceiling)) = access::place_holding(backend.as_ref(), &ctx.cipher, after, &config).await? else {
-            continue;
+        let held = async |token: &PersonalAccessToken| -> Result<bool> {
+            let place = access::place_holding(backend.as_ref(), &ctx.cipher, token, &config).await?;
+            Ok(place.is_some())
         };
-        let already = had_paths.and_then(|had| had.get(repo)) == Some(paths)
-            && before.is_some_and(|before| before.namespaces.get(&place) == Some(&ceiling));
+        if !held(after).await? {
+            continue;
+        }
+        let already = match before {
+            Some(before) => super::edit::paths(before, repo).is_some() && held(before).await?,
+            None => false,
+        };
         if !already {
             return Ok(true);
         }
@@ -265,33 +271,6 @@ pub(super) async fn is_within(ctx: &AppContext, uid: &Uid, groups: &BTreeSet<Uid
         .await?
         .iter()
         .any(|group| groups.contains(&group.uid)))
-}
-
-/// Whether `inner` has more on a repo both are confined to paths of than a place
-/// of `outer` leaves `outer` there now ([`access::token_ceiling`]).
-pub(super) async fn exceeds_place(
-    ctx: &AppContext,
-    outer: &PersonalAccessToken,
-    inner: &PersonalAccessToken,
-) -> Result<bool> {
-    let Some(grant) = outer.api.as_ref().filter(|_| !outer.namespaces.is_empty()) else {
-        return Ok(false);
-    };
-    let backend = ctx.backend();
-    for repo in grant.paths.keys() {
-        let Some(ceiling) = inner.scopes.get(repo) else {
-            continue;
-        };
-        let place = access::token_place_ceiling(backend.as_ref(), &ctx.cipher, outer, repo).await?;
-        if place.is_some_and(|place| place < *ceiling) {
-            // `inner` in the same place is left with no more than it.
-            let inner_place = access::token_place_ceiling(backend.as_ref(), &ctx.cipher, inner, repo).await?;
-            if inner_place.is_none() {
-                return Ok(true);
-            }
-        }
-    }
-    Ok(false)
 }
 
 /// What the place `namespace` of `token` is called now; `None` when it gives the

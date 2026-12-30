@@ -60,9 +60,7 @@ impl Gate {
         op: Operation,
     ) -> Result<Gate, ApiError> {
         let (mut target, permission) = repo(ctx, principal, Area::Releases, uid, op).await?;
-        principal
-            .require_whole_repo(ctx, &target.resolved.uid, "a release spans")
-            .await?;
+        principal.require_whole_repo(&target.resolved.uid, "a release spans")?;
         if !matches!(op, Operation::Read) {
             target.resolved = principal.guarded(ctx, &target.resolved, Area::Releases, vec![String::new()]);
         }

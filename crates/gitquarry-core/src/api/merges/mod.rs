@@ -176,8 +176,8 @@ enum Access {
 
 /// Refuses a token confined to paths in `uid`, the target or the source
 /// fork of a merge request, since its diff and merge span all of both.
-async fn require_whole_repo(ctx: &AppContext, principal: &ApiPrincipal, uid: &Uid) -> Result<(), ApiError> {
-    principal.require_whole_repo(ctx, uid, "a merge request spans").await
+fn require_whole_repo(principal: &ApiPrincipal, uid: &Uid) -> Result<(), ApiError> {
+    principal.require_whole_repo(uid, "a merge request spans")
 }
 
 /// Whether a request that may read `uid` in some other area may read its
@@ -190,7 +190,7 @@ pub(super) async fn may_read(ctx: &AppContext, principal: &ApiPrincipal, uid: &U
     if !allows(ctx, principal, Area::MergeRequests, uid, Operation::Read.needs()).await? {
         return Ok(false);
     }
-    match require_whole_repo(ctx, principal, uid).await {
+    match require_whole_repo(principal, uid) {
         Ok(()) => Ok(true),
         Err(e) if e.code() == ErrorCode::Forbidden => Ok(false),
         Err(e) => Err(e),
@@ -228,7 +228,7 @@ impl Gate {
     ) -> Result<Gate, ApiError> {
         let (mut target, permission) = repo(ctx, principal, Area::MergeRequests, uid, Operation::Read).await?;
         let uid = &target.resolved.uid;
-        require_whole_repo(ctx, principal, uid).await?;
+        require_whole_repo(principal, uid)?;
         let (area, message, hint) = match access {
             Access::Read => return Ok(Gate { target, permission }),
             Access::Write => (

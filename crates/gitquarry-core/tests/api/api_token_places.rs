@@ -286,10 +286,10 @@ fn settings_with(
     gitquarry_core::storage::entities::RepoConfig { owner, ..config }
 }
 
-/// A place opens the whole repo at its own ceiling, and the paths the token was
-/// given before are back once the repo has left.
+/// Moving a repo into a place of the token's opens no more of it, wherever the
+/// token could reach the rest: files, the whole tree or what spans it.
 #[tokio::test]
-async fn a_place_takes_over_from_a_path_list() {
+async fn a_path_list_still_confines_the_token_once_its_repo_is_moved_into_a_place() {
     let dir = tempfile::tempdir().unwrap();
     let env = Env::new(dir.path()).await;
     let ctx = &env.ctx;
@@ -304,41 +304,49 @@ async fn a_place_takes_over_from_a_path_list() {
     let secret = env
         .token(
             &[(&app.uid, Developer)],
-            &[(&env.team.uid, Reporter)],
+            &[(&env.team.uid, Owner)],
             &[(&app.uid, "src")],
         )
         .await;
+    let whole = env.token(&[], &[(&env.team.uid, Owner)], &[]).await;
     let read = async |path: &str| {
         let uri = format!("/repos/{}/blob?path={path}", app.uid);
         env.call(Method::GET, &uri, &secret, String::new()).await.status
     };
-    let commit = async || {
+    let commit = async |path: &str| {
         let body = json!({
             "branch": "topic",
             "base_sha": head,
             "message": "second",
-            "changes": [{ "op": "delete", "path": "src/a.txt" }],
+            "changes": [{ "op": "delete", "path": path }],
         });
         let uri = format!("/repos/{}/commits?dry_run=true", app.uid);
         env.call(Method::POST, &uri, &secret, body.to_string()).await
     };
     let paths = async || env.get("/whoami", &secret).await["repos"]["items"][0]["paths"].take();
 
-    assert_eq!(read("src/a.txt").await, StatusCode::OK);
-    assert_eq!(read("b.txt").await, StatusCode::FORBIDDEN);
-    let written = commit().await;
-    assert!(written.status.is_success(), "{}", written.body);
-    assert_eq!(paths().await, json!(["src"]));
-
+    for (from, to) in [
+        ("bob/app", "team/app"),
+        ("team/app", "team/web/app"),
+        ("team/web/app", "bob/app"),
+    ] {
+        for uri in ["tree", "merges", "releases"] {
+            let uri = format!("/repos/{}/{uri}", app.uid);
+            let page = env.call(Method::GET, &uri, &secret, String::new()).await;
+            assert_eq!(page.status, StatusCode::FORBIDDEN, "{from} {uri}: {}", page.body);
+        }
+        assert_eq!(read("src/a.txt").await, StatusCode::OK, "{from}");
+        assert_eq!(read("b.txt").await, StatusCode::FORBIDDEN, "{from}");
+        let written = commit("src/a.txt").await;
+        assert!(written.status.is_success(), "{from}: {}", written.body);
+        assert_eq!(commit("b.txt").await.status, StatusCode::FORBIDDEN, "{from}");
+        assert_eq!(paths().await, json!(["src"]), "{from}");
+        move_repo(ctx, &app, from, to).await;
+    }
     move_repo(ctx, &app, "bob/app", "team/app").await;
-    assert_eq!(read("src/a.txt").await, StatusCode::OK);
-    assert_eq!(read("b.txt").await, StatusCode::OK);
-    assert_eq!(commit().await.status, StatusCode::FORBIDDEN);
-    assert_eq!(paths().await, Value::Null);
-
-    move_repo(ctx, &app, "team/app", "bob/app").await;
-    assert_eq!(read("b.txt").await, StatusCode::FORBIDDEN);
-    assert!(commit().await.status.is_success());
+    let uri = format!("/repos/{}/blob?path=b.txt", app.uid);
+    let page = env.call(Method::GET, &uri, &whole, String::new()).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
 }
 
 /// A repo named by itself as well has the higher of the two ceilings.
