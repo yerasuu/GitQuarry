@@ -143,9 +143,17 @@ pub async fn update_search_index(ctx: &AppContext, repo_uid: &Uid, git_dir: &std
     let (existing, etag) = storage::search_index::get_search_index(ctx.backend().as_ref(), &ctx.cipher, repo_uid)
         .await
         .unwrap_or((None, None));
-    let existing = existing.unwrap_or_default();
+    let mut existing = existing.unwrap_or_default();
     if existing.last_indexed_sha.as_deref() == Some(head.as_str()) {
         return;
+    }
+    // A repack drops the indexed commit once a force push has left it behind, and
+    // a fork may have got the index of a push it didn't get. What was new since
+    // then can't be told, and what is indexed may be gone too.
+    if let Some(prev) = &existing.last_indexed_sha
+        && matches!(crate::git::browse::resolve_commit(git_dir, prev).await, Ok(None))
+    {
+        existing = Default::default();
     }
     let Ok(files) = crate::git::browse::search_filenames(git_dir, &head, "").await else {
         return;
