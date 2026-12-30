@@ -284,8 +284,16 @@ async fn a_push_is_judged_when_its_turn_comes() {
     let served = w.server.resolve_repo("alice/proj").await.unwrap().unwrap();
     let other_push = w.server.open_mirror(&served).await.unwrap();
 
-    let first = w.send_as_bob("POST", "git-receive-pack", body, Loss::Nothing);
+    // The body is only asked for once the credential has been accepted.
+    let (accepted, is_accepted) = tokio::sync::oneshot::channel();
+    let request = Request::post("/alice/proj/git-receive-pack")
+        .header(header::AUTHORIZATION, w.authorization(Loss::Grant).await)
+        .body(late(body, async move { accepted.send(()).unwrap() }))
+        .unwrap();
+    let server = app(Arc::clone(&w.server));
+    let first = send(&server, request);
     let then = async {
+        is_accepted.await.unwrap();
         // The time to receive the pack and wait for the mirror, which nothing
         // here can see.
         tokio::time::sleep(Duration::from_millis(500)).await;
