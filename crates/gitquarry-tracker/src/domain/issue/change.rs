@@ -5,7 +5,7 @@
 //! writes it back under one CAS, so it never overwrites a concurrent edit
 //! of the issue's other fields with a stale copy.
 
-use super::relations::check_reparent;
+use super::relations::{check_reparent, parent_change, secret_parents};
 use super::{IssueFields, index, move_milestone_counts, validate_fields, workflow_states};
 use crate::domain::DomainError;
 use crate::i18n;
@@ -14,7 +14,6 @@ use crate::storage::issues;
 use crate::storage::milestones::{self, MilestoneStatus};
 use anyhow::{Result, bail};
 use gitquarry_i18n::Locale;
-use gitquarry_wire::time::now_stamp;
 use gitquarry_wire::tracker::{MAX_ISSUE_ASSIGNEES, MAX_ISSUE_ESTIMATE, MAX_ISSUE_LABELS, Viewer};
 use s3db::Cas;
 
@@ -46,7 +45,8 @@ pub enum IssueChange<'a> {
     /// `None` clears it.
     SetEstimate(Option<u32>),
     /// `None` leaves the issue without a parent. A new one is held to the
-    /// same rules as in [`super::edit_relations`].
+    /// same rules as in [`super::edit_relations`], and one that the viewer may
+    /// not see is kept rather than cleared.
     SetParent(Option<u64>),
 }
 
@@ -204,7 +204,7 @@ pub async fn change(
                 priority: wanted,
                 kind: None,
             };
-            validate_fields(state, target, fields, Some((&issue, issue.parent)), locale).await?;
+            validate_fields(state, target, viewer, fields, Some((&issue, issue.parent)), locale).await?;
             issue.priority = wanted.map(str::to_string);
         }
         IssueChange::SetKind(wanted) => {
@@ -215,7 +215,7 @@ pub async fn change(
                 priority: None,
                 kind: wanted,
             };
-            validate_fields(state, target, fields, Some((&issue, issue.parent)), locale).await?;
+            validate_fields(state, target, viewer, fields, Some((&issue, issue.parent)), locale).await?;
             issue.kind = wanted.map(str::to_string);
         }
         IssueChange::SetEstimate(points) => {
@@ -225,20 +225,21 @@ pub async fn change(
             issue.estimate = points;
         }
         IssueChange::SetParent(wanted) => {
-            if issue.parent == wanted {
+            let Some(change) = parent_change(state, target, viewer, &issue, wanted).await? else {
                 return Ok(Cas::Ok);
+            };
+            if let Some(parent) = change.parent() {
+                check_reparent(state, target, viewer, &issue, parent, locale).await?;
             }
-            if let Some(parent) = wanted {
-                check_reparent(state, target, &issue, parent, locale).await?;
-            }
-            issue.parent = wanted;
+            issue.parent = change.parent();
         }
     }
     let was_open = match change {
         IssueChange::SetMilestone(_) => Some(issue.is_open(&workflow_states(state, target).await?)),
         _ => None,
     };
-    issue.updated_at = now_stamp();
+    let secret = secret_parents(state, target, &before, &issue).await?;
+    let events = super::events::settle(&before, &mut issue, &secret);
     let indexed = issue.parent != before.parent;
     let marker = if indexed {
         index::begin(state, target).await
@@ -258,7 +259,7 @@ pub async fn change(
     }
     let cas = cas?;
     if cas == Cas::Ok {
-        super::events::record(state, target, number, actor, super::events::diff(&before, &issue)).await;
+        super::events::record(state, target, number, actor, events).await;
     }
     if cas == Cas::Ok
         && let Some(was_open) = was_open

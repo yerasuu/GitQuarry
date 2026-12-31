@@ -136,7 +136,8 @@ const LINKS_MISSING: [(&str, &str); 2] = [
     ),
 ];
 
-/// One damaged issue answered an error on all of them (#930).
+/// One damaged issue answered an error on all of them (#930). It may be a
+/// confidential one, so only who sees those is told of it.
 #[tokio::test]
 async fn issue_and_merge_request_pages_warn_of_a_damaged_issue() {
     // One repo each: views build an index in the background, and one built
@@ -156,11 +157,15 @@ async fn issue_and_merge_request_pages_warn_of_a_damaged_issue() {
             )
             .await;
         }
+        let carol = login_developer(&f).await;
         for query in [format!("view=issue&number={shown}"), format!("view=merge&number={mr}")] {
             for (cookie, warning) in LINKS_MISSING {
-                let html = view(&f, &query, Some(cookie)).await;
+                let html = view(&f, &query, Some(&format!("{}; {cookie}", carol.cookie))).await;
                 assert!(html.contains("Shown"), "{query}: {html}");
                 assert_eq!(html.contains(warning), damaged, "{query} {cookie}: {html}");
+                let html = view(&f, &query, Some(cookie)).await;
+                assert!(html.contains("Shown"), "{query}: {html}");
+                assert!(!html.contains(warning), "{query} {cookie}: {html}");
             }
         }
     }

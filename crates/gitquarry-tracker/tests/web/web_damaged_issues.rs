@@ -11,16 +11,31 @@ use gitquarry_tracker::domain::issue::{self, RelatedEdit, RelationsEdit};
 use gitquarry_tracker::state::{TrackerState, TrackerTarget};
 use gitquarry_tracker::storage::issue_index;
 use gitquarry_tracker::storage::issues::{IssueMeta, get_issue_unfiltered, issues_collection, put_issue};
-use gitquarry_wire::tracker::Viewer;
+use gitquarry_wire::Uid;
+use gitquarry_wire::tracker::{VIEWER_PARAM, Viewer};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::Duration;
 use tower::ServiceExt;
 
+/// Only who sees every issue is told of a damaged one, which may be confidential.
+fn sees() -> Viewer {
+    Viewer::account(Uid::new(), true)
+}
+
+/// The query of a call for [`sees`].
+fn query(target: &TrackerTarget) -> String {
+    let mut url = reqwest::Url::parse("http://tracker/").unwrap();
+    url.query_pairs_mut()
+        .append_pair("uid", target.uid.as_str())
+        .append_pair(VIEWER_PARAM, &serde_json::to_string(&sees()).unwrap());
+    url.query().unwrap().to_string()
+}
+
 /// `path` is under `/_internal/`.
 async fn get(state: &Arc<TrackerState>, target: &TrackerTarget, path: &str) -> (StatusCode, Value) {
-    let request = Request::get(format!("/_internal/{path}?uid={}", target.uid))
+    let request = Request::get(format!("/_internal/{path}?{}", query(target)))
         .body(Body::empty())
         .unwrap();
     let resp = gitquarry_tracker::web::router(Arc::clone(state))
@@ -243,7 +258,7 @@ async fn relations_are_not_edited_from_an_index_that_leaves_an_issue_out() {
         estimate: None,
     };
     assert!(
-        issue::edit_relations(&state, &target, &Viewer::public(), 1, edit, Locale::En)
+        issue::edit_relations(&state, &target, &sees(), 1, edit, Locale::En)
             .await
             .is_err()
     );
@@ -339,7 +354,7 @@ async fn save_relations(state: &Arc<TrackerState>, target: &TrackerTarget, block
         "actor": "alice", "is_moderator": true, "parent": null,
         "blocks": [], "blocked_by": blocked_by, "estimate": null,
     });
-    let request = Request::post(format!("/_internal/issues/1/relations?uid={}", target.uid))
+    let request = Request::post(format!("/_internal/issues/1/relations?{}", query(target)))
         .header("content-type", "application/json")
         .body(Body::from(body.to_string()))
         .unwrap();
@@ -368,16 +383,9 @@ async fn a_link_to_a_damaged_issue_can_be_removed_and_nothing_else_is_written_ar
             around(&state, &target, 1).await;
             wait_until_trusted(&state, &target).await;
         }
-        let _ = issue::edit_relations(
-            &state,
-            &target,
-            &Viewer::public(),
-            1,
-            relations_of_one(None, &[2, 3]),
-            Locale::En,
-        )
-        .await
-        .unwrap();
+        let _ = issue::edit_relations(&state, &target, &sees(), 1, relations_of_one(None, &[2, 3]), Locale::En)
+            .await
+            .unwrap();
         damage(&state, &target, 2).await;
         let record = |state: &Arc<TrackerState>| {
             let (backend, cipher) = (Arc::clone(&state.backend), Arc::clone(&state.cipher));
@@ -414,7 +422,7 @@ async fn a_damaged_parent_can_be_removed_but_not_set() {
     damage(&state, &target, 2).await;
 
     let edit = relations_of_one(None, &[]);
-    let _ = issue::edit_relations(&state, &target, &Viewer::public(), 1, edit, Locale::En)
+    let _ = issue::edit_relations(&state, &target, &sees(), 1, edit, Locale::En)
         .await
         .unwrap();
     assert_eq!(stored(&state, &target, 1).await.parent, None);
@@ -422,7 +430,7 @@ async fn a_damaged_parent_can_be_removed_but_not_set() {
         let refused = issue::change(
             &state,
             &target,
-            &Viewer::public(),
+            &sees(),
             number,
             "alice",
             issue::IssueChange::SetParent(Some(2)),
@@ -453,7 +461,7 @@ async fn a_damaged_related_issue_is_named_and_a_moderator_can_unrelate_it() {
         remove,
         dry_run: false,
     };
-    let _ = issue::edit_related(&state, &target, &Viewer::public(), 1, edit(true, &[2], &[]), Locale::En)
+    let _ = issue::edit_related(&state, &target, &sees(), 1, edit(true, &[2], &[]), Locale::En)
         .await
         .unwrap();
     damage(&state, &target, 2).await;
@@ -462,17 +470,9 @@ async fn a_damaged_related_issue_is_named_and_a_moderator_can_unrelate_it() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["related_unreadable"], json!([2]), "{body}");
 
-    let refused = issue::edit_related(
-        &state,
-        &target,
-        &Viewer::public(),
-        1,
-        edit(false, &[], &[2]),
-        Locale::En,
-    )
-    .await;
+    let refused = issue::edit_related(&state, &target, &sees(), 1, edit(false, &[], &[2]), Locale::En).await;
     assert!(refused.is_err());
-    let left = issue::edit_related(&state, &target, &Viewer::public(), 1, edit(true, &[], &[2]), Locale::En)
+    let left = issue::edit_related(&state, &target, &sees(), 1, edit(true, &[], &[2]), Locale::En)
         .await
         .unwrap();
     assert_eq!((left.issues.len(), left.unreadable), (0, 0));

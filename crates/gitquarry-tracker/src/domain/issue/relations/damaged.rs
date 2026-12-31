@@ -8,11 +8,10 @@ use crate::state::{TrackerState, TrackerTarget};
 use crate::storage::issues::{self, IssueMeta};
 use anyhow::{Result, bail};
 use gitquarry_i18n::Locale;
-use gitquarry_wire::time::now_stamp;
 use s3db::Cas;
 use std::collections::BTreeSet;
 
-pub(super) fn refusal(damaged: &BTreeSet<u64>, locale: Locale) -> DomainError {
+pub(in crate::domain::issue) fn refusal(damaged: &BTreeSet<u64>, locale: Locale) -> DomainError {
     let numbers: Vec<String> = damaged.iter().map(|number| format!("#{number}")).collect();
     DomainError::Invalid(i18n::issue_damaged(locale, &numbers.join(", ")))
 }
@@ -62,7 +61,9 @@ pub(super) async fn unlink(
     issue.parent = edit.parent;
     issue.blocks.retain(|n| !removed.contains(n));
     issue.blocked_by.retain(|n| !removed.contains(n));
-    issue.updated_at = now_stamp();
+    // Any of them may be confidential. The event stays, as `events::list` leaves
+    // it out for whoever may not see the issue it names.
+    events::settle(&before, &mut issue, damaged);
     let marker = index::begin(state, target).await;
     let written = issues::put_issue(
         state.backend.as_ref(),

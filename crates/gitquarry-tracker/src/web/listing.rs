@@ -58,6 +58,20 @@ impl Listing {
         self.issues.iter().filter(|issue| issue.visible_to(viewer))
     }
 
+    /// `issue`, one of [`Self::visible_to`], without its links to those `viewer`
+    /// may not see.
+    pub(super) fn told(&self, viewer: &Viewer, issue: &IssueMeta) -> IssueMeta {
+        let mut issue = issue.clone();
+        if !viewer.sees_confidential() {
+            issue.retain_links(|number| {
+                self.issues
+                    .binary_search_by(|other| number.cmp(&other.number))
+                    .is_ok_and(|at| self.issues[at].visible_to(viewer))
+            });
+        }
+        issue
+    }
+
     /// How many issues were left out for not parsing, as `viewer` may know it:
     /// any of them may be confidential.
     pub(super) fn unreadable_to(&self, viewer: &Viewer) -> usize {

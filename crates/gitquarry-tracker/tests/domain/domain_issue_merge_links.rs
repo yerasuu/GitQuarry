@@ -12,7 +12,7 @@ use gitquarry_tracker::domain::issue::{
 use gitquarry_tracker::state::{TrackerState, TrackerTarget};
 use gitquarry_tracker::storage::issue_events::IssueEventKind;
 use gitquarry_tracker::storage::issue_links::{self, MergeLink};
-use gitquarry_tracker::storage::issues::IssueStatus;
+use gitquarry_tracker::storage::issues::{IssueMeta, IssueStatus, put_issue};
 use gitquarry_wire::tracker::{IssueMergeRequestDto, LinkIssueDto, Viewer};
 use serde_json::json;
 
@@ -315,6 +315,12 @@ async fn neither_side_goes_over_the_maximum() {
         .await,
     );
     for number in 1001..=1050 {
+        let issue = IssueMeta {
+            number,
+            ..IssueMeta::default()
+        };
+        let put = put_issue(state.backend.as_ref(), &state.cipher, &target.uid, &issue, None).await;
+        assert_eq!(put.unwrap(), s3db::Cas::Ok);
         assert!(seed((MR, number)).await);
     }
     let add = [link(other, None)];

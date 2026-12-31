@@ -19,7 +19,7 @@ async fn file(f: &TrackerFixture, title: &str, author: &str, kind: Option<&str>,
         parent,
         ..NewIssue::default()
     };
-    issue::create_issue(&f.tracker, &f.target, new, Locale::En)
+    issue::create_issue(&f.tracker, &f.target, &Viewer::public(), new, Locale::En)
         .await
         .unwrap()
         .number

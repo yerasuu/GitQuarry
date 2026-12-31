@@ -5,6 +5,7 @@ use super::view::{IssueRef, issue_ref};
 use super::{damaged, may_mirror_onto};
 use crate::domain::DomainError;
 use crate::domain::issue::events;
+use crate::domain::issue::seen::Seen;
 use crate::i18n;
 use crate::state::{TrackerState, TrackerTarget};
 use crate::storage::issue_events::IssueEventKind;
@@ -36,7 +37,8 @@ pub struct RelatedEdit<'a> {
 pub struct RelatedIssues {
     /// Lowest number first.
     pub issues: Vec<IssueRef>,
-    /// Related issues missing from `issues` because they can't be parsed.
+    /// Related issues missing from `issues` because they can't be parsed; zero
+    /// for whoever doesn't see every issue.
     pub unreadable: usize,
 }
 
@@ -69,7 +71,7 @@ async fn read_refs(
 ) -> Result<RelatedIssues> {
     let numbers: Vec<u64> = numbers.iter().copied().collect();
     let found =
-        issues::get_readable_issues_unfiltered(state.backend.as_ref(), &state.cipher, &target.uid, &numbers).await?;
+        issues::get_readable_issues(state.backend.as_ref(), &state.cipher, &target.uid, viewer, &numbers).await?;
     let states = crate::domain::issue::workflow_states(state, target).await?;
     Ok(RelatedIssues {
         issues: found
@@ -121,6 +123,11 @@ fn check_named(number: u64, edit: &RelatedEdit<'_>, locale: Locale) -> Result<()
 /// answers those that `viewer` may see it is related to afterwards. A link
 /// already as asked for is left alone, so repeating an edit changes nothing.
 ///
+/// The links to issues that `viewer` may not see are neither counted nor
+/// changed, and naming one of those is naming a number that no issue has. A
+/// link between a public issue and a confidential one is recorded on the history
+/// of the confidential one alone.
+///
 /// The whole edit is checked before anything is written. Each link is then a
 /// write of its own: when one fails the ones before it stay, and repeating the
 /// edit finishes it.
@@ -148,43 +155,51 @@ pub async fn edit_related(
         bail!(DomainError::NotFound(i18n::issue_not_found(locale, number)));
     };
     let links = issue_links::list_related(backend, &target.uid).await?;
+    let mut seen = Seen::new(state, target, viewer).with([issue.clone()]);
     let mut related = others(&links, number);
+    seen.read(related.iter().chain(edit.add).copied()).await?;
+    related.retain(|other| !seen.leaves_out(*other));
     let add: Vec<u64> = edit.add.iter().copied().filter(|n| !related.contains(n)).collect();
     let remove: Vec<u64> = edit.remove.iter().copied().filter(|n| related.contains(n)).collect();
 
-    let found = issues::get_readable_issues_unfiltered(backend, &state.cipher, &target.uid, &add).await?;
-    if !found.unreadable.is_empty() {
-        bail!(damaged::refusal(&found.unreadable, locale));
+    if viewer.sees_confidential() {
+        let damaged: BTreeSet<u64> = add.iter().copied().filter(|n| seen.damaged().contains(n)).collect();
+        if !damaged.is_empty() {
+            bail!(damaged::refusal(&damaged, locale));
+        }
     }
-    let added = found.issues;
-    if let Some(missing) = add.iter().find(|n| !added.iter().any(|issue| issue.number == **n)) {
+    if let Some(missing) = add.iter().find(|n| seen.get(**n).is_none()) {
         bail!(DomainError::Invalid(i18n::relation_unknown_issue(locale, *missing)));
     }
     if !edit.is_moderator {
-        let found = issues::get_readable_issues_unfiltered(backend, &state.cipher, &target.uid, &remove).await?;
         // Whose it is and whether it is locked can't be told.
-        if let Some(&damaged) = found.unreadable.first() {
+        if let Some(&damaged) = remove.iter().find(|n| seen.damaged().contains(n)) {
             bail!(DomainError::Forbidden(i18n::related_forbidden(locale, damaged)));
         }
-        let removed = found.issues;
+        let changed = add.iter().chain(&remove).filter_map(|n| seen.get(*n));
         let out_of_reach = |issue: &&IssueMeta| !may_mirror_onto(issue, edit.actor);
-        if let Some(refused) = std::iter::once(&issue).chain(&added).chain(&removed).find(out_of_reach) {
+        if let Some(refused) = std::iter::once(&issue).chain(changed).find(out_of_reach) {
             bail!(DomainError::Forbidden(i18n::related_forbidden(locale, refused.number)));
         }
     }
-    let full = |other: &&u64| others(&links, **other).len() >= MAX_RELATED;
     let over = (related.len() + add.len()).saturating_sub(remove.len()) > MAX_RELATED;
-    if let Some(full) = over
-        .then_some(&number)
-        .filter(|_| !add.is_empty())
-        .or(add.iter().find(full))
-    {
-        bail!(DomainError::Invalid(i18n::related_too_many(locale, *full, MAX_RELATED)));
+    let mut full = (over && !add.is_empty()).then_some(number);
+    for &other in &add {
+        let theirs = others(&links, other);
+        if full.is_none() && theirs.len() >= MAX_RELATED {
+            let (_, no_room) = seen.first(theirs.iter().copied(), MAX_RELATED - 1).await?;
+            full = no_room.then_some(other);
+        }
+    }
+    if let Some(full) = full {
+        bail!(DomainError::Invalid(i18n::related_too_many(locale, full, MAX_RELATED)));
     }
 
     related.extend(&add);
     related.retain(|other| !remove.contains(other));
     if !edit.dry_run {
+        // A damaged one may be confidential as well.
+        let secret = |other: u64| seen.unfiltered(other).is_none_or(|other| other.confidential);
         let link = IssueLink {
             actor: edit.actor.to_string(),
             created_at: now_stamp(),
@@ -192,15 +207,23 @@ pub async fn edit_related(
         for &other in &remove {
             if issue_links::remove_related(backend, &state.cipher, &target.uid, number, other).await? {
                 let event = |issue| vec![IssueEventKind::RelatedRemoved { issue }];
-                events::record(state, target, number, edit.actor, event(other)).await;
-                events::record(state, target, other, edit.actor, event(number)).await;
+                if issue.confidential || !secret(other) {
+                    events::record(state, target, number, edit.actor, event(other)).await;
+                }
+                if !issue.confidential || secret(other) {
+                    events::record(state, target, other, edit.actor, event(number)).await;
+                }
             }
         }
         for &other in &add {
             if issue_links::add_related(backend, &state.cipher, &target.uid, number, other, &link).await? {
                 let event = |issue| vec![IssueEventKind::RelatedAdded { issue }];
-                events::record(state, target, number, edit.actor, event(other)).await;
-                events::record(state, target, other, edit.actor, event(number)).await;
+                if issue.confidential || !secret(other) {
+                    events::record(state, target, number, edit.actor, event(other)).await;
+                }
+                if !issue.confidential || secret(other) {
+                    events::record(state, target, other, edit.actor, event(number)).await;
+                }
             }
         }
     }

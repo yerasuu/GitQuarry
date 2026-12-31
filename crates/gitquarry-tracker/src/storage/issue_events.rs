@@ -120,6 +120,60 @@ pub enum IssueEventKind {
     Unknown,
 }
 
+impl IssueEventKind {
+    /// The other issues it names.
+    pub fn issues(&self) -> impl Iterator<Item = u64> {
+        let (one, other) = match self {
+            Self::ParentChanged { from, to } => (*from, *to),
+            Self::BlocksAdded { issue }
+            | Self::BlocksRemoved { issue }
+            | Self::BlockedByAdded { issue }
+            | Self::BlockedByRemoved { issue }
+            | Self::RelatedAdded { issue }
+            | Self::RelatedRemoved { issue } => (Some(*issue), None),
+            // Each named, so that a new kind that names an issue isn't told to
+            // whoever may not see it for having been left out here.
+            Self::Renamed { .. }
+            | Self::Labeled { .. }
+            | Self::Unlabeled { .. }
+            | Self::Assigned { .. }
+            | Self::Unassigned { .. }
+            | Self::MilestoneChanged { .. }
+            | Self::PriorityChanged { .. }
+            | Self::KindChanged { .. }
+            | Self::EstimateChanged { .. }
+            | Self::Closed { .. }
+            | Self::ClosedByMergeRequest { .. }
+            | Self::ReferencedByMergeRequest { .. }
+            | Self::Reopened { .. }
+            | Self::StateChanged { .. }
+            | Self::MergeRequestLinked { .. }
+            | Self::MergeRequestUnlinked { .. }
+            | Self::Locked
+            | Self::Unlocked
+            | Self::Pinned
+            | Self::Unpinned
+            | Self::Unknown => (None, None),
+        };
+        one.into_iter().chain(other)
+    }
+
+    /// The event for whoever knows of no issue that `hidden` holds for: `None`
+    /// if nothing happened as far as they can tell.
+    pub fn without(self, hidden: impl Fn(u64) -> bool) -> Option<Self> {
+        match self {
+            Self::ParentChanged { from, to } => {
+                let (from, to) = (from.filter(|n| !hidden(*n)), to.filter(|n| !hidden(*n)));
+                (from != to).then_some(Self::ParentChanged { from, to })
+            }
+            kind => {
+                let names_hidden = kind.issues().any(hidden);
+                (!names_hidden).then_some(kind)
+            }
+        }
+    }
+}
+
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct IssueEvent {
     /// Who made the change, as the caller presented it; `None` on an event
@@ -178,13 +232,23 @@ pub async fn list_issue_events(
     uid: &Uid,
     number: u64,
 ) -> Result<IssueEvents> {
+    list_newest_issue_events(backend, cipher, uid, number, MAX_EVENTS_READ).await
+}
+
+/// [`list_issue_events`] with another cap than [`MAX_EVENTS_READ`].
+pub async fn list_newest_issue_events(
+    backend: &Arc<dyn Backend>,
+    cipher: &Arc<Cipher>,
+    uid: &Uid,
+    number: u64,
+    most: usize,
+) -> Result<IssueEvents> {
     let thread = Thread {
         collection: issue_events_collection(uid, number),
         uid,
         what: format!("event of issue {number}"),
     };
-    let (found, partial) =
-        list_thread_tail(thread, backend.as_ref(), cipher, MAX_EVENTS_READ, Undecodable::Skip).await?;
+    let (found, partial) = list_thread_tail(thread, backend.as_ref(), cipher, most, Undecodable::Skip).await?;
     Ok(IssueEvents {
         unreadable: found.undecodable.len(),
         events: found.items.into_iter().map(|(id, event, _etag)| (id, event)).collect(),

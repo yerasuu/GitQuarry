@@ -1,17 +1,22 @@
 //! Comments on an issue: add, list, edit (author-only) and delete
 //! (author-only, with a moderator override the caller resolves).
 
-use super::{get_many, get_versioned, validate_body};
+use super::validate_body;
 use crate::domain::{DomainError, check_version};
 use crate::i18n;
 use crate::state::{TrackerState, TrackerTarget};
-use crate::storage::issues::{self, IssueComment};
+use crate::storage::issues::{self, FoundIssues, IssueComment};
 use anyhow::{Context, Result, bail};
 use gitquarry_i18n::Locale;
 use gitquarry_wire::time::now_stamp;
 use gitquarry_wire::tracker::Viewer;
 use gitquarry_wire::{PartialListing, without_contents};
 use s3db::Cas;
+
+/// The issue a thread belongs to, empty if there is none for `viewer`.
+async fn find(state: &TrackerState, target: &TrackerTarget, viewer: &Viewer, number: u64) -> Result<FoundIssues> {
+    issues::get_readable_issues(state.backend.as_ref(), &state.cipher, &target.uid, viewer, &[number]).await
+}
 
 /// [`add_comment_as`] for a caller below `Developer`, which a locked issue
 /// refuses.
@@ -58,7 +63,8 @@ pub async fn add_comment_as(
     locale: Locale,
 ) -> Result<(String, IssueComment, Option<String>)> {
     validate_body(body)?;
-    let Some((issue, _version)) = get_versioned(state, target, viewer, number).await? else {
+    let (issue, _etag) = issues::get_issue(state.backend.as_ref(), &state.cipher, &target.uid, viewer, number).await?;
+    let Some(issue) = issue else {
         bail!(DomainError::NotFound(i18n::issue_not_found(locale, number)));
     };
     if issue.locked && !commenter.is_moderator {
@@ -95,16 +101,15 @@ pub async fn list_comments_unfiltered(
 /// [`list_comments_unfiltered`] to show them to `viewer`; `None` if the issue
 /// doesn't exist or they may not see it. Whoever sees every issue still gets
 /// those of one that can't be parsed. Each comes with its version, what
-/// [`CommentEdit::expected_version`] is checked against: the storage etag,
-/// for the same reason as [`super::get_versioned`]. One that can't be parsed
-/// is only counted, see [`issues::list_readable_issue_comments`].
+/// [`CommentEdit::expected_version`] is checked against: the storage etag. One
+/// that can't be parsed is only counted, see [`issues::list_readable_issue_comments`].
 pub async fn list_readable_comments(
     state: &TrackerState,
     target: &TrackerTarget,
     viewer: &Viewer,
     number: u64,
 ) -> Result<Option<PartialListing<(String, IssueComment, Option<String>)>>> {
-    if get_many(state, target, viewer, &[number]).await?.is_empty() {
+    if find(state, target, viewer, number).await?.is_empty() {
         return Ok(None);
     }
     issues::list_readable_issue_comments(&state.backend, &state.cipher, &target.uid, number)
@@ -152,7 +157,7 @@ pub async fn edit_comment(
 ) -> Result<Cas> {
     validate_body(edit.body)?;
     let CommentRef { issue: number, id } = at;
-    let found = get_many(state, target, viewer, &[number]).await?;
+    let found = find(state, target, viewer, number).await?;
     if found.is_empty() {
         bail!(DomainError::NotFound(i18n::issue_not_found(locale, number)));
     }
@@ -199,7 +204,7 @@ pub async fn delete_comment(
     locale: Locale,
 ) -> Result<()> {
     let CommentRef { issue: number, id } = at;
-    if get_many(state, target, viewer, &[number]).await?.is_empty() {
+    if find(state, target, viewer, number).await?.is_empty() {
         bail!(DomainError::NotFound(i18n::issue_not_found(locale, number)));
     }
     let (comment, _etag) =

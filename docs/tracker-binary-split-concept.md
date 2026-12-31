@@ -73,7 +73,13 @@ since it was written:
   confidential issue. Core decides it (`access::session_viewer` for a session, `api::tracker::token_viewer` for a
   token) and tracker filters with it, so no page does. Left out, it means what anybody may see; one that can't be
   read is a 400. An issue it may not see answers every route of its own, writes and thread included, as a number
-  that was never filed; one that can't be parsed may be confidential, so only who sees every issue is told of it. The ids in use (`state-ids`, `field-ids`) take none, as they count every issue.
+  that was never filed; one that can't be parsed may be confidential, so only who sees every issue is told of it. The ids in use (`state-ids`, `field-ids`)
+  take none, as they count every issue.
+- A visible issue never names one the viewer may not see: links, ancestors, mentions, events and the issues of a merge
+  request leave it out before any list is cut or counted, and its version is a digest of what is left. An edit keeps
+  the links it left out. A dependency between a public issue and a confidential one is stored in the confidential one
+  alone, so that nothing on the public one changes; a parent lives in the child, which is then written with neither a
+  new `updated_at` nor an event.
 - The merge push (core to tracker, `POST /_internal/tracker/merge-request-merged`, a
   `MergeRequestMergedNotification { repo_uid, mr_number, actor, title, description }`, `actor`
   being who merged) is sent only when core decided the merge closes issues (`closes_issues` in

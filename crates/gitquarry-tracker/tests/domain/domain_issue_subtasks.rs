@@ -28,7 +28,7 @@ async fn file(
         parent,
         ..NewIssue::default()
     };
-    create_issue(state, target, new, Locale::En).await
+    create_issue(state, target, &Viewer::public(), new, Locale::En).await
 }
 
 async fn reparent(
