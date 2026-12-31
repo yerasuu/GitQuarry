@@ -62,7 +62,7 @@ async fn post(app: &axum::Router, session: &Session, fields: &[(&str, &str)]) ->
 }
 
 async fn stored(f: &TrackerFixture, number: u64) -> Option<IssueMeta> {
-    issue::get(&f.tracker, &f.target, number).await.unwrap()
+    issue::get_unfiltered(&f.tracker, &f.target, number).await.unwrap()
 }
 
 const ALL_FIELDS: [(&str, &str); 9] = [

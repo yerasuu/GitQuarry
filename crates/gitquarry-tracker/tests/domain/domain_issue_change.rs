@@ -71,7 +71,7 @@ async fn labels_are_added_once_and_removed_leaving_the_rest() {
     .await
     .unwrap();
 
-    let stored = issue::get(&state, &target, number).await.unwrap().unwrap();
+    let stored = issue::get_unfiltered(&state, &target, number).await.unwrap().unwrap();
     assert_eq!(stored.labels, ["docs"]);
     assert_eq!((stored.title.as_str(), stored.body.as_str()), ("title", "the body"));
 
@@ -117,7 +117,7 @@ async fn the_assignee_is_replaced_or_cleared_and_must_exist() {
         )
         .await
         .unwrap();
-        let stored = issue::get(&state, &target, number).await.unwrap().unwrap();
+        let stored = issue::get_unfiltered(&state, &target, number).await.unwrap().unwrap();
         assert_eq!(stored.assignees, expected);
     }
     let e = issue::change(
@@ -210,7 +210,7 @@ async fn the_milestone_moves_its_counts_and_a_closed_one_is_refused() {
     .await
     .unwrap();
     assert_eq!(open_issues(milestone::get(&state, &target, second).await.unwrap()), 0);
-    let stored = issue::get(&state, &target, number).await.unwrap().unwrap();
+    let stored = issue::get_unfiltered(&state, &target, number).await.unwrap().unwrap();
     assert_eq!(stored.milestone, None);
 }
 
@@ -267,7 +267,7 @@ async fn the_label_set_is_replaced_whole_keeping_a_label_the_repo_dropped() {
     )
     .await;
     assert_eq!(cas.unwrap(), Cas::Ok);
-    let stored = issue::get(&state, &target, number).await.unwrap().unwrap();
+    let stored = issue::get_unfiltered(&state, &target, number).await.unwrap().unwrap();
     assert_eq!(stored.labels, ["bug", "docs"]);
 
     let unknown = ["nope".to_string()];
@@ -292,7 +292,7 @@ async fn the_label_set_is_replaced_whole_keeping_a_label_the_repo_dropped() {
     )
     .await
     .unwrap();
-    let stored = issue::get(&state, &target, number).await.unwrap().unwrap();
+    let stored = issue::get_unfiltered(&state, &target, number).await.unwrap().unwrap();
     assert!(stored.labels.is_empty());
 }
 
@@ -320,7 +320,7 @@ async fn priority_kind_estimate_and_assignees_change_one_at_a_time() {
         let cas = issue::change(&state, &target, number, "alice", change, Locale::En).await;
         assert_eq!(cas.unwrap(), Cas::Ok);
     }
-    let stored = issue::get(&state, &target, number).await.unwrap().unwrap();
+    let stored = issue::get_unfiltered(&state, &target, number).await.unwrap().unwrap();
     assert_eq!(stored.priority.as_deref(), Some("high"));
     assert_eq!(stored.kind.as_deref(), Some("bug"));
     assert_eq!(stored.estimate, Some(5));
@@ -348,7 +348,7 @@ async fn priority_kind_estimate_and_assignees_change_one_at_a_time() {
             .await
             .unwrap();
     }
-    let stored = issue::get(&state, &target, number).await.unwrap().unwrap();
+    let stored = issue::get_unfiltered(&state, &target, number).await.unwrap().unwrap();
     assert_eq!(
         (stored.priority, stored.kind, stored.estimate, stored.assignees.len()),
         (None, None, None, 0)
@@ -381,7 +381,11 @@ async fn assigning_keeps_stored_assignees_who_lost_the_grant() {
     assert!(matches!(refusal(&e), DomainError::Invalid(_)), "{e:#}");
     assert!(apply(IssueChange::SetAssignee(Some("nobody"))).await.is_err());
     assert_eq!(
-        issue::get(&state, &target, number).await.unwrap().unwrap().assignees,
+        issue::get_unfiltered(&state, &target, number)
+            .await
+            .unwrap()
+            .unwrap()
+            .assignees,
         ["dave"]
     );
 }

@@ -127,7 +127,10 @@ async fn a_save_refused_for_being_stale_returns_to_edit_mode_with_the_typed_titl
     let cookies = format!("{}; {}", alice.cookie, page.cookie("gq_kept"));
     let back = Session::get_as(&app, page.location(), Some(&cookies)).await;
     assert!(back.body.contains(r#"value="Typed title""#), "{}", back.body);
-    let stored = issue::get(&f.tracker, &f.target, number).await.unwrap().unwrap();
+    let stored = issue::get_unfiltered(&f.tracker, &f.target, number)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(stored.title, "Calendar");
 }
 
@@ -161,7 +164,7 @@ async fn the_comments_filter_leaves_the_history_out_and_long_runs_fold() {
 async fn dates_read_as_elapsed_time_with_the_exact_stamp_on_hover() {
     let f = tracker_fixture(&[]).await;
     let number = new_issue(&f).await;
-    let created = issue::get(&f.tracker, &f.target, number)
+    let created = issue::get_unfiltered(&f.tracker, &f.target, number)
         .await
         .unwrap()
         .unwrap()

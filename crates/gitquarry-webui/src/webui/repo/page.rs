@@ -450,7 +450,8 @@ async fn render_tracker_view_inner(view: &str, a: RepoViewArgs<'_>) -> Result<St
                 .filter(|id| super::issues::templates::valid_id(id))
                 .and_then(|id| templates.list.iter().find(|t| t.id == *id));
             let (config, _etag) = a.resolved.remote.get_repo_config().await?;
-            let (milestones, unreadable_milestones) = open_milestones(a.ctx, a.resolved).await?;
+            let viewer = crate::webui::tracker_client::viewer(a.ctx, a.headers, a.resolved).await?;
+            let (milestones, unreadable_milestones) = open_milestones(a.ctx, a.resolved, &viewer).await?;
             let param = |name: &str| a.params.get(name).map(String::as_str).filter(|v| !v.is_empty());
             let parent = param("parent").and_then(|raw| raw.parse::<u64>().ok());
             let mut kind = param("kind").map(str::to_string);
@@ -458,7 +459,7 @@ async fn render_tracker_view_inner(view: &str, a: RepoViewArgs<'_>) -> Result<St
                 && let (Some(number), Some(tracker)) = (parent, &a.ctx.tracker)
                 // Only picks what the form starts on: the parent is checked when
                 // it is filed.
-                && let Ok(Some(parent)) = crate::webui::tracker_client::get_issue(tracker, &a.resolved.uid, number).await
+                && let Ok(Some(parent)) = crate::webui::tracker_client::get_issue(tracker, &a.resolved.uid, &viewer, number).await
             {
                 kind = default_kind_under(&config, parent.kind.as_deref());
             }
@@ -492,7 +493,8 @@ async fn render_tracker_view_inner(view: &str, a: RepoViewArgs<'_>) -> Result<St
         "milestone" => {
             let number = require_number(a.params, a.locale)?;
             let show_closed = a.params.get("status").is_some_and(|status| status == "closed");
-            render_milestone_detail(a.ctx, a.resolved, a.name, number, show_closed, a.locale).await
+            let viewer = crate::webui::tracker_client::viewer(a.ctx, a.headers, a.resolved).await?;
+            render_milestone_detail(a.ctx, a.resolved, &viewer, a.name, number, show_closed, a.locale).await
         }
         "milestones" => render_milestones_list(a.ctx, a.resolved, a.name, a.headers, a.locale).await,
         "board" => render_board(a.ctx, a.resolved, a.name, a.headers, a.params, a.locale).await,

@@ -10,7 +10,7 @@
 use super::board::{ColumnIndex, no_such_column};
 use super::issues::{NoFields, edit_conflict, present};
 use super::settings::Gate;
-use super::{tracker_error, unavailable};
+use super::{token_viewer, tracker_error, unavailable};
 use crate::api::auth::ApiPrincipal;
 use crate::api::error::{ApiError, ErrorCode};
 use crate::api::repos::{self, RepoUid};
@@ -90,7 +90,7 @@ impl Gate {
     }
 
     async fn stored_columns(&self) -> Result<Vec<Stored>, ApiError> {
-        let board = tracker_client::get_board(self.link()?, &self.target.resolved.uid)
+        let board = tracker_client::get_board(self.link()?, &self.target.resolved.uid, &token_viewer())
             .await
             .map_err(|e| tracker_error(&e))?;
         Ok(board
@@ -220,7 +220,7 @@ impl Gate {
             }
             let expected = stored.into_iter().map(|column| column.fields).collect();
             let uid = &self.target.resolved.uid;
-            let landed = tracker_client::replace_board_columns(self.link()?, uid, expected, columns)
+            let landed = tracker_client::replace_board_columns(self.link()?, uid, &token_viewer(), expected, columns)
                 .await
                 .map_err(|e| tracker_error(&e))?;
             if !landed {

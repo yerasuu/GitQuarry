@@ -99,7 +99,7 @@ impl Gate<'_> {
     /// `not_found` if the repo has no such milestone, and what
     /// [`tracker_error`] maps the call's failure to.
     async fn existing_milestone(&self, number: u64) -> Result<MilestoneSummaryDto, ApiError> {
-        tracker_client::get_milestone(self.link, &self.target.resolved.uid, number)
+        tracker_client::get_milestone(self.link, &self.target.resolved.uid, &self.viewer, number)
             .await
             .map_err(|e| tracker_error(&e))?
             .ok_or_else(no_such_milestone)
@@ -197,7 +197,7 @@ pub(in crate::api) async fn list_milestones(
         })
         .transpose()?
         .unwrap_or(0);
-    let listed = tracker_client::list_milestones(gate.link, repo_uid)
+    let listed = tracker_client::list_milestones(gate.link, repo_uid, &gate.viewer)
         .await
         .map_err(|e| tracker_error(&e))?;
     let mut milestones = listed.items;
@@ -282,6 +282,7 @@ pub(in crate::api) async fn create_milestone(
             let milestone = tracker_client::create_milestone(
                 gate.link,
                 repo_uid,
+                &gate.viewer,
                 &title,
                 &input.description,
                 &due_date,
@@ -364,9 +365,10 @@ pub(in crate::api) async fn edit_milestone(
                 start_date: milestone.start_date,
                 expected_version: sent.or(read),
             };
-            let written = tracker_client::edit_milestone(gate.link, &gate.target.resolved.uid, number, &req)
-                .await
-                .map_err(|e| tracker_error(&e))?;
+            let written =
+                tracker_client::edit_milestone(gate.link, &gate.target.resolved.uid, &gate.viewer, number, &req)
+                    .await
+                    .map_err(|e| tracker_error(&e))?;
             if !written {
                 return Err(edit_conflict());
             }
@@ -409,11 +411,11 @@ async fn set_status(
             let repo_uid = &gate.target.resolved.uid;
             let (written, action) = match status {
                 MilestoneStatus::Closed => (
-                    tracker_client::close_milestone(gate.link, repo_uid, number).await,
+                    tracker_client::close_milestone(gate.link, repo_uid, &gate.viewer, number).await,
                     "milestone.close",
                 ),
                 MilestoneStatus::Open => (
-                    tracker_client::reopen_milestone(gate.link, repo_uid, number).await,
+                    tracker_client::reopen_milestone(gate.link, repo_uid, &gate.viewer, number).await,
                     "milestone.reopen",
                 ),
             };

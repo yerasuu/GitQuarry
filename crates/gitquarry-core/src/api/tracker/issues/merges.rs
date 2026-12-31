@@ -35,10 +35,11 @@ pub(in crate::api) async fn list_merges(
                 .with_hint("use a token that also has `merge_requests:read` and no path list for this repo"),
         );
     }
-    let links = tracker_client::linked_merge_requests(gate.link, &gate.target.resolved.uid, number.get()?)
-        .await
-        .map_err(|e| tracker_error(&e))?
-        .ok_or_else(no_such_issue)?;
+    let links =
+        tracker_client::linked_merge_requests(gate.link, &gate.target.resolved.uid, &gate.viewer, number.get()?)
+            .await
+            .map_err(|e| tracker_error(&e))?
+            .ok_or_else(no_such_issue)?;
     let (items, unreadable) = merges::linked(&ctx, &gate.target, links).await?;
     Ok(Json(IssueMerges { items, unreadable }))
 }

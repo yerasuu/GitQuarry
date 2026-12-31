@@ -207,7 +207,10 @@ async fn a_link_to_a_damaged_issue_keeps_its_row_until_it_is_the_one_removed() {
     assert!(page.location().contains(&format!("number={one}")), "{:?}", page.headers);
     let flash = page.cookie("gq_flash");
     assert!(flash.contains("is+damaged"), "{flash}");
-    let stored = issue::get(&f.tracker, &f.target, one).await.unwrap().unwrap();
+    let stored = issue::get_unfiltered(&f.tracker, &f.target, one)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(stored.blocked_by, [two, three]);
 
     let damaged = two.to_string();
@@ -219,7 +222,10 @@ async fn a_link_to_a_damaged_issue_keeps_its_row_until_it_is_the_one_removed() {
     ];
     let page = session.post(&app, "/_issues/relations/remove", &fields).await;
     assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
-    let stored = issue::get(&f.tracker, &f.target, one).await.unwrap().unwrap();
+    let stored = issue::get_unfiltered(&f.tracker, &f.target, one)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(stored.blocked_by, [three]);
 }
 
@@ -452,7 +458,9 @@ async fn pages_with_avatars_fail_on_an_author_that_cannot_be_decrypted() {
     let number = file(&f, "Bug", "b").await;
     // The issue list draws its assignees' avatars rather than the author's.
     let (backend, cipher) = (f.tracker.backend.as_ref(), &f.tracker.cipher);
-    let (issue, etag) = issues::get_issue(backend, cipher, &f.repo.uid, number).await.unwrap();
+    let (issue, etag) = issues::get_issue_unfiltered(backend, cipher, &f.repo.uid, number)
+        .await
+        .unwrap();
     let mut issue = issue.unwrap();
     issue.assignees = vec!["alice".to_string()];
     let _ = issues::put_issue(backend, cipher, &f.repo.uid, &issue, etag.as_deref())

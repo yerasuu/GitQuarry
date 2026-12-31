@@ -1,6 +1,6 @@
 //! What happened to an issue besides its comments: one append-only thread
 //! per issue under `issues/<number>/events`, beside `issues/<number>/comments`
-//! and built on the same [`super::thread`] helper. `list_issues` skips both
+//! and built on the same [`super::thread`] helper. `list_issues_unfiltered` skips both
 //! because their names carry a `/`.
 
 use crate::storage::REPOS_PREFIX;
@@ -154,7 +154,7 @@ pub async fn add_issue_event(
 }
 
 /// What one read of an issue's event thread returns.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct IssueEvents {
     /// Oldest first, each with its thread key.
     pub events: Vec<(String, IssueEvent)>,

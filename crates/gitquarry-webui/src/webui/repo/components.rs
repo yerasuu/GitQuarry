@@ -16,6 +16,7 @@ use gitquarry_core::validate;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::components as t;
 use gitquarry_wire::mentions::{MentionKind, scan_number_mentions};
+use gitquarry_wire::tracker::Viewer;
 use maud::{Html, html};
 
 /// The `.w-*` class for a percentage, clamped to the whole-percent rules
@@ -637,15 +638,15 @@ const MAX_RESOLVED_TOGETHER: usize = 200;
 /// Merge request reads in flight for one page.
 const MENTION_CONCURRENCY: usize = 16;
 
-/// Every `#123` in `bodies` that names a real issue and every `!123` that
-/// names a real merge request on `target`, mapped to its link, the issues in
-/// one call to the tracker. The sigil alone decides which is looked up: issue
-/// and MR numbers are independent sequences, so a number can exist as both and
-/// only the author's sigil says which one was meant. Without the `tracker` feature
-/// (`docs/tracker-binary-split-concept.md`) there are no issues, so `#N`
-/// stays plain text. What isn't in the map isn't linked, which is how a
-/// mention of a number that doesn't exist, or that couldn't be looked up, stays
-/// plain text instead of becoming a dead link.
+/// Every `#123` in `bodies` that names a real issue and every `!123` that names
+/// a real merge request on `target`, mapped to its link, the issues in one call
+/// to the tracker. The sigil alone decides which is looked up: issue and MR
+/// numbers are independent sequences, so a number can exist as both and only
+/// the author's sigil says which one was meant. Without the `tracker` feature
+/// (`docs/tracker-binary-split-concept.md`) there are no issues, so `#N` stays
+/// plain text. What isn't in the map isn't linked, which is how a mention of a
+/// number that doesn't exist, that `viewer` may not see or that couldn't be
+/// looked up, stays plain text instead of becoming a dead link.
 ///
 /// Separate from the rendering so the substitution can happen inside
 /// [`crate::webui::markdown::render_with_mentions`], on the parsed event
@@ -655,6 +656,7 @@ const MENTION_CONCURRENCY: usize = 16;
 pub(crate) async fn resolve_number_mentions(
     ctx: &AppContext,
     target: &ResolvedRepo,
+    viewer: &Viewer,
     repo_name: &str,
     bodies: &[&str],
 ) -> HashMap<(MentionKind, u64), String> {
@@ -680,11 +682,14 @@ pub(crate) async fn resolve_number_mentions(
     };
 
     let mut found = HashMap::with_capacity(wanted.len());
+    #[cfg(not(feature = "tracker"))]
+    let _ = viewer;
     #[cfg(feature = "tracker")]
     if let Some(tracker) = &ctx.tracker {
         let issues = numbers(MentionKind::Issue);
         if !issues.is_empty()
-            && let Ok(listed) = crate::webui::tracker_client::existing_issues(tracker, &target.uid, &issues).await
+            && let Ok(listed) =
+                crate::webui::tracker_client::existing_issues(tracker, &target.uid, viewer, &issues).await
         {
             found.extend(listed.into_iter().map(|number| {
                 let link = repo_link(repo_name, "issue", "").number(number).to_string();

@@ -66,8 +66,9 @@ pub(crate) async fn handler_add_column_post(
     let Some(tracker) = &ctx.tracker else {
         return Err(tracker_unavailable(locale));
     };
+    let viewer = tracker_client::viewer_for(&ctx, &me, &resolved).await?;
 
-    let ok = tracker_client::add_board_column(tracker, &resolved.uid, &form.name)
+    let ok = tracker_client::add_board_column(tracker, &resolved.uid, &viewer, &form.name)
         .await
         .map_err(tracker_client::app_error)?;
     check_ok(ok, locale)?;
@@ -110,8 +111,9 @@ pub(crate) async fn handler_rename_column_post(
     let Some(tracker) = &ctx.tracker else {
         return Err(tracker_unavailable(locale));
     };
+    let viewer = tracker_client::viewer_for(&ctx, &me, &resolved).await?;
 
-    let ok = tracker_client::rename_board_column(tracker, &resolved.uid, form.column, &form.name)
+    let ok = tracker_client::rename_board_column(tracker, &resolved.uid, &viewer, form.column, &form.name)
         .await
         .map_err(tracker_client::app_error)?;
     check_ok(ok, locale)?;
@@ -159,6 +161,7 @@ pub(crate) async fn handler_column_settings_post(
     let Some(tracker) = &ctx.tracker else {
         return Err(tracker_unavailable(locale));
     };
+    let viewer = tracker_client::viewer_for(&ctx, &me, &resolved).await?;
 
     let bound_state = Some(form.bound_state.trim()).filter(|s| !s.is_empty());
     let wip_limit = match form.wip_limit.trim() {
@@ -170,9 +173,10 @@ pub(crate) async fn handler_column_settings_post(
             ))
         })?),
     };
-    let ok = tracker_client::set_board_column_settings(tracker, &resolved.uid, form.column, bound_state, wip_limit)
-        .await
-        .map_err(tracker_client::app_error)?;
+    let ok =
+        tracker_client::set_board_column_settings(tracker, &resolved.uid, &viewer, form.column, bound_state, wip_limit)
+            .await
+            .map_err(tracker_client::app_error)?;
     check_ok(ok, locale)?;
 
     gitquarry_core::storage::audit::record(
@@ -212,8 +216,9 @@ async fn reorder_column(
     let Some(tracker) = &ctx.tracker else {
         return Err(tracker_unavailable(locale));
     };
+    let viewer = tracker_client::viewer_for(&ctx, &me, &resolved).await?;
 
-    let ok = tracker_client::reorder_board_column(tracker, &resolved.uid, form.column, direction)
+    let ok = tracker_client::reorder_board_column(tracker, &resolved.uid, &viewer, form.column, direction)
         .await
         .map_err(tracker_client::app_error)?;
     check_ok(ok, locale)?;
@@ -262,8 +267,9 @@ pub(crate) async fn handler_remove_column_post(
     let Some(tracker) = &ctx.tracker else {
         return Err(tracker_unavailable(locale));
     };
+    let viewer = tracker_client::viewer_for(&ctx, &me, &resolved).await?;
 
-    let ok = tracker_client::remove_board_column(tracker, &resolved.uid, form.column)
+    let ok = tracker_client::remove_board_column(tracker, &resolved.uid, &viewer, form.column)
         .await
         .map_err(tracker_client::app_error)?;
     check_ok(ok, locale)?;
@@ -328,7 +334,7 @@ pub(crate) async fn handler_add_card_post(
         _ => CardRefDto::Note(form.value.clone()),
     };
 
-    place_card(&ctx, &resolved, &name, &me.username, form.column, card, locale).await?;
+    place_card(&ctx, &resolved, &name, &me, form.column, card, locale).await?;
     Ok(Redirect::to(&repo_link(&name, "board", "").to_string()).into_response())
 }
 
@@ -356,8 +362,9 @@ pub(crate) async fn handler_remove_card_post(
     let Some(tracker) = &ctx.tracker else {
         return Err(tracker_unavailable(locale));
     };
+    let viewer = tracker_client::viewer_for(&ctx, &me, &resolved).await?;
 
-    let ok = tracker_client::remove_board_card(tracker, &resolved.uid, form.card_id)
+    let ok = tracker_client::remove_board_card(tracker, &resolved.uid, &viewer, form.card_id)
         .await
         .map_err(tracker_client::app_error)?;
     check_ok(ok, locale)?;
@@ -390,8 +397,9 @@ pub(crate) async fn handler_move_card_up_post(
     let Some(tracker) = &ctx.tracker else {
         return Err(tracker_unavailable(locale));
     };
+    let viewer = tracker_client::viewer_for(&ctx, &me, &resolved).await?;
 
-    let ok = tracker_client::reorder_board_card(tracker, &resolved.uid, form.card_id, ReorderDirection::Up)
+    let ok = tracker_client::reorder_board_card(tracker, &resolved.uid, &viewer, form.card_id, ReorderDirection::Up)
         .await
         .map_err(tracker_client::app_error)?;
     check_ok(ok, locale)?;
@@ -414,8 +422,9 @@ pub(crate) async fn handler_move_card_down_post(
     let Some(tracker) = &ctx.tracker else {
         return Err(tracker_unavailable(locale));
     };
+    let viewer = tracker_client::viewer_for(&ctx, &me, &resolved).await?;
 
-    let ok = tracker_client::reorder_board_card(tracker, &resolved.uid, form.card_id, ReorderDirection::Down)
+    let ok = tracker_client::reorder_board_card(tracker, &resolved.uid, &viewer, form.card_id, ReorderDirection::Down)
         .await
         .map_err(tracker_client::app_error)?;
     check_ok(ok, locale)?;
@@ -478,6 +487,7 @@ async fn move_card(
     let Some(tracker) = &ctx.tracker else {
         return Err(tracker_unavailable(locale));
     };
+    let viewer = tracker_client::viewer_for(ctx, me, &resolved).await?;
     let position = match form.position.trim() {
         "" => None,
         p => Some(p.parse::<usize>().map_err(|e| AppError::bad_request(e.into()))?),
@@ -486,6 +496,7 @@ async fn move_card(
     let moved = tracker_client::move_board_card(
         tracker,
         &resolved.uid,
+        &viewer,
         form.card_id,
         &me.username,
         form.to_column,

@@ -183,7 +183,7 @@ async fn reconcile(state: &TrackerState, uid: &Uid, number: u64) -> Result<bool>
     let cipher = state.cipher.as_ref();
     let mut touched = Touched::default();
     for attempt in 1..=RECONCILE_ATTEMPTS {
-        let (issue, _etag) = issues::get_issue(backend, cipher, uid, number).await?;
+        let (issue, _etag) = issues::get_issue_unfiltered(backend, cipher, uid, number).await?;
         let now = issue.as_ref().map(own_links).unwrap_or_default();
         let (mut entry, etag) = index::get_issue_links(backend, cipher, uid, number).await?;
         touched.add_difference(&entry.own, &now);
@@ -205,7 +205,7 @@ async fn reconcile(state: &TrackerState, uid: &Uid, number: u64) -> Result<bool>
                 continue;
             }
         }
-        let (after, _etag) = issues::get_issue(backend, cipher, uid, number).await?;
+        let (after, _etag) = issues::get_issue_unfiltered(backend, cipher, uid, number).await?;
         if after.as_ref().map(own_links).unwrap_or_default() == now {
             return Ok(true);
         }
@@ -250,7 +250,7 @@ async fn still_unread(state: &TrackerState, target: &TrackerTarget) -> Option<BT
             return Ok(None);
         };
         let numbers: Vec<u64> = unread.iter().copied().collect();
-        let now = issues::get_readable_issues(backend, cipher, &target.uid, &numbers).await?;
+        let now = issues::get_readable_issues_unfiltered(backend, cipher, &target.uid, &numbers).await?;
         anyhow::Ok(Some((unread, now.unreadable)))
     };
     match read.await {
@@ -417,7 +417,7 @@ struct Facts {
 }
 
 async fn scan_facts(state: &TrackerState, uid: &Uid) -> Result<Facts> {
-    let found = issues::scan_readable_issues(&state.backend, &state.cipher, uid).await?;
+    let found = issues::scan_readable_issues_unfiltered(&state.backend, &state.cipher, uid).await?;
     Ok(Facts {
         by_issue: found
             .issues

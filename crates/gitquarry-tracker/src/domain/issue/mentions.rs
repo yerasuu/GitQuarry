@@ -11,7 +11,7 @@ use crate::state::{TrackerState, TrackerTarget};
 use crate::storage::issues::{self, IssueMeta};
 use anyhow::Result;
 use gitquarry_wire::mentions::{MentionKind, mentioned_numbers};
-use gitquarry_wire::tracker::WorkflowState;
+use gitquarry_wire::tracker::{Viewer, WorkflowState};
 
 /// Bodies scanned per page view, newest issues first; an older mention past
 /// this is missed and the list says it is partial. A body is up to 64 KiB,
@@ -27,10 +27,10 @@ fn mentions(text: &str, kind: MentionKind, number: u64) -> bool {
     mentioned_numbers(text, kind).contains(&number)
 }
 
-/// `all` newest first, as `list_issues` returns it. `number` itself is
+/// `all` newest first, as `list_issues_unfiltered` returns it. `number` itself is
 /// skipped: an issue mentioning its own number isn't a reference.
-pub(super) fn mentioned_in(all: &[IssueMeta], number: u64, states: &[WorkflowState]) -> IssueRefs {
-    refs_where(all, states, |issue| {
+pub(super) fn mentioned_in(viewer: &Viewer, all: &[IssueMeta], number: u64, states: &[WorkflowState]) -> IssueRefs {
+    refs_where(viewer, all, states, |issue| {
         issue.number != number && mentions(&issue.body, MentionKind::Issue, number)
     })
 }
@@ -43,11 +43,13 @@ pub struct MergeRequestMentions {
     pub unreadable: usize,
 }
 
-/// Issues mentioning merge request `number` as `!number`; a `#number` is a
-/// mention of the issue with that number, never of the merge request.
+/// Issues that `viewer` may see mentioning merge request `number` as `!number`;
+/// a `#number` is a mention of the issue with that number, never of the merge
+/// request.
 pub async fn merge_request_mentions(
     state: &TrackerState,
     target: &TrackerTarget,
+    viewer: &Viewer,
     number: u64,
 ) -> Result<MergeRequestMentions> {
     if let Some((links, mut unreadable)) = index::merge_request_links(state, target, number).await {
@@ -58,7 +60,8 @@ pub async fn merge_request_mentions(
             .take(MAX_MENTIONS_SHOWN)
             .copied()
             .collect();
-        let found = issues::get_readable_issues(state.backend.as_ref(), &state.cipher, &target.uid, &shown).await?;
+        let found =
+            issues::get_readable_issues_unfiltered(state.backend.as_ref(), &state.cipher, &target.uid, &shown).await?;
         // Issues are never deleted, so one that isn't there, like one that
         // no longer mentions `!number`, means the entry is behind.
         if found.issues.len() + found.unreadable.len() == shown.len()
@@ -71,7 +74,11 @@ pub async fn merge_request_mentions(
             unreadable.extend(found.unreadable);
             return Ok(MergeRequestMentions {
                 mentioned_in: IssueRefs {
-                    issues: found.issues.iter().map(|issue| issue_ref(issue, &states)).collect(),
+                    issues: found
+                        .issues
+                        .iter()
+                        .filter_map(|issue| issue_ref(viewer, issue, &states))
+                        .collect(),
                     partial: links.mentioned_by.len() > MAX_MENTIONS_SHOWN,
                 },
                 unreadable: unreadable.len(),
@@ -79,23 +86,28 @@ pub async fn merge_request_mentions(
         }
         index::stale(state, target);
     }
-    let all = issues::list_readable_issues(&state.backend, &state.cipher, &target.uid).await?;
+    let all = issues::list_readable_issues_unfiltered(&state.backend, &state.cipher, &target.uid).await?;
     let states = super::workflow_states(state, target).await?;
     Ok(MergeRequestMentions {
-        mentioned_in: refs_where(&all.items, &states, |issue| {
+        mentioned_in: refs_where(viewer, &all.items, &states, |issue| {
             mentions(&issue.body, MentionKind::MergeRequest, number)
         }),
         unreadable: all.unreadable,
     })
 }
 
-fn refs_where(all: &[IssueMeta], states: &[WorkflowState], keep: impl Fn(&IssueMeta) -> bool) -> IssueRefs {
+fn refs_where(
+    viewer: &Viewer,
+    all: &[IssueMeta],
+    states: &[WorkflowState],
+    keep: impl Fn(&IssueMeta) -> bool,
+) -> IssueRefs {
     IssueRefs {
         issues: all
             .iter()
             .take(MAX_SCANNED)
             .filter(|issue| keep(issue))
-            .map(|issue| issue_ref(issue, states))
+            .filter_map(|issue| issue_ref(viewer, issue, states))
             .collect(),
         partial: all.len() > MAX_SCANNED,
     }

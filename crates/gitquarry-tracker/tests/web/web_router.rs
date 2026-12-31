@@ -13,6 +13,7 @@ use gitquarry_tracker::domain::issue;
 use gitquarry_tracker::state::{TrackerState, TrackerTarget};
 use gitquarry_tracker::storage::issue_events::IssueEventKind;
 use gitquarry_tracker::storage::issues::IssueStatus;
+use gitquarry_wire::tracker::Viewer;
 use http_body_util::BodyExt;
 use std::sync::Arc;
 use tower::ServiceExt;
@@ -106,7 +107,7 @@ async fn editing_a_comment_that_is_not_yours_is_a_403() {
     issue::add_comment(&state, &target, created.number, "alice", "mine", Locale::En)
         .await
         .unwrap();
-    let (comment_id, _) = issue::list_comments(&state, &target, created.number)
+    let (comment_id, _) = issue::list_comments_unfiltered(&state, &target, created.number)
         .await
         .unwrap()
         .remove(0);
@@ -166,7 +167,7 @@ async fn a_merge_closes_the_issues_its_title_and_description_reference() {
     assert_eq!(status, StatusCode::OK);
     let open = |n| {
         let (state, target) = (Arc::clone(&state), target.clone());
-        async move { issue::get(&state, &target, n).await.unwrap().unwrap().status }
+        async move { issue::get_unfiltered(&state, &target, n).await.unwrap().unwrap().status }
     };
     assert_eq!(open(1).await, IssueStatus::Closed);
     assert_eq!(open(2).await, IssueStatus::Open);
@@ -269,7 +270,10 @@ async fn a_write_with_a_malformed_actor_is_a_400_and_changes_nothing() {
             assert_eq!(status, StatusCode::BAD_REQUEST, "{route} {actor:?}: {body}");
         }
     }
-    let stored = issue::get(&state, &target, created.number).await.unwrap().unwrap();
+    let stored = issue::get_unfiltered(&state, &target, created.number)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(stored.status, IssueStatus::Open);
     assert_eq!(stored.estimate, None);
 }
@@ -282,9 +286,12 @@ async fn a_merge_records_who_merged_it_on_the_closing_event() {
     issue::create(&state, &target, "one", "", "alice").await.unwrap();
     let status = merge_notification(&state, target.uid.as_str(), "Fixes #1", "").await;
     assert_eq!(status, StatusCode::OK);
-    let closed = issue::get(&state, &target, 1).await.unwrap().unwrap();
+    let closed = issue::get_unfiltered(&state, &target, 1).await.unwrap().unwrap();
     assert_eq!(closed.closed_by.as_deref(), Some("!7"));
-    let listed = issue::events::list(&state, &target, 1).await.unwrap().events;
+    let listed = issue::events::list(&state, &target, &Viewer::public(), 1)
+        .await
+        .unwrap()
+        .events;
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].1.actor.as_deref(), Some("bob"));
 }
@@ -399,7 +406,10 @@ async fn reference(state: &Arc<TrackerState>, uid: &str, mr_number: u64, actor: 
 
 /// Actor and merge request of every event on `number`; any other kind fails.
 async fn references(state: &TrackerState, target: &TrackerTarget, number: u64) -> Vec<(String, u64)> {
-    let listed = issue::events::list(state, target, number).await.unwrap().events;
+    let listed = issue::events::list(state, target, &Viewer::public(), number)
+        .await
+        .unwrap()
+        .events;
     listed
         .into_iter()
         .map(|(_, event)| match event.kind {

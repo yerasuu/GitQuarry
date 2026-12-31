@@ -182,7 +182,7 @@ impl Gate<'_> {
     /// `not_found` if the repo has no such issue, and what
     /// [`super::tracker_error`] maps the call's failure to.
     async fn existing(&self, number: u64) -> Result<IssueSummary, ApiError> {
-        crate::tracker_client::get_issue(self.link, &self.target.resolved.uid, number)
+        crate::tracker_client::get_issue(self.link, &self.target.resolved.uid, &self.viewer, number)
             .await
             .map_err(|e| super::tracker_error(&e))?
             .ok_or_else(no_such_issue)

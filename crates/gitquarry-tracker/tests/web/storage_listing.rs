@@ -5,7 +5,8 @@ use crate::counting;
 
 use counting::CountingBackend;
 use gitquarry_tracker::storage::issues::{
-    IssueComment, IssueMeta, add_issue_comment, get_issues, list_issue_comments, list_issues, put_issue,
+    IssueComment, IssueMeta, add_issue_comment, get_issues_unfiltered, list_issue_comments, list_issues_unfiltered,
+    put_issue,
 };
 use gitquarry_tracker::storage::milestones::{MilestoneMeta, list_milestones, put_milestone};
 use gitquarry_wire::Uid;
@@ -41,7 +42,7 @@ async fn list_issues_bounds_reads_in_flight_and_sorts_newest_first() {
         let _ = put_issue(backend.as_ref(), &cipher, &uid, &issue, None).await.unwrap();
     }
 
-    let issues = list_issues(&backend, &cipher, &uid).await.unwrap();
+    let issues = list_issues_unfiltered(&backend, &cipher, &uid).await.unwrap();
 
     assert_eq!(
         issues.iter().map(|issue| issue.number).collect::<Vec<_>>(),
@@ -98,7 +99,7 @@ async fn get_issues_reads_only_the_numbers_asked_for_in_their_order() {
     }
     let before = counting.counts().gets;
 
-    let issues = get_issues(backend.as_ref(), &cipher, &uid, &[7, 3, 999, 12])
+    let issues = get_issues_unfiltered(backend.as_ref(), &cipher, &uid, &[7, 3, 999, 12])
         .await
         .unwrap();
 
@@ -143,7 +144,7 @@ async fn an_unreadable_record_fails_its_listing() {
     damage(backend.as_ref(), &format!("repos/{uid}/issues/2.json")).await;
     damage(backend.as_ref(), &format!("repos/{uid}/milestones/1.json")).await;
 
-    let issues = list_issues(&backend, &cipher, &uid).await.unwrap_err();
+    let issues = list_issues_unfiltered(&backend, &cipher, &uid).await.unwrap_err();
     let milestones = list_milestones(&backend, &cipher, &uid).await.unwrap_err();
 
     assert!(issues.to_string().contains("issue 2"), "{issues:#}");

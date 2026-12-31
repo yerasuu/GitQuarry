@@ -1,7 +1,7 @@
 //! Comments on an issue: add, list, edit (author-only) and delete
 //! (author-only, with a moderator override the caller resolves).
 
-use super::{get, validate_body};
+use super::{get_unfiltered, validate_body};
 use crate::domain::{DomainError, check_version};
 use crate::i18n;
 use crate::state::{TrackerState, TrackerTarget};
@@ -9,6 +9,7 @@ use crate::storage::issues::{self, IssueComment};
 use anyhow::{Context, Result, bail};
 use gitquarry_i18n::Locale;
 use gitquarry_wire::time::now_stamp;
+use gitquarry_wire::tracker::Viewer;
 use gitquarry_wire::{PartialListing, without_contents};
 use s3db::Cas;
 
@@ -55,7 +56,7 @@ pub async fn add_comment_as(
     locale: Locale,
 ) -> Result<(String, IssueComment, Option<String>)> {
     validate_body(body)?;
-    let Some(issue) = get(state, target, number).await? else {
+    let Some(issue) = get_unfiltered(state, target, number).await? else {
         bail!(DomainError::NotFound(i18n::issue_not_found(locale, number)));
     };
     if issue.locked && !commenter.is_moderator {
@@ -79,9 +80,9 @@ pub async fn add_comment_as(
     Ok((id, comment, version))
 }
 
-/// Oldest first, each paired with the storage key `edit_comment`/
-/// `delete_comment` need to target it.
-pub async fn list_comments(
+/// Whoever asks, oldest first, each paired with the storage key
+/// `edit_comment`/`delete_comment` need to target it.
+pub async fn list_comments_unfiltered(
     state: &TrackerState,
     target: &TrackerTarget,
     number: u64,
@@ -89,15 +90,23 @@ pub async fn list_comments(
     issues::list_issue_comments(&state.backend, &state.cipher, &target.uid, number).await
 }
 
-/// [`list_comments`] to show them, each with its version, what
+/// [`list_comments_unfiltered`] to show them to `viewer`, none if they may not
+/// see the issue. Each comes with its version, what
 /// [`CommentEdit::expected_version`] is checked against: the storage etag,
 /// for the same reason as [`super::get_versioned`]. One that can't be parsed
 /// is only counted, see [`issues::list_readable_issue_comments`].
 pub async fn list_readable_comments(
     state: &TrackerState,
     target: &TrackerTarget,
+    viewer: &Viewer,
     number: u64,
 ) -> Result<PartialListing<(String, IssueComment, Option<String>)>> {
+    if super::is_hidden(state, target, viewer, number).await? {
+        return Ok(PartialListing {
+            items: Vec::new(),
+            unreadable: 0,
+        });
+    }
     issues::list_readable_issue_comments(&state.backend, &state.cipher, &target.uid, number).await
 }
 
@@ -141,7 +150,11 @@ pub async fn edit_comment(
     if comment.author != actor {
         bail!(DomainError::Forbidden(i18n::not_comment_author(locale)));
     }
-    if !edit.is_moderator && get(state, target, number).await?.is_some_and(|issue| issue.locked) {
+    if !edit.is_moderator
+        && get_unfiltered(state, target, number)
+            .await?
+            .is_some_and(|issue| issue.locked)
+    {
         bail!(DomainError::Forbidden(i18n::issue_locked(locale)));
     }
     check_version(edit.expected_version, etag.as_deref(), locale)?;

@@ -6,6 +6,7 @@ use axum::http::StatusCode;
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::{Page, Session, TrackerFixture, post_form, tracker_fixture};
 use gitquarry_tracker::domain::issue::{self, RelationsEdit};
+use gitquarry_wire::tracker::Viewer;
 use std::sync::Arc;
 
 async fn issues(f: &TrackerFixture, titles: &[&str]) -> Vec<u64> {
@@ -136,7 +137,10 @@ async fn login(f: &TrackerFixture, name: &str) -> (axum::Router, Session) {
 }
 
 async fn stored(f: &TrackerFixture, number: u64) -> gitquarry_tracker::storage::issues::IssueMeta {
-    issue::get(&f.tracker, &f.target, number).await.unwrap().unwrap()
+    issue::get_unfiltered(&f.tracker, &f.target, number)
+        .await
+        .unwrap()
+        .unwrap()
 }
 
 async fn link(app: &axum::Router, session: &Session, action: &str, number: u64, kind: &str, other: &str) -> Page {
@@ -564,7 +568,10 @@ async fn a_stored_parent_the_levels_no_longer_allow_is_kept_and_warned_about() {
 }
 
 async fn related(f: &TrackerFixture, number: u64) -> Vec<u64> {
-    let related = issue::related(&f.tracker, &f.target, number).await.unwrap().unwrap();
+    let related = issue::related(&f.tracker, &f.target, &Viewer::public(), number)
+        .await
+        .unwrap()
+        .unwrap();
     related.issues.iter().map(|issue| issue.number).collect()
 }
 

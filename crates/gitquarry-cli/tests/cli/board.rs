@@ -2,6 +2,7 @@ use crate::server::{REPO, Server};
 use gitquarry_core::auth::entities::ApiScope;
 use gitquarry_core::tracker_client;
 use gitquarry_test_support::blank_board;
+use gitquarry_wire::tracker::Viewer;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn board_cards_through_the_cli() {
@@ -10,7 +11,11 @@ async fn board_cards_through_the_cli() {
     let link = server.ctx.tracker.as_ref().unwrap();
     blank_board(&server.ctx, &uid).await;
     for name in ["Todo", "Doing"] {
-        assert!(tracker_client::add_board_column(link, &uid, name).await.unwrap());
+        assert!(
+            tracker_client::add_board_column(link, &uid, &Viewer::public(), name)
+                .await
+                .unwrap()
+        );
     }
     let issue = server
         .gq(&["issue", "create", "-R", REPO, "--title", "Card me", "--json"])
@@ -95,7 +100,11 @@ async fn a_merge_request_card_without_a_number_shows_as_one() {
     let uid = server.ctx.resolve_repo(REPO).await.unwrap().unwrap().uid;
     let link = server.ctx.tracker.as_ref().unwrap();
     blank_board(&server.ctx, &uid).await;
-    assert!(tracker_client::add_board_column(link, &uid, "Todo").await.unwrap());
+    assert!(
+        tracker_client::add_board_column(link, &uid, &Viewer::public(), "Todo")
+            .await
+            .unwrap()
+    );
     let opened = server
         .gq(&[
             "mr", "create", "-R", REPO, "--source", "feature", "--target", "main", "--title", "t", "--json",

@@ -13,6 +13,7 @@ use gitquarry_tracker::domain::issue::{self, RelationsEdit};
 use gitquarry_tracker::state::{TrackerState, TrackerTarget};
 use gitquarry_tracker::storage::issue_index;
 use gitquarry_tracker::storage::issues::{self as issue_storage, IssueMeta};
+use gitquarry_wire::tracker::Viewer;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -30,9 +31,10 @@ async fn counted_state(root: &std::path::Path) -> (Arc<TrackerState>, Arc<Counti
 /// Writes `issue` the way a tracker without the index would: straight to
 /// storage, nothing else.
 async fn put_bare(state: &TrackerState, target: &TrackerTarget, issue: &IssueMeta) {
-    let (_, etag) = issue_storage::get_issue(state.backend.as_ref(), &state.cipher, &target.uid, issue.number)
-        .await
-        .unwrap();
+    let (_, etag) =
+        issue_storage::get_issue_unfiltered(state.backend.as_ref(), &state.cipher, &target.uid, issue.number)
+            .await
+            .unwrap();
     let _ = issue_storage::put_issue(
         state.backend.as_ref(),
         &state.cipher,
@@ -75,7 +77,10 @@ async fn wait_until_trusted(state: &TrackerState, target: &TrackerTarget) {
 /// Reads one relations view costs.
 async fn reads_for(state: &TrackerState, counting: &CountingBackend, target: &TrackerTarget, number: u64) -> usize {
     let before = counting.counts().gets;
-    issue::relations(state, target, number).await.unwrap().unwrap();
+    issue::relations(state, target, &Viewer::public(), number)
+        .await
+        .unwrap()
+        .unwrap();
     counting.counts().gets - before
 }
 
@@ -110,7 +115,10 @@ async fn a_repo_with_no_index_answers_by_scan_and_then_builds_one() {
     assert!(!index_state(&state, &target).await.built);
 
     let scanned = reads_for(&state, &counting, &target, 1).await;
-    let relations = issue::relations(&state, &target, 1).await.unwrap().unwrap();
+    let relations = issue::relations(&state, &target, &Viewer::public(), 1)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(numbers(&relations.children.issues), vec![2, 3]);
     assert_eq!(numbers(&relations.blocked_by), vec![4]);
     assert_eq!(numbers(&relations.mentioned_in.issues), vec![5]);
@@ -123,7 +131,10 @@ async fn a_repo_with_no_index_answers_by_scan_and_then_builds_one() {
     );
 
     wait_until_trusted(&state, &target).await;
-    let indexed = issue::relations(&state, &target, 1).await.unwrap().unwrap();
+    let indexed = issue::relations(&state, &target, &Viewer::public(), 1)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(format!("{relations:?}"), format!("{indexed:?}"));
 }
 
@@ -135,12 +146,14 @@ async fn an_indexed_view_reads_the_same_few_objects_however_many_issues_there_ar
         let (state, counting) = counted_state(dir.path()).await;
         let target = test_target();
         seeded_repo(&state, &target, size).await;
-        issue::relations(&state, &target, 1).await.unwrap();
+        issue::relations(&state, &target, &Viewer::public(), 1).await.unwrap();
         wait_until_trusted(&state, &target).await;
 
         let relations = reads_for(&state, &counting, &target, 1).await;
         let before = counting.counts().gets;
-        let refs = issue::merge_request_mentions(&state, &target, 7).await.unwrap();
+        let refs = issue::merge_request_mentions(&state, &target, &Viewer::public(), 7)
+            .await
+            .unwrap();
         let mentions = counting.counts().gets - before;
         assert_eq!(numbers(&refs.mentioned_in.issues), vec![6]);
         costs.push((relations, mentions));
@@ -157,17 +170,23 @@ async fn an_entry_naming_an_issue_that_no_longer_points_back_falls_back_and_heal
     let (state, counting) = counted_state(dir.path()).await;
     let target = test_target();
     seeded_repo(&state, &target, 30).await;
-    issue::relations(&state, &target, 1).await.unwrap();
+    issue::relations(&state, &target, &Viewer::public(), 1).await.unwrap();
     wait_until_trusted(&state, &target).await;
 
     // Moved out from under #1 by a writer that doesn't keep the index.
     put_bare(&state, &target, &bare(2, None, "")).await;
-    let relations = issue::relations(&state, &target, 1).await.unwrap().unwrap();
+    let relations = issue::relations(&state, &target, &Viewer::public(), 1)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(numbers(&relations.children.issues), vec![3]);
 
     for _ in 0..400 {
         if reads_for(&state, &counting, &target, 1).await < 30 {
-            let healed = issue::relations(&state, &target, 1).await.unwrap().unwrap();
+            let healed = issue::relations(&state, &target, &Viewer::public(), 1)
+                .await
+                .unwrap()
+                .unwrap();
             assert_eq!(numbers(&healed.children.issues), vec![3]);
             return;
         }
@@ -182,17 +201,23 @@ async fn an_issue_whose_entry_disagrees_with_it_falls_back_and_heals() {
     let (state, counting) = counted_state(dir.path()).await;
     let target = test_target();
     seeded_repo(&state, &target, 30).await;
-    issue::relations(&state, &target, 1).await.unwrap();
+    issue::relations(&state, &target, &Viewer::public(), 1).await.unwrap();
     wait_until_trusted(&state, &target).await;
 
     // A new child the index never heard of: viewing the child itself is
     // what notices, since its own entry doesn't match it.
     put_bare(&state, &target, &bare(9, Some(1), "")).await;
-    let child = issue::relations(&state, &target, 9).await.unwrap().unwrap();
+    let child = issue::relations(&state, &target, &Viewer::public(), 9)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(numbers(&child.ancestors), vec![1]);
 
     for _ in 0..400 {
-        let relations = issue::relations(&state, &target, 1).await.unwrap().unwrap();
+        let relations = issue::relations(&state, &target, &Viewer::public(), 1)
+            .await
+            .unwrap()
+            .unwrap();
         if numbers(&relations.children.issues) == vec![2, 3, 9] && reads_for(&state, &counting, &target, 1).await < 30 {
             return;
         }
@@ -207,7 +232,7 @@ async fn a_write_left_pending_makes_views_scan() {
     let (state, counting) = counted_state(dir.path()).await;
     let target = test_target();
     seeded_repo(&state, &target, 30).await;
-    issue::relations(&state, &target, 1).await.unwrap();
+    issue::relations(&state, &target, &Viewer::public(), 1).await.unwrap();
     wait_until_trusted(&state, &target).await;
 
     // A write that died after its issue landed and before its index update.
@@ -217,7 +242,10 @@ async fn a_write_left_pending_makes_views_scan() {
     put_bare(&state, &target, &bare(10, Some(1), "")).await;
 
     let before = counting.counts().gets;
-    let relations = issue::relations(&state, &target, 1).await.unwrap().unwrap();
+    let relations = issue::relations(&state, &target, &Viewer::public(), 1)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(numbers(&relations.children.issues), vec![2, 3, 10]);
     assert!(counting.counts().gets - before >= 30, "the view didn't scan");
 }
@@ -243,7 +271,9 @@ async fn indexed_answers_match_the_scan_on_a_generated_repo() {
     let target = test_target();
     // Built while empty, so every write below goes through the index's
     // incremental upkeep rather than a rebuild.
-    issue::merge_request_mentions(&state, &target, 1).await.unwrap();
+    issue::merge_request_mentions(&state, &target, &Viewer::public(), 1)
+        .await
+        .unwrap();
     wait_until_trusted(&state, &target).await;
 
     let mut rng = Lcg(0x5eed);
@@ -307,8 +337,13 @@ async fn indexed_answers_match_the_scan_on_a_generated_repo() {
             reads_for(&state, &counting, &target, number).await < SIZE as usize,
             "#{number} was answered by a scan"
         );
-        let relations = issue::relations(&state, &target, number).await.unwrap().unwrap();
-        let mentions = issue::merge_request_mentions(&state, &target, number).await.unwrap();
+        let relations = issue::relations(&state, &target, &Viewer::public(), number)
+            .await
+            .unwrap()
+            .unwrap();
+        let mentions = issue::merge_request_mentions(&state, &target, &Viewer::public(), number)
+            .await
+            .unwrap();
         indexed.push(format!("{relations:?} {mentions:?}"));
     }
 
@@ -318,8 +353,13 @@ async fn indexed_answers_match_the_scan_on_a_generated_repo() {
         .await
         .unwrap();
     for number in 1..=SIZE {
-        let relations = issue::relations(&state, &target, number).await.unwrap().unwrap();
-        let mentions = issue::merge_request_mentions(&state, &target, number).await.unwrap();
+        let relations = issue::relations(&state, &target, &Viewer::public(), number)
+            .await
+            .unwrap()
+            .unwrap();
+        let mentions = issue::merge_request_mentions(&state, &target, &Viewer::public(), number)
+            .await
+            .unwrap();
         assert_eq!(
             indexed[(number - 1) as usize],
             format!("{relations:?} {mentions:?}"),
@@ -346,10 +386,15 @@ async fn overwrite(state: &TrackerState, key: &str, body: Vec<u8>) {
 /// the index.
 async fn right_from_the_index(state: &TrackerState, counting: &CountingBackend, target: &TrackerTarget) -> [bool; 2] {
     let start = counting.counts().gets;
-    let around = issue::relations(state, target, 1).await.unwrap().unwrap();
+    let around = issue::relations(state, target, &Viewer::public(), 1)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(numbers(&around.children.issues), [2, 3]);
     let middle = counting.counts().gets;
-    let refs = issue::merge_request_mentions(state, target, 7).await.unwrap();
+    let refs = issue::merge_request_mentions(state, target, &Viewer::public(), 7)
+        .await
+        .unwrap();
     assert_eq!(numbers(&refs.mentioned_in.issues), [6]);
     [middle - start < 30, counting.counts().gets - middle < 30]
 }
@@ -363,7 +408,7 @@ async fn an_entry_that_does_not_parse_falls_back_and_heals() {
         let (state, counting) = counted_state(dir.path()).await;
         let target = test_target();
         seeded_repo(&state, &target, 30).await;
-        issue::relations(&state, &target, 1).await.unwrap();
+        issue::relations(&state, &target, &Viewer::public(), 1).await.unwrap();
         wait_until_trusted(&state, &target).await;
         let key = index_key(&target, collection, name);
         let junk = state
@@ -393,7 +438,7 @@ async fn an_entry_that_does_not_decrypt_is_left_in_place() {
     let (state, counting) = counted_state(dir.path()).await;
     let target = test_target();
     seeded_repo(&state, &target, 30).await;
-    issue::relations(&state, &target, 1).await.unwrap();
+    issue::relations(&state, &target, &Viewer::public(), 1).await.unwrap();
     wait_until_trusted(&state, &target).await;
     let foreign = b"sealed with some other key".to_vec();
     let keys = [("issues", "1"), ("merge-requests", "7"), ("issues", "900")]
@@ -409,7 +454,7 @@ async fn an_entry_that_does_not_decrypt_is_left_in_place() {
     issue_index::set_built(state.backend.as_ref(), &state.cipher, &target.uid, false)
         .await
         .unwrap();
-    issue::relations(&state, &target, 1).await.unwrap();
+    issue::relations(&state, &target, &Viewer::public(), 1).await.unwrap();
     wait_until_trusted(&state, &target).await;
     assert_eq!(right_from_the_index(&state, &counting, &target).await, [false, false]);
     assert!(
@@ -467,7 +512,7 @@ async fn an_entry_the_store_fails_to_read_does_not_take_the_index_down() {
     let (state, _counting) = counted_state(dir.path()).await;
     let target = test_target();
     seeded_repo(&state, &target, 30).await;
-    issue::relations(&state, &target, 1).await.unwrap();
+    issue::relations(&state, &target, &Viewer::public(), 1).await.unwrap();
     wait_until_trusted(&state, &target).await;
 
     let key = index_key(&target, "issues", "1");
@@ -479,7 +524,10 @@ async fn an_entry_the_store_fails_to_read_does_not_take_the_index_down() {
         cipher: Arc::clone(&state.cipher),
         core: state.core.clone(),
     };
-    let around = issue::relations(&failing, &target, 1).await.unwrap().unwrap();
+    let around = issue::relations(&failing, &target, &Viewer::public(), 1)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(numbers(&around.children.issues), [2, 3]);
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(index_state(&state, &target).await.trusted(), "the index was given up");

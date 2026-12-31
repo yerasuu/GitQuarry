@@ -10,6 +10,7 @@ use gitquarry_tracker::domain::issue::{self, FlagChange, IssueFlag, RelatedEdit,
 use gitquarry_tracker::state::{TrackerState, TrackerTarget};
 use gitquarry_tracker::storage::issue_events::IssueEventKind;
 use gitquarry_tracker::storage::issue_links::{self, IssueLink};
+use gitquarry_wire::tracker::Viewer;
 
 async fn opened_by(state: &TrackerState, target: &TrackerTarget, author: &str) -> u64 {
     issue::create(state, target, "title", "", author).await.unwrap().number
@@ -29,7 +30,7 @@ async fn edit(
     number: u64,
     edit: RelatedEdit<'_>,
 ) -> anyhow::Result<RelatedIssues> {
-    issue::edit_related(state, target, number, edit, Locale::En).await
+    issue::edit_related(state, target, &Viewer::public(), number, edit, Locale::En).await
 }
 
 fn numbers(related: &RelatedIssues) -> Vec<u64> {
@@ -37,15 +38,26 @@ fn numbers(related: &RelatedIssues) -> Vec<u64> {
 }
 
 async fn stored(state: &TrackerState, target: &TrackerTarget, number: u64) -> Vec<u64> {
-    let direct = numbers(&issue::related(state, target, number).await.unwrap().unwrap());
-    let page = issue::relations(state, target, number).await.unwrap().unwrap();
+    let direct = numbers(
+        &issue::related(state, target, &Viewer::public(), number)
+            .await
+            .unwrap()
+            .unwrap(),
+    );
+    let page = issue::relations(state, target, &Viewer::public(), number)
+        .await
+        .unwrap()
+        .unwrap();
     let shown: Vec<u64> = page.related.iter().map(|issue| issue.number).collect();
     assert_eq!(shown, direct, "the page and the list disagree about #{number}");
     direct
 }
 
 async fn timeline(state: &TrackerState, target: &TrackerTarget, number: u64) -> Vec<(Option<String>, IssueEventKind)> {
-    let listed = events::list(state, target, number).await.unwrap().events;
+    let listed = events::list(state, target, &Viewer::public(), number)
+        .await
+        .unwrap()
+        .events;
     listed.into_iter().map(|(_, event)| (event.actor, event.kind)).collect()
 }
 

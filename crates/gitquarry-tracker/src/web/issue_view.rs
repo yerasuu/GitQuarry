@@ -19,6 +19,10 @@ pub(super) async fn handler_issue_view(
         Ok(t) => t,
         Err(resp) => return *resp,
     };
+    let viewer = match viewer_from(&params) {
+        Ok(viewer) => viewer,
+        Err(resp) => return *resp,
+    };
     let request: IssueViewRequest = match params.get("view").map(|raw| serde_json::from_str(raw)) {
         Some(Ok(request)) => request,
         Some(Err(e)) => return json_error(StatusCode::BAD_REQUEST, format!("invalid ?view=: {e}")),
@@ -31,17 +35,22 @@ pub(super) async fn handler_issue_view(
     match listings.issues(&state, &target).await {
         Ok(listing) => Json(IssueViewPage {
             unreadable: listing.unreadable,
-            ..cut(&listing.issues, &states, &request)
+            ..cut(listing.visible_to(&viewer), &states, &request)
         })
         .into_response(),
         Err(e) => error_response(e),
     }
 }
 
-/// `all` newest first, as [`IssueListings`] holds it.
-fn cut(all: &[IssueMeta], states: &[WorkflowState], request: &IssueViewRequest) -> IssueViewPage {
+/// `all` newest first and only what the viewer may see, as
+/// [`super::listing::Listing::visible_to`] gives it.
+fn cut<'a>(
+    all: impl Iterator<Item = &'a IssueMeta> + Clone,
+    states: &[WorkflowState],
+    request: &IssueViewRequest,
+) -> IssueViewPage {
     let pinned = all
-        .iter()
+        .clone()
         .filter(|issue| issue.pinned && issue.status(states) == IssueStatus::Open)
         .take(MAX_PINNED_ISSUES)
         .map(|issue| IssueRefDto {
@@ -55,7 +64,6 @@ fn cut(all: &[IssueMeta], states: &[WorkflowState], request: &IssueViewRequest) 
 
     let words: Vec<String> = request.text.iter().map(|word| word.to_ascii_lowercase()).collect();
     let mut matched: Vec<(&IssueMeta, IssueStatus)> = all
-        .iter()
         .filter(|issue| !request.matches_nothing && keeps(request, &words, issue))
         .map(|issue| (issue, issue.status(states)))
         .collect();

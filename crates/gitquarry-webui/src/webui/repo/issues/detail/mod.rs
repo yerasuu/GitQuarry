@@ -60,22 +60,23 @@ pub async fn render_issue_detail(
     let Some(tracker) = &ctx.tracker else {
         return Err(tracker_unavailable(locale));
     };
-    let Some(issue) = tracker_client::get_issue(tracker, &target.uid, number).await? else {
+    let seen_by = tracker_client::viewer(ctx, headers, target).await?;
+    let Some(issue) = tracker_client::get_issue(tracker, &target.uid, &seen_by, number).await? else {
         return Err(AppError::not_found(anyhow::anyhow!(
             "{}",
             gitquarry_i18n::shared::tracker::issue_not_found(locale, number)
         )));
     };
-    let relations = tracker_client::issue_relations(tracker, &target.uid, number)
+    let relations = tracker_client::issue_relations(tracker, &target.uid, &seen_by, number)
         .await?
         .unwrap_or_default();
     let can_manage = can_manage(ctx, headers, repo_name, &issue.author).await?;
     let can_moderate_comments = can_moderate_comments(ctx, headers, repo_name).await?;
-    let listed = tracker_client::list_issue_comments(tracker, &target.uid, number).await?;
+    let listed = tracker_client::list_issue_comments(tracker, &target.uid, &seen_by, number).await?;
     let (comments, unreadable_comments) = (listed.items, listed.unreadable);
     // History is secondary to the page: a tracker that cannot answer it
     // must not take the comments down with it.
-    let events = match tracker_client::list_issue_events(tracker, &target.uid, number).await {
+    let events = match tracker_client::list_issue_events(tracker, &target.uid, &seen_by, number).await {
         Ok(events) => Some(events),
         Err(err) => {
             tracing::warn!(target: "gitquarry_webui::webui::repo::issues", repo = %repo_name, issue = number,
@@ -88,7 +89,7 @@ pub async fn render_issue_detail(
     let logged_in = viewer.is_some();
     let editing = view.edit && can_manage;
     let (config, _etag) = target.remote.get_repo_config().await?;
-    let listed = tracker_client::list_milestones(tracker, &target.uid).await?;
+    let listed = tracker_client::list_milestones(tracker, &target.uid, &seen_by).await?;
     let (milestones, unreadable_milestones) = (listed.items, listed.unreadable);
     let milestone_title = issue.milestone.and_then(|number| {
         super::super::milestones::milestone_name(&milestones, unreadable_milestones, number).map(|name| (number, name))
@@ -116,13 +117,13 @@ pub async fn render_issue_detail(
     let bodies: Vec<&str> = std::iter::once(issue.body.as_str())
         .chain(comments.iter().map(|c| c.body.as_str()))
         .collect();
-    let mentions = resolve_number_mentions(ctx, target, repo_name, &bodies).await;
+    let mentions = resolve_number_mentions(ctx, target, &seen_by, repo_name, &bodies).await;
     let mut thread = ThreadMarkdown::new(&mentions);
     let body_html = thread.render_with_tasks(&issue.body, &tasks);
     let (tasks_done, tasks_total) = markdown::task_counts(&issue.body);
     let comment_htmls: Vec<String> = comments.iter().map(|c| thread.render(&c.body)).collect();
 
-    let merges = linked_merges::render(ctx, tracker, target, &issue, repo_name, locale).await;
+    let merges = linked_merges::render(ctx, tracker, target, &seen_by, &issue, repo_name, locale).await;
 
     let open_children = super::open_children(&relations);
     let state = render_issue_actions(

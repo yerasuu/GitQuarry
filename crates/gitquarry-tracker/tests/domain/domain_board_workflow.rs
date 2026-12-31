@@ -145,7 +145,7 @@ async fn an_unbound_column_is_stored_without_the_bound_state_key() {
 }
 
 async fn state_of(state: &TrackerState, target: &TrackerTarget, number: u64) -> String {
-    issue::get(state, target, number)
+    issue::get_unfiltered(state, target, number)
         .await
         .unwrap()
         .unwrap()
@@ -219,7 +219,7 @@ async fn moving_an_issue_card_into_a_bound_column_transitions_the_issue() {
     move_card_to_column(&state, &target, 0, 2, "alice", Locale::En)
         .await
         .unwrap();
-    let closed = issue::get(&state, &target, number).await.unwrap().unwrap();
+    let closed = issue::get_unfiltered(&state, &target, number).await.unwrap().unwrap();
     assert_eq!(closed.state_id(), "done");
     assert_eq!(closed.status, IssueStatus::Closed);
     let m = milestone::get(&state, &target, m).await.unwrap().unwrap();

@@ -101,8 +101,13 @@ async fn read_chain(
         next = match by_number.entry(current) {
             Entry::Occupied(known) => known.get().parent,
             Entry::Vacant(slot) => {
-                let found =
-                    issues::get_readable_issues(state.backend.as_ref(), &state.cipher, &target.uid, &[current]).await?;
+                let found = issues::get_readable_issues_unfiltered(
+                    state.backend.as_ref(),
+                    &state.cipher,
+                    &target.uid,
+                    &[current],
+                )
+                .await?;
                 if found.unreadable.contains(&current) {
                     return Ok(Some(current));
                 }
@@ -209,7 +214,7 @@ async fn check_mirror_reach(
         .filter(|other| !by_number.contains_key(other))
         .collect();
     let fetched: HashMap<u64, IssueMeta> =
-        issues::get_issues(state.backend.as_ref(), &state.cipher, &target.uid, &missing)
+        issues::get_issues_unfiltered(state.backend.as_ref(), &state.cipher, &target.uid, &missing)
             .await?
             .into_iter()
             .map(|other| (other.number, other))
@@ -270,7 +275,14 @@ async fn sync_mirror(
     restricted_to: Option<&str>,
 ) -> bool {
     for attempt in 1..=MIRROR_MAX_RETRIES {
-        let (issue, etag) = match issues::get_issue(state.backend.as_ref(), &state.cipher, &target.uid, other).await {
+        let (issue, etag) = match issues::get_issue_unfiltered(
+            state.backend.as_ref(),
+            &state.cipher,
+            &target.uid,
+            other,
+        )
+        .await
+        {
             Ok(found) => found,
             Err(e) => {
                 tracing::warn!(target: "gitquarry_tracker::domain::issue", repo = %target.uid, issue = number, other, error = %without_contents(&e), "reading the other side of a dependency failed; the pair stays one-sided");
@@ -354,7 +366,7 @@ impl Around {
 
 /// Every issue of the repo, read once.
 async fn around_by_scan(state: &TrackerState, target: &TrackerTarget, number: u64) -> Result<Around> {
-    let found = issues::scan_readable_issues(&state.backend, &state.cipher, &target.uid).await?;
+    let found = issues::scan_readable_issues_unfiltered(&state.backend, &state.cipher, &target.uid).await?;
     let all = found.issues;
     let listing = |mirror: Mirror| {
         all.iter()
@@ -401,7 +413,8 @@ async fn around_by_index(
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-    let found = issues::get_readable_issues(state.backend.as_ref(), &state.cipher, &target.uid, &named).await?;
+    let found =
+        issues::get_readable_issues_unfiltered(state.backend.as_ref(), &state.cipher, &target.uid, &named).await?;
     if !found.unreadable.is_empty() {
         return Ok(None);
     }
@@ -479,7 +492,8 @@ pub async fn edit_relations(
     check_list(number, edit.blocks, &mut named, locale)?;
     check_list(number, edit.blocked_by, &mut named, locale)?;
 
-    let (issue, etag) = issues::get_issue(state.backend.as_ref(), &state.cipher, &target.uid, number).await?;
+    let (issue, etag) =
+        issues::get_issue_unfiltered(state.backend.as_ref(), &state.cipher, &target.uid, number).await?;
     let Some(mut issue) = issue else {
         bail!(DomainError::NotFound(i18n::issue_not_found(locale, number)));
     };

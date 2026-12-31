@@ -57,6 +57,7 @@ async fn set_flag(
     let Some(tracker) = &ctx.tracker else {
         return Err(tracker_unavailable(locale));
     };
+    let viewer = tracker_client::viewer_for(&ctx, &me, &resolved).await?;
     let enabled = form.enabled == "1";
     let req = IssueFlagRequest {
         actor: me.username.clone(),
@@ -66,7 +67,7 @@ async fn set_flag(
         expected_version: tracker_client::expected_version(form.version),
     };
     let back = repo_link(&name, "issue", "").number(form.number).to_string();
-    let ok = tracker_client::set_issue_flag(tracker, &resolved.uid, form.number, &req)
+    let ok = tracker_client::set_issue_flag(tracker, &resolved.uid, &viewer, form.number, &req)
         .await
         .map_err(|e| {
             if e.downcast_ref::<TrackerRefusal>()

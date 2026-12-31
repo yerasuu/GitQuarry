@@ -95,7 +95,8 @@ async fn require_manage_permission(
     let Some(tracker) = &ctx.tracker else {
         return Err(tracker_unavailable(locale));
     };
-    let Some(issue) = tracker_client::get_issue(tracker, &target.uid, number).await? else {
+    let viewer = tracker_client::viewer_for(ctx, me, target).await?;
+    let Some(issue) = tracker_client::get_issue(tracker, &target.uid, &viewer, number).await? else {
         return Err(AppError::not_found(anyhow::anyhow!(
             "{}",
             gitquarry_i18n::shared::tracker::issue_not_found(locale, number)

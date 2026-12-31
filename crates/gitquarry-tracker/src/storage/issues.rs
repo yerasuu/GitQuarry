@@ -7,13 +7,18 @@
 //! Unlike pull requests, issues never cross the core/federation IPC
 //! boundary in this version — no `gitquarry-wire` detour, the types just
 //! live here.
+//!
+//! What reads issues for an answer takes the [`Viewer`] it is for. The
+//! `_unfiltered` functions read them for whoever asks: they are for checks, the
+//! index and counters, and nothing of what they give may be answered without
+//! [`IssueMeta::visible_to`].
 
 use crate::storage::scan::{Entries, Undecodable, read_entries};
 use crate::storage::thread::{Thread, append_to_thread, list_thread};
 use crate::storage::{CREATE_ATTEMPTS, READ_CONCURRENCY, REPOS_PREFIX, highest_number};
 use anyhow::{Result, bail};
 use futures::stream::{self, StreamExt, TryStreamExt};
-use gitquarry_wire::tracker::{CLOSED_STATE_ID, OPEN_STATE_ID, WorkflowState};
+use gitquarry_wire::tracker::{CLOSED_STATE_ID, OPEN_STATE_ID, Viewer, WorkflowState};
 use gitquarry_wire::{PartialListing, Uid};
 use s3db::Collection;
 use s3db::{Backend, Cas};
@@ -162,6 +167,17 @@ pub struct IssueMeta {
 }
 
 impl IssueMeta {
+    /// Whether an answer to `viewer` may say anything of the issue, that it
+    /// exists included. Every other check of who sees an issue calls this one.
+    pub fn visible_to(&self, viewer: &Viewer) -> bool {
+        self.is_public() || viewer.sees_confidential()
+    }
+
+    /// TODO: every issue is, until one can be marked confidential (#1481).
+    fn is_public(&self) -> bool {
+        true
+    }
+
     /// The issue's workflow state id. An issue stored before workflow states
     /// existed maps its old `Open`/`Closed` onto the ids of the default
     /// pair, which is the workflow every repo started with; no stored issue
@@ -284,8 +300,23 @@ pub async fn create_issue(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, iss
     bail!("issue number collision: {CREATE_ATTEMPTS} numbers in a row were already taken")
 }
 
-/// Current metadata for `number` and its etag; `None` if no such issue exists.
+/// [`get_issue_unfiltered`] for an answer to `viewer`: one they may not see is
+/// `None`, as if it had never been filed.
 pub async fn get_issue(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    uid: &Uid,
+    viewer: &Viewer,
+    number: u64,
+) -> Result<(Option<IssueMeta>, Option<String>)> {
+    match get_issue_unfiltered(backend, cipher, uid, number).await? {
+        (Some(issue), etag) if issue.visible_to(viewer) => Ok((Some(issue), etag)),
+        _ => Ok((None, None)),
+    }
+}
+
+/// Current metadata for `number` and its etag; `None` if no such issue exists.
+pub async fn get_issue_unfiltered(
     backend: &dyn Backend,
     cipher: &Cipher,
     uid: &Uid,
@@ -320,20 +351,24 @@ pub async fn put_issue(
 /// The listing, or the first issue that can't be read or decrypted: left
 /// out, it would look like it never existed. One deleted since the listing is
 /// skipped.
-pub async fn list_issues(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>, uid: &Uid) -> Result<Vec<IssueMeta>> {
+pub async fn list_issues_unfiltered(
+    backend: &Arc<dyn Backend>,
+    cipher: &Arc<Cipher>,
+    uid: &Uid,
+) -> Result<Vec<IssueMeta>> {
     Ok(found(scan_issues(backend, cipher, uid, Undecodable::Fail).await?).issues)
 }
 
-/// [`list_issues`] for a page or an answer that shows them: an issue that
+/// [`list_issues_unfiltered`] for a page or an answer that shows them: an issue that
 /// was decrypted but can't be parsed is logged and counted instead of failing
 /// the rest. The caller must show the count, and anything that writes from the
-/// listing must use [`list_issues`].
+/// listing must use [`list_issues_unfiltered`].
 ///
 /// # Errors
 ///
-/// As [`list_issues`] for anything else, a failed decrypt included: that is
+/// As [`list_issues_unfiltered`] for anything else, a failed decrypt included: that is
 /// the wrong key or tampering, not one damaged record.
-pub async fn list_readable_issues(
+pub async fn list_readable_issues_unfiltered(
     backend: &Arc<dyn Backend>,
     cipher: &Arc<Cipher>,
     uid: &Uid,
@@ -367,13 +402,17 @@ fn found(entries: Entries<IssueMeta>) -> FoundIssues {
     }
 }
 
-/// [`list_readable_issues`] for a caller that needs to know which issues are
+/// [`list_readable_issues_unfiltered`] for a caller that needs to know which issues are
 /// damaged, not only how many.
 ///
 /// # Errors
 ///
-/// As [`list_readable_issues`].
-pub async fn scan_readable_issues(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>, uid: &Uid) -> Result<FoundIssues> {
+/// As [`list_readable_issues_unfiltered`].
+pub async fn scan_readable_issues_unfiltered(
+    backend: &Arc<dyn Backend>,
+    cipher: &Arc<Cipher>,
+    uid: &Uid,
+) -> Result<FoundIssues> {
     Ok(found(scan_issues(backend, cipher, uid, Undecodable::Skip).await?))
 }
 
@@ -402,7 +441,12 @@ async fn scan_issues(
 ///
 /// The first read that fails, since a caller can't tell a missing issue from
 /// an unreadable one otherwise.
-pub async fn get_issues(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, numbers: &[u64]) -> Result<Vec<IssueMeta>> {
+pub async fn get_issues_unfiltered(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    uid: &Uid,
+    numbers: &[u64],
+) -> Result<Vec<IssueMeta>> {
     let collection = issues_collection(uid);
     let collection = &collection;
     let found: Vec<Option<IssueMeta>> = stream::iter(numbers.iter().copied())
@@ -418,13 +462,13 @@ pub async fn get_issues(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, numbe
     Ok(found.into_iter().flatten().collect())
 }
 
-/// [`get_issues`] for a page that shows them: one that was decrypted but can't
+/// [`get_issues_unfiltered`] for a page that shows them: one that was decrypted but can't
 /// be parsed is logged and named in the answer instead of failing the rest.
 ///
 /// # Errors
 ///
-/// As [`get_issues`] for anything else, a failed decrypt included.
-pub async fn get_readable_issues(
+/// As [`get_issues_unfiltered`] for anything else, a failed decrypt included.
+pub async fn get_readable_issues_unfiltered(
     backend: &dyn Backend,
     cipher: &Cipher,
     uid: &Uid,
@@ -442,6 +486,24 @@ pub async fn get_readable_issues(
     )
     .await?;
     Ok(found(entries))
+}
+
+/// [`get_readable_issues_unfiltered`] for an answer to `viewer`: one they may
+/// not see is left out, as a number with no issue is.
+///
+/// # Errors
+///
+/// As [`get_readable_issues_unfiltered`].
+pub async fn get_readable_issues(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    uid: &Uid,
+    viewer: &Viewer,
+    numbers: &[u64],
+) -> Result<FoundIssues> {
+    let mut found = get_readable_issues_unfiltered(backend, cipher, uid, numbers).await?;
+    found.issues.retain(|issue| issue.visible_to(viewer));
+    Ok(found)
 }
 
 fn issue_comments_collection(uid: &Uid, number: u64) -> Collection {
@@ -493,7 +555,7 @@ pub async fn list_issue_comments(
 
 /// [`list_issue_comments`] for a page or an answer that shows them, each with
 /// its etag, what an edit of it is checked against. As in
-/// [`list_readable_issues`], a comment that can't be parsed is logged and
+/// [`list_readable_issues_unfiltered`], a comment that can't be parsed is logged and
 /// counted instead of failing the rest, and the caller must show the count.
 ///
 /// # Errors

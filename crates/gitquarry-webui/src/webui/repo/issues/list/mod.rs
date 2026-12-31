@@ -73,12 +73,13 @@ pub async fn render_issues_list(
     let Some(tracker) = &ctx.tracker else {
         return Err(tracker_unavailable(locale));
     };
-    let listed = tracker_client::list_milestones(tracker, &target.uid).await?;
+    let viewer = tracker_client::viewer(ctx, headers, target).await?;
+    let listed = tracker_client::list_milestones(tracker, &target.uid, &viewer).await?;
     let (milestones, unreadable_milestones) = (listed.items, listed.unreadable);
     let (config, _etag) = target.remote.get_repo_config().await?;
     let choices = FieldChoices::new(&config);
     let request = query.request(&milestones, choices.list(IssueField::Priority));
-    let view = tracker_client::issue_view(tracker, &target.uid, &request).await?;
+    let view = tracker_client::issue_view(tracker, &target.uid, &viewer, &request).await?;
     let counts = [view.open, view.closed, view.open + view.closed];
     let total = match request.status {
         Some(IssueStatus::Open) => view.open,

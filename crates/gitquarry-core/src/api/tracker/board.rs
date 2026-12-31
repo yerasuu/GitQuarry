@@ -145,7 +145,7 @@ impl Gate<'_> {
     }
 
     async fn stored_board(&self) -> Result<BoardStateDto, ApiError> {
-        tracker_client::get_board(self.link, &self.target.resolved.uid)
+        tracker_client::get_board(self.link, &self.target.resolved.uid, &self.viewer)
             .await
             .map_err(|e| tracker_error(&e))
     }
@@ -314,9 +314,10 @@ pub(in crate::api) async fn add_card(
                 return Ok(Json(gate.board(headers, preview)).into_response());
             }
             let repo_uid = &gate.target.resolved.uid;
-            let added = tracker_client::add_board_card(gate.link, repo_uid, column, gate.actor(principal), card)
-                .await
-                .map_err(|e| tracker_error(&e))?;
+            let added =
+                tracker_client::add_board_card(gate.link, repo_uid, &gate.viewer, column, gate.actor(principal), card)
+                    .await
+                    .map_err(|e| tracker_error(&e))?;
             gate.record_transition(ctx, principal, &added).await;
             if !added.ok {
                 return Err(edit_conflict());
@@ -381,10 +382,17 @@ pub(in crate::api) async fn move_card(
             }
             let repo_uid = &gate.target.resolved.uid;
             let actor = gate.actor(principal);
-            let moved =
-                tracker_client::move_board_card(gate.link, repo_uid, card_id, actor, input.column, input.position)
-                    .await
-                    .map_err(|e| tracker_error(&e))?;
+            let moved = tracker_client::move_board_card(
+                gate.link,
+                repo_uid,
+                &gate.viewer,
+                card_id,
+                actor,
+                input.column,
+                input.position,
+            )
+            .await
+            .map_err(|e| tracker_error(&e))?;
             gate.record_transition(ctx, principal, &moved).await;
             if !moved.ok {
                 return Err(edit_conflict());
@@ -421,9 +429,10 @@ pub(in crate::api) async fn remove_card(
                 board.columns[from].cards.remove(at);
                 return Ok(Json(gate.board(headers, board.into())).into_response());
             }
-            let removed = tracker_client::remove_board_card(gate.link, &gate.target.resolved.uid, card_id)
-                .await
-                .map_err(|e| tracker_error(&e))?;
+            let removed =
+                tracker_client::remove_board_card(gate.link, &gate.target.resolved.uid, &gate.viewer, card_id)
+                    .await
+                    .map_err(|e| tracker_error(&e))?;
             if !removed {
                 return Err(edit_conflict());
             }

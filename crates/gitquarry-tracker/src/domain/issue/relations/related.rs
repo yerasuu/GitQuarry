@@ -13,6 +13,7 @@ use crate::storage::issues::{self, IssueMeta};
 use anyhow::{Result, bail};
 use gitquarry_i18n::Locale;
 use gitquarry_wire::time::now_stamp;
+use gitquarry_wire::tracker::Viewer;
 use std::collections::BTreeSet;
 
 /// Per issue. Two edits at once may each pass the check and go one over it.
@@ -60,24 +61,39 @@ pub(super) async fn related_numbers(
     Ok(others(&links, number))
 }
 
-async fn read_refs(state: &TrackerState, target: &TrackerTarget, numbers: &BTreeSet<u64>) -> Result<RelatedIssues> {
+async fn read_refs(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    viewer: &Viewer,
+    numbers: &BTreeSet<u64>,
+) -> Result<RelatedIssues> {
     let numbers: Vec<u64> = numbers.iter().copied().collect();
-    let found = issues::get_readable_issues(state.backend.as_ref(), &state.cipher, &target.uid, &numbers).await?;
+    let found =
+        issues::get_readable_issues_unfiltered(state.backend.as_ref(), &state.cipher, &target.uid, &numbers).await?;
     let states = crate::domain::issue::workflow_states(state, target).await?;
     Ok(RelatedIssues {
-        issues: found.issues.iter().map(|issue| issue_ref(issue, &states)).collect(),
+        issues: found
+            .issues
+            .iter()
+            .filter_map(|issue| issue_ref(viewer, issue, &states))
+            .collect(),
         unreadable: found.unreadable.len(),
     })
 }
 
-/// `None` if `number` doesn't exist.
-pub async fn related(state: &TrackerState, target: &TrackerTarget, number: u64) -> Result<Option<RelatedIssues>> {
-    let (issue, _etag) = issues::get_issue(state.backend.as_ref(), &state.cipher, &target.uid, number).await?;
+/// `None` if `number` doesn't exist or `viewer` may not see it.
+pub async fn related(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    viewer: &Viewer,
+    number: u64,
+) -> Result<Option<RelatedIssues>> {
+    let (issue, _etag) = issues::get_issue(state.backend.as_ref(), &state.cipher, &target.uid, viewer, number).await?;
     if issue.is_none() {
         return Ok(None);
     }
     let numbers = related_numbers(state, target, number).await?;
-    read_refs(state, target, &numbers).await.map(Some)
+    read_refs(state, target, viewer, &numbers).await.map(Some)
 }
 
 /// Each issue the edit names, at most once and never `number` itself.
@@ -102,8 +118,8 @@ fn check_named(number: u64, edit: &RelatedEdit<'_>, locale: Locale) -> Result<()
 }
 
 /// Relates `number` to `edit.add` and unrelates it from `edit.remove`, and
-/// answers the issues it is related to afterwards. A link already as asked for
-/// is left alone, so repeating an edit changes nothing.
+/// answers those that `viewer` may see it is related to afterwards. A link
+/// already as asked for is left alone, so repeating an edit changes nothing.
 ///
 /// The whole edit is checked before anything is written. Each link is then a
 /// write of its own: when one fails the ones before it stay, and repeating the
@@ -119,13 +135,14 @@ fn check_named(number: u64, edit: &RelatedEdit<'_>, locale: Locale) -> Result<()
 pub async fn edit_related(
     state: &TrackerState,
     target: &TrackerTarget,
+    viewer: &Viewer,
     number: u64,
     edit: RelatedEdit<'_>,
     locale: Locale,
 ) -> Result<RelatedIssues> {
     check_named(number, &edit, locale)?;
     let backend = state.backend.as_ref();
-    let (issue, _etag) = issues::get_issue(backend, &state.cipher, &target.uid, number).await?;
+    let (issue, _etag) = issues::get_issue_unfiltered(backend, &state.cipher, &target.uid, number).await?;
     let Some(issue) = issue else {
         bail!(DomainError::NotFound(i18n::issue_not_found(locale, number)));
     };
@@ -134,7 +151,7 @@ pub async fn edit_related(
     let add: Vec<u64> = edit.add.iter().copied().filter(|n| !related.contains(n)).collect();
     let remove: Vec<u64> = edit.remove.iter().copied().filter(|n| related.contains(n)).collect();
 
-    let found = issues::get_readable_issues(backend, &state.cipher, &target.uid, &add).await?;
+    let found = issues::get_readable_issues_unfiltered(backend, &state.cipher, &target.uid, &add).await?;
     if !found.unreadable.is_empty() {
         bail!(damaged::refusal(&found.unreadable, locale));
     }
@@ -143,7 +160,7 @@ pub async fn edit_related(
         bail!(DomainError::Invalid(i18n::relation_unknown_issue(locale, *missing)));
     }
     if !edit.is_moderator {
-        let found = issues::get_readable_issues(backend, &state.cipher, &target.uid, &remove).await?;
+        let found = issues::get_readable_issues_unfiltered(backend, &state.cipher, &target.uid, &remove).await?;
         // Whose it is and whether it is locked can't be told.
         if let Some(&damaged) = found.unreadable.first() {
             bail!(DomainError::Forbidden(i18n::related_forbidden(locale, damaged)));
@@ -186,5 +203,5 @@ pub async fn edit_related(
             }
         }
     }
-    read_refs(state, target, &related).await
+    read_refs(state, target, viewer, &related).await
 }

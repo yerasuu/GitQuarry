@@ -75,7 +75,10 @@ async fn cards_of(f: &TrackerFixture, column: usize) -> Vec<CardRef> {
 }
 
 async fn filed(f: &TrackerFixture, number: u64) -> bool {
-    issue::get(&f.tracker, &f.target, number).await.unwrap().is_some()
+    issue::get_unfiltered(&f.tracker, &f.target, number)
+        .await
+        .unwrap()
+        .is_some()
 }
 
 fn answer(page: &Page) -> Value {
@@ -139,7 +142,7 @@ async fn the_dialog_files_the_task_into_the_column_and_applies_its_state() {
     assert_eq!(body["warning"], Value::Null);
 
     assert_eq!(cards_of(&f, 1).await, [CardRef::Issue(1)]);
-    let stored = issue::get(&f.tracker, &f.target, 1).await.unwrap().unwrap();
+    let stored = issue::get_unfiltered(&f.tracker, &f.target, 1).await.unwrap().unwrap();
     assert_eq!(stored.state_id(), "doing");
 }
 

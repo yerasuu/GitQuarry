@@ -42,7 +42,10 @@ async fn set(f: &TrackerFixture, number: u64, flag: IssueFlag, enabled: bool) {
 }
 
 async fn stored(f: &TrackerFixture, number: u64) -> gitquarry_tracker::storage::issues::IssueMeta {
-    issue::get(&f.tracker, &f.target, number).await.unwrap().unwrap()
+    issue::get_unfiltered(&f.tracker, &f.target, number)
+        .await
+        .unwrap()
+        .unwrap()
 }
 
 fn issue_page(number: u64) -> String {
@@ -137,7 +140,7 @@ async fn a_locked_issue_shows_a_reporter_the_notice_and_refuses_their_comment() 
         .await;
     assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
     assert!(
-        issue::list_comments(&f.tracker, &f.target, number)
+        issue::list_comments_unfiltered(&f.tracker, &f.target, number)
             .await
             .unwrap()
             .is_empty()
@@ -153,7 +156,10 @@ async fn a_locked_issue_shows_a_reporter_the_notice_and_refuses_their_comment() 
         .await;
     assert_eq!(done.status, StatusCode::SEE_OTHER, "{}", done.body);
     assert_eq!(
-        issue::list_comments(&f.tracker, &f.target, number).await.unwrap().len(),
+        issue::list_comments_unfiltered(&f.tracker, &f.target, number)
+            .await
+            .unwrap()
+            .len(),
         1
     );
 }

@@ -128,7 +128,8 @@ async fn move_to(move_: &Move<'_>) -> Result<Cas> {
         merge_request,
         locale,
     } = *move_;
-    let (issue, etag) = issues::get_issue(state.backend.as_ref(), &state.cipher, &target.uid, number).await?;
+    let (issue, etag) =
+        issues::get_issue_unfiltered(state.backend.as_ref(), &state.cipher, &target.uid, number).await?;
     let Some(mut issue) = issue else {
         bail!(DomainError::NotFound(i18n::issue_not_found(locale, number)));
     };

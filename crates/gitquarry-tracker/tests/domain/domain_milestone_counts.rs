@@ -118,7 +118,7 @@ async fn reconcile_returns_the_derived_counts_and_stores_them_only_when_asked() 
     corrupt_counts(&state, &target, with_issue.number, 0, 3).await;
     corrupt_counts(&state, &target, empty.number, 2, 2).await;
 
-    let issues = issue::list(&state, &target, None).await.unwrap();
+    let issues = issue::list_unfiltered(&state, &target, None).await.unwrap();
     let mut listed = milestone::list(&state, &target).await.unwrap().items;
     milestone::reconcile(&state, &target, &mut listed, &issues, false).await;
     assert!(listed.iter().all(|m| (m.open_issues, m.closed_issues) != (2, 2)));

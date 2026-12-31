@@ -37,7 +37,7 @@ async fn close(f: &TrackerFixture, number: u64) {
 }
 
 async fn stored(f: &TrackerFixture, number: u64) -> Option<IssueMeta> {
-    issue::get(&f.tracker, &f.target, number).await.unwrap()
+    issue::get_unfiltered(&f.tracker, &f.target, number).await.unwrap()
 }
 
 async fn login(f: &TrackerFixture, name: &str) -> (axum::Router, Session) {

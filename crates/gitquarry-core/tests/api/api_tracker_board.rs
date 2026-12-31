@@ -17,6 +17,7 @@ use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::tracker_client;
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::{Page, account, blank_board, send, serve_core_tracker_api, spawn_tracker};
+use gitquarry_wire::tracker::Viewer;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -147,7 +148,11 @@ impl Fixture {
         blank_board(&self.ctx, &self.repo).await;
         let link = self.ctx.tracker.as_ref().unwrap();
         for name in names {
-            assert!(tracker_client::add_board_column(link, &self.repo, name).await.unwrap());
+            assert!(
+                tracker_client::add_board_column(link, &self.repo, &Viewer::public(), name)
+                    .await
+                    .unwrap()
+            );
         }
     }
 
@@ -601,7 +606,7 @@ async fn a_card_entering_a_bound_column_moves_the_issue_as_the_tokens_owner() {
     let link = fx.ctx.tracker.as_ref().unwrap();
     let state = "closed";
     assert!(
-        tracker_client::set_board_column_settings(link, &fx.repo, 1, Some(state), None)
+        tracker_client::set_board_column_settings(link, &fx.repo, &Viewer::public(), 1, Some(state), None)
             .await
             .unwrap()
     );

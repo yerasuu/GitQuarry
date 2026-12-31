@@ -7,7 +7,7 @@ use gitquarry_core::tracker_client::{self, TrackerRefusal};
 use gitquarry_test_support::module_process::free_port;
 use gitquarry_wire::Uid;
 use gitquarry_wire::ipc::INTERNAL_TOKEN_HEADER;
-use gitquarry_wire::tracker::IssueViewRequest;
+use gitquarry_wire::tracker::{IssueViewRequest, VIEWER_PARAM, Viewer};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -84,18 +84,23 @@ async fn a_request_carries_the_internal_token_and_the_repo_uid() {
 async fn a_base_url_with_a_trailing_slash_does_not_double_it() {
     let (mut tracker, fake) = tracker_answering(StatusCode::OK, "[]").await;
     tracker.base_url.push('/');
-    tracker_client::list_milestones(&tracker, &uid()).await.unwrap();
-    assert_eq!(last_target(&fake), "/_internal/milestones?uid=abc123");
+    tracker_client::list_milestones(&tracker, &uid(), &Viewer::public())
+        .await
+        .unwrap();
+    assert_eq!(last_target(&fake), "/_internal/milestones?uid=abc123&viewer=%7B%7D");
 }
 
 #[tokio::test]
 async fn query_values_are_encoded_as_one_value_each() {
     let (tracker, fake) = tracker_answering(StatusCode::OK, "[]").await;
-    tracker_client::search_issues(&tracker, &uid(), "a&uid=evil#x y", 10)
+    tracker_client::search_issues(&tracker, &uid(), &Viewer::public(), "a&uid=evil#x y", 10)
         .await
         .unwrap();
     let target = last_target(&fake);
-    assert!(target.starts_with("/_internal/issues?uid=abc123&q="), "{target}");
+    assert!(
+        target.starts_with("/_internal/issues?uid=abc123&viewer=%7B%7D&q="),
+        "{target}"
+    );
     assert!(!target.contains('#') && !target.contains(' '), "{target}");
     assert_eq!(target.matches("uid=").count(), 1, "{target}");
     assert!(target.contains("q=a%26uid%3Devil%23x+y"), "{target}");
@@ -104,19 +109,62 @@ async fn query_values_are_encoded_as_one_value_each() {
 #[tokio::test]
 async fn a_narrowed_issue_list_asks_tracker_for_only_those_issues() {
     let (tracker, fake) = tracker_answering(StatusCode::OK, "[]").await;
-    tracker_client::issues_in_milestone(&tracker, &uid(), 4).await.unwrap();
-    assert_eq!(last_target(&fake), "/_internal/issues?uid=abc123&milestone=4&brief=1");
-    tracker_client::existing_issues(&tracker, &uid(), &[4, 7])
-        .await
-        .unwrap();
-    assert_eq!(last_target(&fake), "/_internal/issues?uid=abc123&numbers=4%2C7&brief=1");
-    tracker_client::search_issues(&tracker, &uid(), "a&limit=9", 10)
+    tracker_client::issues_in_milestone(&tracker, &uid(), &Viewer::public(), 4)
         .await
         .unwrap();
     assert_eq!(
         last_target(&fake),
-        "/_internal/issues?uid=abc123&q=a%26limit%3D9&limit=10&brief=1"
+        "/_internal/issues?uid=abc123&viewer=%7B%7D&milestone=4&brief=1"
     );
+    tracker_client::existing_issues(&tracker, &uid(), &Viewer::public(), &[4, 7])
+        .await
+        .unwrap();
+    assert_eq!(
+        last_target(&fake),
+        "/_internal/issues?uid=abc123&viewer=%7B%7D&numbers=4%2C7&brief=1"
+    );
+    tracker_client::search_issues(&tracker, &uid(), &Viewer::public(), "a&limit=9", 10)
+        .await
+        .unwrap();
+    assert_eq!(
+        last_target(&fake),
+        "/_internal/issues?uid=abc123&viewer=%7B%7D&q=a%26limit%3D9&limit=10&brief=1"
+    );
+}
+
+/// The ids in use decide whether a state or a field may be removed, which has
+/// to count the issues that whoever removes it can't see.
+#[tokio::test]
+async fn every_call_says_who_asks_but_the_ones_that_count_ids_in_use() {
+    let (tracker, fake) = tracker_answering(StatusCode::NOT_FOUND, "").await;
+    let (t, u) = (&tracker, uid());
+    let developer = Viewer::account(Uid::from("dev1".to_string()), true);
+    let _ = tracker_client::get_issue(t, &u, &developer, 1).await;
+    let _ = tracker_client::issue_relations(t, &u, &developer, 1).await;
+    let _ = tracker_client::issue_view(t, &u, &developer, &IssueViewRequest::default()).await;
+    let _ = tracker_client::issues_by_number(t, &u, &developer, &[1]).await;
+    let _ = tracker_client::search_issues(t, &u, &developer, "x", 5).await;
+    let _ = tracker_client::list_milestones(t, &u, &developer).await;
+    let _ = tracker_client::get_board(t, &u, &developer).await;
+    let _ = tracker_client::close_issue(t, &u, &developer, 1, "ann").await;
+    let _ = tracker_client::issue_state_ids(t, &u).await;
+    let _ = tracker_client::issue_field_ids(t, &u).await;
+
+    let seen = fake.seen.lock().unwrap();
+    assert_eq!(seen.len(), 10);
+    let (calls, counts) = seen.split_at(8);
+    for hit in calls {
+        let url = reqwest::Url::parse(&format!("http://tracker{}", hit.target)).unwrap();
+        let sent: Vec<Viewer> = url
+            .query_pairs()
+            .filter(|(key, _)| key == VIEWER_PARAM)
+            .map(|(_, json)| serde_json::from_str(&json).unwrap())
+            .collect();
+        assert_eq!(sent, std::slice::from_ref(&developer), "{}", hit.target);
+    }
+    for hit in counts {
+        assert!(!hit.target.contains("viewer"), "{}", hit.target);
+    }
 }
 
 #[tokio::test]
@@ -140,12 +188,12 @@ async fn a_comment_id_is_one_percent_encoded_path_segment() {
         ("ñandú", "%C3%B1and%C3%BA"),
         ("a?b#c", "a%3Fb%23c"),
     ] {
-        tracker_client::delete_issue_comment(&tracker, &uid(), 7, id, "ann", false)
+        tracker_client::delete_issue_comment(&tracker, &uid(), &Viewer::public(), 7, id, "ann", false)
             .await
             .unwrap();
         assert_eq!(
             last_target(&fake),
-            format!("/_internal/issues/7/comments/{encoded}/delete?uid=abc123")
+            format!("/_internal/issues/7/comments/{encoded}/delete?uid=abc123&viewer=%7B%7D")
         );
     }
 }
@@ -154,7 +202,7 @@ async fn a_comment_id_is_one_percent_encoded_path_segment() {
 async fn dot_segments_in_a_comment_id_cannot_climb_out_of_the_comments_path() {
     let (tracker, fake) = tracker_answering(StatusCode::OK, "").await;
     for id in [".", "..", "../../board"] {
-        tracker_client::delete_issue_comment(&tracker, &uid(), 7, id, "ann", false)
+        tracker_client::delete_issue_comment(&tracker, &uid(), &Viewer::public(), 7, id, "ann", false)
             .await
             .unwrap();
         let target = last_target(&fake);
@@ -168,9 +216,14 @@ async fn dot_segments_in_a_comment_id_cannot_climb_out_of_the_comments_path() {
 #[tokio::test]
 async fn a_404_on_a_lookup_is_none_not_an_error() {
     let (tracker, _) = tracker_answering(StatusCode::NOT_FOUND, "{\"error\":\"no such issue\"}").await;
-    assert!(tracker_client::get_issue(&tracker, &uid(), 9).await.unwrap().is_none());
     assert!(
-        tracker_client::issue_relations(&tracker, &uid(), 9)
+        tracker_client::get_issue(&tracker, &uid(), &Viewer::public(), 9)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        tracker_client::issue_relations(&tracker, &uid(), &Viewer::public(), 9)
             .await
             .unwrap()
             .is_none()
@@ -182,11 +235,11 @@ async fn a_404_on_a_lookup_is_none_not_an_error() {
 #[tokio::test]
 async fn a_404_on_an_issue_listing_is_an_error_not_an_empty_list() {
     let (tracker, _) = tracker_answering(StatusCode::NOT_FOUND, "").await;
-    let err = tracker_client::issue_view(&tracker, &uid(), &IssueViewRequest::default())
+    let err = tracker_client::issue_view(&tracker, &uid(), &Viewer::public(), &IssueViewRequest::default())
         .await
         .unwrap_err();
     assert!(err.to_string().contains("404"), "{err}");
-    let err = tracker_client::issues_by_number(&tracker, &uid(), &[1])
+    let err = tracker_client::issues_by_number(&tracker, &uid(), &Viewer::public(), &[1])
         .await
         .unwrap_err();
     assert!(err.to_string().contains("404"), "{err}");
@@ -195,7 +248,7 @@ async fn a_404_on_an_issue_listing_is_an_error_not_an_empty_list() {
 #[tokio::test]
 async fn a_404_on_a_write_is_a_refusal() {
     let (tracker, _) = tracker_answering(StatusCode::NOT_FOUND, "{\"error\":\"no such issue\"}").await;
-    let err = tracker_client::reopen_issue(&tracker, &uid(), 9, "ann")
+    let err = tracker_client::reopen_issue(&tracker, &uid(), &Viewer::public(), 9, "ann")
         .await
         .unwrap_err();
     let refusal = err.downcast_ref::<TrackerRefusal>().unwrap();
@@ -206,7 +259,7 @@ async fn a_404_on_a_write_is_a_refusal() {
 #[tokio::test]
 async fn a_409_with_a_typed_body_is_a_refusal_carrying_its_message() {
     let (tracker, _) = tracker_answering(StatusCode::CONFLICT, "{\"error\":\"edit_conflict\"}").await;
-    let err = tracker_client::close_issue(&tracker, &uid(), 3, "ann")
+    let err = tracker_client::close_issue(&tracker, &uid(), &Viewer::public(), 3, "ann")
         .await
         .unwrap_err();
     let refusal = err.downcast_ref::<TrackerRefusal>().unwrap();
@@ -217,7 +270,9 @@ async fn a_409_with_a_typed_body_is_a_refusal_carrying_its_message() {
 #[tokio::test]
 async fn a_4xx_with_an_unparsable_body_is_a_refusal_naming_only_the_status() {
     let (tracker, _) = tracker_answering(StatusCode::FORBIDDEN, "<html>proxy says no</html>").await;
-    let err = tracker_client::close_milestone(&tracker, &uid(), 1).await.unwrap_err();
+    let err = tracker_client::close_milestone(&tracker, &uid(), &Viewer::public(), 1)
+        .await
+        .unwrap_err();
     let refusal = err.downcast_ref::<TrackerRefusal>().unwrap();
     assert_eq!(refusal.status, StatusCode::FORBIDDEN);
     assert!(refusal.message.contains("403"), "{}", refusal.message);
@@ -227,7 +282,9 @@ async fn a_4xx_with_an_unparsable_body_is_a_refusal_naming_only_the_status() {
 #[tokio::test]
 async fn a_5xx_is_a_plain_error_not_a_refusal() {
     let (tracker, _) = tracker_answering(StatusCode::INTERNAL_SERVER_ERROR, "{\"error\":\"disk exploded\"}").await;
-    let err = tracker_client::get_board(&tracker, &uid()).await.unwrap_err();
+    let err = tracker_client::get_board(&tracker, &uid(), &Viewer::public())
+        .await
+        .unwrap_err();
     assert!(err.downcast_ref::<TrackerRefusal>().is_none());
     assert!(err.to_string().contains("500"), "{err}");
 }
@@ -235,7 +292,7 @@ async fn a_5xx_is_a_plain_error_not_a_refusal() {
 #[tokio::test]
 async fn a_5xx_with_an_unparsable_body_neither_echoes_it_nor_the_token() {
     let (tracker, _) = tracker_answering(StatusCode::BAD_GATEWAY, "<html>upstream leaked stuff</html>").await;
-    let err = tracker_client::add_issue_comment(&tracker, &uid(), 1, "ann", "hi", false)
+    let err = tracker_client::add_issue_comment(&tracker, &uid(), &Viewer::public(), 1, "ann", "hi", false)
         .await
         .unwrap_err();
     assert!(err.downcast_ref::<TrackerRefusal>().is_none());
@@ -247,7 +304,9 @@ async fn a_5xx_with_an_unparsable_body_neither_echoes_it_nor_the_token() {
 #[tokio::test]
 async fn a_success_body_that_is_not_json_is_an_error() {
     let (tracker, _) = tracker_answering(StatusCode::OK, "not json").await;
-    let err = tracker_client::get_issue(&tracker, &uid(), 1).await.unwrap_err();
+    let err = tracker_client::get_issue(&tracker, &uid(), &Viewer::public(), 1)
+        .await
+        .unwrap_err();
     assert!(err.to_string().contains("wasn't valid JSON"), "{err}");
     assert!(!format!("{err:#}").contains(TOKEN));
 }
@@ -256,11 +315,14 @@ async fn a_success_body_that_is_not_json_is_an_error() {
 async fn a_boolean_write_returns_what_tracker_answers() {
     let (tracker, fake) = tracker_answering(StatusCode::OK, "false").await;
     assert!(
-        !tracker_client::transition_issue(&tracker, &uid(), 4, "ann", "done")
+        !tracker_client::transition_issue(&tracker, &uid(), &Viewer::public(), 4, "ann", "done")
             .await
             .unwrap()
     );
-    assert_eq!(last_target(&fake), "/_internal/issues/4/transition?uid=abc123");
+    assert_eq!(
+        last_target(&fake),
+        "/_internal/issues/4/transition?uid=abc123&viewer=%7B%7D"
+    );
     let sent: serde_json::Value = serde_json::from_str(&fake.seen.lock().unwrap().last().unwrap().body).unwrap();
     assert_eq!(sent, serde_json::json!({"actor": "ann", "state": "done"}));
 }
@@ -268,7 +330,9 @@ async fn a_boolean_write_returns_what_tracker_answers() {
 #[tokio::test]
 async fn a_connection_refused_error_does_not_carry_the_token() {
     let tracker = link(format!("http://127.0.0.1:{}", free_port()));
-    let err = tracker_client::list_milestones(&tracker, &uid()).await.unwrap_err();
+    let err = tracker_client::list_milestones(&tracker, &uid(), &Viewer::public())
+        .await
+        .unwrap_err();
     assert!(err.downcast_ref::<TrackerRefusal>().is_none());
     assert!(err.to_string().contains("couldn't reach gitquarry-tracker"), "{err}");
     assert!(!format!("{err:#}").contains(TOKEN));
@@ -288,7 +352,9 @@ async fn a_tracker_that_never_answers_times_out() {
         .timeout(Duration::from_millis(200))
         .build()
         .unwrap();
-    let err = tracker_client::get_board(&tracker, &uid()).await.unwrap_err();
+    let err = tracker_client::get_board(&tracker, &uid(), &Viewer::public())
+        .await
+        .unwrap_err();
     assert!(err.to_string().contains("couldn't reach gitquarry-tracker"), "{err}");
     assert!(err.chain().any(|c| c.to_string().contains("timed out")), "{err:#}");
 }
@@ -310,19 +376,46 @@ async fn a_404_on_any_other_listing_is_an_error_too() {
     for (listing, err) in [
         (
             "milestone issues",
-            tracker_client::issues_in_milestone(t, &u, 1).await.err(),
+            tracker_client::issues_in_milestone(t, &u, &Viewer::public(), 1)
+                .await
+                .err(),
         ),
-        ("search", tracker_client::search_issues(t, &u, "q", 5).await.err()),
+        (
+            "search",
+            tracker_client::search_issues(t, &u, &Viewer::public(), "q", 5)
+                .await
+                .err(),
+        ),
         ("state ids", tracker_client::issue_state_ids(t, &u).await.err()),
         ("field ids", tracker_client::issue_field_ids(t, &u).await.err()),
-        ("mentions", tracker_client::merge_request_mentions(t, &u, 1).await.err()),
-        ("comments", tracker_client::list_issue_comments(t, &u, 1).await.err()),
-        ("events", tracker_client::list_issue_events(t, &u, 1).await.err()),
-        ("board", tracker_client::get_board(t, &u).await.err()),
-        ("milestones", tracker_client::list_milestones(t, &u).await.err()),
+        (
+            "mentions",
+            tracker_client::merge_request_mentions(t, &u, &Viewer::public(), 1)
+                .await
+                .err(),
+        ),
+        (
+            "comments",
+            tracker_client::list_issue_comments(t, &u, &Viewer::public(), 1)
+                .await
+                .err(),
+        ),
+        (
+            "events",
+            tracker_client::list_issue_events(t, &u, &Viewer::public(), 1)
+                .await
+                .err(),
+        ),
+        ("board", tracker_client::get_board(t, &u, &Viewer::public()).await.err()),
+        (
+            "milestones",
+            tracker_client::list_milestones(t, &u, &Viewer::public()).await.err(),
+        ),
         (
             "reconciled",
-            tracker_client::list_milestones_reconciled(t, &u).await.err(),
+            tracker_client::list_milestones_reconciled(t, &u, &Viewer::public())
+                .await
+                .err(),
         ),
     ] {
         let err = err.unwrap_or_else(|| panic!("{listing}: a 404 read as empty"));

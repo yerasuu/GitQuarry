@@ -157,10 +157,10 @@ pub(in crate::api) async fn timeline(
         .unwrap_or(0);
     // The tracker answers an empty thread for an issue that doesn't exist.
     gate.existing(number).await?;
-    let comments = tracker_client::list_issue_comments(gate.link, repo_uid, number)
+    let comments = tracker_client::list_issue_comments(gate.link, repo_uid, &gate.viewer, number)
         .await
         .map_err(|e| tracker_error(&e))?;
-    let events = tracker_client::list_issue_events(gate.link, repo_uid, number)
+    let events = tracker_client::list_issue_events(gate.link, repo_uid, &gate.viewer, number)
         .await
         .map_err(|e| tracker_error(&e))?;
     let partial = events.partial;

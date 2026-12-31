@@ -19,7 +19,7 @@ use anyhow::{Result, bail};
 use gitquarry_i18n::Locale;
 use gitquarry_wire::MergeRequestMeta;
 use gitquarry_wire::time::now_stamp;
-use gitquarry_wire::tracker::{IssueMergeRequestDto, LinkIssueDto, kind_closes_on_merge};
+use gitquarry_wire::tracker::{IssueMergeRequestDto, LinkIssueDto, Viewer, kind_closes_on_merge};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Per merge request and per issue. Two edits at once may each pass the check
@@ -105,6 +105,7 @@ pub(super) async fn closed_by_merging(
 async fn listed(
     state: &TrackerState,
     target: &TrackerTarget,
+    viewer: &Viewer,
     links: &BTreeMap<u64, bool>,
     by_text: &BTreeSet<u64>,
 ) -> Result<MergeRequestIssues> {
@@ -115,9 +116,10 @@ async fn listed(
         .copied()
         .collect();
     let numbers: Vec<u64> = numbers.into_iter().collect();
-    let found = issues::get_readable_issues(state.backend.as_ref(), &state.cipher, &target.uid, &numbers).await?;
+    let found =
+        issues::get_readable_issues_unfiltered(state.backend.as_ref(), &state.cipher, &target.uid, &numbers).await?;
     let states = workflow_states(state, target).await?;
-    let issues = with_around(state, target, &found.issues, &states).await?;
+    let issues = with_around(state, target, viewer, &found.issues, &states).await?;
     Ok(MergeRequestIssues {
         issues: issues
             .into_iter()
@@ -145,27 +147,29 @@ async fn merge_request(state: &TrackerState, target: &TrackerTarget, number: u64
 pub async fn merge_request_issues(
     state: &TrackerState,
     target: &TrackerTarget,
+    viewer: &Viewer,
     number: u64,
 ) -> Result<Option<MergeRequestIssues>> {
     let Some(mr) = merge_request(state, target, number).await? else {
         return Ok(None);
     };
     let links = links_of(state, target, number).await?;
-    listed(state, target, &links, &text_closes(&mr.title, &mr.description))
+    listed(state, target, viewer, &links, &text_closes(&mr.title, &mr.description))
         .await
         .map(Some)
 }
 
 /// The merge requests linked to issue `number`, lowest number first; one that
 /// only names it in its text is not among them. `None` if `number` doesn't
-/// exist.
+/// exist or `viewer` may not see it.
 pub async fn linked_merge_requests(
     state: &TrackerState,
     target: &TrackerTarget,
+    viewer: &Viewer,
     number: u64,
 ) -> Result<Option<Vec<IssueMergeRequestDto>>> {
     let backend = state.backend.as_ref();
-    let (issue, _etag) = issues::get_issue(backend, &state.cipher, &target.uid, number).await?;
+    let (issue, _etag) = issues::get_issue(backend, &state.cipher, &target.uid, viewer, number).await?;
     if issue.is_none() {
         return Ok(None);
     }
@@ -214,7 +218,7 @@ async fn choices_for_new(
     locale: Locale,
 ) -> Result<Vec<(u64, bool)>> {
     let numbers: Vec<u64> = new.iter().map(|link| link.number).collect();
-    let found = issues::get_issues(state.backend.as_ref(), &state.cipher, &target.uid, &numbers).await?;
+    let found = issues::get_issues_unfiltered(state.backend.as_ref(), &state.cipher, &target.uid, &numbers).await?;
     let kinds = if new.iter().any(|link| link.closes.is_none()) {
         state.core.issue_fields(target.uid.as_str()).await?.kinds
     } else {
@@ -234,8 +238,9 @@ async fn choices_for_new(
 }
 
 /// Links merge request `number` to the issues of `edit.add`, takes away its
-/// links to those of `edit.remove`, and answers its issues afterwards. A link
-/// already as asked for is left alone, so repeating an edit changes nothing.
+/// links to those of `edit.remove`, and answers those of its issues that
+/// `viewer` may see afterwards. A link already as asked for is left alone, so
+/// repeating an edit changes nothing.
 ///
 /// The whole edit is checked before anything is written. Each link is then a
 /// write of its own: when one fails the ones before it stay, and repeating the
@@ -250,6 +255,7 @@ async fn choices_for_new(
 pub async fn edit_merge_request_issues(
     state: &TrackerState,
     target: &TrackerTarget,
+    viewer: &Viewer,
     number: u64,
     edit: MergeLinksEdit<'_>,
     locale: Locale,
@@ -314,5 +320,5 @@ pub async fn edit_merge_request_issues(
             }
         }
     }
-    listed(state, target, &links, &by_text).await
+    listed(state, target, viewer, &links, &by_text).await
 }

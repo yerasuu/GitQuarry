@@ -16,7 +16,7 @@ async fn create_then_get_roundtrips_and_numbers_increment() {
     assert_eq!(first.number, 1);
     assert_eq!(second.number, 2);
 
-    let fetched = get(&state, &target, 1).await.unwrap().unwrap();
+    let fetched = get_unfiltered(&state, &target, 1).await.unwrap().unwrap();
     assert_eq!(fetched.title, "First bug");
     assert_eq!(fetched.status, IssueStatus::Open);
 }
@@ -41,8 +41,10 @@ async fn list_filters_by_status() {
         .await
         .unwrap();
 
-    let open = list(&state, &target, Some(IssueStatus::Open)).await.unwrap();
-    let closed = list(&state, &target, Some(IssueStatus::Closed)).await.unwrap();
+    let open = list_unfiltered(&state, &target, Some(IssueStatus::Open)).await.unwrap();
+    let closed = list_unfiltered(&state, &target, Some(IssueStatus::Closed))
+        .await
+        .unwrap();
     assert_eq!(open.len(), 1);
     assert_eq!(closed.len(), 1);
     assert_eq!(closed[0].number, first.number);
@@ -59,7 +61,11 @@ async fn close_then_reopen_roundtrips_status() {
         .await
         .unwrap();
     assert_eq!(
-        get(&state, &target, issue.number).await.unwrap().unwrap().status,
+        get_unfiltered(&state, &target, issue.number)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
         IssueStatus::Closed
     );
 
@@ -67,7 +73,11 @@ async fn close_then_reopen_roundtrips_status() {
         .await
         .unwrap();
     assert_eq!(
-        get(&state, &target, issue.number).await.unwrap().unwrap().status,
+        get_unfiltered(&state, &target, issue.number)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
         IssueStatus::Open
     );
 }
@@ -129,7 +139,7 @@ async fn add_comment_then_list_roundtrips_chronologically() {
     .await
     .unwrap();
 
-    let comments = list_comments(&state, &target, issue.number).await.unwrap();
+    let comments = list_comments_unfiltered(&state, &target, issue.number).await.unwrap();
     assert_eq!(
         comments.iter().map(|(_id, c)| c.body.as_str()).collect::<Vec<_>>(),
         vec!["first", "second"]
@@ -249,7 +259,7 @@ async fn edit_updates_title_body_labels_and_assignees() {
     .unwrap();
     assert_eq!(cas, Cas::Ok);
 
-    let updated = get(&state, &target, issue.number).await.unwrap().unwrap();
+    let updated = get_unfiltered(&state, &target, issue.number).await.unwrap().unwrap();
     assert_eq!(updated.title, "New title");
     assert_eq!(updated.body, "new body");
     assert_eq!(updated.labels, vec!["bug".to_string()]);
@@ -312,7 +322,11 @@ async fn edit_assigns_and_clears_a_milestone() {
     .await
     .unwrap();
     assert_eq!(
-        get(&state, &target, issue.number).await.unwrap().unwrap().milestone,
+        get_unfiltered(&state, &target, issue.number)
+            .await
+            .unwrap()
+            .unwrap()
+            .milestone,
         Some(milestone.number)
     );
 
@@ -335,7 +349,11 @@ async fn edit_assigns_and_clears_a_milestone() {
     .await
     .unwrap();
     assert_eq!(
-        get(&state, &target, issue.number).await.unwrap().unwrap().milestone,
+        get_unfiltered(&state, &target, issue.number)
+            .await
+            .unwrap()
+            .unwrap()
+            .milestone,
         None
     );
 }
@@ -461,7 +479,7 @@ async fn edit_comment_updates_the_body_but_rejects_a_non_author() {
     )
     .await
     .unwrap();
-    let (comment_id, _) = &list_comments(&state, &target, issue.number).await.unwrap()[0];
+    let (comment_id, _) = &list_comments_unfiltered(&state, &target, issue.number).await.unwrap()[0];
 
     assert!(
         edit_comment(
@@ -499,7 +517,7 @@ async fn edit_comment_updates_the_body_but_rejects_a_non_author() {
         .unwrap(),
         Cas::Ok
     );
-    let comments = list_comments(&state, &target, issue.number).await.unwrap();
+    let comments = list_comments_unfiltered(&state, &target, issue.number).await.unwrap();
     assert_eq!(comments[0].1.body, "edited");
 }
 
@@ -519,7 +537,7 @@ async fn delete_comment_removes_it_but_rejects_a_non_author() {
     )
     .await
     .unwrap();
-    let (comment_id, _) = &list_comments(&state, &target, issue.number).await.unwrap()[0];
+    let (comment_id, _) = &list_comments_unfiltered(&state, &target, issue.number).await.unwrap()[0];
 
     assert!(
         delete_comment(
@@ -546,7 +564,12 @@ async fn delete_comment_removes_it_but_rejects_a_non_author() {
     )
     .await
     .unwrap();
-    assert!(list_comments(&state, &target, issue.number).await.unwrap().is_empty());
+    assert!(
+        list_comments_unfiltered(&state, &target, issue.number)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 /// What used to be `pull_request_auto_close.rs`'s own event-bus-consumer
@@ -574,7 +597,7 @@ async fn close_referenced_by_merge_request_closes_on_a_closing_keyword() {
     .await
     .unwrap();
 
-    let closed = get(&state, &target, issue.number).await.unwrap().unwrap();
+    let closed = get_unfiltered(&state, &target, issue.number).await.unwrap().unwrap();
     assert_eq!(closed.status, IssueStatus::Closed);
 }
 
@@ -597,7 +620,7 @@ async fn close_referenced_by_merge_request_ignores_a_bare_hash_mention() {
     .await
     .unwrap();
 
-    let untouched = get(&state, &target, issue.number).await.unwrap().unwrap();
+    let untouched = get_unfiltered(&state, &target, issue.number).await.unwrap().unwrap();
     assert_eq!(untouched.status, IssueStatus::Open);
 }
 
@@ -622,7 +645,7 @@ async fn close_referenced_by_merge_request_reads_text_that_is_not_ascii() {
     .await
     .unwrap();
 
-    let closed = get(&state, &target, issue.number).await.unwrap().unwrap();
+    let closed = get_unfiltered(&state, &target, issue.number).await.unwrap().unwrap();
     assert_eq!(closed.status, IssueStatus::Closed);
 }
 
@@ -638,10 +661,14 @@ async fn close_referenced_by_merge_request_retries_past_a_conflicting_edit() {
 
     // One stale writer between the close's read and its write: the first
     // attempt conflicts, the retry (fresh read, same body) lands it.
-    let (mut stale, stale_etag) =
-        gitquarry_tracker::storage::issues::get_issue(state.backend.as_ref(), &state.cipher, &target.uid, issue.number)
-            .await
-            .unwrap();
+    let (mut stale, stale_etag) = gitquarry_tracker::storage::issues::get_issue_unfiltered(
+        state.backend.as_ref(),
+        &state.cipher,
+        &target.uid,
+        issue.number,
+    )
+    .await
+    .unwrap();
     stale.as_mut().unwrap().title = "Renamed mid-merge".to_string();
     let _ = gitquarry_tracker::storage::issues::put_issue(
         state.backend.as_ref(),
@@ -665,7 +692,7 @@ async fn close_referenced_by_merge_request_retries_past_a_conflicting_edit() {
     .await
     .unwrap();
 
-    let closed = get(&state, &target, issue.number).await.unwrap().unwrap();
+    let closed = get_unfiltered(&state, &target, issue.number).await.unwrap().unwrap();
     assert_eq!(closed.title, "Renamed mid-merge", "the edit survived the retry");
     assert_eq!(closed.status, IssueStatus::Closed, "the auto-close won on retry");
 }
@@ -691,7 +718,7 @@ async fn close_referenced_by_merge_request_ignores_a_bang_mention() {
     .await
     .unwrap();
 
-    let untouched = get(&state, &target, issue.number).await.unwrap().unwrap();
+    let untouched = get_unfiltered(&state, &target, issue.number).await.unwrap().unwrap();
     assert_eq!(untouched.status, IssueStatus::Open);
 }
 
@@ -711,7 +738,7 @@ async fn delete_comment_allows_a_moderator_to_remove_someone_elses() {
     )
     .await
     .unwrap();
-    let (comment_id, _) = &list_comments(&state, &target, issue.number).await.unwrap()[0];
+    let (comment_id, _) = &list_comments_unfiltered(&state, &target, issue.number).await.unwrap()[0];
 
     // Not the author, but the caller vouches `bob` is Developer+ on the repo.
     delete_comment(
@@ -725,7 +752,12 @@ async fn delete_comment_allows_a_moderator_to_remove_someone_elses() {
     )
     .await
     .unwrap();
-    assert!(list_comments(&state, &target, issue.number).await.unwrap().is_empty());
+    assert!(
+        list_comments_unfiltered(&state, &target, issue.number)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[tokio::test]
@@ -748,7 +780,10 @@ async fn a_body_or_comment_past_64_kib_is_rejected() {
     add_comment(&state, &target, issue.number, "alice", &fits, locale)
         .await
         .unwrap();
-    let (comment_id, _) = list_comments(&state, &target, issue.number).await.unwrap().remove(0);
+    let (comment_id, _) = list_comments_unfiltered(&state, &target, issue.number)
+        .await
+        .unwrap()
+        .remove(0);
     assert!(
         edit_comment(
             &state,
@@ -922,7 +957,7 @@ async fn edit_refuses_a_closed_milestone_and_leaves_the_issue_alone() {
         err.downcast_ref::<gitquarry_tracker::domain::DomainError>(),
         Some(gitquarry_tracker::domain::DomainError::Invalid(message)) if message.contains("closed")
     ));
-    let unchanged = get(&state, &target, issue.number).await.unwrap().unwrap();
+    let unchanged = get_unfiltered(&state, &target, issue.number).await.unwrap().unwrap();
     assert_eq!((unchanged.title.as_str(), unchanged.milestone), ("Bug", None));
 }
 
@@ -958,7 +993,7 @@ async fn an_issue_keeps_its_closed_milestone_through_an_edit_that_does_not_move_
     )
     .await
     .unwrap();
-    let kept = get(&state, &target, issue.number).await.unwrap().unwrap();
+    let kept = get_unfiltered(&state, &target, issue.number).await.unwrap().unwrap();
     assert_eq!(
         (kept.title.as_str(), kept.milestone),
         ("Renamed", Some(milestone.number))
@@ -975,7 +1010,11 @@ async fn an_issue_keeps_its_closed_milestone_through_an_edit_that_does_not_move_
     .await
     .unwrap();
     assert_eq!(
-        get(&state, &target, issue.number).await.unwrap().unwrap().milestone,
+        get_unfiltered(&state, &target, issue.number)
+            .await
+            .unwrap()
+            .unwrap()
+            .milestone,
         None
     );
 }
@@ -1011,7 +1050,11 @@ async fn edit_keeps_a_stored_assignee_who_lost_the_grant() {
     assert_eq!(save("Renamed", "dave").await.unwrap(), Cas::Ok);
     assert!(save("Renamed", "dave, nobody").await.is_err());
     assert_eq!(
-        get(&state, &target, issue.number).await.unwrap().unwrap().assignees,
+        get_unfiltered(&state, &target, issue.number)
+            .await
+            .unwrap()
+            .unwrap()
+            .assignees,
         ["dave"]
     );
 }
@@ -1038,7 +1081,7 @@ async fn a_comment_the_bucket_keeps_is_not_reported_deleted() {
     )
     .await
     .unwrap();
-    let (comment_id, _) = &list_comments(&state, &target, issue.number).await.unwrap()[0];
+    let (comment_id, _) = &list_comments_unfiltered(&state, &target, issue.number).await.unwrap()[0];
 
     let deleted = delete_comment(
         &state,
@@ -1052,7 +1095,13 @@ async fn a_comment_the_bucket_keeps_is_not_reported_deleted() {
     .await;
 
     assert!(deleted.is_err());
-    assert_eq!(list_comments(&state, &target, issue.number).await.unwrap().len(), 1);
+    assert_eq!(
+        list_comments_unfiltered(&state, &target, issue.number)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 /// As a restore of an earlier release left a repo: its counter at a number
@@ -1087,7 +1136,7 @@ async fn create_goes_past_the_numbers_a_rewound_counter_forgot() {
     assert_eq!(numbers.len(), 4, "{numbers:?}");
     assert!(numbers[0] > 10, "{numbers:?}");
     for number in 1..=10 {
-        let kept = get(&state, &target, number).await.unwrap().unwrap();
+        let kept = get_unfiltered(&state, &target, number).await.unwrap().unwrap();
         assert_eq!(kept.title, format!("old {number}"));
     }
     let next = create(&state, &target, "next", "b", "alice").await.unwrap();

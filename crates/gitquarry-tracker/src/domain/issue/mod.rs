@@ -14,7 +14,7 @@ use anyhow::{Context, Result, bail};
 use gitquarry_i18n::Locale;
 use gitquarry_wire::time::now_stamp;
 use gitquarry_wire::tracker::{
-    IssueFieldIdsInUse, MAX_ISSUE_ASSIGNEES, MAX_ISSUE_ESTIMATE, MAX_ISSUE_LABELS, ParentChange, WorkflowState,
+    IssueFieldIdsInUse, MAX_ISSUE_ASSIGNEES, MAX_ISSUE_ESTIMATE, MAX_ISSUE_LABELS, ParentChange, Viewer, WorkflowState,
 };
 use s3db::Cas;
 use std::collections::BTreeSet;
@@ -32,7 +32,7 @@ mod workflow;
 
 pub use change::{IssueChange, change};
 pub use comments::{
-    CommentEdit, Commenter, add_comment, add_comment_as, delete_comment, edit_comment, list_comments,
+    CommentEdit, Commenter, add_comment, add_comment_as, delete_comment, edit_comment, list_comments_unfiltered,
     list_readable_comments,
 };
 pub use mentions::{MergeRequestMentions, merge_request_mentions};
@@ -263,30 +263,52 @@ pub async fn create_issue(
     Ok(issue)
 }
 
-pub async fn get(state: &TrackerState, target: &TrackerTarget, number: u64) -> Result<Option<IssueMeta>> {
-    let (issue, _etag) = issues::get_issue(state.backend.as_ref(), &state.cipher, &target.uid, number).await?;
+/// Issue `number` whoever asks, for a check: an answer takes [`get_versioned`].
+pub async fn get_unfiltered(state: &TrackerState, target: &TrackerTarget, number: u64) -> Result<Option<IssueMeta>> {
+    let (issue, _etag) =
+        issues::get_issue_unfiltered(state.backend.as_ref(), &state.cipher, &target.uid, number).await?;
     Ok(issue)
 }
 
-/// [`get`] plus the issue's version: an opaque token that changes on every
-/// write, what [`IssueEdit::expected_version`] is checked against. It is the
-/// storage etag, since `updated_at` only has one-second resolution and two
-/// edits within the same second would share it. `None` from a backend that
-/// hands out no etag.
+/// The issue as `viewer` may see it, plus its version: an opaque token that
+/// changes on every write, what [`IssueEdit::expected_version`] is checked
+/// against. It is the storage etag, since `updated_at` only has one-second
+/// resolution and two edits within the same second would share it. `None` from
+/// a backend that hands out no etag.
 pub async fn get_versioned(
     state: &TrackerState,
     target: &TrackerTarget,
+    viewer: &Viewer,
     number: u64,
 ) -> Result<Option<(IssueMeta, Option<String>)>> {
-    let (issue, etag) = issues::get_issue(state.backend.as_ref(), &state.cipher, &target.uid, number).await?;
+    let (issue, etag) = issues::get_issue(state.backend.as_ref(), &state.cipher, &target.uid, viewer, number).await?;
     Ok(issue.map(|issue| (issue, etag)))
 }
 
-/// The issues among `numbers` that exist, in the order asked for, each read
-/// on its own rather than by scanning the repo. For showing them: one that
-/// can't be parsed is only named, see [`issues::get_readable_issues`].
-pub async fn get_many(state: &TrackerState, target: &TrackerTarget, numbers: &[u64]) -> Result<FoundIssues> {
-    issues::get_readable_issues(state.backend.as_ref(), &state.cipher, &target.uid, numbers).await
+/// The issues among `numbers` that exist and `viewer` may see, in the order
+/// asked for, each read on its own rather than by scanning the repo. For
+/// showing them: one that can't be parsed is only named, see
+/// [`issues::get_readable_issues`].
+pub async fn get_many(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    viewer: &Viewer,
+    numbers: &[u64],
+) -> Result<FoundIssues> {
+    issues::get_readable_issues(state.backend.as_ref(), &state.cipher, &target.uid, viewer, numbers).await
+}
+
+/// Whether `number` is an issue `viewer` may not see, for what is stored apart
+/// from it: its comments and its events. Not so for a number with no issue nor
+/// for an issue that can't be parsed, whose thread is read as it always was.
+async fn is_hidden(state: &TrackerState, target: &TrackerTarget, viewer: &Viewer, number: u64) -> Result<bool> {
+    // What hides nothing from them needs no read.
+    if viewer.sees_confidential() {
+        return Ok(false);
+    }
+    let found =
+        issues::get_readable_issues_unfiltered(state.backend.as_ref(), &state.cipher, &target.uid, &[number]).await?;
+    Ok(found.issues.iter().any(|issue| !issue.visible_to(viewer)))
 }
 
 /// The repo's workflow as core holds it, in display order, never empty.
@@ -306,13 +328,14 @@ fn first_state(states: &[WorkflowState], terminal: bool) -> Result<&WorkflowStat
         .with_context(|| format!("the repo's workflow has no state with terminal={terminal}"))
 }
 
-/// Every issue on `target`, newest-first, optionally narrowed to one status.
-pub async fn list(
+/// Every issue on `target` whoever asks, newest-first, optionally narrowed to
+/// one status.
+pub async fn list_unfiltered(
     state: &TrackerState,
     target: &TrackerTarget,
     status_filter: Option<IssueStatus>,
 ) -> Result<Vec<IssueMeta>> {
-    let mut issues = issues::list_issues(&state.backend, &state.cipher, &target.uid).await?;
+    let mut issues = issues::list_issues_unfiltered(&state.backend, &state.cipher, &target.uid).await?;
     if let Some(status) = status_filter {
         let states = workflow_states(state, target).await?;
         issues.retain(|issue| issue.status(&states) == status);
@@ -323,15 +346,17 @@ pub async fn list(
 /// Every state id at least one issue on `target` is in, open or closed —
 /// what core's workflow settings check before deleting a state or flipping
 /// its `terminal` flag. A full scan (one get and decrypt per issue, run in
-/// parallel by `list_issues`): there is no per-state index, and it only runs
+/// parallel by `list_issues_unfiltered`): there is no per-state index, and it only runs
 /// when someone saves the workflow. An issue that fails to read fails the
 /// call: it could be the only one using the state about to be deleted.
 pub async fn state_ids_in_use(state: &TrackerState, target: &TrackerTarget) -> Result<BTreeSet<String>> {
-    Ok(issues::list_issues(&state.backend, &state.cipher, &target.uid)
-        .await?
-        .iter()
-        .map(|issue| issue.state_id().to_string())
-        .collect())
+    Ok(
+        issues::list_issues_unfiltered(&state.backend, &state.cipher, &target.uid)
+            .await?
+            .iter()
+            .map(|issue| issue.state_id().to_string())
+            .collect(),
+    )
 }
 
 /// Every priority and kind id at least one issue on `target` holds, open or
@@ -339,7 +364,7 @@ pub async fn state_ids_in_use(state: &TrackerState, target: &TrackerTarget) -> R
 /// scan as [`state_ids_in_use`], failing on an unreadable issue alike.
 pub async fn field_ids_in_use(state: &TrackerState, target: &TrackerTarget) -> Result<IssueFieldIdsInUse> {
     let mut in_use = IssueFieldIdsInUse::default();
-    for issue in issues::list_issues(&state.backend, &state.cipher, &target.uid).await? {
+    for issue in issues::list_issues_unfiltered(&state.backend, &state.cipher, &target.uid).await? {
         in_use.priorities.extend(issue.priority);
         in_use.kinds.extend(issue.kind);
     }
@@ -488,7 +513,8 @@ pub async fn edit_with_parent(
         None => None,
     };
 
-    let (issue, etag) = issues::get_issue(state.backend.as_ref(), &state.cipher, &target.uid, number).await?;
+    let (issue, etag) =
+        issues::get_issue_unfiltered(state.backend.as_ref(), &state.cipher, &target.uid, number).await?;
     let Some(mut issue) = issue else {
         bail!(DomainError::NotFound(i18n::issue_not_found(locale, number)));
     };

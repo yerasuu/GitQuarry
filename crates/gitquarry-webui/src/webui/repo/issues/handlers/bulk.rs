@@ -13,7 +13,7 @@ use gitquarry_core::auth::entities::{Permission, User};
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::issues as t;
 use gitquarry_wire::Uid;
-use gitquarry_wire::tracker::{IssueChangeRequest, IssueFieldChange};
+use gitquarry_wire::tracker::{IssueChangeRequest, IssueFieldChange, Viewer};
 use gitquarry_wire::without_contents;
 use std::collections::BTreeSet;
 
@@ -149,15 +149,16 @@ impl BulkAction {
 async fn apply(
     tracker: &TrackerLink,
     uid: &Uid,
+    viewer: &Viewer,
     number: u64,
     action: &BulkAction,
     actor: &str,
     locale: Locale,
 ) -> Result<(), String> {
     let result = match action {
-        BulkAction::Close => tracker_client::close_issue(tracker, uid, number, actor).await,
-        BulkAction::Reopen => tracker_client::reopen_issue(tracker, uid, number, actor).await,
-        BulkAction::Change(change) => tracker_client::change_issue(tracker, uid, number, change).await,
+        BulkAction::Close => tracker_client::close_issue(tracker, uid, viewer, number, actor).await,
+        BulkAction::Reopen => tracker_client::reopen_issue(tracker, uid, viewer, number, actor).await,
+        BulkAction::Change(change) => tracker_client::change_issue(tracker, uid, viewer, number, change).await,
     };
     match result {
         Ok(true) => Ok(()),
@@ -196,15 +197,21 @@ pub(crate) async fn handler_bulk_post(
     let Some(tracker) = &ctx.tracker else {
         return Err(tracker_unavailable(locale));
     };
+    let viewer = tracker_client::viewer_for(&ctx, &me, &resolved).await?;
     let action = BulkAction::parse(&form.action, &body, &me.username, locale)?;
 
     let numbers: BTreeSet<u64> = form.numbers.iter().copied().collect();
     let mut outcomes: Vec<(u64, Result<(), String>)> = stream::iter(numbers)
         .map(|number| {
             let action = &action;
-            let uid = &resolved.uid;
+            let (uid, viewer) = (&resolved.uid, &viewer);
             let actor = me.username.clone();
-            async move { (number, apply(tracker, uid, number, action, &actor, locale).await) }
+            async move {
+                (
+                    number,
+                    apply(tracker, uid, viewer, number, action, &actor, locale).await,
+                )
+            }
         })
         .buffer_unordered(BULK_CONCURRENCY)
         .collect()

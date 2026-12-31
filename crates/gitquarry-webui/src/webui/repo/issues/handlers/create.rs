@@ -176,10 +176,11 @@ pub(crate) async fn handler_create_post(
     let Some(tracker) = &ctx.tracker else {
         return Err(tracker_unavailable(locale));
     };
-    let viewer = Viewer {
+    let sender = Sender {
         ctx: &ctx,
         headers: &headers,
         resolved: &resolved,
+        me: &me,
         name: &name,
         locale,
     };
@@ -194,13 +195,13 @@ pub(crate) async fn handler_create_post(
         // A column that can no longer be filed into is dropped with its reason,
         // so that the text still reaches the editor.
         return match column {
-            Ok(_) => viewer.form_page(form.draft(), None).await,
+            Ok(_) => sender.form_page(form.draft(), None).await,
             Err(e) if e.is_bad_request() || e.is_not_found() => {
                 let draft = NewIssueDraft {
                     column: None,
                     ..form.draft()
                 };
-                viewer.form_page(draft, Some(&e.cause().to_string())).await
+                sender.form_page(draft, Some(&e.cause().to_string())).await
             }
             Err(e) => Err(e),
         };
@@ -217,16 +218,17 @@ pub(crate) async fn handler_create_post(
         // What was typed stays on screen; a refusal to touch the parent or the
         // board doesn't.
         Err(e) if e.is_bad_request() || e.is_not_found() => {
-            return viewer.refused(&form, &e.cause().to_string()).await;
+            return sender.refused(&form, &e.cause().to_string()).await;
         }
         Err(e) => return Err(e),
     };
-    let issue = match tracker_client::create_issue(tracker, &resolved.uid, &request).await {
+    let viewer = tracker_client::viewer_for(&ctx, &me, &resolved).await?;
+    let issue = match tracker_client::create_issue(tracker, &resolved.uid, &viewer, &request).await {
         Ok(issue) => issue,
         Err(e) if !e.is::<tracker_client::TrackerRefusal>() => return Err(AppError::from(e)),
         // The dialog shows one line, so only what tracker wrote for the reader.
         Err(e) if form.dialog => return Err(tracker_client::app_error(e)),
-        Err(e) => return viewer.refused(&form, &e.to_string()).await,
+        Err(e) => return sender.refused(&form, &e.to_string()).await,
     };
 
     gitquarry_core::storage::audit::record(
@@ -244,7 +246,7 @@ pub(crate) async fn handler_create_post(
     let mut warning = None;
     if let Some((index, column_name)) = &column {
         let card = CardRefDto::Issue(issue.number);
-        if let Err(e) = place_card(&ctx, &resolved, &name, &request.actor, *index, card, locale).await {
+        if let Err(e) = place_card(&ctx, &resolved, &name, &me, *index, card, locale).await {
             tracing::warn!(
                 target: "gitquarry_webui::repo::issues",
                 repo = %resolved.uid,
@@ -301,15 +303,16 @@ async fn check_parent(
 }
 
 /// Who sent the form, and about which repo: what answering with a page takes.
-struct Viewer<'a> {
+struct Sender<'a> {
     ctx: &'a AppContext,
     headers: &'a HeaderMap,
     resolved: &'a ResolvedRepo,
+    me: &'a User,
     name: &'a str,
     locale: Locale,
 }
 
-impl Viewer<'_> {
+impl Sender<'_> {
     /// The reason the form was refused: as an error for the dialog, which still
     /// holds what was typed, and otherwise above the form filled in again.
     async fn refused(&self, form: &NewIssueForm, reason: &str) -> Result<Response, AppError> {
@@ -321,16 +324,18 @@ impl Viewer<'_> {
 
     /// The new-issue page holding `draft`, under `error` if there is one.
     async fn form_page(&self, draft: NewIssueDraft<'_>, error: Option<&str>) -> Result<Response, AppError> {
-        let Viewer {
+        let Sender {
             ctx,
             headers,
             resolved,
+            me,
             name,
             locale,
         } = *self;
         let topnav = login::topnav(ctx, headers).await;
         let (config, _etag) = resolved.remote.get_repo_config().await?;
-        let (milestones, unreadable_milestones) = open_milestones(ctx, resolved).await?;
+        let (milestones, unreadable_milestones) =
+            open_milestones(ctx, resolved, &tracker_client::viewer_for(ctx, me, resolved).await?).await?;
         let page = NewIssuePage {
             repo_name: name,
             templates: &Default::default(),

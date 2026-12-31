@@ -71,7 +71,10 @@ fn flash(page: &Page) -> (bool, String) {
 }
 
 async fn stored(f: &TrackerFixture, number: u64) -> gitquarry_tracker::storage::issues::IssueMeta {
-    issue::get(&f.tracker, &f.target, number).await.unwrap().unwrap()
+    issue::get_unfiltered(&f.tracker, &f.target, number)
+        .await
+        .unwrap()
+        .unwrap()
 }
 
 #[tokio::test]

@@ -37,7 +37,7 @@ async fn a_tracker_form_is_judged_when_all_of_it_is_in() {
 
         assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
         assert_eq!(page.location().starts_with("/_login"), deleted, "{}", page.location());
-        let filed = issue::get(&f.tracker, &f.target, 1).await.unwrap().is_some();
+        let filed = issue::get_unfiltered(&f.tracker, &f.target, 1).await.unwrap().is_some();
         assert_eq!(filed, !deleted);
     }
 }

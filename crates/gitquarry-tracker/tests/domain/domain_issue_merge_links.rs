@@ -13,7 +13,7 @@ use gitquarry_tracker::state::{TrackerState, TrackerTarget};
 use gitquarry_tracker::storage::issue_events::IssueEventKind;
 use gitquarry_tracker::storage::issue_links::{self, MergeLink};
 use gitquarry_tracker::storage::issues::IssueStatus;
-use gitquarry_wire::tracker::{IssueMergeRequestDto, LinkIssueDto};
+use gitquarry_wire::tracker::{IssueMergeRequestDto, LinkIssueDto, Viewer};
 use serde_json::json;
 
 const MR: u64 = 41;
@@ -57,7 +57,7 @@ async fn edit(
     target: &TrackerTarget,
     edit: MergeLinksEdit<'_>,
 ) -> anyhow::Result<MergeRequestIssues> {
-    issue::edit_merge_request_issues(state, target, MR, edit, Locale::En).await
+    issue::edit_merge_request_issues(state, target, &Viewer::public(), MR, edit, Locale::En).await
 }
 
 async fn add(state: &TrackerState, target: &TrackerTarget, add: &[LinkIssueDto]) -> MergeRequestIssues {
@@ -74,18 +74,26 @@ fn rows(issues: &MergeRequestIssues) -> Vec<(u64, bool, bool, bool)> {
 }
 
 async fn stored(state: &TrackerState, target: &TrackerTarget) -> Vec<(u64, bool, bool, bool)> {
-    rows(&issue::merge_request_issues(state, target, MR).await.unwrap().unwrap())
+    rows(
+        &issue::merge_request_issues(state, target, &Viewer::public(), MR)
+            .await
+            .unwrap()
+            .unwrap(),
+    )
 }
 
 async fn linked_to(state: &TrackerState, target: &TrackerTarget, number: u64) -> Vec<IssueMergeRequestDto> {
-    issue::linked_merge_requests(state, target, number)
+    issue::linked_merge_requests(state, target, &Viewer::public(), number)
         .await
         .unwrap()
         .unwrap()
 }
 
 async fn timeline(state: &TrackerState, target: &TrackerTarget, number: u64) -> Vec<IssueEventKind> {
-    let listed = events::list(state, target, number).await.unwrap().events;
+    let listed = events::list(state, target, &Viewer::public(), number)
+        .await
+        .unwrap()
+        .events;
     listed.into_iter().map(|(_, event)| event.kind).collect()
 }
 
@@ -94,7 +102,12 @@ async fn merge(state: &TrackerState, target: &TrackerTarget, text: &str) -> anyh
 }
 
 async fn is_closed(state: &TrackerState, target: &TrackerTarget, number: u64) -> bool {
-    issue::get(state, target, number).await.unwrap().unwrap().status == IssueStatus::Closed
+    issue::get_unfiltered(state, target, number)
+        .await
+        .unwrap()
+        .unwrap()
+        .status
+        == IssueStatus::Closed
 }
 
 fn assert_invalid(result: anyhow::Result<MergeRequestIssues>) {
@@ -246,16 +259,28 @@ async fn a_bad_edit_is_refused_whole() {
     assert!(stored(&state, &target).await.is_empty());
 
     let add = [one];
-    let missing = issue::edit_merge_request_issues(&state, &target, 7, MergeLinksEdit { add: &add, ..DEV }, Locale::En)
-        .await
-        .unwrap_err();
+    let missing = issue::edit_merge_request_issues(
+        &state,
+        &target,
+        &Viewer::public(),
+        7,
+        MergeLinksEdit { add: &add, ..DEV },
+        Locale::En,
+    )
+    .await
+    .unwrap_err();
     assert!(
         matches!(missing.downcast_ref(), Some(DomainError::NotFound(_))),
         "{missing:#}"
     );
-    assert!(issue::merge_request_issues(&state, &target, 7).await.unwrap().is_none());
     assert!(
-        issue::linked_merge_requests(&state, &target, 99)
+        issue::merge_request_issues(&state, &target, &Viewer::public(), 7)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        issue::linked_merge_requests(&state, &target, &Viewer::public(), 99)
             .await
             .unwrap()
             .is_none()

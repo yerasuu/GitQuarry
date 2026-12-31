@@ -82,16 +82,18 @@ pub(crate) async fn handler_issues_suggest(
     headers: HeaderMap,
     Query(params): Query<SuggestParams>,
 ) -> Result<Response, AppError> {
-    if let Err(refusal) = require_session(&ctx, &headers).await {
-        return Ok(*refusal);
-    }
+    let me = match require_session(&ctx, &headers).await {
+        Ok(user) => user,
+        Err(refusal) => return Ok(*refusal),
+    };
     let locale = effective_locale(&ctx, &headers).await;
     let q = checked_query(&params.q, locale)?;
     let (resolved, _name) = resolve_target(&ctx, &headers, &params.repo, locale).await?;
     let Some(tracker) = &ctx.tracker else {
         return Err(super::tracker_unavailable(locale));
     };
-    let mut issues = tracker_client::search_issues(tracker, &resolved.uid, &q, MAX_SUGGESTIONS)
+    let viewer = tracker_client::viewer_for(&ctx, &me, &resolved).await?;
+    let mut issues = tracker_client::search_issues(tracker, &resolved.uid, &viewer, &q, MAX_SUGGESTIONS)
         .await
         .map_err(tracker_client::app_error)?;
     issues.sort_by_key(|i| std::cmp::Reverse(i.number));

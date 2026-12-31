@@ -8,7 +8,7 @@ use gitquarry_i18n::Locale;
 use gitquarry_tracker::domain::DomainError;
 use gitquarry_tracker::domain::issue::*;
 use gitquarry_tracker::state::{TrackerState, TrackerTarget};
-use gitquarry_wire::tracker::{IssueChoice, ParentChange, default_issue_kinds};
+use gitquarry_wire::tracker::{IssueChoice, ParentChange, Viewer, default_issue_kinds};
 use s3db::Cas;
 
 async fn of_kind(state: &TrackerState, target: &TrackerTarget, kind: Option<&str>) -> u64 {
@@ -87,7 +87,7 @@ fn use_kinds(fake: &FakeCore, kinds: Option<Vec<IssueChoice>>) {
 }
 
 async fn kind_of(state: &TrackerState, target: &TrackerTarget, number: u64) -> Option<String> {
-    get(state, target, number).await.unwrap().unwrap().kind
+    get_unfiltered(state, target, number).await.unwrap().unwrap().kind
 }
 
 #[tokio::test]
@@ -111,7 +111,7 @@ async fn a_parent_needs_a_higher_level_than_its_child() {
         let above = of_kind(&state, &target, parent).await;
         let below = of_kind(&state, &target, child).await;
         let result = hang(&state, &target, below, Some(above), None).await;
-        let stored = get(&state, &target, below).await.unwrap().unwrap().parent;
+        let stored = get_unfiltered(&state, &target, below).await.unwrap().unwrap().parent;
         if fits {
             assert_eq!(result.unwrap(), Cas::Ok, "{child:?} under {parent:?}");
             assert_eq!(stored, Some(above));
@@ -162,7 +162,10 @@ async fn the_children_are_checked_with_the_index_built_too() {
     let _ = hang(&state, &target, child, Some(parent), None).await.unwrap();
     // The first view asks for the index; the attempts below run before and
     // after it is there, and all have to answer alike.
-    relations(&state, &target, parent).await.unwrap().unwrap();
+    relations(&state, &target, &Viewer::public(), parent)
+        .await
+        .unwrap()
+        .unwrap();
     for _ in 0..20 {
         let message = refused(set_kind(&state, &target, parent, Some("bug")).await);
         assert!(message.contains(&format!("#{child} ")), "{message}");
@@ -188,7 +191,7 @@ async fn a_hierarchy_older_than_the_levels_stays_until_its_parent_or_kind_change
     assert_eq!(cas, Cas::Ok);
     let cas = hang(&state, &target, child, Some(parent), Some(3)).await.unwrap();
     assert_eq!(cas, Cas::Ok);
-    let stored = get(&state, &target, child).await.unwrap().unwrap();
+    let stored = get_unfiltered(&state, &target, child).await.unwrap().unwrap();
     assert_eq!((stored.parent, stored.estimate), (Some(parent), Some(3)));
     assert_eq!(stored.title, "Renamed");
 
@@ -258,7 +261,7 @@ async fn an_edit_refuses_a_parent_as_the_relations_form_does() {
         let hung = refused(hang(&state, &target, number, Some(parent), None).await);
         assert_eq!(edited, hung, "#{number} under #{parent}");
     }
-    let stored = get(&state, &target, task).await.unwrap().unwrap();
+    let stored = get_unfiltered(&state, &target, task).await.unwrap().unwrap();
     assert_eq!(stored.parent, Some(epic));
 }
 
@@ -295,7 +298,7 @@ async fn an_edit_sets_kind_and_parent_together_and_leaves_the_rest() {
     ] {
         let cas = edit_parent(&state, &target, moved, kind, change).await.unwrap();
         assert_eq!(cas, Cas::Ok, "{kind:?} {change:?}");
-        let stored = get(&state, &target, moved).await.unwrap().unwrap();
+        let stored = get_unfiltered(&state, &target, moved).await.unwrap().unwrap();
         assert_eq!((stored.kind.as_deref(), stored.parent), (kind, parent));
         assert_eq!((&stored.blocks[..], stored.estimate), (&[blocked][..], Some(5)));
     }
@@ -320,7 +323,11 @@ async fn a_parent_set_by_an_edit_shows_on_both_parents() {
             .unwrap();
         assert_eq!(cas, Cas::Ok);
         for (parent, expected) in [(new, vec![child]), (old, Vec::new())] {
-            let shown = relations(&state, &target, parent).await.unwrap().unwrap().children;
+            let shown = relations(&state, &target, &Viewer::public(), parent)
+                .await
+                .unwrap()
+                .unwrap()
+                .children;
             let shown: Vec<u64> = shown.issues.iter().map(|issue| issue.number).collect();
             assert_eq!(shown, expected, "round {round}, #{parent}");
         }

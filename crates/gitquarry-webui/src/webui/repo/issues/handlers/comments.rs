@@ -37,6 +37,7 @@ pub(crate) async fn handler_comment_post(
     let Some(tracker) = &ctx.tracker else {
         return Err(tracker_unavailable(locale));
     };
+    let viewer = tracker_client::viewer_for(&ctx, &me, &resolved).await?;
 
     let body = normalize_newlines(&form.body);
     let back = repo_link(&name, "issue", "").number(form.number).to_string();
@@ -44,9 +45,17 @@ pub(crate) async fn handler_comment_post(
     require_comment(body, locale).map_err(|e| AppError::flash_back(&headers, &back, e))?;
 
     let is_moderator = is_developer(&ctx, &me, &name).await?;
-    tracker_client::add_issue_comment(tracker, &resolved.uid, form.number, &me.username, body, is_moderator)
-        .await
-        .map_err(tracker_client::app_error)?;
+    tracker_client::add_issue_comment(
+        tracker,
+        &resolved.uid,
+        &viewer,
+        form.number,
+        &me.username,
+        body,
+        is_moderator,
+    )
+    .await
+    .map_err(tracker_client::app_error)?;
 
     gitquarry_core::storage::audit::record(
         ctx.backend().as_ref(),
@@ -95,6 +104,7 @@ pub(crate) async fn handler_comment_edit_post(
     let Some(tracker) = &ctx.tracker else {
         return Err(tracker_unavailable(locale));
     };
+    let viewer = tracker_client::viewer_for(&ctx, &me, &resolved).await?;
 
     let body = normalize_newlines(&form.body);
     let back = repo_link(&name, "issue", "").number(form.number).to_string();
@@ -107,7 +117,7 @@ pub(crate) async fn handler_comment_edit_post(
         expected_version: tracker_client::expected_version(form.version),
         is_moderator: is_developer(&ctx, &me, &name).await?,
     };
-    let ok = tracker_client::edit_issue_comment(tracker, &resolved.uid, form.number, &form.comment_id, &req)
+    let ok = tracker_client::edit_issue_comment(tracker, &resolved.uid, &viewer, form.number, &form.comment_id, &req)
         .await
         .map_err(|e| tracker_client::edit_error(&headers, &back, locale, e))?;
     if !ok {
@@ -157,11 +167,13 @@ pub(crate) async fn handler_comment_delete_post(
     let Some(tracker) = &ctx.tracker else {
         return Err(tracker_unavailable(locale));
     };
+    let viewer = tracker_client::viewer_for(&ctx, &me, &resolved).await?;
     let is_moderator = is_developer(&ctx, &me, &name).await?;
 
     tracker_client::delete_issue_comment(
         tracker,
         &resolved.uid,
+        &viewer,
         form.number,
         &form.comment_id,
         &me.username,

@@ -124,12 +124,13 @@ pub(crate) async fn handler_field_post(
     let Some(tracker) = &ctx.tracker else {
         return Err(tracker_unavailable(locale));
     };
+    let viewer = tracker_client::viewer_for(&ctx, &me, &resolved).await?;
     let change = IssueChangeRequest {
         actor: me.username.clone(),
         change: form.change(locale)?,
     };
 
-    let ok = tracker_client::change_issue(tracker, &resolved.uid, number, &change)
+    let ok = tracker_client::change_issue(tracker, &resolved.uid, &viewer, number, &change)
         .await
         .map_err(tracker_client::app_error)?;
     if !ok {

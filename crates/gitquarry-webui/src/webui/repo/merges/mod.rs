@@ -713,7 +713,11 @@ pub(super) async fn render_merge_detail(
         .chain(comments.iter().map(|(_, c)| c.body.as_str()))
         .chain(reviews.iter().map(|r| r.body.as_str()))
         .collect();
-    let mentions = super::components::resolve_number_mentions(ctx, target, repo_name, &bodies).await;
+    #[cfg(feature = "tracker")]
+    let seen_by = crate::webui::tracker_client::viewer(ctx, headers, target).await?;
+    #[cfg(not(feature = "tracker"))]
+    let seen_by = gitquarry_wire::tracker::Viewer::public();
+    let mentions = super::components::resolve_number_mentions(ctx, target, &seen_by, repo_name, &bodies).await;
     let mut markdown = crate::webui::markdown::ThreadMarkdown::new(&mentions);
     let description_html = markdown.render(&mr.description);
     let comment_bodies: Vec<String> = comments.iter().map(|(_, c)| markdown.render(&c.body)).collect();
@@ -780,7 +784,7 @@ pub(super) async fn render_merge_detail(
     let tracker_down = false;
     #[cfg(feature = "tracker")]
     let (milestone_title, milestone_field): (Option<String>, Html) = match &ctx.tracker {
-        Some(tracker) => match crate::webui::tracker_client::list_milestones(tracker, &target.uid).await {
+        Some(tracker) => match crate::webui::tracker_client::list_milestones(tracker, &target.uid, &seen_by).await {
             Ok(listed) => {
                 let unreadable = listed.unreadable;
                 let milestones = listed.items;
@@ -831,7 +835,8 @@ pub(super) async fn render_merge_detail(
     #[cfg(feature = "tracker")]
     let mentioned_in = match &ctx.tracker {
         Some(tracker) => {
-            match crate::webui::tracker_client::merge_request_mentions(tracker, &target.uid, mr.number).await {
+            match crate::webui::tracker_client::merge_request_mentions(tracker, &target.uid, &seen_by, mr.number).await
+            {
                 Ok(mentions) => html! {
                     (super::components::unreadable_notice(
                         mentions.unreadable,
@@ -853,7 +858,7 @@ pub(super) async fn render_merge_detail(
     let mentioned_in = html! {};
     #[cfg(feature = "tracker")]
     let linked_issues = match &ctx.tracker {
-        Some(tracker) => match linked_issues::load(tracker, target, &mr).await {
+        Some(tracker) => match linked_issues::load(tracker, target, &seen_by, &mr).await {
             Ok(section) => {
                 section.map(|section| section.render(repo_name, repo_uid.as_str(), can_manage, headers, locale))
             }

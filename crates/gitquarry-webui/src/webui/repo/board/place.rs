@@ -60,7 +60,8 @@ pub(in crate::webui::repo) async fn require_column(
     let Some(tracker) = &ctx.tracker else {
         return Err(tracker_unavailable(locale));
     };
-    let mut board = tracker_client::get_board(tracker, &target.uid)
+    let viewer = tracker_client::viewer_for(ctx, me, target).await?;
+    let mut board = tracker_client::get_board(tracker, &target.uid, &viewer)
         .await
         .map_err(tracker_client::app_error)?;
     if index >= board.columns.len() {
@@ -80,7 +81,7 @@ pub(in crate::webui::repo) async fn require_column(
 }
 
 /// Adds `card` to column `column`, which moves an issue to the column's state,
-/// and records both. The caller has checked that `actor` may edit the board.
+/// and records both. The caller has checked that `me` may edit the board.
 ///
 /// # Errors
 ///
@@ -89,7 +90,7 @@ pub(in crate::webui::repo) async fn place_card(
     ctx: &AppContext,
     target: &ResolvedRepo,
     repo_name: &str,
-    actor: &str,
+    me: &User,
     column: usize,
     card: CardRefDto,
     locale: Locale,
@@ -97,7 +98,9 @@ pub(in crate::webui::repo) async fn place_card(
     let Some(tracker) = &ctx.tracker else {
         return Err(tracker_unavailable(locale));
     };
-    let added = tracker_client::add_board_card(tracker, &target.uid, column, actor, card)
+    let actor = me.username.as_str();
+    let viewer = tracker_client::viewer_for(ctx, me, target).await?;
+    let added = tracker_client::add_board_card(tracker, &target.uid, &viewer, column, actor, card)
         .await
         .map_err(tracker_client::app_error)?;
     if let Some(transitioned) = added.transitioned {

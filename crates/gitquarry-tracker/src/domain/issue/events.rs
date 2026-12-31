@@ -7,6 +7,7 @@ use crate::storage::issues::{self, IssueMeta};
 use anyhow::Result;
 use futures::StreamExt;
 use gitquarry_wire::time::now_stamp;
+use gitquarry_wire::tracker::Viewer;
 use gitquarry_wire::without_contents;
 use std::collections::BTreeSet;
 
@@ -153,18 +154,22 @@ pub async fn record_merge_request_references(
 /// Whether `number` is an issue whose thread, as far as [`list`] reads it,
 /// doesn't name `mr_number` as mentioning it yet.
 async fn lacks_reference(state: &TrackerState, target: &TrackerTarget, number: u64, mr_number: u64) -> Result<bool> {
-    let (issue, _etag) = issues::get_issue(state.backend.as_ref(), &state.cipher, &target.uid, number).await?;
+    let (issue, _etag) =
+        issues::get_issue_unfiltered(state.backend.as_ref(), &state.cipher, &target.uid, number).await?;
     if issue.is_none() {
         return Ok(false);
     }
     let reference = IssueEventKind::ReferencedByMergeRequest { number: mr_number };
-    let thread = list(state, target, number).await?;
+    let thread = issue_events::list_issue_events(&state.backend, &state.cipher, &target.uid, number).await?;
     Ok(thread.events.iter().all(|(_, event)| event.kind != reference))
 }
 
 /// The newest [`issue_events::MAX_EVENTS_READ`] events on `number`, see
 /// [`issue_events::list_issue_events`]. A missing issue has no events, not an
-/// error.
-pub async fn list(state: &TrackerState, target: &TrackerTarget, number: u64) -> Result<IssueEvents> {
+/// error, and neither has one that `viewer` may not see.
+pub async fn list(state: &TrackerState, target: &TrackerTarget, viewer: &Viewer, number: u64) -> Result<IssueEvents> {
+    if super::is_hidden(state, target, viewer, number).await? {
+        return Ok(IssueEvents::default());
+    }
     issue_events::list_issue_events(&state.backend, &state.cipher, &target.uid, number).await
 }

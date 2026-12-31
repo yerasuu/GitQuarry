@@ -14,6 +14,7 @@ use gitquarry_tracker::domain::{board, issue, milestone};
 use gitquarry_tracker::state::TrackerTarget;
 use gitquarry_tracker::storage::issues::IssueStatus;
 use gitquarry_tracker::storage::milestones::MilestoneStatus;
+use gitquarry_wire::tracker::Viewer;
 use std::sync::Arc;
 
 /// `name` logged in, holding `perm` on `team/proj` (`None`: no grant, so only
@@ -153,7 +154,11 @@ async fn milestone_posts_succeed_for_a_developer() {
 // ---- issues: author-or-Developer to close/reopen/edit ----
 
 async fn issue_status(f: &TrackerFixture, number: u64) -> IssueStatus {
-    issue::get(&f.tracker, &f.target, number).await.unwrap().unwrap().status
+    issue::get_unfiltered(&f.tracker, &f.target, number)
+        .await
+        .unwrap()
+        .unwrap()
+        .status
 }
 
 #[tokio::test]
@@ -200,7 +205,7 @@ async fn editing_an_issue_you_did_not_open_is_forbidden_below_developer() {
         ],
     )
     .await;
-    let unchanged = issue::get(&f.tracker, &f.target, 1).await.unwrap().unwrap();
+    let unchanged = issue::get_unfiltered(&f.tracker, &f.target, 1).await.unwrap().unwrap();
     assert_eq!(unchanged.title, "Bug");
 }
 
@@ -274,9 +279,12 @@ async fn the_author_below_developer_cannot_link_an_issue_someone_else_opened() {
         post_blocks_other(&f, "dave", Permission::Reporter).await,
         StatusCode::FORBIDDEN
     );
-    let theirs = issue::get(&f.tracker, &f.target, 2).await.unwrap().unwrap();
+    let theirs = issue::get_unfiltered(&f.tracker, &f.target, 2).await.unwrap().unwrap();
     assert!(theirs.blocked_by.is_empty());
-    let events = issue::events::list(&f.tracker, &f.target, 2).await.unwrap().events;
+    let events = issue::events::list(&f.tracker, &f.target, &Viewer::public(), 2)
+        .await
+        .unwrap()
+        .events;
     assert!(events.is_empty());
 }
 
@@ -287,9 +295,12 @@ async fn a_developer_links_an_issue_someone_else_opened_and_its_timeline_names_t
         post_blocks_other(&f, "carol", Permission::Developer).await,
         StatusCode::SEE_OTHER
     );
-    let theirs = issue::get(&f.tracker, &f.target, 2).await.unwrap().unwrap();
+    let theirs = issue::get_unfiltered(&f.tracker, &f.target, 2).await.unwrap().unwrap();
     assert_eq!(theirs.blocked_by, [1]);
-    let events = issue::events::list(&f.tracker, &f.target, 2).await.unwrap().events;
+    let events = issue::events::list(&f.tracker, &f.target, &Viewer::public(), 2)
+        .await
+        .unwrap()
+        .events;
     let actors: Vec<_> = events.iter().map(|(_id, event)| event.actor.as_deref()).collect();
     assert_eq!(actors, [Some("carol")]);
 }
@@ -310,7 +321,7 @@ async fn the_author_below_developer_cannot_remove_the_link_to_someone_elses_issu
     ];
     let page = dave.post(&app, "/_issues/relations/remove", &fields).await;
     assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.body);
-    let theirs = issue::get(&f.tracker, &f.target, 2).await.unwrap().unwrap();
+    let theirs = issue::get_unfiltered(&f.tracker, &f.target, 2).await.unwrap().unwrap();
     assert_eq!(theirs.blocked_by, [1]);
 }
 
@@ -322,7 +333,7 @@ async fn commented(f: &TrackerFixture) -> String {
     issue::add_comment(&f.tracker, &f.target, 1, "alice", "mine", Locale::En)
         .await
         .unwrap();
-    issue::list_comments(&f.tracker, &f.target, 1)
+    issue::list_comments_unfiltered(&f.tracker, &f.target, 1)
         .await
         .unwrap()
         .remove(0)
@@ -330,7 +341,10 @@ async fn commented(f: &TrackerFixture) -> String {
 }
 
 async fn comment_count(f: &TrackerFixture) -> usize {
-    issue::list_comments(&f.tracker, &f.target, 1).await.unwrap().len()
+    issue::list_comments_unfiltered(&f.tracker, &f.target, 1)
+        .await
+        .unwrap()
+        .len()
 }
 
 #[tokio::test]
@@ -351,7 +365,7 @@ async fn a_comment_is_edited_only_by_its_author_even_by_a_developer() {
         )
         .await;
     assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.body);
-    let comments = issue::list_comments(&f.tracker, &f.target, 1).await.unwrap();
+    let comments = issue::list_comments_unfiltered(&f.tracker, &f.target, 1).await.unwrap();
     assert_eq!(comments[0].1.body, "mine");
 }
 
@@ -401,7 +415,7 @@ async fn a_moderator_of_one_repo_cannot_delete_a_comment_of_another() {
     issue::add_comment(&f.tracker, &other_target, 1, "alice", "theirs", Locale::En)
         .await
         .unwrap();
-    let foreign_id = issue::list_comments(&f.tracker, &other_target, 1)
+    let foreign_id = issue::list_comments_unfiltered(&f.tracker, &other_target, 1)
         .await
         .unwrap()
         .remove(0)
@@ -424,7 +438,9 @@ async fn a_moderator_of_one_repo_cannot_delete_a_comment_of_another() {
         "{}",
         page.body
     );
-    let left = issue::list_comments(&f.tracker, &other_target, 1).await.unwrap();
+    let left = issue::list_comments_unfiltered(&f.tracker, &other_target, 1)
+        .await
+        .unwrap();
     assert_eq!(left.len(), 1);
     assert_eq!(left[0].1.body, "theirs");
 }

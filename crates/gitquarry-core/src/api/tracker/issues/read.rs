@@ -155,7 +155,7 @@ pub(in crate::api) async fn list(
     let by_title =
         matches!(&filter.query.milestone, Some(MilestoneFilter::Named(name)) if name.parse::<u64>().is_err());
     let (milestones, unread_milestones) = if by_title {
-        let listed = tracker_client::list_milestones(gate.link, repo_uid)
+        let listed = tracker_client::list_milestones(gate.link, repo_uid, &gate.viewer)
             .await
             .map_err(|e| tracker_error(&e))?;
         (listed.items, listed.unreadable)
@@ -164,7 +164,7 @@ pub(in crate::api) async fn list(
     };
     let status = filter.status;
     let request = view_request(filter, &milestones, skip, page.limit());
-    let view = tracker_client::issue_view(gate.link, repo_uid, &request)
+    let view = tracker_client::issue_view(gate.link, repo_uid, &gate.viewer, &request)
         .await
         .map_err(|e| tracker_error(&e))?;
     let unreadable = view.unreadable + unread_milestones;

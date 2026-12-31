@@ -4,6 +4,7 @@
 //! an `actor` field carrying the already-decided identity `webui` resolved
 //! before ever reaching here — tracker itself has zero session/CSRF concept
 //! of its own (`docs/tracker-binary-split-concept.md`'s auth-model decision).
+//! `?viewer=` says in the same way whom an answer is for ([`viewer_from`]).
 //! Every response here is English-only, machine-to-machine, same posture
 //! `gitquarry_core::internal_api`'s own `API_LOCALE` doc comment gives.
 
@@ -93,6 +94,19 @@ fn target_from(params: &HashMap<String, String>) -> Result<TrackerTarget, Box<Re
         Ok(uid) => Ok(TrackerTarget { uid }),
         Err(e) => Err(Box::new(json_error(StatusCode::BAD_REQUEST, e.to_string()))),
     }
+}
+
+/// Whom the answer is for, as core decided it. A request that doesn't say gets
+/// what is public. One that can't be read is refused rather than answered as
+/// public: core means more by it than this process understands.
+///
+/// Whatever answers with issues takes the viewer, so a handler that skips this
+/// doesn't compile.
+fn viewer_from(params: &HashMap<String, String>) -> Result<Viewer, Box<Response>> {
+    params.get(VIEWER_PARAM).map_or_else(
+        || Ok(Viewer::public()),
+        |raw| validate::validate_viewer(raw).map_err(|e| Box::new(json_error(StatusCode::BAD_REQUEST, e.to_string()))),
+    )
 }
 
 /// Every write names the user core resolved from its session; tracker

@@ -24,7 +24,7 @@ use gitquarry_test_support::counted::Counted;
 use gitquarry_test_support::interrupted::{Before, Interrupted};
 use gitquarry_test_support::namespaces::group_of;
 use gitquarry_test_support::{Page, account, ctx, send, serve_core_tracker_api, spawn_tracker};
-use gitquarry_wire::tracker::CardRefDto;
+use gitquarry_wire::tracker::{CardRefDto, Viewer};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -190,7 +190,9 @@ impl World {
     /// The names of the board's columns, as the tracker has them.
     async fn columns(&self) -> Vec<String> {
         let link = self.ctx.tracker.as_ref().unwrap();
-        let board = tracker_client::get_board(link, &self.proj.uid).await.unwrap();
+        let board = tracker_client::get_board(link, &self.proj.uid, &Viewer::public())
+            .await
+            .unwrap();
         board.columns.into_iter().map(|column| column.name).collect()
     }
 
@@ -520,7 +522,7 @@ async fn the_columns_are_added_changed_moved_and_removed() {
     // Its cards go where it goes.
     let link = w.ctx.tracker.as_ref().unwrap();
     let note = CardRefDto::Note("n".to_string());
-    tracker_client::add_board_card(link, &w.proj.uid, 4, "bob", note)
+    tracker_client::add_board_card(link, &w.proj.uid, &Viewer::public(), 4, "bob", note)
         .await
         .unwrap();
     let edited = json!({ "name": "Stuck", "bound_state": null, "wip_limit": null, "position": 1 });
@@ -529,7 +531,9 @@ async fn the_columns_are_added_changed_moved_and_removed() {
         answer["columns"][1],
         json!({ "index": 1, "name": "Stuck", "bound_state": null, "wip_limit": null })
     );
-    let board = tracker_client::get_board(link, &w.proj.uid).await.unwrap();
+    let board = tracker_client::get_board(link, &w.proj.uid, &Viewer::public())
+        .await
+        .unwrap();
     assert_eq!(board.columns[1].cards.len(), 1);
     assert_ok(&w.patch(&bob, "board/columns/1", &json!({ "position": 99 })).await);
     assert_eq!(
@@ -932,7 +936,11 @@ async fn a_change_to_the_columns_that_lands_first_wins() {
     let (elsewhere, uid) = (Arc::clone(&w.ctx), w.proj.uid.clone());
     let first = async move {
         let link = elsewhere.tracker.as_ref().unwrap();
-        assert!(tracker_client::remove_board_column(link, &uid, 0).await.unwrap());
+        assert!(
+            tracker_client::remove_board_column(link, &uid, &Viewer::public(), 0)
+                .await
+                .unwrap()
+        );
     };
     let body = json!({ "name": "x" });
     let page = w.patch_losing(&mia, "board/columns/0", &body, first).await;

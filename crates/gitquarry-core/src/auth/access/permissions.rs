@@ -11,6 +11,7 @@ use crate::storage::entities::OwnerRef;
 use crate::storage::settings::{find_repo_config, resolve_repo_name};
 use crate::storage::uid::Uid;
 use anyhow::Result;
+use gitquarry_wire::tracker::Viewer;
 
 /// `username`'s effective permission for `repo` (identified by both its
 /// display path, for namespace/group matching, and its stable `repo_uid`,
@@ -263,6 +264,36 @@ pub(crate) async fn permission_by_config(
     };
     let owner = owner.filter(|(OwnerRef::User(uid) | OwnerRef::Group(uid))| !uid.is_empty());
     Ok(effective_permission(user, &chain, repo, repo_uid, owner))
+}
+
+/// What tracker may show of the repo `repo_uid` to `user`, signed in on the web:
+/// every confidential issue only to `Developer` or above there, whether by a
+/// grant, a group or their `default_permission`. An instance administrator gets
+/// nothing for being one. Goes by the uid and not by the repo's name, which may
+/// have passed to another repo since the page resolved it.
+///
+/// Never for a token, which also needs a permission of its own.
+///
+/// # Errors
+///
+/// The repo's config or a group in its name can't be read.
+pub async fn session_viewer(backend: &dyn Backend, cipher: &Cipher, user: &User, repo_uid: &Uid) -> Result<Viewer> {
+    let Some((config, _etag)) = find_repo_config(backend, repo_uid.as_str(), cipher).await? else {
+        return Ok(Viewer::public());
+    };
+    let permission = permission_by_config(
+        backend,
+        cipher,
+        user,
+        &config.full_name,
+        repo_uid,
+        config.owner.as_ref(),
+    )
+    .await?;
+    Ok(Viewer::account(
+        user.uid.clone(),
+        permission >= Some(Permission::Developer),
+    ))
 }
 
 /// [`effective_permission_for_user`], for a caller that only has `username`

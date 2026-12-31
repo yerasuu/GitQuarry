@@ -26,7 +26,10 @@ async fn issue_with(f: &TrackerFixture, title: &str, priority: Option<&str>, kin
 }
 
 async fn fields_of(f: &TrackerFixture, number: u64) -> (Option<String>, Option<String>) {
-    let issue = issue::get(&f.tracker, &f.target, number).await.unwrap().unwrap();
+    let issue = issue::get_unfiltered(&f.tracker, &f.target, number)
+        .await
+        .unwrap()
+        .unwrap();
     (issue.priority, issue.kind)
 }
 
@@ -107,7 +110,7 @@ async fn an_unknown_priority_on_create_redisplays_the_form_with_the_reason() {
         page.body
     );
     assert!(
-        issue::get(&f.tracker, &f.target, 1).await.unwrap().is_none(),
+        issue::get_unfiltered(&f.tracker, &f.target, 1).await.unwrap().is_none(),
         "nothing created"
     );
 }

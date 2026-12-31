@@ -10,7 +10,8 @@ use gitquarry_i18n::Locale;
 use gitquarry_tracker::domain::issue::{self, RelatedEdit, RelationsEdit};
 use gitquarry_tracker::state::{TrackerState, TrackerTarget};
 use gitquarry_tracker::storage::issue_index;
-use gitquarry_tracker::storage::issues::{IssueMeta, get_issue, issues_collection, put_issue};
+use gitquarry_tracker::storage::issues::{IssueMeta, get_issue_unfiltered, issues_collection, put_issue};
+use gitquarry_wire::tracker::Viewer;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -246,7 +247,7 @@ async fn relations_are_not_edited_from_an_index_that_leaves_an_issue_out() {
             .await
             .is_err()
     );
-    let (stored, _) = get_issue(state.backend.as_ref(), &state.cipher, &target.uid, 1)
+    let (stored, _) = get_issue_unfiltered(state.backend.as_ref(), &state.cipher, &target.uid, 1)
         .await
         .unwrap();
     assert!(stored.unwrap().blocked_by.is_empty());
@@ -326,7 +327,7 @@ fn relations_of_one(parent: Option<u64>, blocked_by: &[u64]) -> RelationsEdit<'_
 }
 
 async fn stored(state: &TrackerState, target: &TrackerTarget, number: u64) -> IssueMeta {
-    let (issue, _) = get_issue(state.backend.as_ref(), &state.cipher, &target.uid, number)
+    let (issue, _) = get_issue_unfiltered(state.backend.as_ref(), &state.cipher, &target.uid, number)
         .await
         .unwrap();
     issue.unwrap()
@@ -444,7 +445,7 @@ async fn a_damaged_related_issue_is_named_and_a_moderator_can_unrelate_it() {
         remove,
         dry_run: false,
     };
-    let _ = issue::edit_related(&state, &target, 1, edit(true, &[2], &[]), Locale::En)
+    let _ = issue::edit_related(&state, &target, &Viewer::public(), 1, edit(true, &[2], &[]), Locale::En)
         .await
         .unwrap();
     damage(&state, &target, 2).await;
@@ -453,9 +454,17 @@ async fn a_damaged_related_issue_is_named_and_a_moderator_can_unrelate_it() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["related_unreadable"], json!([2]), "{body}");
 
-    let refused = issue::edit_related(&state, &target, 1, edit(false, &[], &[2]), Locale::En).await;
+    let refused = issue::edit_related(
+        &state,
+        &target,
+        &Viewer::public(),
+        1,
+        edit(false, &[], &[2]),
+        Locale::En,
+    )
+    .await;
     assert!(refused.is_err());
-    let left = issue::edit_related(&state, &target, 1, edit(true, &[], &[2]), Locale::En)
+    let left = issue::edit_related(&state, &target, &Viewer::public(), 1, edit(true, &[], &[2]), Locale::En)
         .await
         .unwrap();
     assert_eq!((left.issues.len(), left.unreadable), (0, 0));

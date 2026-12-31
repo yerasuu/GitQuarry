@@ -110,7 +110,8 @@ pub async fn render_board(
     let Some(tracker) = &ctx.tracker else {
         return Err(tracker_unavailable(locale));
     };
-    let board = tracker_client::get_board(tracker, &target.uid).await?;
+    let viewer = tracker_client::viewer(ctx, headers, target).await?;
+    let board = tracker_client::get_board(tracker, &target.uid, &viewer).await?;
     let (config, _etag) = target.remote.get_repo_config().await?;
     let states = config.effective_workflow_states();
     let can_manage = can_manage(ctx, headers, repo_name).await?;
@@ -130,7 +131,7 @@ pub async fn render_board(
     let (issues, unreadable_issues): (HashMap<u64, IssueSummary>, usize) = if numbers.is_empty() {
         (HashMap::new(), 0)
     } else {
-        let listed = tracker_client::issues_by_number(tracker, &target.uid, &numbers).await?;
+        let listed = tracker_client::issues_by_number(tracker, &target.uid, &viewer, &numbers).await?;
         let by_number = listed.items.into_iter().map(|issue| (issue.number, issue)).collect();
         (by_number, listed.unreadable)
     };
@@ -153,7 +154,7 @@ pub async fn render_board(
     .await?;
 
     let label_names: Vec<&str> = config.labels.iter().map(|label| label.name.as_str()).collect();
-    let listed = tracker_client::list_milestones(tracker, &target.uid).await?;
+    let listed = tracker_client::list_milestones(tracker, &target.uid, &viewer).await?;
     let (milestones, unreadable_milestones) = (listed.items, listed.unreadable);
 
     let page = BoardPage {

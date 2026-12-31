@@ -154,6 +154,7 @@ async fn change_link(
     let Some(tracker) = &ctx.tracker else {
         return Err(tracker_unavailable(locale));
     };
+    let viewer = tracker_client::viewer_for(ctx, &me, &resolved).await?;
     let page = repo_link(&name, "issue", "").number(form.number).to_string();
     let done = Redirect::to(&format!("{page}#issue-relations")).into_response();
     let typed: &[(&str, &str)] = match action {
@@ -177,7 +178,7 @@ async fn change_link(
             remove,
             dry_run: false,
         };
-        tracker_client::edit_related_issues(tracker, &resolved.uid, form.number, &request)
+        tracker_client::edit_related_issues(tracker, &resolved.uid, &viewer, form.number, &request)
             .await
             .map_err(refusal)?;
         "issue.related"
@@ -188,10 +189,11 @@ async fn change_link(
                 gitquarry_i18n::shared::tracker::issue_not_found(locale, form.number)
             ))
         };
-        let Some(issue) = tracker_client::get_issue(tracker, &resolved.uid, form.number).await? else {
+        let Some(issue) = tracker_client::get_issue(tracker, &resolved.uid, &viewer, form.number).await? else {
             return Err(not_found());
         };
-        let Some(relations) = tracker_client::issue_relations(tracker, &resolved.uid, form.number).await? else {
+        let Some(relations) = tracker_client::issue_relations(tracker, &resolved.uid, &viewer, form.number).await?
+        else {
             return Err(not_found());
         };
         let numbers =
@@ -230,7 +232,7 @@ async fn change_link(
         if !changed {
             return Ok(done);
         }
-        let ok = tracker_client::edit_issue_relations(tracker, &resolved.uid, form.number, &request)
+        let ok = tracker_client::edit_issue_relations(tracker, &resolved.uid, &viewer, form.number, &request)
             .await
             .map_err(refusal)?;
         if !ok {

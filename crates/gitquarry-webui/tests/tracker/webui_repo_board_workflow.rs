@@ -38,7 +38,7 @@ async fn page(app: &axum::Router, session: &Session) -> String {
 }
 
 async fn state_of(f: &TrackerFixture, number: u64) -> String {
-    issue::get(&f.tracker, &f.target, number)
+    issue::get_unfiltered(&f.tracker, &f.target, number)
         .await
         .unwrap()
         .unwrap()

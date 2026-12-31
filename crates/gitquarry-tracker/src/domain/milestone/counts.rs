@@ -130,7 +130,7 @@ pub async fn recount(state: &TrackerState, target: &TrackerTarget, number: u64) 
     let Some(mut milestone) = milestone else {
         return Ok(None);
     };
-    let issues = issues::list_issues(&state.backend, &state.cipher, &target.uid).await?;
+    let issues = issues::list_issues_unfiltered(&state.backend, &state.cipher, &target.uid).await?;
     let (open, closed) = tally(state, target, &issues)
         .await?
         .get(&number)

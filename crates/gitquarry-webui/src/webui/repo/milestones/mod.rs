@@ -15,7 +15,7 @@ use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::auth::entities::Permission;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::milestones as t;
-use gitquarry_wire::tracker::{MilestoneStatus, MilestoneSummaryDto};
+use gitquarry_wire::tracker::{MilestoneStatus, MilestoneSummaryDto, Viewer};
 use maud::{Html, html};
 
 mod detail;
@@ -126,8 +126,14 @@ fn render_milestone_row(
 
 /// A milestone's description as HTML, with the same `#123`/`!123` mention
 /// resolution and untrusted-markdown stripping an issue body gets.
-async fn render_description(ctx: &AppContext, target: &ResolvedRepo, repo_name: &str, description: &str) -> String {
-    let mentions = super::components::resolve_number_mentions(ctx, target, repo_name, &[description]).await;
+async fn render_description(
+    ctx: &AppContext,
+    target: &ResolvedRepo,
+    viewer: &Viewer,
+    repo_name: &str,
+    description: &str,
+) -> String {
+    let mentions = super::components::resolve_number_mentions(ctx, target, viewer, repo_name, &[description]).await;
     crate::webui::markdown::render_with_mentions(description, &mentions)
 }
 
@@ -178,10 +184,11 @@ pub async fn render_milestones_list(
     let Some(tracker) = &ctx.tracker else {
         return Err(tracker_unavailable(locale));
     };
-    let listed = tracker_client::list_milestones_reconciled(tracker, &target.uid).await?;
+    let viewer = tracker_client::viewer(ctx, headers, target).await?;
+    let listed = tracker_client::list_milestones_reconciled(tracker, &target.uid, &viewer).await?;
     let (milestones, unreadable) = (listed.items, listed.unreadable);
     let descriptions: Vec<&str> = milestones.iter().map(|m| m.description.as_str()).collect();
-    let mentions = super::components::resolve_number_mentions(ctx, target, repo_name, &descriptions).await;
+    let mentions = super::components::resolve_number_mentions(ctx, target, &viewer, repo_name, &descriptions).await;
     let (open, closed): (Vec<_>, Vec<_>) = milestones.into_iter().partition(|m| m.status == MilestoneStatus::Open);
     // In page order, so that the open ones are the last to lose their format.
     let mut markdown = ThreadMarkdown::new(&mentions);

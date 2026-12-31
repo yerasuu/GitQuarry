@@ -60,7 +60,7 @@ use crate::storage::uid::Uid;
 use crate::tracker_client::{self, TrackerRefusal};
 use axum::Json;
 use axum::extract::State;
-use gitquarry_wire::tracker::TrackerErrorCode;
+use gitquarry_wire::tracker::{TrackerErrorCode, Viewer};
 use reqwest::StatusCode;
 use serde::Serialize;
 use std::sync::Arc;
@@ -141,10 +141,20 @@ pub(in crate::api) async fn link_for<'a>(
     ctx.tracker.as_ref().ok_or_else(unavailable)
 }
 
+/// Whom the tracker answers for when a token asks: never its owner, or a token
+/// would read the confidential issues that they take part in without anybody
+/// having granted it any. Until a token can be granted them (#1481) it sees what
+/// is public.
+pub(in crate::api) fn token_viewer() -> Viewer {
+    Viewer::public()
+}
+
 /// A repo whose tracker the request may use, and how to reach it.
 struct Gate<'a> {
     link: &'a TrackerLink,
     target: Target,
+    /// Whom the tracker's answers are for.
+    viewer: Viewer,
     /// The lower of the owner's permission and the token's tracker ceiling.
     permission: Permission,
     /// Whether an answer may give the number of one of the repo's merge
@@ -176,6 +186,7 @@ impl<'a> Gate<'a> {
         Ok(Gate {
             link,
             target,
+            viewer: token_viewer(),
             permission,
             reads_merge_requests,
         })

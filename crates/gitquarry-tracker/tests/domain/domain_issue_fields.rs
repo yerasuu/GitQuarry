@@ -58,7 +58,7 @@ async fn a_new_issue_takes_a_default_priority_and_kind() {
     )
     .await
     .unwrap();
-    let read = get(&state, &target, issue.number).await.unwrap().unwrap();
+    let read = get_unfiltered(&state, &target, issue.number).await.unwrap().unwrap();
     assert_eq!(read.priority.as_deref(), Some("urgent"));
     assert_eq!(read.kind.as_deref(), Some("bug"));
 }
@@ -99,7 +99,7 @@ async fn an_unknown_priority_or_kind_is_refused_and_nothing_is_written() {
         edit_fields(&state, &target, issue.number, fields(Some("p9"), None)).await,
         "p9",
     );
-    let read = get(&state, &target, issue.number).await.unwrap().unwrap();
+    let read = get_unfiltered(&state, &target, issue.number).await.unwrap().unwrap();
     assert_eq!(read.priority, None);
 }
 
@@ -124,7 +124,7 @@ async fn a_repo_with_its_own_sets_accepts_only_those() {
             .unwrap(),
         Cas::Ok
     );
-    let read = get(&state, &target, issue.number).await.unwrap().unwrap();
+    let read = get_unfiltered(&state, &target, issue.number).await.unwrap().unwrap();
     assert_eq!(read.priority.as_deref(), Some("p0"));
     assert_eq!(read.kind.as_deref(), Some("task"));
 }
@@ -141,7 +141,7 @@ async fn an_edit_replaces_and_clears_both_fields() {
     let _ = edit_fields(&state, &target, issue.number, fields(None, None))
         .await
         .unwrap();
-    let read = get(&state, &target, issue.number).await.unwrap().unwrap();
+    let read = get_unfiltered(&state, &target, issue.number).await.unwrap().unwrap();
     assert_eq!(read.priority, None);
     assert_eq!(read.kind, None);
 }

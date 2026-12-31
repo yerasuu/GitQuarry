@@ -68,6 +68,11 @@ since it was written:
   `/_internal/repos/workflow-states`, `/_internal/repos/issue-fields`,
   `/_internal/users/exists`, `/_internal/tracker/merge-request` and
   `/_internal/tracker/event`. `internal_api.rs` holds none of them.
+- Every call `tracker_client` makes about a repo's issues, board or milestones also carries `?viewer=`, a
+  `gitquarry_wire::tracker::Viewer` as JSON: the account the answer is for and whether it may see every
+  confidential issue. Core decides it (`access::session_viewer` for a session, `api::tracker::token_viewer` for a
+  token) and tracker filters with it, so no page does. Left out, it means what anybody may see; one that can't be
+  read is a 400. The ids in use (`state-ids`, `field-ids`) take none, as they count every issue.
 - The merge push (core to tracker, `POST /_internal/tracker/merge-request-merged`, a
   `MergeRequestMergedNotification { repo_uid, mr_number, actor, title, description }`, `actor`
   being who merged) is sent only when core decided the merge closes issues (`closes_issues` in

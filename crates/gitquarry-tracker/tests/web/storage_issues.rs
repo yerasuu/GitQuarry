@@ -70,7 +70,7 @@ async fn put_then_get_roundtrips_and_conflicts_on_a_stale_etag() {
     let issue = sample(1);
 
     assert_eq!(put_issue(&backend, &cipher, &uid, &issue, None).await.unwrap(), Cas::Ok);
-    let (fetched, etag) = get_issue(&backend, &cipher, &uid, 1).await.unwrap();
+    let (fetched, etag) = get_issue_unfiltered(&backend, &cipher, &uid, 1).await.unwrap();
     assert_eq!(fetched.unwrap().title, "Something is broken");
     assert!(etag.is_some());
 
@@ -85,7 +85,13 @@ async fn get_is_none_for_a_never_created_number() {
     let dir = tempfile::tempdir().unwrap();
     let (backend, cipher) = test_backend_and_cipher(dir.path());
     let uid = Uid::new();
-    assert!(get_issue(&backend, &cipher, &uid, 99).await.unwrap().0.is_none());
+    assert!(
+        get_issue_unfiltered(&backend, &cipher, &uid, 99)
+            .await
+            .unwrap()
+            .0
+            .is_none()
+    );
 }
 
 #[tokio::test]
@@ -104,7 +110,7 @@ async fn list_issues_excludes_the_counter_and_sorts_newest_first() {
             .unwrap();
     }
 
-    let issues = list_issues(&backend, &cipher, &uid).await.unwrap();
+    let issues = list_issues_unfiltered(&backend, &cipher, &uid).await.unwrap();
     assert_eq!(
         issues.iter().map(|issue| issue.number).collect::<Vec<_>>(),
         vec![3, 2, 1]
@@ -131,7 +137,7 @@ async fn list_issues_skips_the_comment_threads_nested_under_each_issue() {
         .await
         .unwrap();
 
-    let issues = list_issues(&backend, &cipher, &uid).await.unwrap();
+    let issues = list_issues_unfiltered(&backend, &cipher, &uid).await.unwrap();
     assert_eq!(issues.iter().map(|issue| issue.number).collect::<Vec<_>>(), vec![1]);
 }
 
@@ -230,12 +236,12 @@ async fn an_issue_stored_before_workflow_states_reads_back_in_the_default_pair()
     }
     let defaults = gitquarry_wire::tracker::default_workflow_states();
 
-    let (open, _) = get_issue(&backend, &cipher, &uid, 1).await.unwrap();
+    let (open, _) = get_issue_unfiltered(&backend, &cipher, &uid, 1).await.unwrap();
     let open = open.unwrap();
     assert_eq!(open.state_id(), "open");
     assert!(open.is_open(&defaults));
 
-    let (closed, _) = get_issue(&backend, &cipher, &uid, 2).await.unwrap();
+    let (closed, _) = get_issue_unfiltered(&backend, &cipher, &uid, 2).await.unwrap();
     let closed = closed.unwrap();
     assert_eq!(closed.state_id(), "closed");
     assert!(!closed.is_open(&defaults));
@@ -299,7 +305,7 @@ async fn an_issue_without_priority_or_kind_loads_and_is_written_without_them() {
         .put(&backend, &cipher, "1", &old, None)
         .await
         .unwrap();
-    let (issue, etag) = get_issue(&backend, &cipher, &uid, 1).await.unwrap();
+    let (issue, etag) = get_issue_unfiltered(&backend, &cipher, &uid, 1).await.unwrap();
     let issue = issue.unwrap();
     assert_eq!(issue.priority, None);
     assert_eq!(issue.kind, None);
@@ -327,7 +333,7 @@ async fn priority_and_kind_round_trip() {
         ..sample(1)
     };
     let _ = put_issue(&backend, &cipher, &uid, &issue, None).await.unwrap();
-    let (read, _) = get_issue(&backend, &cipher, &uid, 1).await.unwrap();
+    let (read, _) = get_issue_unfiltered(&backend, &cipher, &uid, 1).await.unwrap();
     let read = read.unwrap();
     assert_eq!(read.priority.as_deref(), Some("urgent"));
     assert_eq!(read.kind.as_deref(), Some("bug"));
@@ -352,7 +358,7 @@ async fn an_issue_without_lock_or_pin_loads_and_is_written_without_them() {
         .put(&backend, &cipher, "1", &old, None)
         .await
         .unwrap();
-    let (issue, etag) = get_issue(&backend, &cipher, &uid, 1).await.unwrap();
+    let (issue, etag) = get_issue_unfiltered(&backend, &cipher, &uid, 1).await.unwrap();
     let issue = issue.unwrap();
     assert!(!issue.locked);
     assert!(!issue.pinned);
@@ -380,7 +386,7 @@ async fn lock_and_pin_round_trip() {
         ..sample(1)
     };
     let _ = put_issue(&backend, &cipher, &uid, &issue, None).await.unwrap();
-    let (read, _) = get_issue(&backend, &cipher, &uid, 1).await.unwrap();
+    let (read, _) = get_issue_unfiltered(&backend, &cipher, &uid, 1).await.unwrap();
     let read = read.unwrap();
     assert!(read.locked);
     assert!(read.pinned);

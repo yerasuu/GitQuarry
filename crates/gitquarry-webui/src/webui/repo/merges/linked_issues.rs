@@ -19,7 +19,7 @@ use gitquarry_core::storage::merge_requests::{MergeRequestMeta, MrStatus};
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::{issues as issues_t, merges as t};
 use gitquarry_wire::tracker::{
-    EditMergeRequestIssuesRequest, IssueStatus, LinkIssueDto, MergeRequestIssueDto, MergeRequestIssuesDto,
+    EditMergeRequestIssuesRequest, IssueStatus, LinkIssueDto, MergeRequestIssueDto, MergeRequestIssuesDto, Viewer,
 };
 use maud::{Html, html};
 use std::collections::BTreeSet;
@@ -34,9 +34,10 @@ pub(super) struct LinkedIssues<'a> {
 pub(super) async fn load<'a>(
     tracker: &TrackerLink,
     target: &ResolvedRepo,
+    viewer: &Viewer,
     mr: &'a MergeRequestMeta,
 ) -> Result<Option<LinkedIssues<'a>>> {
-    let Some(issues) = tracker_client::merge_request_issues(tracker, &target.uid, mr.number).await? else {
+    let Some(issues) = tracker_client::merge_request_issues(tracker, &target.uid, viewer, mr.number).await? else {
         return Ok(None);
     };
     Ok(Some(LinkedIssues {
@@ -314,12 +315,13 @@ pub(crate) async fn handler_linked_issues_post(
             gitquarry_i18n::shared::tracker::tracker_not_configured(locale)
         )));
     };
+    let viewer = tracker_client::viewer_for(&ctx, &me, &resolved).await?;
     let page = repo_link(&name, "merge", "").number(form.number).to_string();
     let edit = form.edit(me.username, locale)?;
     if edit.add.is_empty() && edit.remove.is_empty() {
         return Ok(Redirect::to(&page).into_response());
     }
-    tracker_client::edit_merge_request_issues(tracker, &resolved.uid, form.number, &edit)
+    tracker_client::edit_merge_request_issues(tracker, &resolved.uid, &viewer, form.number, &edit)
         .await
         .map_err(|e| {
             let invalid = e

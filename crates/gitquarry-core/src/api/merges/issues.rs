@@ -104,10 +104,11 @@ pub(in crate::api) async fn issues(
     let gate = Gate::open(&ctx, &principal, uid, Access::Read).await?;
     let link = tracker::link_for(&ctx, &principal, &gate.target.resolved.uid, Operation::Read).await?;
     let mr = existing(&ctx, &gate, number.get()?).await?;
-    let issues = tracker_client::merge_request_issues(link, &gate.target.resolved.uid, mr.number)
-        .await
-        .map_err(|e| tracker_error(&e))?
-        .ok_or_else(super::no_such_mr)?;
+    let issues =
+        tracker_client::merge_request_issues(link, &gate.target.resolved.uid, &tracker::token_viewer(), mr.number)
+            .await
+            .map_err(|e| tracker_error(&e))?
+            .ok_or_else(super::no_such_mr)?;
     answer(&gate, &mr, issues).await
 }
 
@@ -157,9 +158,15 @@ pub(in crate::api) async fn edit_issues(
                 remove: input.remove,
                 dry_run: mode == Mode::DryRun,
             };
-            let issues = tracker_client::edit_merge_request_issues(link, &gate.target.resolved.uid, number, &request)
-                .await
-                .map_err(|e| tracker_error(&e))?;
+            let issues = tracker_client::edit_merge_request_issues(
+                link,
+                &gate.target.resolved.uid,
+                &tracker::token_viewer(),
+                number,
+                &request,
+            )
+            .await
+            .map_err(|e| tracker_error(&e))?;
             if mode == Mode::Apply {
                 record(ctx, principal, "merge_request.issues", gate, number, None).await;
             }

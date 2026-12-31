@@ -14,7 +14,7 @@ use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::storage::entities::RepoConfig;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::issues as t;
-use gitquarry_wire::tracker::{MilestoneStatus, MilestoneSummaryDto};
+use gitquarry_wire::tracker::{MilestoneStatus, MilestoneSummaryDto, Viewer};
 use maud::{Html, html};
 
 /// What the form shows filled in.
@@ -60,11 +60,12 @@ pub struct NewIssuePage<'a> {
 pub async fn open_milestones(
     ctx: &AppContext,
     target: &ResolvedRepo,
+    viewer: &Viewer,
 ) -> Result<(Vec<MilestoneSummaryDto>, usize), AppError> {
     let Some(tracker) = &ctx.tracker else {
         return Ok((Vec::new(), 0));
     };
-    let mut listed = tracker_client::list_milestones(tracker, &target.uid).await?;
+    let mut listed = tracker_client::list_milestones(tracker, &target.uid, viewer).await?;
     listed.items.retain(|m| m.status == MilestoneStatus::Open);
     Ok((listed.items, listed.unreadable))
 }

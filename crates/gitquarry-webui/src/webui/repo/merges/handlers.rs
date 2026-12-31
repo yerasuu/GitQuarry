@@ -884,9 +884,12 @@ pub(crate) async fn handler_edit_metadata_post(
             Err(_) if ctx.tracker.is_none() && form.milestone.trim().is_empty() => held,
             Ok(n) => {
                 let found = match &ctx.tracker {
-                    Some(tracker) => crate::webui::tracker_client::get_milestone(tracker, &resolved.uid, n)
-                        .await
-                        .map_err(crate::webui::tracker_client::app_error)?,
+                    Some(tracker) => {
+                        let viewer = crate::webui::tracker_client::viewer_for(&ctx, &me, &resolved).await?;
+                        crate::webui::tracker_client::get_milestone(tracker, &resolved.uid, &viewer, n)
+                            .await
+                            .map_err(crate::webui::tracker_client::app_error)?
+                    }
                     None => None,
                 };
                 let Some(found) = found else {

@@ -47,7 +47,7 @@ pub(in crate::api) async fn list_comments(
         .unwrap_or(0);
     // The tracker answers an empty list for an issue that doesn't exist.
     gate.existing(number).await?;
-    let listed = tracker_client::list_issue_comments(gate.link, repo_uid, number)
+    let listed = tracker_client::list_issue_comments(gate.link, repo_uid, &gate.viewer, number)
         .await
         .map_err(|e| tracker_error(&e))?;
     let comments = listed.items;
@@ -89,7 +89,7 @@ fn comment_text(input: &CommentInput) -> Result<&str, ApiError> {
 /// that can be read it only counts as missing if all of them can: otherwise
 /// it may be a damaged one, which the write itself would fail on too.
 async fn stored(gate: &Gate<'_>, number: u64, id: &str) -> Result<IssueCommentDto, ApiError> {
-    let listed = tracker_client::list_issue_comments(gate.link, &gate.target.resolved.uid, number)
+    let listed = tracker_client::list_issue_comments(gate.link, &gate.target.resolved.uid, &gate.viewer, number)
         .await
         .map_err(|e| tracker_error(&e))?;
     match listed.items.into_iter().find(|comment| comment.id == id) {
@@ -151,10 +151,17 @@ pub(super) async fn comment(w: Writer<'_>, mode: Mode, number: u64, input: Comme
         return Ok(Json(comment).into_response());
     }
     let is_moderator = gate.permission >= Permission::Developer;
-    let comment =
-        tracker_client::add_issue_comment(gate.link, &gate.target.resolved.uid, number, actor, body, is_moderator)
-            .await
-            .map_err(|e| tracker_error(&e))?;
+    let comment = tracker_client::add_issue_comment(
+        gate.link,
+        &gate.target.resolved.uid,
+        &gate.viewer,
+        number,
+        actor,
+        body,
+        is_moderator,
+    )
+    .await
+    .map_err(|e| tracker_error(&e))?;
     gate.record(ctx, principal, "issue.comment", &format!("#{number}"), None)
         .await;
     let version = comment.version.clone();
@@ -202,9 +209,16 @@ pub(in crate::api) async fn edit_comment(
                 expected_version: sent,
                 is_moderator,
             };
-            let written = tracker_client::edit_issue_comment(gate.link, &gate.target.resolved.uid, number, id, &req)
-                .await
-                .map_err(|e| tracker_error(&e))?;
+            let written = tracker_client::edit_issue_comment(
+                gate.link,
+                &gate.target.resolved.uid,
+                &gate.viewer,
+                number,
+                id,
+                &req,
+            )
+            .await
+            .map_err(|e| tracker_error(&e))?;
             if !written {
                 return Err(edit_conflict());
             }
@@ -247,6 +261,7 @@ pub(in crate::api) async fn delete_comment(
                 tracker_client::delete_issue_comment(
                     gate.link,
                     &gate.target.resolved.uid,
+                    &gate.viewer,
                     number,
                     id,
                     actor,

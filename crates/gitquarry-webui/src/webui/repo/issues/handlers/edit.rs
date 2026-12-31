@@ -55,6 +55,7 @@ pub(crate) async fn handler_edit_post(
     let Some(tracker) = &ctx.tracker else {
         return Err(tracker_unavailable(locale));
     };
+    let viewer = tracker_client::viewer_for(&ctx, &me, &resolved).await?;
 
     let milestone = form.milestone.trim().parse::<u64>().ok();
     let req = EditIssueRequest {
@@ -73,7 +74,7 @@ pub(crate) async fn handler_edit_post(
     // A refusal goes back to the form, where `composer.js` offers the text again.
     let editing = format!("{back}&edit=1");
     let typed = [("edit_title", req.title.as_str())];
-    let ok = tracker_client::edit_issue(tracker, &resolved.uid, form.number, &req)
+    let ok = tracker_client::edit_issue(tracker, &resolved.uid, &viewer, form.number, &req)
         .await
         .map_err(|e| tracker_client::edit_error(&headers, &editing, locale, e).keeping(&headers, &typed))?;
     if !ok {

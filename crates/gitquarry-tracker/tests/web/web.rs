@@ -79,7 +79,7 @@ async fn a_domain_refusal_keeps_its_message_under_the_matching_status() {
     gitquarry_tracker::domain::issue::add_comment(&state, &target, issue.number, "alice", "mine", Locale::En)
         .await
         .unwrap();
-    let (comment_id, _) = gitquarry_tracker::domain::issue::list_comments(&state, &target, issue.number)
+    let (comment_id, _) = gitquarry_tracker::domain::issue::list_comments_unfiltered(&state, &target, issue.number)
         .await
         .unwrap()
         .remove(0);

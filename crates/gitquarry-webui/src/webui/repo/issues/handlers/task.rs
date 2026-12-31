@@ -40,7 +40,8 @@ pub(crate) async fn handler_task_post(
     let Some(tracker) = &ctx.tracker else {
         return Err(tracker_unavailable(locale));
     };
-    let Some(issue) = tracker_client::get_issue(tracker, &resolved.uid, form.number).await? else {
+    let viewer = tracker_client::viewer_for(&ctx, &me, &resolved).await?;
+    let Some(issue) = tracker_client::get_issue(tracker, &resolved.uid, &viewer, form.number).await? else {
         return Err(AppError::not_found(anyhow::anyhow!(
             "{}",
             gitquarry_i18n::shared::tracker::issue_not_found(locale, form.number)
@@ -66,7 +67,7 @@ pub(crate) async fn handler_task_post(
         // was read here, so the write cannot land on a body that moved since.
         expected_version: tracker_client::expected_version(form.version).or(issue.version),
     };
-    let ok = tracker_client::edit_issue(tracker, &resolved.uid, form.number, &req)
+    let ok = tracker_client::edit_issue(tracker, &resolved.uid, &viewer, form.number, &req)
         .await
         .map_err(|e| tracker_client::edit_error(&headers, &back, locale, e))?;
     if !ok {

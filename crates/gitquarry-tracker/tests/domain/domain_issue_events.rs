@@ -10,6 +10,7 @@ use gitquarry_i18n::Locale;
 use gitquarry_tracker::domain::issue::{self, IssueChange, events};
 use gitquarry_tracker::storage::issue_events::{self, IssueEvent, IssueEventKind, IssueEvents, MAX_EVENTS_READ};
 use gitquarry_tracker::storage::issues::IssueMeta;
+use gitquarry_wire::tracker::Viewer;
 use http_body_util::BodyExt;
 use std::sync::Arc;
 use tower::ServiceExt;
@@ -123,7 +124,7 @@ async fn edit_and_change_record_what_they_changed_and_a_no_op_records_nothing() 
         events: listed,
         partial,
         ..
-    } = events::list(&state, &target, number).await.unwrap();
+    } = events::list(&state, &target, &Viewer::public(), number).await.unwrap();
     assert!(!partial);
     assert!(
         listed
@@ -183,7 +184,10 @@ async fn a_relations_edit_records_each_link_it_changed_on_both_issues() {
         .await
         .unwrap();
 
-    let listed = events::list(&state, &target, edited).await.unwrap().events;
+    let listed = events::list(&state, &target, &Viewer::public(), edited)
+        .await
+        .unwrap()
+        .events;
     assert_eq!(
         kinds(listed),
         [
@@ -200,7 +204,10 @@ async fn a_relations_edit_records_each_link_it_changed_on_both_issues() {
             IssueEventKind::BlocksRemoved { issue: blocked },
         ]
     );
-    let mirrored = events::list(&state, &target, blocked).await.unwrap().events;
+    let mirrored = events::list(&state, &target, &Viewer::public(), blocked)
+        .await
+        .unwrap()
+        .events;
     assert_eq!(
         kinds(mirrored),
         [
@@ -208,7 +215,10 @@ async fn a_relations_edit_records_each_link_it_changed_on_both_issues() {
             IssueEventKind::BlockedByRemoved { issue: edited },
         ]
     );
-    let mirrored = events::list(&state, &target, blocker).await.unwrap().events;
+    let mirrored = events::list(&state, &target, &Viewer::public(), blocker)
+        .await
+        .unwrap()
+        .events;
     assert_eq!(kinds(mirrored), [IssueEventKind::BlocksAdded { issue: edited }]);
 }
 
@@ -234,7 +244,10 @@ async fn a_refused_edit_records_nothing() {
     issue::edit(&state, &target, number, edit, Locale::En)
         .await
         .unwrap_err();
-    let listed = events::list(&state, &target, number).await.unwrap().events;
+    let listed = events::list(&state, &target, &Viewer::public(), number)
+        .await
+        .unwrap()
+        .events;
     assert!(listed.is_empty());
 }
 
@@ -258,7 +271,10 @@ async fn an_event_of_an_unknown_type_reads_as_unknown() {
         )
         .await
         .unwrap();
-    let listed = events::list(&state, &target, 1).await.unwrap().events;
+    let listed = events::list(&state, &target, &Viewer::public(), 1)
+        .await
+        .unwrap()
+        .events;
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].1.kind, IssueEventKind::Unknown);
     assert_eq!(listed[0].1.actor.as_deref(), Some("alice"));
@@ -285,7 +301,7 @@ async fn a_read_keeps_only_the_newest_events_and_says_so() {
         events: listed,
         partial,
         ..
-    } = events::list(&state, &target, 1).await.unwrap();
+    } = events::list(&state, &target, &Viewer::public(), 1).await.unwrap();
     assert!(partial);
     assert_eq!(listed.len(), MAX_EVENTS_READ);
     assert_eq!(

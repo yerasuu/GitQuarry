@@ -124,7 +124,7 @@ async fn check_levels(
         return Ok(());
     }
     let relations = if new_kind {
-        tracker_client::issue_relations(gate.link, &gate.target.resolved.uid, issue.number)
+        tracker_client::issue_relations(gate.link, &gate.target.resolved.uid, &gate.viewer, issue.number)
             .await
             .map_err(|e| tracker_error(&e))?
             .unwrap_or_default()
@@ -287,7 +287,7 @@ async fn check_names(
     let uid = &gate.target.resolved.uid;
     let milestone = match issue.milestone {
         Some(number) => Some(
-            tracker_client::get_milestone(gate.link, uid, number)
+            tracker_client::get_milestone(gate.link, uid, &gate.viewer, number)
                 .await
                 .map_err(|e| tracker_error(&e))?
                 .ok_or_else(|| refused(shared::tracker::milestone_not_found(Locale::En, number)))?,

@@ -6,6 +6,7 @@ use gitquarry_tracker::domain::DomainError;
 use gitquarry_tracker::domain::issue::*;
 use gitquarry_tracker::state::{TrackerState, TrackerTarget};
 use gitquarry_tracker::storage::issues::{self, IssueMeta, IssueStatus};
+use gitquarry_wire::tracker::Viewer;
 use s3db::Cas;
 
 async fn issues(state: &TrackerState, target: &TrackerTarget, count: usize) -> Vec<u64> {
@@ -42,7 +43,7 @@ async fn set(
 }
 
 async fn stored(state: &TrackerState, target: &TrackerTarget, number: u64) -> IssueMeta {
-    get(state, target, number).await.unwrap().unwrap()
+    get_unfiltered(state, target, number).await.unwrap().unwrap()
 }
 
 fn invalid(result: anyhow::Result<Cas>) -> String {
@@ -249,7 +250,7 @@ async fn editing_the_other_side_keeps_the_pair_symmetric() {
 
 /// What a crash between the two writes leaves behind, written by hand.
 async fn one_sided(state: &TrackerState, target: &TrackerTarget, number: u64, blocks: Vec<u64>) {
-    let (issue, etag) = issues::get_issue(state.backend.as_ref(), &state.cipher, &target.uid, number)
+    let (issue, etag) = issues::get_issue_unfiltered(state.backend.as_ref(), &state.cipher, &target.uid, number)
         .await
         .unwrap();
     let issue = IssueMeta {
@@ -317,13 +318,24 @@ async fn relations_list_ancestors_root_first_and_children_lowest_first() {
     let _ = set(&state, &target, n[3], Some(n[1]), &[], &[], None).await.unwrap();
     let _ = set(&state, &target, n[2], Some(n[1]), &[], &[], None).await.unwrap();
 
-    let leaf = relations(&state, &target, n[3]).await.unwrap().unwrap();
+    let leaf = relations(&state, &target, &Viewer::public(), n[3])
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(numbers(&leaf.ancestors), vec![n[0], n[1]]);
     assert_eq!(leaf.ancestors[0].title, "Issue 0");
-    let middle = relations(&state, &target, n[1]).await.unwrap().unwrap();
+    let middle = relations(&state, &target, &Viewer::public(), n[1])
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(numbers(&middle.children.issues), vec![n[2], n[3]]);
     assert!(!middle.children.partial);
-    assert!(relations(&state, &target, 99).await.unwrap().is_none());
+    assert!(
+        relations(&state, &target, &Viewer::public(), 99)
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[tokio::test]
@@ -343,7 +355,10 @@ async fn more_than_a_hundred_children_are_cut_and_marked_partial() {
             .await
             .unwrap();
     }
-    let epic = relations(&state, &target, epic).await.unwrap().unwrap();
+    let epic = relations(&state, &target, &Viewer::public(), epic)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(epic.children.issues.len(), 100);
     assert_eq!(epic.children.issues[0].number, 2);
     assert!(epic.children.partial);
@@ -357,9 +372,15 @@ async fn a_one_sided_pair_shows_from_both_sides() {
     let n = issues(&state, &target, 2).await;
     one_sided(&state, &target, n[0], vec![n[1]]).await;
 
-    let blocker = relations(&state, &target, n[0]).await.unwrap().unwrap();
+    let blocker = relations(&state, &target, &Viewer::public(), n[0])
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(numbers(&blocker.blocks), vec![n[1]]);
-    let blocked = relations(&state, &target, n[1]).await.unwrap().unwrap();
+    let blocked = relations(&state, &target, &Viewer::public(), n[1])
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(numbers(&blocked.blocked_by), vec![n[0]]);
 }
 
@@ -371,10 +392,16 @@ async fn a_blockers_status_follows_its_current_state() {
     let n = issues(&state, &target, 2).await;
     let _ = set(&state, &target, n[1], None, &[], &[n[0]], None).await.unwrap();
 
-    let blocked = relations(&state, &target, n[1]).await.unwrap().unwrap();
+    let blocked = relations(&state, &target, &Viewer::public(), n[1])
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(blocked.blocked_by[0].status, IssueStatus::Open);
     let _ = close(&state, &target, n[0], "tester", Locale::En).await.unwrap();
-    let blocked = relations(&state, &target, n[1]).await.unwrap().unwrap();
+    let blocked = relations(&state, &target, &Viewer::public(), n[1])
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(blocked.blocked_by[0].status, IssueStatus::Closed);
 }
 
@@ -400,7 +427,7 @@ async fn mentioned_in_lists_bodies_that_reference_the_number_as_a_mention() {
     seeded(&state, &target, 4, "#2").await;
     seeded(&state, &target, 5, "not a mention: abc#2, #20, #21").await;
 
-    let target_issue = relations(&state, &target, 2).await.unwrap().unwrap();
+    let target_issue = relations(&state, &target, &Viewer::public(), 2).await.unwrap().unwrap();
     assert_eq!(numbers(&target_issue.mentioned_in.issues), vec![4, 3]);
     assert!(!target_issue.mentioned_in.partial);
 }
@@ -416,7 +443,10 @@ async fn only_the_500_newest_bodies_are_scanned_and_the_cut_is_flagged() {
         seeded(&state, &target, number, "").await;
     }
 
-    let newest = relations(&state, &target, 501).await.unwrap().unwrap();
+    let newest = relations(&state, &target, &Viewer::public(), 501)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(numbers(&newest.mentioned_in.issues), vec![2]);
     assert!(newest.mentioned_in.partial);
 }
@@ -429,11 +459,13 @@ async fn a_merge_request_is_mentioned_by_bang_and_never_by_hash() {
     seeded(&state, &target, 1, "fixed by !7, see also #1 and #3").await;
     seeded(&state, &target, 2, "not a mention: a!3, !30, ![img](x)").await;
 
-    let mr = merge_request_mentions(&state, &target, 7).await.unwrap();
+    let mr = merge_request_mentions(&state, &target, &Viewer::public(), 7)
+        .await
+        .unwrap();
     assert_eq!(numbers(&mr.mentioned_in.issues), vec![1]);
     // `#3` names issue 3, so it is not a mention of merge request 3.
     assert!(
-        merge_request_mentions(&state, &target, 3)
+        merge_request_mentions(&state, &target, &Viewer::public(), 3)
             .await
             .unwrap()
             .mentioned_in

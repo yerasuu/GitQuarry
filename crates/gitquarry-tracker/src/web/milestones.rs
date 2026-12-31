@@ -10,7 +10,8 @@ use gitquarry_wire::without_contents;
 
 /// `?reconcile` takes the counters from the issues themselves, which may
 /// come from [`IssueListings`]; without it, or when an issue can't be read,
-/// they are the stored ones. The milestones left out are counted in
+/// they are the stored ones. Either way they count every issue, whoever the
+/// viewer is. The milestones left out are counted in
 /// [`gitquarry_wire::UNREADABLE_HEADER`].
 pub(super) async fn handler_milestone_list(
     State(state): State<Arc<TrackerState>>,
@@ -33,7 +34,14 @@ pub(super) async fn handler_milestone_list(
                 tracing::warn!(target: "gitquarry_tracker::milestone", repo = %target.uid, unreadable = listing.unreadable, "some issues can't be read, showing the stored milestone counts");
             }
             Ok(listing) => {
-                milestone::reconcile(&state, &target, &mut milestones.items, &listing.issues, listing.fresh).await;
+                milestone::reconcile(
+                    &state,
+                    &target,
+                    &mut milestones.items,
+                    listing.unfiltered(),
+                    listing.fresh,
+                )
+                .await;
             }
             Err(e) => {
                 tracing::warn!(target: "gitquarry_tracker::milestone", error = %without_contents(&e), "couldn't read the issues, showing the stored milestone counts");

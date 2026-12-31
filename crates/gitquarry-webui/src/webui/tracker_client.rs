@@ -5,9 +5,28 @@
 
 pub use gitquarry_core::tracker_client::*;
 
+use crate::auth::web::login;
 use crate::webui::AppError;
-use gitquarry_wire::tracker::TrackerErrorCode;
+use axum::http::HeaderMap;
+use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::auth::access;
+use gitquarry_core::auth::entities::User;
+use gitquarry_wire::tracker::{TrackerErrorCode, Viewer};
 use reqwest::StatusCode;
+
+/// Whom the session in `headers` makes the tracker's answers about `target`
+/// for; nobody signed in is [`Viewer::public`].
+pub async fn viewer(ctx: &AppContext, headers: &HeaderMap, target: &ResolvedRepo) -> Result<Viewer, AppError> {
+    match login::current_user(ctx, headers).await {
+        Some(user) => viewer_for(ctx, &user, target).await,
+        None => Ok(Viewer::public()),
+    }
+}
+
+/// [`viewer`] for a handler that already has the signed-in user.
+pub async fn viewer_for(ctx: &AppContext, me: &User, target: &ResolvedRepo) -> Result<Viewer, AppError> {
+    Ok(access::session_viewer(ctx.backend().as_ref(), &ctx.cipher, me, &target.uid).await?)
+}
 
 /// What a failed tracker call becomes in a handler. A [`TrackerRefusal`]
 /// keeps its message only where tracker wrote it for the requester: a 400,
@@ -42,12 +61,7 @@ pub fn app_error(e: anyhow::Error) -> AppError {
 /// with. A refusal because that version is stale goes back to `to` with a
 /// notice instead of an error page: `to` is the page holding the form, which
 /// renders the current values and version, so the edit can be made again.
-pub fn edit_error(
-    headers: &axum::http::HeaderMap,
-    to: &str,
-    locale: gitquarry_i18n::Locale,
-    e: anyhow::Error,
-) -> AppError {
+pub fn edit_error(headers: &HeaderMap, to: &str, locale: gitquarry_i18n::Locale, e: anyhow::Error) -> AppError {
     if e.downcast_ref::<TrackerRefusal>()
         .is_some_and(TrackerRefusal::is_edit_conflict)
     {

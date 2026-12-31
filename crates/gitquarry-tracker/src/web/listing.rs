@@ -4,7 +4,8 @@
 //!
 //! Holds no permission decision. Core checks the requester's access to the
 //! repo before every call it makes here, so a revoked grant never gets as
-//! far as a kept listing.
+//! far as a kept listing. For the same reason what is kept is every issue, and
+//! who may see which is settled on each answer ([`Listing::visible_to`]).
 
 use crate::state::{TrackerState, TrackerTarget};
 use crate::storage::issues::{self, IssueMeta};
@@ -14,6 +15,7 @@ use axum::http::Method;
 use axum::middleware::Next;
 use axum::response::Response;
 use gitquarry_wire::Uid;
+use gitquarry_wire::tracker::Viewer;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -39,13 +41,28 @@ struct Loaded {
 /// Empty while its scan runs; whoever asks meanwhile waits for that scan.
 type Slot = Arc<OnceCell<Loaded>>;
 
+/// What a scan found, whoever asked for it: [`Self::visible_to`] is what an
+/// answer is made from.
 pub(super) struct Listing {
-    pub(super) issues: Arc<Vec<IssueMeta>>,
-    /// Issues left out of `issues`, see [`issues::list_readable_issues`].
+    issues: Arc<Vec<IssueMeta>>,
+    /// Issues left out for not parsing, see [`issues::list_readable_issues_unfiltered`].
     pub(super) unreadable: usize,
     /// Read for this very call, not kept from an earlier one or shared with
     /// one already running.
     pub(super) fresh: bool,
+}
+
+impl Listing {
+    /// Those `viewer` may see, newest first. To count, sort or cut the listing
+    /// comes after this, or the result tells of the ones left out.
+    pub(super) fn visible_to<'a>(&'a self, viewer: &'a Viewer) -> impl Iterator<Item = &'a IssueMeta> + Clone {
+        self.issues.iter().filter(|issue| issue.visible_to(viewer))
+    }
+
+    /// Every one, for what is counted and stored whoever asks.
+    pub(super) fn unfiltered(&self) -> &[IssueMeta] {
+        &self.issues
+    }
 }
 
 #[derive(Default)]
@@ -83,7 +100,8 @@ impl IssueListings {
         let loaded = slot
             .get_or_try_init(|| async {
                 fresh = true;
-                let listed = issues::list_readable_issues(&state.backend, &state.cipher, &target.uid).await?;
+                let listed =
+                    issues::list_readable_issues_unfiltered(&state.backend, &state.cipher, &target.uid).await?;
                 let bytes = listed
                     .items
                     .iter()

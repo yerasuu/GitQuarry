@@ -1,6 +1,6 @@
 use super::resolve_target;
 use crate::auth::web::login;
-use crate::webui::{AppError, State_, effective_locale, require_csrf};
+use crate::webui::{AppError, State_, effective_locale, require_csrf, tracker_client};
 use axum::extract::{Form, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -46,7 +46,8 @@ pub(crate) async fn handler_preview_post(
         )));
     }
     let (resolved, name) = resolve_target(&ctx, &headers, &form.repo, locale).await?;
-    let html = super::super::render_body(&ctx, &resolved, &name, &form.body).await;
+    let viewer = tracker_client::viewer(&ctx, &headers, &resolved).await?;
+    let html = super::super::render_body(&ctx, &resolved, &viewer, &name, &form.body).await;
     Ok((
         [
             (header::CONTENT_TYPE, "text/html; charset=utf-8"),

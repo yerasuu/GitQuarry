@@ -55,6 +55,7 @@ pub(crate) async fn handler_subtask_create_post(
     let Some(tracker) = &ctx.tracker else {
         return Err(tracker_unavailable(locale));
     };
+    let viewer = tracker_client::viewer_for(&ctx, &me, &resolved).await?;
     let page = repo_link(&name, "issue", "").number(form.number).to_string();
 
     let request = CreateIssueRequest {
@@ -66,7 +67,7 @@ pub(crate) async fn handler_subtask_create_post(
         actor: me.username,
         ..CreateIssueRequest::default()
     };
-    let issue = tracker_client::create_issue(tracker, &resolved.uid, &request)
+    let issue = tracker_client::create_issue(tracker, &resolved.uid, &viewer, &request)
         .await
         .map_err(|e| refused(&headers, &page, e).keeping(&headers, &[("title", &request.title)]))?;
 
@@ -109,12 +110,13 @@ pub(crate) async fn handler_subtask_add_post(
     let Some(tracker) = &ctx.tracker else {
         return Err(tracker_unavailable(locale));
     };
+    let viewer = tracker_client::viewer_for(&ctx, &me, &resolved).await?;
 
     let change = IssueChangeRequest {
         actor: me.username,
         change: IssueFieldChange::SetParent(Some(form.number)),
     };
-    let ok = tracker_client::change_issue(tracker, &resolved.uid, child, &change)
+    let ok = tracker_client::change_issue(tracker, &resolved.uid, &viewer, child, &change)
         .await
         .map_err(|e| refused(&headers, &page, e).keeping(&headers, &[("child", &form.child)]))?;
     if !ok {

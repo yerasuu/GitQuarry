@@ -167,7 +167,7 @@ pub async fn put_milestone(
 }
 
 /// Every milestone currently stored for this repo, newest-number-first.
-/// Skips [`COUNTER_KEY`], same reasoning as `issues::list_issues`.
+/// Skips [`COUNTER_KEY`], same reasoning as `issues::list_issues_unfiltered`.
 ///
 /// # Errors
 ///

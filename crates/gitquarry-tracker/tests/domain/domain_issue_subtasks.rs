@@ -11,6 +11,7 @@ use gitquarry_tracker::state::{TrackerState, TrackerTarget};
 use gitquarry_tracker::storage::issue_events::IssueEventKind;
 use gitquarry_tracker::storage::issue_index;
 use gitquarry_tracker::storage::issues::{IssueMeta, put_issue};
+use gitquarry_wire::tracker::Viewer;
 use s3db::Cas;
 
 async fn file(
@@ -55,7 +56,10 @@ fn refusal(error: anyhow::Error) -> String {
 }
 
 async fn children(state: &TrackerState, target: &TrackerTarget, number: u64) -> Vec<u64> {
-    let around = relations(state, target, number).await.unwrap().unwrap();
+    let around = relations(state, target, &Viewer::public(), number)
+        .await
+        .unwrap()
+        .unwrap();
     around.children.issues.iter().map(|child| child.number).collect()
 }
 
@@ -103,7 +107,7 @@ async fn a_new_issue_is_refused_a_parent_that_is_missing_or_not_above_it() {
     // The new issue has no number to be named by.
     assert_eq!(level.matches('#').count(), 1, "{level}");
 
-    assert_eq!(list(&state, &target, None).await.unwrap().len(), 1);
+    assert_eq!(list_unfiltered(&state, &target, None).await.unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -136,9 +140,9 @@ async fn an_existing_issue_is_hung_moved_and_taken_off_keeping_its_other_relatio
     assert_eq!(reparent(&state, &target, child, None).await.unwrap(), Cas::Ok);
     assert!(children(&state, &target, second).await.is_empty());
 
-    let stored = get(&state, &target, child).await.unwrap().unwrap();
+    let stored = get_unfiltered(&state, &target, child).await.unwrap().unwrap();
     assert_eq!((stored.blocks, stored.estimate), (vec![second], Some(3)));
-    let moves: Vec<_> = events::list(&state, &target, child)
+    let moves: Vec<_> = events::list(&state, &target, &Viewer::public(), child)
         .await
         .unwrap()
         .events
@@ -169,7 +173,10 @@ async fn hanging_an_issue_from_itself_a_descendant_or_a_missing_one_is_refused()
     let bug = file(&state, &target, Some("bug"), None).await.unwrap().number;
     refusal(reparent(&state, &target, bug, Some(task)).await.unwrap_err());
     for number in [top, bug] {
-        assert_eq!(get(&state, &target, number).await.unwrap().unwrap().parent, None);
+        assert_eq!(
+            get_unfiltered(&state, &target, number).await.unwrap().unwrap().parent,
+            None
+        );
     }
 }
 
@@ -191,7 +198,7 @@ async fn put(state: &TrackerState, target: &TrackerTarget, issue: &IssueMeta) {
 
 /// `(number, estimate, blocked, closed, total)` of each child of #1.
 async fn rows(state: &TrackerState, target: &TrackerTarget) -> Vec<(u64, Option<u32>, Option<(bool, usize, usize)>)> {
-    let around = relations(state, target, 1).await.unwrap().unwrap();
+    let around = relations(state, target, &Viewer::public(), 1).await.unwrap().unwrap();
     around
         .children
         .issues

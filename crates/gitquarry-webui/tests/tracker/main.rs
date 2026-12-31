@@ -17,4 +17,5 @@ mod webui_tracker_amplification;
 mod webui_tracker_authz;
 mod webui_tracker_faults;
 mod webui_tracker_late_form;
+mod webui_tracker_viewer;
 mod webui_tracker_write_limit;

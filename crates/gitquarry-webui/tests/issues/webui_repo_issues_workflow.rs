@@ -24,7 +24,7 @@ async fn issue(f: &TrackerFixture) -> u64 {
 }
 
 async fn state_of(f: &TrackerFixture, number: u64) -> String {
-    gitquarry_tracker::domain::issue::get(&f.tracker, &f.target, number)
+    gitquarry_tracker::domain::issue::get_unfiltered(&f.tracker, &f.target, number)
         .await
         .unwrap()
         .unwrap()

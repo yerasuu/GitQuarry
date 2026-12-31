@@ -15,6 +15,7 @@ use gitquarry_tracker::domain::{board, issue, milestone};
 use gitquarry_tracker::state::TrackerTarget;
 use gitquarry_tracker::storage::board::CardRef;
 use gitquarry_tracker::storage::issue_index;
+use gitquarry_wire::tracker::Viewer;
 use std::collections::BTreeSet;
 
 const TRACKER_DIRS: [&str; 5] = ["board", "issue-index", "issue-links", "issues", "milestones"];
@@ -44,7 +45,9 @@ async fn fixture_with_tracker_data() -> TrackerFixture {
     issue::add_comment(&f.tracker, &f.target, filed.number, "alice", "the key is k", Locale::En)
         .await
         .unwrap();
-    let comments = issue::list_comments(&f.tracker, &f.target, filed.number).await.unwrap();
+    let comments = issue::list_comments_unfiltered(&f.tracker, &f.target, filed.number)
+        .await
+        .unwrap();
     issue::delete_comment(
         &f.tracker,
         &f.target,
@@ -66,9 +69,16 @@ async fn fixture_with_tracker_data() -> TrackerFixture {
         remove: &[],
         dry_run: false,
     };
-    let _ = issue::edit_related(&f.tracker, &f.target, filed.number, relate, Locale::En)
-        .await
-        .unwrap();
+    let _ = issue::edit_related(
+        &f.tracker,
+        &f.target,
+        &Viewer::public(),
+        filed.number,
+        relate,
+        Locale::En,
+    )
+    .await
+    .unwrap();
     // The issue's own links may leave nothing in the index; this marker is there
     // once a view has rebuilt it.
     issue_index::set_built(f.tracker.backend.as_ref(), &f.tracker.cipher, &f.target.uid, true)
@@ -113,7 +123,12 @@ async fn tracker_dirs(f: &TrackerFixture, repo: &ResolvedRepo) -> BTreeSet<Strin
 async fn assert_empty_tracker(f: &TrackerFixture, copy: &ResolvedRepo) {
     assert_eq!(tracker_dirs(f, copy).await, BTreeSet::new());
     let target = TrackerTarget { uid: copy.uid.clone() };
-    assert!(issue::list(&f.tracker, &target, None).await.unwrap().is_empty());
+    assert!(
+        issue::list_unfiltered(&f.tracker, &target, None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     assert!(milestone::list(&f.tracker, &target).await.unwrap().items.is_empty());
     let (copied, etag) = board::get(&f.tracker, &target).await.unwrap();
     assert!(etag.is_none(), "the copy has no stored board");
@@ -132,7 +147,10 @@ async fn a_fork_starts_with_an_empty_tracker() {
         .unwrap()
         .unwrap();
     assert_empty_tracker(&f, &fork).await;
-    assert_eq!(issue::list(&f.tracker, &f.target, None).await.unwrap().len(), 2);
+    assert_eq!(
+        issue::list_unfiltered(&f.tracker, &f.target, None).await.unwrap().len(),
+        2
+    );
 }
 
 #[tokio::test]
@@ -165,5 +183,8 @@ async fn a_move_to_another_owner_keeps_the_tracker_data() {
     let resolved = f.ctx.resolve_repo("bob/proj").await.unwrap().unwrap();
     assert_eq!(resolved.uid, f.repo.uid);
     assert_eq!(keys().await, before);
-    assert_eq!(issue::list(&f.tracker, &f.target, None).await.unwrap().len(), 2);
+    assert_eq!(
+        issue::list_unfiltered(&f.tracker, &f.target, None).await.unwrap().len(),
+        2
+    );
 }

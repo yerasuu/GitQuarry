@@ -11,6 +11,7 @@ use gitquarry_tracker::domain::milestone;
 use gitquarry_tracker::state::{TrackerState, TrackerTarget};
 use gitquarry_tracker::storage::issue_events::IssueEventKind;
 use gitquarry_tracker::storage::issues::{CloseReason, IssueStatus};
+use gitquarry_wire::tracker::Viewer;
 use s3db::Cas;
 
 const WORKFLOW: &[(&str, bool)] = &[("todo", false), ("doing", false), ("done", true), ("wont-fix", true)];
@@ -32,7 +33,7 @@ async fn counts(state: &TrackerState, target: &TrackerTarget, number: u64) -> (u
 }
 
 async fn state_of(state: &TrackerState, target: &TrackerTarget, number: u64) -> String {
-    get(state, target, number)
+    get_unfiltered(state, target, number)
         .await
         .unwrap()
         .unwrap()
@@ -75,7 +76,7 @@ async fn the_default_workflow_keeps_open_and_closed_as_they_were() {
     assert_eq!(issue.state_id(), "open");
 
     let _ = close(&state, &target, issue.number, "alice", Locale::En).await.unwrap();
-    let closed = get(&state, &target, issue.number).await.unwrap().unwrap();
+    let closed = get_unfiltered(&state, &target, issue.number).await.unwrap().unwrap();
     assert_eq!(closed.state_id(), "closed");
     assert_eq!(closed.status, IssueStatus::Closed);
     assert_eq!(closed.closed_by.as_deref(), Some("alice"));
@@ -84,7 +85,7 @@ async fn the_default_workflow_keeps_open_and_closed_as_they_were() {
     let _ = reopen(&state, &target, issue.number, "alice", Locale::En)
         .await
         .unwrap();
-    let reopened = get(&state, &target, issue.number).await.unwrap().unwrap();
+    let reopened = get_unfiltered(&state, &target, issue.number).await.unwrap().unwrap();
     assert_eq!(reopened.closed_by, None);
     assert_eq!(reopened.closed_at, None);
     assert_eq!(state_of(&state, &target, issue.number).await, "open");
@@ -145,11 +146,17 @@ async fn a_transition_into_a_terminal_state_closes_the_issue_and_moves_its_miles
         .await
         .unwrap();
     assert_eq!(cas, Cas::Ok);
-    let issue = get(&state, &target, number).await.unwrap().unwrap();
+    let issue = get_unfiltered(&state, &target, number).await.unwrap().unwrap();
     assert_eq!(issue.state_id(), "wont-fix");
     assert_eq!(issue.status, IssueStatus::Closed);
     assert_eq!(counts(&state, &target, m).await, (0, 1));
-    assert_eq!(list(&state, &target, Some(IssueStatus::Closed)).await.unwrap().len(), 1);
+    assert_eq!(
+        list_unfiltered(&state, &target, Some(IssueStatus::Closed))
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
 
     // Terminal to terminal: still closed, nothing to count.
     let _ = transition(&state, &target, number, "done", "alice", Locale::En)
@@ -161,7 +168,13 @@ async fn a_transition_into_a_terminal_state_closes_the_issue_and_moves_its_miles
         .await
         .unwrap();
     assert_eq!(counts(&state, &target, m).await, (1, 0));
-    assert_eq!(list(&state, &target, Some(IssueStatus::Open)).await.unwrap().len(), 1);
+    assert_eq!(
+        list_unfiltered(&state, &target, Some(IssueStatus::Open))
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 #[tokio::test]
@@ -213,7 +226,7 @@ async fn a_closing_keyword_closes_an_issue_in_a_custom_open_state() {
     close_referenced_by_merge_request(&state, &target, 7, "Fixes #1", "", "alice", Locale::En)
         .await
         .unwrap();
-    let closed = get(&state, &target, issue.number).await.unwrap().unwrap();
+    let closed = get_unfiltered(&state, &target, issue.number).await.unwrap().unwrap();
     assert_eq!(closed.state_id(), "done");
     assert_eq!(closed.status, IssueStatus::Closed);
     assert_eq!(closed.closed_by.as_deref(), Some("!7"));
@@ -233,10 +246,18 @@ async fn the_auto_close_records_the_merge_request_as_reason_and_event_not_a_comm
     close_referenced_by_merge_request(&state, &target, 12, "Fixes #1", "", "alice", Locale::En)
         .await
         .unwrap();
-    assert!(list_comments(&state, &target, issue.number).await.unwrap().is_empty());
-    let closed = get(&state, &target, issue.number).await.unwrap().unwrap();
+    assert!(
+        list_comments_unfiltered(&state, &target, issue.number)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let closed = get_unfiltered(&state, &target, issue.number).await.unwrap().unwrap();
     assert_eq!(closed.close_reason, Some(CloseReason::MergeRequest { number: 12 }));
-    let listed = events::list(&state, &target, issue.number).await.unwrap().events;
+    let listed = events::list(&state, &target, &Viewer::public(), issue.number)
+        .await
+        .unwrap()
+        .events;
     let kinds: Vec<_> = listed.into_iter().map(|(_id, event)| event.kind).collect();
     assert_eq!(kinds, [IssueEventKind::ClosedByMergeRequest { number: 12 }]);
 }
@@ -255,15 +276,25 @@ async fn each_move_records_one_event_and_a_close_by_hand_is_manual() {
         .await
         .unwrap();
     let _ = close(&state, &target, number, "alice", Locale::En).await.unwrap();
-    let closed = get(&state, &target, number).await.unwrap().unwrap();
+    let closed = get_unfiltered(&state, &target, number).await.unwrap().unwrap();
     assert_eq!(closed.close_reason, Some(CloseReason::Manual));
     let _ = transition(&state, &target, number, "wont-fix", "alice", Locale::En)
         .await
         .unwrap();
     let _ = reopen(&state, &target, number, "alice", Locale::En).await.unwrap();
-    assert_eq!(get(&state, &target, number).await.unwrap().unwrap().close_reason, None);
+    assert_eq!(
+        get_unfiltered(&state, &target, number)
+            .await
+            .unwrap()
+            .unwrap()
+            .close_reason,
+        None
+    );
 
-    let listed = events::list(&state, &target, number).await.unwrap().events;
+    let listed = events::list(&state, &target, &Viewer::public(), number)
+        .await
+        .unwrap()
+        .events;
     let kinds: Vec<_> = listed.into_iter().map(|(_id, event)| event.kind).collect();
     assert_eq!(
         kinds,
@@ -311,7 +342,7 @@ async fn an_issue_in_a_deleted_state_is_listed_as_open() {
         .unwrap();
     set_workflow(&fake, &[("todo", false), ("done", true)]);
 
-    let open = list(&state, &target, Some(IssueStatus::Open)).await.unwrap();
+    let open = list_unfiltered(&state, &target, Some(IssueStatus::Open)).await.unwrap();
     assert_eq!(open.len(), 1);
     assert_eq!(open[0].state_id(), "wont-fix");
     let _ = transition(&state, &target, issue.number, "done", "alice", Locale::En)

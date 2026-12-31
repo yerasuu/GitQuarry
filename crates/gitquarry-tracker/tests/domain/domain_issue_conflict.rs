@@ -10,7 +10,9 @@ use common::{test_state, test_target};
 use gitquarry_i18n::Locale;
 use gitquarry_tracker::domain::{DomainError, issue, milestone};
 use gitquarry_tracker::state::TrackerState;
-use gitquarry_wire::tracker::{IssueCommentDto, IssueSummary, MilestoneSummaryDto, TrackerErrorBody, TrackerErrorCode};
+use gitquarry_wire::tracker::{
+    IssueCommentDto, IssueSummary, MilestoneSummaryDto, TrackerErrorBody, TrackerErrorCode, Viewer,
+};
 use http_body_util::BodyExt;
 use s3db::Cas;
 use std::sync::Arc;
@@ -72,7 +74,7 @@ async fn an_issue_edit_against_a_stale_version_is_refused_and_writes_nothing() {
     let (state, _fake) = test_state(dir.path()).await;
     let target = test_target();
     let created = issue::create(&state, &target, "Bug", "b", "alice").await.unwrap();
-    let (_, seen) = issue::get_versioned(&state, &target, created.number)
+    let (_, seen) = issue::get_versioned(&state, &target, &Viewer::public(), created.number)
         .await
         .unwrap()
         .unwrap();
@@ -99,7 +101,10 @@ async fn an_issue_edit_against_a_stale_version_is_refused_and_writes_nothing() {
     .await
     .unwrap_err();
     assert!(is_conflict(&err), "{err:#}");
-    let stored = issue::get(&state, &target, created.number).await.unwrap().unwrap();
+    let stored = issue::get_unfiltered(&state, &target, created.number)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(stored.title, "Theirs");
 }
 
@@ -109,7 +114,7 @@ async fn an_issue_edit_against_the_current_version_lands_and_moves_it() {
     let (state, _fake) = test_state(dir.path()).await;
     let target = test_target();
     let created = issue::create(&state, &target, "Bug", "b", "alice").await.unwrap();
-    let (_, before) = issue::get_versioned(&state, &target, created.number)
+    let (_, before) = issue::get_versioned(&state, &target, &Viewer::public(), created.number)
         .await
         .unwrap()
         .unwrap();
@@ -124,7 +129,7 @@ async fn an_issue_edit_against_the_current_version_lands_and_moves_it() {
     .await
     .unwrap();
     assert_eq!(cas, Cas::Ok);
-    let (stored, after) = issue::get_versioned(&state, &target, created.number)
+    let (stored, after) = issue::get_versioned(&state, &target, &Viewer::public(), created.number)
         .await
         .unwrap()
         .unwrap();
@@ -157,7 +162,7 @@ async fn a_comment_edit_against_a_stale_version_is_refused() {
     issue::add_comment(&state, &target, created.number, "alice", "first", Locale::En)
         .await
         .unwrap();
-    let (id, _, seen) = issue::list_readable_comments(&state, &target, created.number)
+    let (id, _, seen) = issue::list_readable_comments(&state, &target, &Viewer::public(), created.number)
         .await
         .unwrap()
         .items
@@ -184,7 +189,9 @@ async fn a_comment_edit_against_a_stale_version_is_refused() {
         .await
         .unwrap_err();
     assert!(is_conflict(&err), "{err:#}");
-    let comments = issue::list_comments(&state, &target, created.number).await.unwrap();
+    let comments = issue::list_comments_unfiltered(&state, &target, created.number)
+        .await
+        .unwrap();
     assert_eq!(comments[0].1.body, "second");
 }
 

@@ -12,3 +12,4 @@ mod time;
 mod tracker_actors;
 mod tracker_query;
 mod tracker_versions;
+mod tracker_viewer;

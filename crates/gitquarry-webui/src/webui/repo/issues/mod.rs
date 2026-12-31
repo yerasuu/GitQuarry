@@ -19,7 +19,7 @@ use gitquarry_core::auth::entities::Permission;
 use gitquarry_core::storage::entities::RepoConfig;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::issues as t;
-use gitquarry_wire::tracker::{IssueStatus, IssueSummary};
+use gitquarry_wire::tracker::{IssueStatus, IssueSummary, Viewer};
 use subtasks::open_children;
 
 mod detail;
@@ -121,8 +121,8 @@ async fn can_moderate_comments(ctx: &AppContext, headers: &HeaderMap, repo_name:
 
 /// One body on its own, as the composer previews it, rendered the way the
 /// thread renders it: resolve the `#123` mentions, then render.
-async fn render_body(ctx: &AppContext, target: &ResolvedRepo, repo_name: &str, body: &str) -> String {
-    let mentions = super::components::resolve_number_mentions(ctx, target, repo_name, &[body]).await;
+async fn render_body(ctx: &AppContext, target: &ResolvedRepo, viewer: &Viewer, repo_name: &str, body: &str) -> String {
+    let mentions = super::components::resolve_number_mentions(ctx, target, viewer, repo_name, &[body]).await;
     crate::webui::markdown::render_with_mentions(body, &mentions)
 }
 

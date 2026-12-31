@@ -12,7 +12,9 @@ use gitquarry_tracker::domain::DomainError;
 use gitquarry_tracker::domain::issue::{self, CommentEdit, Commenter, FlagChange, IssueFlag, MAX_PINNED, events};
 use gitquarry_tracker::state::{TrackerState, TrackerTarget};
 use gitquarry_tracker::storage::issue_events::IssueEventKind;
-use gitquarry_wire::tracker::{IssueFlagDto, IssueFlagRequest, IssueSummary, TrackerErrorBody, TrackerErrorCode};
+use gitquarry_wire::tracker::{
+    IssueFlagDto, IssueFlagRequest, IssueSummary, TrackerErrorBody, TrackerErrorCode, Viewer,
+};
 use http_body_util::BodyExt;
 use s3db::Cas;
 use std::sync::Arc;
@@ -41,7 +43,10 @@ fn refusal(e: &anyhow::Error) -> &DomainError {
 }
 
 async fn event_kinds(state: &TrackerState, target: &TrackerTarget, number: u64) -> Vec<IssueEventKind> {
-    let listed = events::list(state, target, number).await.unwrap().events;
+    let listed = events::list(state, target, &Viewer::public(), number)
+        .await
+        .unwrap()
+        .events;
     listed.into_iter().map(|(_id, event)| event.kind).collect()
 }
 
@@ -57,7 +62,7 @@ async fn below_developer_neither_locks_nor_pins() {
             .unwrap_err();
         assert!(matches!(refusal(&err), DomainError::Forbidden(_)), "{err:#}");
     }
-    let stored = issue::get(&state, &target, number).await.unwrap().unwrap();
+    let stored = issue::get_unfiltered(&state, &target, number).await.unwrap().unwrap();
     assert!(!stored.locked && !stored.pinned);
     assert!(event_kinds(&state, &target, number).await.is_empty());
 }
@@ -81,7 +86,7 @@ async fn lock_and_pin_round_trip_and_record_one_event_each() {
             .unwrap();
         assert_eq!(cas, Cas::Ok);
     }
-    let stored = issue::get(&state, &target, number).await.unwrap().unwrap();
+    let stored = issue::get_unfiltered(&state, &target, number).await.unwrap().unwrap();
     assert!(!stored.locked && !stored.pinned);
     assert_eq!(
         event_kinds(&state, &target, number).await,
@@ -92,7 +97,10 @@ async fn lock_and_pin_round_trip_and_record_one_event_each() {
             IssueEventKind::Unpinned,
         ]
     );
-    let listed = events::list(&state, &target, number).await.unwrap().events;
+    let listed = events::list(&state, &target, &Viewer::public(), number)
+        .await
+        .unwrap()
+        .events;
     assert!(listed.iter().all(|(_, e)| e.actor.as_deref() == Some("dev")));
 }
 
@@ -158,7 +166,13 @@ async fn a_pin_past_the_cap_is_refused_naming_the_pinned_ones() {
     for number in &pinned {
         assert!(message.contains(&format!("#{number}")), "{message}");
     }
-    assert!(!issue::get(&state, &target, fourth).await.unwrap().unwrap().pinned);
+    assert!(
+        !issue::get_unfiltered(&state, &target, fourth)
+            .await
+            .unwrap()
+            .unwrap()
+            .pinned
+    );
     assert!(event_kinds(&state, &target, fourth).await.is_empty());
 
     let _ = issue::set_flag(
@@ -173,7 +187,13 @@ async fn a_pin_past_the_cap_is_refused_naming_the_pinned_ones() {
     let _ = issue::set_flag(&state, &target, fourth, flag(IssueFlag::Pinned, true, true), Locale::En)
         .await
         .unwrap();
-    assert!(issue::get(&state, &target, fourth).await.unwrap().unwrap().pinned);
+    assert!(
+        issue::get_unfiltered(&state, &target, fourth)
+            .await
+            .unwrap()
+            .unwrap()
+            .pinned
+    );
 }
 
 #[tokio::test]
@@ -201,7 +221,7 @@ async fn a_locked_issue_refuses_a_reporters_comment_but_takes_a_developers() {
         .await
         .unwrap();
 
-    let comments = issue::list_comments(&state, &target, number).await.unwrap();
+    let comments = issue::list_comments_unfiltered(&state, &target, number).await.unwrap();
     let bodies: Vec<&str> = comments.iter().map(|(_, c)| c.body.as_str()).collect();
     assert_eq!(bodies, ["before the lock", "still open to us"]);
 

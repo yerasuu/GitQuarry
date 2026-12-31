@@ -19,7 +19,10 @@ use serde::{Serialize, de::DeserializeOwned};
 /// and query value is percent-encoded on its own, so caller data (a comment
 /// id, a status filter) can never add a path segment, a query pair or a
 /// fragment and point the call at another repo's `uid`.
-fn endpoint(tracker: &TrackerLink, uid: &Uid, segments: &[&str]) -> Result<Url> {
+///
+/// Says nothing of who asks, so only for a call whose answer is the same for
+/// everyone; [`endpoint`] is for any other.
+fn repo_endpoint(tracker: &TrackerLink, uid: &Uid, segments: &[&str]) -> Result<Url> {
     let mut url = Url::parse(&tracker.base_url)
         .with_context(|| format!("gitquarry-tracker base URL {} isn't a valid URL", tracker.base_url))?;
     url.path_segments_mut()
@@ -28,6 +31,15 @@ fn endpoint(tracker: &TrackerLink, uid: &Uid, segments: &[&str]) -> Result<Url> 
         .push("_internal")
         .extend(segments);
     url.query_pairs_mut().clear().append_pair("uid", uid.as_str());
+    Ok(url)
+}
+
+/// [`repo_endpoint`] for a call made for `viewer`, whom tracker answers no more
+/// than they may see.
+fn endpoint(tracker: &TrackerLink, uid: &Uid, viewer: &Viewer, segments: &[&str]) -> Result<Url> {
+    let mut url = repo_endpoint(tracker, uid, segments)?;
+    let viewer = serde_json::to_string(viewer).context("encoding who a tracker call is for")?;
+    url.query_pairs_mut().append_pair(VIEWER_PARAM, &viewer);
     Ok(url)
 }
 
@@ -194,9 +206,10 @@ pub async fn health(tracker: &TrackerLink) -> Result<()> {
 pub async fn issues_in_milestone(
     tracker: &TrackerLink,
     uid: &Uid,
+    viewer: &Viewer,
     number: u64,
 ) -> Result<PartialListing<IssueSummary>> {
-    let mut url = endpoint(tracker, uid, &["issues"])?;
+    let mut url = endpoint(tracker, uid, viewer, &["issues"])?;
     url.query_pairs_mut()
         .append_pair("milestone", &number.to_string())
         .append_pair("brief", "1");
@@ -209,8 +222,14 @@ pub async fn issues_in_milestone(
 /// cut the answer again. Already a cut meant for completing a name as it is
 /// typed, it doesn't say when an unreadable issue is missing from it. Every
 /// `body` comes empty.
-pub async fn search_issues(tracker: &TrackerLink, uid: &Uid, q: &str, limit: usize) -> Result<Vec<IssueSummary>> {
-    let mut url = endpoint(tracker, uid, &["issues"])?;
+pub async fn search_issues(
+    tracker: &TrackerLink,
+    uid: &Uid,
+    viewer: &Viewer,
+    q: &str,
+    limit: usize,
+) -> Result<Vec<IssueSummary>> {
+    let mut url = endpoint(tracker, uid, viewer, &["issues"])?;
     url.query_pairs_mut()
         .append_pair("q", q)
         .append_pair("limit", &limit.to_string())
@@ -221,8 +240,13 @@ pub async fn search_issues(tracker: &TrackerLink, uid: &Uid, q: &str, limit: usi
 /// One page of the issues `request` matches, with the counts and pins
 /// that go around it. A tracker without the route is an error, never an
 /// empty page.
-pub async fn issue_view(tracker: &TrackerLink, uid: &Uid, request: &IssueViewRequest) -> Result<IssueViewPage> {
-    let mut url = endpoint(tracker, uid, &["issues", "view"])?;
+pub async fn issue_view(
+    tracker: &TrackerLink,
+    uid: &Uid,
+    viewer: &Viewer,
+    request: &IssueViewRequest,
+) -> Result<IssueViewPage> {
+    let mut url = endpoint(tracker, uid, viewer, &["issues", "view"])?;
     let view = serde_json::to_string(request).context("encoding the issue view request")?;
     url.query_pairs_mut().append_pair("view", &view);
     get_existing(tracker, url).await
@@ -233,13 +257,14 @@ pub async fn issue_view(tracker: &TrackerLink, uid: &Uid, request: &IssueViewReq
 pub async fn issues_by_number(
     tracker: &TrackerLink,
     uid: &Uid,
+    viewer: &Viewer,
     numbers: &[u64],
 ) -> Result<PartialListing<IssueSummary>> {
-    get_listing(tracker, numbered(tracker, uid, numbers)?).await
+    get_listing(tracker, numbered(tracker, uid, viewer, numbers)?).await
 }
 
-fn numbered(tracker: &TrackerLink, uid: &Uid, numbers: &[u64]) -> Result<Url> {
-    let mut url = endpoint(tracker, uid, &["issues"])?;
+fn numbered(tracker: &TrackerLink, uid: &Uid, viewer: &Viewer, numbers: &[u64]) -> Result<Url> {
+    let mut url = endpoint(tracker, uid, viewer, &["issues"])?;
     let joined = numbers.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
     url.query_pairs_mut().append_pair("numbers", &joined);
     Ok(url)
@@ -247,41 +272,63 @@ fn numbered(tracker: &TrackerLink, uid: &Uid, numbers: &[u64]) -> Result<Url> {
 
 /// Which of `numbers`, at most 200, are issues of the repo; a damaged one isn't
 /// counted among them.
-pub async fn existing_issues(tracker: &TrackerLink, uid: &Uid, numbers: &[u64]) -> Result<Vec<u64>> {
-    let mut url = numbered(tracker, uid, numbers)?;
+pub async fn existing_issues(tracker: &TrackerLink, uid: &Uid, viewer: &Viewer, numbers: &[u64]) -> Result<Vec<u64>> {
+    let mut url = numbered(tracker, uid, viewer, numbers)?;
     url.query_pairs_mut().append_pair("brief", "1");
     let found: Vec<IssueSummary> = get_existing(tracker, url).await?;
     Ok(found.into_iter().map(|issue| issue.number).collect())
 }
 
-/// Every workflow state id some issue on `uid` is in, open or closed.
+/// Every workflow state id some issue on `uid` is in, open or closed. Takes no
+/// viewer and names no issue: it decides whether a state can be deleted, which
+/// must count an issue whoever deletes it can't see.
 pub async fn issue_state_ids(tracker: &TrackerLink, uid: &Uid) -> Result<Vec<String>> {
-    get_existing(tracker, endpoint(tracker, uid, &["issues", "state-ids"])?).await
+    get_existing(tracker, repo_endpoint(tracker, uid, &["issues", "state-ids"])?).await
 }
 
-/// Every priority and kind id some issue on `uid` holds, open or closed.
+/// Every priority and kind id some issue on `uid` holds, open or closed, whoever
+/// asks, as [`issue_state_ids`].
 pub async fn issue_field_ids(tracker: &TrackerLink, uid: &Uid) -> Result<IssueFieldIdsInUse> {
-    get_existing(tracker, endpoint(tracker, uid, &["issues", "field-ids"])?).await
+    get_existing(tracker, repo_endpoint(tracker, uid, &["issues", "field-ids"])?).await
 }
 
-pub async fn get_issue(tracker: &TrackerLink, uid: &Uid, number: u64) -> Result<Option<IssueSummary>> {
-    get(tracker, endpoint(tracker, uid, &["issues", &number.to_string()])?).await
+pub async fn get_issue(tracker: &TrackerLink, uid: &Uid, viewer: &Viewer, number: u64) -> Result<Option<IssueSummary>> {
+    get(
+        tracker,
+        endpoint(tracker, uid, viewer, &["issues", &number.to_string()])?,
+    )
+    .await
 }
 
 /// `None` if `number` doesn't exist.
-pub async fn issue_relations(tracker: &TrackerLink, uid: &Uid, number: u64) -> Result<Option<IssueRelationsDto>> {
+pub async fn issue_relations(
+    tracker: &TrackerLink,
+    uid: &Uid,
+    viewer: &Viewer,
+    number: u64,
+) -> Result<Option<IssueRelationsDto>> {
     get(
         tracker,
-        endpoint(tracker, uid, &["issues", &number.to_string(), "relations"])?,
+        endpoint(tracker, uid, viewer, &["issues", &number.to_string(), "relations"])?,
     )
     .await
 }
 
 /// Issues of the repo mentioning merge request `number` as `!N`.
-pub async fn merge_request_mentions(tracker: &TrackerLink, uid: &Uid, number: u64) -> Result<MergeRequestMentionsDto> {
+pub async fn merge_request_mentions(
+    tracker: &TrackerLink,
+    uid: &Uid,
+    viewer: &Viewer,
+    number: u64,
+) -> Result<MergeRequestMentionsDto> {
     get_existing(
         tracker,
-        endpoint(tracker, uid, &["merge-requests", &number.to_string(), "mentions"])?,
+        endpoint(
+            tracker,
+            uid,
+            viewer,
+            &["merge-requests", &number.to_string(), "mentions"],
+        )?,
     )
     .await
 }
@@ -291,11 +338,12 @@ pub async fn merge_request_mentions(tracker: &TrackerLink, uid: &Uid, number: u6
 pub async fn merge_request_issues(
     tracker: &TrackerLink,
     uid: &Uid,
+    viewer: &Viewer,
     number: u64,
 ) -> Result<Option<MergeRequestIssuesDto>> {
     get(
         tracker,
-        endpoint(tracker, uid, &["merge-requests", &number.to_string(), "issues"])?,
+        endpoint(tracker, uid, viewer, &["merge-requests", &number.to_string(), "issues"])?,
     )
     .await
 }
@@ -305,12 +353,13 @@ pub async fn merge_request_issues(
 pub async fn edit_merge_request_issues(
     tracker: &TrackerLink,
     uid: &Uid,
+    viewer: &Viewer,
     number: u64,
     edit: &EditMergeRequestIssuesRequest,
 ) -> Result<MergeRequestIssuesDto> {
     post(
         tracker,
-        endpoint(tracker, uid, &["merge-requests", &number.to_string(), "issues"])?,
+        endpoint(tracker, uid, viewer, &["merge-requests", &number.to_string(), "issues"])?,
         edit,
     )
     .await
@@ -320,33 +369,51 @@ pub async fn edit_merge_request_issues(
 pub async fn linked_merge_requests(
     tracker: &TrackerLink,
     uid: &Uid,
+    viewer: &Viewer,
     number: u64,
 ) -> Result<Option<Vec<IssueMergeRequestDto>>> {
     get(
         tracker,
-        endpoint(tracker, uid, &["issues", &number.to_string(), "merge-requests"])?,
+        endpoint(tracker, uid, viewer, &["issues", &number.to_string(), "merge-requests"])?,
     )
     .await
 }
 
-pub async fn create_issue(tracker: &TrackerLink, uid: &Uid, req: &CreateIssueRequest) -> Result<IssueSummary> {
-    post(tracker, endpoint(tracker, uid, &["issues"])?, req).await
+pub async fn create_issue(
+    tracker: &TrackerLink,
+    uid: &Uid,
+    viewer: &Viewer,
+    req: &CreateIssueRequest,
+) -> Result<IssueSummary> {
+    post(tracker, endpoint(tracker, uid, viewer, &["issues"])?, req).await
 }
 
-pub async fn edit_issue(tracker: &TrackerLink, uid: &Uid, number: u64, req: &EditIssueRequest) -> Result<bool> {
+pub async fn edit_issue(
+    tracker: &TrackerLink,
+    uid: &Uid,
+    viewer: &Viewer,
+    number: u64,
+    req: &EditIssueRequest,
+) -> Result<bool> {
     post(
         tracker,
-        endpoint(tracker, uid, &["issues", &number.to_string(), "edit"])?,
+        endpoint(tracker, uid, viewer, &["issues", &number.to_string(), "edit"])?,
         req,
     )
     .await
 }
 
 /// `Ok(false)` if the issue changed under the write and nothing was written.
-pub async fn change_issue(tracker: &TrackerLink, uid: &Uid, number: u64, change: &IssueChangeRequest) -> Result<bool> {
+pub async fn change_issue(
+    tracker: &TrackerLink,
+    uid: &Uid,
+    viewer: &Viewer,
+    number: u64,
+    change: &IssueChangeRequest,
+) -> Result<bool> {
     post(
         tracker,
-        endpoint(tracker, uid, &["issues", &number.to_string(), "change"])?,
+        endpoint(tracker, uid, viewer, &["issues", &number.to_string(), "change"])?,
         change,
     )
     .await
@@ -355,22 +422,28 @@ pub async fn change_issue(tracker: &TrackerLink, uid: &Uid, number: u64, change:
 pub async fn edit_issue_relations(
     tracker: &TrackerLink,
     uid: &Uid,
+    viewer: &Viewer,
     number: u64,
     edit: &EditIssueRelationsRequest,
 ) -> Result<bool> {
     post(
         tracker,
-        endpoint(tracker, uid, &["issues", &number.to_string(), "relations"])?,
+        endpoint(tracker, uid, viewer, &["issues", &number.to_string(), "relations"])?,
         edit,
     )
     .await
 }
 
 /// `None` if `number` doesn't exist.
-pub async fn related_issues(tracker: &TrackerLink, uid: &Uid, number: u64) -> Result<Option<RelatedIssuesDto>> {
+pub async fn related_issues(
+    tracker: &TrackerLink,
+    uid: &Uid,
+    viewer: &Viewer,
+    number: u64,
+) -> Result<Option<RelatedIssuesDto>> {
     get(
         tracker,
-        endpoint(tracker, uid, &["issues", &number.to_string(), "related"])?,
+        endpoint(tracker, uid, viewer, &["issues", &number.to_string(), "related"])?,
     )
     .await
 }
@@ -379,21 +452,22 @@ pub async fn related_issues(tracker: &TrackerLink, uid: &Uid, number: u64) -> Re
 pub async fn edit_related_issues(
     tracker: &TrackerLink,
     uid: &Uid,
+    viewer: &Viewer,
     number: u64,
     edit: &EditRelatedIssuesRequest,
 ) -> Result<RelatedIssuesDto> {
     post(
         tracker,
-        endpoint(tracker, uid, &["issues", &number.to_string(), "related"])?,
+        endpoint(tracker, uid, viewer, &["issues", &number.to_string(), "related"])?,
         edit,
     )
     .await
 }
 
-pub async fn close_issue(tracker: &TrackerLink, uid: &Uid, number: u64, actor: &str) -> Result<bool> {
+pub async fn close_issue(tracker: &TrackerLink, uid: &Uid, viewer: &Viewer, number: u64, actor: &str) -> Result<bool> {
     post(
         tracker,
-        endpoint(tracker, uid, &["issues", &number.to_string(), "close"])?,
+        endpoint(tracker, uid, viewer, &["issues", &number.to_string(), "close"])?,
         &CloseIssueRequest {
             actor: actor.to_string(),
         },
@@ -401,10 +475,10 @@ pub async fn close_issue(tracker: &TrackerLink, uid: &Uid, number: u64, actor: &
     .await
 }
 
-pub async fn reopen_issue(tracker: &TrackerLink, uid: &Uid, number: u64, actor: &str) -> Result<bool> {
+pub async fn reopen_issue(tracker: &TrackerLink, uid: &Uid, viewer: &Viewer, number: u64, actor: &str) -> Result<bool> {
     post(
         tracker,
-        endpoint(tracker, uid, &["issues", &number.to_string(), "reopen"])?,
+        endpoint(tracker, uid, viewer, &["issues", &number.to_string(), "reopen"])?,
         &ReopenIssueRequest {
             actor: actor.to_string(),
         },
@@ -412,10 +486,17 @@ pub async fn reopen_issue(tracker: &TrackerLink, uid: &Uid, number: u64, actor: 
     .await
 }
 
-pub async fn transition_issue(tracker: &TrackerLink, uid: &Uid, number: u64, actor: &str, state: &str) -> Result<bool> {
+pub async fn transition_issue(
+    tracker: &TrackerLink,
+    uid: &Uid,
+    viewer: &Viewer,
+    number: u64,
+    actor: &str,
+    state: &str,
+) -> Result<bool> {
     post(
         tracker,
-        endpoint(tracker, uid, &["issues", &number.to_string(), "transition"])?,
+        endpoint(tracker, uid, viewer, &["issues", &number.to_string(), "transition"])?,
         &TransitionIssueRequest {
             actor: actor.to_string(),
             state: state.to_string(),
@@ -426,10 +507,16 @@ pub async fn transition_issue(tracker: &TrackerLink, uid: &Uid, number: u64, act
 
 /// Locks, unlocks, pins or unpins `number`. `Ok(false)` means the issue
 /// changed under the write and nothing was written.
-pub async fn set_issue_flag(tracker: &TrackerLink, uid: &Uid, number: u64, req: &IssueFlagRequest) -> Result<bool> {
+pub async fn set_issue_flag(
+    tracker: &TrackerLink,
+    uid: &Uid,
+    viewer: &Viewer,
+    number: u64,
+    req: &IssueFlagRequest,
+) -> Result<bool> {
     post(
         tracker,
-        endpoint(tracker, uid, &["issues", &number.to_string(), "flag"])?,
+        endpoint(tracker, uid, viewer, &["issues", &number.to_string(), "flag"])?,
         req,
     )
     .await
@@ -438,11 +525,12 @@ pub async fn set_issue_flag(tracker: &TrackerLink, uid: &Uid, number: u64, req: 
 pub async fn list_issue_comments(
     tracker: &TrackerLink,
     uid: &Uid,
+    viewer: &Viewer,
     number: u64,
 ) -> Result<PartialListing<IssueCommentDto>> {
     get_listing(
         tracker,
-        endpoint(tracker, uid, &["issues", &number.to_string(), "comments"])?,
+        endpoint(tracker, uid, viewer, &["issues", &number.to_string(), "comments"])?,
     )
     .await
 }
@@ -450,10 +538,15 @@ pub async fn list_issue_comments(
 /// Oldest first, capped by the tracker; [`IssueEventsDto::partial`] says
 /// older ones were left out and [`IssueEventsDto::unreadable`] how many
 /// damaged ones were.
-pub async fn list_issue_events(tracker: &TrackerLink, uid: &Uid, number: u64) -> Result<IssueEventsDto> {
+pub async fn list_issue_events(
+    tracker: &TrackerLink,
+    uid: &Uid,
+    viewer: &Viewer,
+    number: u64,
+) -> Result<IssueEventsDto> {
     get_existing(
         tracker,
-        endpoint(tracker, uid, &["issues", &number.to_string(), "events"])?,
+        endpoint(tracker, uid, viewer, &["issues", &number.to_string(), "events"])?,
     )
     .await
 }
@@ -464,6 +557,7 @@ pub async fn list_issue_events(tracker: &TrackerLink, uid: &Uid, number: u64) ->
 pub async fn add_issue_comment(
     tracker: &TrackerLink,
     uid: &Uid,
+    viewer: &Viewer,
     number: u64,
     actor: &str,
     body: &str,
@@ -471,7 +565,7 @@ pub async fn add_issue_comment(
 ) -> Result<IssueCommentDto> {
     post(
         tracker,
-        endpoint(tracker, uid, &["issues", &number.to_string(), "comments"])?,
+        endpoint(tracker, uid, viewer, &["issues", &number.to_string(), "comments"])?,
         &AddIssueCommentRequest {
             actor: actor.to_string(),
             body: body.to_string(),
@@ -484,6 +578,7 @@ pub async fn add_issue_comment(
 pub async fn edit_issue_comment(
     tracker: &TrackerLink,
     uid: &Uid,
+    viewer: &Viewer,
     number: u64,
     comment_id: &str,
     req: &EditIssueCommentRequest,
@@ -493,6 +588,7 @@ pub async fn edit_issue_comment(
         endpoint(
             tracker,
             uid,
+            viewer,
             &["issues", &number.to_string(), "comments", comment_id, "edit"],
         )?,
         req,
@@ -503,6 +599,7 @@ pub async fn edit_issue_comment(
 pub async fn delete_issue_comment(
     tracker: &TrackerLink,
     uid: &Uid,
+    viewer: &Viewer,
     number: u64,
     comment_id: &str,
     actor: &str,
@@ -513,6 +610,7 @@ pub async fn delete_issue_comment(
         endpoint(
             tracker,
             uid,
+            viewer,
             &["issues", &number.to_string(), "comments", comment_id, "delete"],
         )?,
         &DeleteIssueCommentRequest {
@@ -525,14 +623,14 @@ pub async fn delete_issue_comment(
 
 // ---- board ----
 
-pub async fn get_board(tracker: &TrackerLink, uid: &Uid) -> Result<BoardStateDto> {
-    get_existing(tracker, endpoint(tracker, uid, &["board"])?).await
+pub async fn get_board(tracker: &TrackerLink, uid: &Uid, viewer: &Viewer) -> Result<BoardStateDto> {
+    get_existing(tracker, endpoint(tracker, uid, viewer, &["board"])?).await
 }
 
-pub async fn add_board_column(tracker: &TrackerLink, uid: &Uid, name: &str) -> Result<bool> {
+pub async fn add_board_column(tracker: &TrackerLink, uid: &Uid, viewer: &Viewer, name: &str) -> Result<bool> {
     post(
         tracker,
-        endpoint(tracker, uid, &["board", "columns"])?,
+        endpoint(tracker, uid, viewer, &["board", "columns"])?,
         &AddBoardColumnRequest { name: name.to_string() },
     )
     .await
@@ -542,21 +640,33 @@ pub async fn add_board_column(tracker: &TrackerLink, uid: &Uid, name: &str) -> R
 pub async fn replace_board_columns(
     tracker: &TrackerLink,
     uid: &Uid,
+    viewer: &Viewer,
     expected: Vec<BoardColumnFields>,
     columns: Vec<PlacedBoardColumn>,
 ) -> Result<bool> {
     post(
         tracker,
-        endpoint(tracker, uid, &["board", "columns", "replace"])?,
+        endpoint(tracker, uid, viewer, &["board", "columns", "replace"])?,
         &ReplaceBoardColumnsRequest { expected, columns },
     )
     .await
 }
 
-pub async fn rename_board_column(tracker: &TrackerLink, uid: &Uid, column_index: usize, name: &str) -> Result<bool> {
+pub async fn rename_board_column(
+    tracker: &TrackerLink,
+    uid: &Uid,
+    viewer: &Viewer,
+    column_index: usize,
+    name: &str,
+) -> Result<bool> {
     post(
         tracker,
-        endpoint(tracker, uid, &["board", "columns", &column_index.to_string(), "rename"])?,
+        endpoint(
+            tracker,
+            uid,
+            viewer,
+            &["board", "columns", &column_index.to_string(), "rename"],
+        )?,
         &RenameBoardColumnRequest { name: name.to_string() },
     )
     .await
@@ -565,6 +675,7 @@ pub async fn rename_board_column(tracker: &TrackerLink, uid: &Uid, column_index:
 pub async fn reorder_board_column(
     tracker: &TrackerLink,
     uid: &Uid,
+    viewer: &Viewer,
     column_index: usize,
     direction: ReorderDirection,
 ) -> Result<bool> {
@@ -573,6 +684,7 @@ pub async fn reorder_board_column(
         endpoint(
             tracker,
             uid,
+            viewer,
             &["board", "columns", &column_index.to_string(), "reorder"],
         )?,
         &direction,
@@ -583,6 +695,7 @@ pub async fn reorder_board_column(
 pub async fn set_board_column_settings(
     tracker: &TrackerLink,
     uid: &Uid,
+    viewer: &Viewer,
     column_index: usize,
     bound_state: Option<&str>,
     wip_limit: Option<u32>,
@@ -592,6 +705,7 @@ pub async fn set_board_column_settings(
         endpoint(
             tracker,
             uid,
+            viewer,
             &["board", "columns", &column_index.to_string(), "settings"],
         )?,
         &BoardColumnSettingsRequest {
@@ -602,10 +716,20 @@ pub async fn set_board_column_settings(
     .await
 }
 
-pub async fn remove_board_column(tracker: &TrackerLink, uid: &Uid, column_index: usize) -> Result<bool> {
+pub async fn remove_board_column(
+    tracker: &TrackerLink,
+    uid: &Uid,
+    viewer: &Viewer,
+    column_index: usize,
+) -> Result<bool> {
     post(
         tracker,
-        endpoint(tracker, uid, &["board", "columns", &column_index.to_string(), "remove"])?,
+        endpoint(
+            tracker,
+            uid,
+            viewer,
+            &["board", "columns", &column_index.to_string(), "remove"],
+        )?,
         &(),
     )
     .await
@@ -614,13 +738,19 @@ pub async fn remove_board_column(tracker: &TrackerLink, uid: &Uid, column_index:
 pub async fn add_board_card(
     tracker: &TrackerLink,
     uid: &Uid,
+    viewer: &Viewer,
     column_index: usize,
     actor: &str,
     card: CardRefDto,
 ) -> Result<MoveBoardCardResponse> {
     post(
         tracker,
-        endpoint(tracker, uid, &["board", "columns", &column_index.to_string(), "cards"])?,
+        endpoint(
+            tracker,
+            uid,
+            viewer,
+            &["board", "columns", &column_index.to_string(), "cards"],
+        )?,
         &AddBoardCardRequest {
             actor: actor.to_string(),
             card,
@@ -632,6 +762,7 @@ pub async fn add_board_card(
 pub async fn move_board_card(
     tracker: &TrackerLink,
     uid: &Uid,
+    viewer: &Viewer,
     card_id: u64,
     actor: &str,
     to_column_index: usize,
@@ -639,7 +770,7 @@ pub async fn move_board_card(
 ) -> Result<MoveBoardCardResponse> {
     post(
         tracker,
-        endpoint(tracker, uid, &["board", "cards", &card_id.to_string(), "move"])?,
+        endpoint(tracker, uid, viewer, &["board", "cards", &card_id.to_string(), "move"])?,
         &MoveBoardCardRequest {
             actor: actor.to_string(),
             to_column_index,
@@ -652,21 +783,32 @@ pub async fn move_board_card(
 pub async fn reorder_board_card(
     tracker: &TrackerLink,
     uid: &Uid,
+    viewer: &Viewer,
     card_id: u64,
     direction: ReorderDirection,
 ) -> Result<bool> {
     post(
         tracker,
-        endpoint(tracker, uid, &["board", "cards", &card_id.to_string(), "reorder"])?,
+        endpoint(
+            tracker,
+            uid,
+            viewer,
+            &["board", "cards", &card_id.to_string(), "reorder"],
+        )?,
         &direction,
     )
     .await
 }
 
-pub async fn remove_board_card(tracker: &TrackerLink, uid: &Uid, card_id: u64) -> Result<bool> {
+pub async fn remove_board_card(tracker: &TrackerLink, uid: &Uid, viewer: &Viewer, card_id: u64) -> Result<bool> {
     post(
         tracker,
-        endpoint(tracker, uid, &["board", "cards", &card_id.to_string(), "remove"])?,
+        endpoint(
+            tracker,
+            uid,
+            viewer,
+            &["board", "cards", &card_id.to_string(), "remove"],
+        )?,
         &(),
     )
     .await
@@ -674,8 +816,12 @@ pub async fn remove_board_card(tracker: &TrackerLink, uid: &Uid, card_id: u64) -
 
 // ---- milestones ----
 
-pub async fn list_milestones(tracker: &TrackerLink, uid: &Uid) -> Result<PartialListing<MilestoneSummaryDto>> {
-    get_listing(tracker, endpoint(tracker, uid, &["milestones"])?).await
+pub async fn list_milestones(
+    tracker: &TrackerLink,
+    uid: &Uid,
+    viewer: &Viewer,
+) -> Result<PartialListing<MilestoneSummaryDto>> {
+    get_listing(tracker, endpoint(tracker, uid, viewer, &["milestones"])?).await
 }
 
 /// [`list_milestones`] with the stored issue counters recomputed from the
@@ -684,19 +830,30 @@ pub async fn list_milestones(tracker: &TrackerLink, uid: &Uid) -> Result<Partial
 pub async fn list_milestones_reconciled(
     tracker: &TrackerLink,
     uid: &Uid,
+    viewer: &Viewer,
 ) -> Result<PartialListing<MilestoneSummaryDto>> {
-    let mut url = endpoint(tracker, uid, &["milestones"])?;
+    let mut url = endpoint(tracker, uid, viewer, &["milestones"])?;
     url.query_pairs_mut().append_pair("reconcile", "1");
     get_listing(tracker, url).await
 }
 
-pub async fn get_milestone(tracker: &TrackerLink, uid: &Uid, number: u64) -> Result<Option<MilestoneSummaryDto>> {
-    get(tracker, endpoint(tracker, uid, &["milestones", &number.to_string()])?).await
+pub async fn get_milestone(
+    tracker: &TrackerLink,
+    uid: &Uid,
+    viewer: &Viewer,
+    number: u64,
+) -> Result<Option<MilestoneSummaryDto>> {
+    get(
+        tracker,
+        endpoint(tracker, uid, viewer, &["milestones", &number.to_string()])?,
+    )
+    .await
 }
 
 pub async fn create_milestone(
     tracker: &TrackerLink,
     uid: &Uid,
+    viewer: &Viewer,
     title: &str,
     description: &str,
     due_date: &str,
@@ -704,7 +861,7 @@ pub async fn create_milestone(
 ) -> Result<MilestoneSummaryDto> {
     post(
         tracker,
-        endpoint(tracker, uid, &["milestones"])?,
+        endpoint(tracker, uid, viewer, &["milestones"])?,
         &CreateMilestoneRequest {
             title: title.to_string(),
             description: description.to_string(),
@@ -715,28 +872,34 @@ pub async fn create_milestone(
     .await
 }
 
-pub async fn edit_milestone(tracker: &TrackerLink, uid: &Uid, number: u64, req: &EditMilestoneRequest) -> Result<bool> {
+pub async fn edit_milestone(
+    tracker: &TrackerLink,
+    uid: &Uid,
+    viewer: &Viewer,
+    number: u64,
+    req: &EditMilestoneRequest,
+) -> Result<bool> {
     post(
         tracker,
-        endpoint(tracker, uid, &["milestones", &number.to_string(), "edit"])?,
+        endpoint(tracker, uid, viewer, &["milestones", &number.to_string(), "edit"])?,
         req,
     )
     .await
 }
 
-pub async fn close_milestone(tracker: &TrackerLink, uid: &Uid, number: u64) -> Result<bool> {
+pub async fn close_milestone(tracker: &TrackerLink, uid: &Uid, viewer: &Viewer, number: u64) -> Result<bool> {
     post(
         tracker,
-        endpoint(tracker, uid, &["milestones", &number.to_string(), "close"])?,
+        endpoint(tracker, uid, viewer, &["milestones", &number.to_string(), "close"])?,
         &(),
     )
     .await
 }
 
-pub async fn reopen_milestone(tracker: &TrackerLink, uid: &Uid, number: u64) -> Result<bool> {
+pub async fn reopen_milestone(tracker: &TrackerLink, uid: &Uid, viewer: &Viewer, number: u64) -> Result<bool> {
     post(
         tracker,
-        endpoint(tracker, uid, &["milestones", &number.to_string(), "reopen"])?,
+        endpoint(tracker, uid, viewer, &["milestones", &number.to_string(), "reopen"])?,
         &(),
     )
     .await

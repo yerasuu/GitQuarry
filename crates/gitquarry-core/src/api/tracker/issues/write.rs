@@ -205,7 +205,7 @@ pub(super) async fn create_issue(
         return Ok(Json(gate.issue(headers, preview)).into_response());
     }
     let repo_uid = &gate.target.resolved.uid;
-    let issue = tracker_client::create_issue(gate.link, repo_uid, &req)
+    let issue = tracker_client::create_issue(gate.link, repo_uid, &gate.viewer, &req)
         .await
         .map_err(|e| tracker_error(&e))?;
     let number = issue.number;
@@ -336,7 +336,7 @@ pub(super) async fn edit_issue(
             .map(|parent| parent.map_or(ParentChange::Clear, ParentChange::Set)),
         expected_version: sent.or(read),
     };
-    let written = tracker_client::edit_issue(gate.link, &gate.target.resolved.uid, number, &req)
+    let written = tracker_client::edit_issue(gate.link, &gate.target.resolved.uid, &gate.viewer, number, &req)
         .await
         .map_err(|e| tracker_error(&e))?;
     if !written {
@@ -413,11 +413,11 @@ pub(super) async fn change_status(
     let repo_uid = &gate.target.resolved.uid;
     let (written, action) = match status {
         IssueStatus::Closed => (
-            tracker_client::close_issue(gate.link, repo_uid, number, actor).await,
+            tracker_client::close_issue(gate.link, repo_uid, &gate.viewer, number, actor).await,
             "issue.close",
         ),
         IssueStatus::Open => (
-            tracker_client::reopen_issue(gate.link, repo_uid, number, actor).await,
+            tracker_client::reopen_issue(gate.link, repo_uid, &gate.viewer, number, actor).await,
             "issue.reopen",
         ),
     };

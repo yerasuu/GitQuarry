@@ -11,6 +11,7 @@ use gitquarry_tracker::domain::issue::{self, FlagChange, IssueFlag, RelationsEdi
 use gitquarry_tracker::state::{TrackerState, TrackerTarget};
 use gitquarry_tracker::storage::issue_events::IssueEventKind;
 use gitquarry_tracker::storage::issues::IssueMeta;
+use gitquarry_wire::tracker::Viewer;
 use s3db::Cas;
 
 async fn opened_by(state: &TrackerState, target: &TrackerTarget, author: &str) -> u64 {
@@ -37,11 +38,14 @@ async fn link(
 }
 
 async fn stored(state: &TrackerState, target: &TrackerTarget, number: u64) -> IssueMeta {
-    issue::get(state, target, number).await.unwrap().unwrap()
+    issue::get_unfiltered(state, target, number).await.unwrap().unwrap()
 }
 
 async fn timeline(state: &TrackerState, target: &TrackerTarget, number: u64) -> Vec<(Option<String>, IssueEventKind)> {
-    let listed = events::list(state, target, number).await.unwrap().events;
+    let listed = events::list(state, target, &Viewer::public(), number)
+        .await
+        .unwrap()
+        .events;
     listed
         .into_iter()
         .map(|(_id, event)| (event.actor, event.kind))

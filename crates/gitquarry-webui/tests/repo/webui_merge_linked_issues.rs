@@ -12,6 +12,7 @@ use gitquarry_core::storage::merge_requests::MergeStrategy;
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::{Page, Session, TrackerFixture, git, tracker_fixture};
 use gitquarry_tracker::domain::issue;
+use gitquarry_wire::tracker::Viewer;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -88,7 +89,7 @@ impl Lab {
 
     /// Number and whether it closes, of each issue of the merge request.
     async fn stored(&self) -> Vec<(u64, bool)> {
-        let found = issue::merge_request_issues(&self.f.tracker, &self.f.target, 1)
+        let found = issue::merge_request_issues(&self.f.tracker, &self.f.target, &Viewer::public(), 1)
             .await
             .unwrap()
             .unwrap();

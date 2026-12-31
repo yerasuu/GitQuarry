@@ -12,7 +12,11 @@ pub(super) async fn handler_issue_events(
         Ok(t) => t,
         Err(resp) => return *resp,
     };
-    match issue::events::list(&state, &target, number).await {
+    let viewer = match viewer_from(&params) {
+        Ok(viewer) => viewer,
+        Err(resp) => return *resp,
+    };
+    match issue::events::list(&state, &target, &viewer, number).await {
         Ok(listed) => Json(IssueEventsDto {
             events: listed
                 .events

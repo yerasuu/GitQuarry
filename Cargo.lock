@@ -1978,6 +1978,7 @@ dependencies = [
  "gitquarry-i18n",
  "gitquarry-test-support",
  "gitquarry-webui",
+ "gitquarry-wire",
  "keyring",
  "keyring-core",
  "rand 0.10.5",

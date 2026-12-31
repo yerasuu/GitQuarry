@@ -64,7 +64,8 @@ pub async fn set_flag(
     if !change.is_moderator {
         bail!(DomainError::Forbidden(i18n::issue_moderation_forbidden(locale)));
     }
-    let (issue, etag) = issues::get_issue(state.backend.as_ref(), &state.cipher, &target.uid, number).await?;
+    let (issue, etag) =
+        issues::get_issue_unfiltered(state.backend.as_ref(), &state.cipher, &target.uid, number).await?;
     let Some(mut issue) = issue else {
         bail!(DomainError::NotFound(i18n::issue_not_found(locale, number)));
     };
@@ -78,7 +79,7 @@ pub async fn set_flag(
     }
     *current = change.enabled;
     if change.flag == IssueFlag::Pinned && change.enabled {
-        let pinned: Vec<u64> = issues::list_issues(&state.backend, &state.cipher, &target.uid)
+        let pinned: Vec<u64> = issues::list_issues_unfiltered(&state.backend, &state.cipher, &target.uid)
             .await?
             .into_iter()
             .filter(|other| other.pinned && other.number != number)

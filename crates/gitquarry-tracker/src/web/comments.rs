@@ -12,7 +12,11 @@ pub(super) async fn handler_issue_comments_list(
         Ok(t) => t,
         Err(resp) => return *resp,
     };
-    match issue::list_readable_comments(&state, &target, number).await {
+    let viewer = match viewer_from(&params) {
+        Ok(viewer) => viewer,
+        Err(resp) => return *resp,
+    };
+    match issue::list_readable_comments(&state, &target, &viewer, number).await {
         Ok(listed) => {
             let comments: Vec<_> = listed
                 .items

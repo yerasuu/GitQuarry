@@ -51,7 +51,11 @@ async fn toggle(app: &axum::Router, session: &Session, number: u64, index: usize
 }
 
 async fn stored_body(f: &TrackerFixture, number: u64) -> String {
-    issue::get(&f.tracker, &f.target, number).await.unwrap().unwrap().body
+    issue::get_unfiltered(&f.tracker, &f.target, number)
+        .await
+        .unwrap()
+        .unwrap()
+        .body
 }
 
 #[tokio::test]

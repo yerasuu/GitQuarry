@@ -1,0 +1,58 @@
+//! Who an answer of tracker's is for. Core decides it for every request it
+//! forwards and tracker leaves out what they may not see, so no page or
+//! endpoint filters on its own.
+
+use crate::Uid;
+use serde::{Deserialize, Serialize};
+
+/// The query parameter that carries a [`Viewer`], as JSON, on every loopback
+/// call about a repo's issues.
+pub const VIEWER_PARAM: &str = "viewer";
+
+/// What the one asking may see of a repo beyond what is public in it. That
+/// they may read the repo at all is checked by core before it asks.
+///
+/// Every way of leaving something out narrows it: a field missing on the wire
+/// grants nothing, and neither does a grant that names no account. A request
+/// without a viewer is [`Self::public`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Viewer {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    uid: Option<Uid>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    sees_confidential: bool,
+}
+
+impl Viewer {
+    /// Someone who sees only what anybody who can read the repo does.
+    pub fn public() -> Self {
+        Viewer {
+            uid: None,
+            sees_confidential: false,
+        }
+    }
+
+    /// The account `uid`: by uid because a username can pass to somebody else.
+    /// `sees_confidential` must hold only for `Developer` or above on the repo,
+    /// and for a token only if it was granted that itself. An account without a
+    /// uid is [`Self::public`], as nothing could tell it from another one.
+    pub fn account(uid: Uid, sees_confidential: bool) -> Self {
+        if uid.is_empty() {
+            return Self::public();
+        }
+        Viewer {
+            uid: Some(uid),
+            sees_confidential,
+        }
+    }
+
+    pub fn uid(&self) -> Option<&Uid> {
+        self.uid.as_ref()
+    }
+
+    /// Whether they see every confidential issue of the repo, not only those
+    /// they take part in.
+    pub fn sees_confidential(&self) -> bool {
+        self.uid.is_some() && self.sees_confidential
+    }
+}

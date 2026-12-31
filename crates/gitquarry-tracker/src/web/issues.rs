@@ -35,6 +35,10 @@ pub(super) async fn handler_issue_list(
         Ok(t) => t,
         Err(resp) => return *resp,
     };
+    let viewer = match viewer_from(&params) {
+        Ok(viewer) => viewer,
+        Err(resp) => return *resp,
+    };
     let status_filter = params.get("status").and_then(|s| match s.as_str() {
         "open" => Some(IssueStatus::Open),
         "closed" => Some(IssueStatus::Closed),
@@ -69,7 +73,7 @@ pub(super) async fn handler_issue_list(
         summary
     };
     let listed = match numbers {
-        Some(numbers) => issue::get_many(&state, &target, &numbers).await.map(|found| {
+        Some(numbers) => issue::get_many(&state, &target, &viewer, &numbers).await.map(|found| {
             let issues = found
                 .issues
                 .into_iter()
@@ -81,8 +85,7 @@ pub(super) async fn handler_issue_list(
         }),
         None => listings.issues(&state, &target).await.map(|listing| {
             let issues = listing
-                .issues
-                .iter()
+                .visible_to(&viewer)
                 .filter(|issue| wanted(issue))
                 .take(limit)
                 .map(|issue| summary(issue.clone()))
@@ -133,11 +136,15 @@ pub(super) async fn handler_issue_get(
         Ok(t) => t,
         Err(resp) => return *resp,
     };
+    let viewer = match viewer_from(&params) {
+        Ok(viewer) => viewer,
+        Err(resp) => return *resp,
+    };
     let states = match issue::workflow_states(&state, &target).await {
         Ok(states) => states,
         Err(e) => return error_response(e),
     };
-    match issue::get_versioned(&state, &target, number).await {
+    match issue::get_versioned(&state, &target, &viewer, number).await {
         Ok(Some((issue, version))) => Json(IssueSummary {
             version,
             ..issue_summary(issue, &states)
@@ -263,7 +270,11 @@ pub(super) async fn handler_issue_relations(
         Ok(t) => t,
         Err(resp) => return *resp,
     };
-    match issue::relations(&state, &target, number).await {
+    let viewer = match viewer_from(&params) {
+        Ok(viewer) => viewer,
+        Err(resp) => return *resp,
+    };
+    match issue::relations(&state, &target, &viewer, number).await {
         Ok(Some(relations)) => Json(IssueRelationsDto {
             ancestors: relations.ancestors.into_iter().map(issue_ref_dto).collect(),
             children: issue_refs_dto(relations.children),
@@ -289,7 +300,11 @@ pub(super) async fn handler_merge_request_mentions(
         Ok(t) => t,
         Err(resp) => return *resp,
     };
-    match issue::merge_request_mentions(&state, &target, number).await {
+    let viewer = match viewer_from(&params) {
+        Ok(viewer) => viewer,
+        Err(resp) => return *resp,
+    };
+    match issue::merge_request_mentions(&state, &target, &viewer, number).await {
         Ok(mentions) => Json(MergeRequestMentionsDto {
             mentioned_in: issue_refs_dto(mentions.mentioned_in),
             unreadable: mentions.unreadable,
@@ -308,7 +323,11 @@ pub(super) async fn handler_merge_request_issues(
         Ok(t) => t,
         Err(resp) => return *resp,
     };
-    match issue::merge_request_issues(&state, &target, number).await {
+    let viewer = match viewer_from(&params) {
+        Ok(viewer) => viewer,
+        Err(resp) => return *resp,
+    };
+    match issue::merge_request_issues(&state, &target, &viewer, number).await {
         Ok(Some(linked)) => Json(merge_request_issues_dto(linked)).into_response(),
         Ok(None) => json_error(StatusCode::NOT_FOUND, "no such merge request"),
         Err(e) => error_response(e),
@@ -325,6 +344,10 @@ pub(super) async fn handler_merge_request_edit_issues(
         Ok(t) => t,
         Err(resp) => return *resp,
     };
+    let viewer = match viewer_from(&params) {
+        Ok(viewer) => viewer,
+        Err(resp) => return *resp,
+    };
     let actor = match actor_from(&req.actor) {
         Ok(actor) => actor,
         Err(resp) => return *resp,
@@ -335,7 +358,7 @@ pub(super) async fn handler_merge_request_edit_issues(
         remove: &req.remove,
         dry_run: req.dry_run,
     };
-    match issue::edit_merge_request_issues(&state, &target, number, edit, API_LOCALE).await {
+    match issue::edit_merge_request_issues(&state, &target, &viewer, number, edit, API_LOCALE).await {
         Ok(linked) => Json(merge_request_issues_dto(linked)).into_response(),
         Err(e) => error_response(e),
     }
@@ -350,7 +373,11 @@ pub(super) async fn handler_issue_merge_requests(
         Ok(t) => t,
         Err(resp) => return *resp,
     };
-    match issue::linked_merge_requests(&state, &target, number).await {
+    let viewer = match viewer_from(&params) {
+        Ok(viewer) => viewer,
+        Err(resp) => return *resp,
+    };
+    match issue::linked_merge_requests(&state, &target, &viewer, number).await {
         Ok(Some(linked)) => Json(linked).into_response(),
         Ok(None) => json_error(StatusCode::NOT_FOUND, "no such issue"),
         Err(e) => error_response(e),
@@ -401,7 +428,11 @@ pub(super) async fn handler_issue_related(
         Ok(t) => t,
         Err(resp) => return *resp,
     };
-    match issue::related(&state, &target, number).await {
+    let viewer = match viewer_from(&params) {
+        Ok(viewer) => viewer,
+        Err(resp) => return *resp,
+    };
+    match issue::related(&state, &target, &viewer, number).await {
         Ok(Some(related)) => Json(related_dto(related)).into_response(),
         Ok(None) => json_error(StatusCode::NOT_FOUND, "no such issue"),
         Err(e) => error_response(e),
@@ -418,6 +449,10 @@ pub(super) async fn handler_issue_edit_related(
         Ok(t) => t,
         Err(resp) => return *resp,
     };
+    let viewer = match viewer_from(&params) {
+        Ok(viewer) => viewer,
+        Err(resp) => return *resp,
+    };
     let actor = match actor_from(&req.actor) {
         Ok(actor) => actor,
         Err(resp) => return *resp,
@@ -429,7 +464,7 @@ pub(super) async fn handler_issue_edit_related(
         remove: &req.remove,
         dry_run: req.dry_run,
     };
-    match issue::edit_related(&state, &target, number, edit, API_LOCALE).await {
+    match issue::edit_related(&state, &target, &viewer, number, edit, API_LOCALE).await {
         Ok(related) => Json(related_dto(related)).into_response(),
         Err(e) => error_response(e),
     }

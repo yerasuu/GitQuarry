@@ -8,7 +8,7 @@ use gitquarry_core::domain::merge_request::{self as mrs, ClosingBranches};
 use gitquarry_core::storage::merge_requests::{MergeRequestMeta, MrStatus};
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::{issues as t, merges as merges_t};
-use gitquarry_wire::tracker::{CloseReasonDto, IssueSummary};
+use gitquarry_wire::tracker::{CloseReasonDto, IssueSummary, Viewer};
 use gitquarry_wire::without_contents;
 use maud::{Html, html};
 
@@ -18,11 +18,12 @@ pub(super) async fn render(
     ctx: &AppContext,
     tracker: &TrackerLink,
     target: &ResolvedRepo,
+    viewer: &Viewer,
     issue: &IssueSummary,
     repo_name: &str,
     locale: Locale,
 ) -> Html {
-    section(ctx, tracker, target, issue, repo_name, locale)
+    section(ctx, tracker, target, viewer, issue, repo_name, locale)
         .await
         .unwrap_or_else(|e| {
             tracing::warn!(target: "gitquarry_webui::webui::repo::issues", repo = %repo_name, issue = issue.number,
@@ -35,11 +36,12 @@ async fn section(
     ctx: &AppContext,
     tracker: &TrackerLink,
     target: &ResolvedRepo,
+    viewer: &Viewer,
     issue: &IssueSummary,
     repo_name: &str,
     locale: Locale,
 ) -> Result<Html> {
-    let links = tracker_client::linked_merge_requests(tracker, &target.uid, issue.number)
+    let links = tracker_client::linked_merge_requests(tracker, &target.uid, viewer, issue.number)
         .await?
         .unwrap_or_default();
     if links.is_empty() {

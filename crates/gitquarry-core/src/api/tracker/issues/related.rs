@@ -57,7 +57,7 @@ pub(in crate::api) async fn list_related(
     number: IssueNumber,
 ) -> Result<Json<RelatedIssues>, ApiError> {
     let gate = Gate::open(&ctx, &principal, uid, Operation::Read).await?;
-    let related = tracker_client::related_issues(gate.link, &gate.target.resolved.uid, number.get()?)
+    let related = tracker_client::related_issues(gate.link, &gate.target.resolved.uid, &gate.viewer, number.get()?)
         .await
         .map_err(|e| tracker_error(&e))?
         .ok_or_else(no_such_issue)?;
@@ -96,9 +96,15 @@ pub(in crate::api) async fn edit_related(
                 is_moderator: gate.permission >= Permission::Developer,
                 dry_run: mode == Mode::DryRun,
             };
-            let related = tracker_client::edit_related_issues(gate.link, &gate.target.resolved.uid, number, &request)
-                .await
-                .map_err(|e| tracker_error(&e))?;
+            let related = tracker_client::edit_related_issues(
+                gate.link,
+                &gate.target.resolved.uid,
+                &gate.viewer,
+                number,
+                &request,
+            )
+            .await
+            .map_err(|e| tracker_error(&e))?;
             if mode == Mode::Apply {
                 gate.record(ctx, principal, "issue.related", &format!("#{number}"), None)
                     .await;

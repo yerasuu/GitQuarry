@@ -30,8 +30,9 @@ pub(crate) async fn handler_close_post(
     let Some(tracker) = &ctx.tracker else {
         return Err(tracker_unavailable(locale));
     };
+    let viewer = tracker_client::viewer_for(&ctx, &me, &resolved).await?;
 
-    let ok = tracker_client::close_issue(tracker, &resolved.uid, form.number, &me.username)
+    let ok = tracker_client::close_issue(tracker, &resolved.uid, &viewer, form.number, &me.username)
         .await
         .map_err(tracker_client::app_error)?;
     if !ok {
@@ -69,8 +70,9 @@ pub(crate) async fn handler_reopen_post(
     let Some(tracker) = &ctx.tracker else {
         return Err(tracker_unavailable(locale));
     };
+    let viewer = tracker_client::viewer_for(&ctx, &me, &resolved).await?;
 
-    let ok = tracker_client::reopen_issue(tracker, &resolved.uid, form.number, &me.username)
+    let ok = tracker_client::reopen_issue(tracker, &resolved.uid, &viewer, form.number, &me.username)
         .await
         .map_err(tracker_client::app_error)?;
     if !ok {
@@ -120,8 +122,9 @@ pub(crate) async fn handler_transition_post(
     let Some(tracker) = &ctx.tracker else {
         return Err(tracker_unavailable(locale));
     };
+    let viewer = tracker_client::viewer_for(&ctx, &me, &resolved).await?;
 
-    let ok = tracker_client::transition_issue(tracker, &resolved.uid, form.number, &me.username, &form.state)
+    let ok = tracker_client::transition_issue(tracker, &resolved.uid, &viewer, form.number, &me.username, &form.state)
         .await
         .map_err(tracker_client::app_error)?;
     if !ok {

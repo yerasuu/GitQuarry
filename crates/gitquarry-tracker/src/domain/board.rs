@@ -326,7 +326,7 @@ pub async fn add_card(
 ) -> Result<CardMove> {
     match &card {
         CardRef::Issue(number) => {
-            if issue::get(state, target, *number).await?.is_none() {
+            if issue::get_unfiltered(state, target, *number).await?.is_none() {
                 bail!(DomainError::Invalid(i18n::board_card_target_not_found(locale)));
             }
         }
@@ -435,7 +435,7 @@ async fn follow_bound_state(
     if !states.iter().any(|s| s.id == bound) {
         return Ok((Cas::Ok, None));
     }
-    let Some(current) = issue::get(state, target, *number).await? else {
+    let Some(current) = issue::get_unfiltered(state, target, *number).await? else {
         bail!(DomainError::NotFound(i18n::issue_not_found(locale, *number)));
     };
     if current.state_id() == bound {

@@ -16,7 +16,7 @@ use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::{Page, account, send, serve_core_tracker_api, spawn_tracker};
-use gitquarry_wire::tracker::{IssueFlagDto, IssueFlagRequest};
+use gitquarry_wire::tracker::{IssueFlagDto, IssueFlagRequest, VIEWER_PARAM, Viewer};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -31,15 +31,7 @@ struct Fixture {
 }
 
 async fn fixture(tracker: bool) -> Fixture {
-    let dir = tempfile::tempdir().unwrap();
-    let section = ApiSection {
-        requests_per_minute: 1200,
-        ..ApiSection::default()
-    };
-    let base = AppContext {
-        api_limits: ApiLimits::new(&section),
-        ..gitquarry_test_support::ctx(dir.path())
-    };
+    let (dir, base) = base();
     let (link, port) = if tracker {
         let (_, link, port) = spawn_tracker(&base).await;
         (Some(link), Some(port))
@@ -50,6 +42,23 @@ async fn fixture(tracker: bool) -> Fixture {
     if let Some(port) = port {
         serve_core_tracker_api(Arc::clone(&ctx), port).await;
     }
+    seeded(dir, ctx).await
+}
+
+fn base() -> (tempfile::TempDir, AppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let section = ApiSection {
+        requests_per_minute: 1200,
+        ..ApiSection::default()
+    };
+    let base = AppContext {
+        api_limits: ApiLimits::new(&section),
+        ..gitquarry_test_support::ctx(dir.path())
+    };
+    (dir, base)
+}
+
+async fn seeded(dir: tempfile::TempDir, ctx: Arc<AppContext>) -> Fixture {
     for user in ["alice", "bob", "dave", "eve"] {
         account(&ctx, user, None).await;
     }
@@ -433,11 +442,11 @@ async fn a_dry_run_checks_the_names_an_issue_is_given_as_the_write_does() {
         .unwrap();
     let link = fx.ctx.tracker.as_ref().unwrap();
     for title in ["open", "closed"] {
-        gitquarry_core::tracker_client::create_milestone(link, &fx.repo, title, "", "", "")
+        gitquarry_core::tracker_client::create_milestone(link, &fx.repo, &Viewer::public(), title, "", "", "")
             .await
             .unwrap();
     }
-    gitquarry_core::tracker_client::close_milestone(link, &fx.repo, 2)
+    gitquarry_core::tracker_client::close_milestone(link, &fx.repo, &Viewer::public(), 2)
         .await
         .unwrap();
     let number = fx.file(&alice, "one", "").await;
@@ -493,11 +502,11 @@ async fn an_issue_is_filed_with_all_its_fields_or_not_at_all() {
         .unwrap();
     let link = fx.ctx.tracker.as_ref().unwrap();
     for title in ["open", "closed"] {
-        gitquarry_core::tracker_client::create_milestone(link, &fx.repo, title, "", "", "")
+        gitquarry_core::tracker_client::create_milestone(link, &fx.repo, &Viewer::public(), title, "", "", "")
             .await
             .unwrap();
     }
-    gitquarry_core::tracker_client::close_milestone(link, &fx.repo, 2)
+    gitquarry_core::tracker_client::close_milestone(link, &fx.repo, &Viewer::public(), 2)
         .await
         .unwrap();
 
@@ -555,9 +564,10 @@ async fn a_kind_that_does_not_fit_the_hierarchy_is_refused_by_the_write_and_its_
             estimate: None,
             is_moderator: true,
         };
-        let written = gitquarry_core::tracker_client::edit_issue_relations(link, &fx.repo, pair[1], &edit)
-            .await
-            .unwrap();
+        let written =
+            gitquarry_core::tracker_client::edit_issue_relations(link, &fx.repo, &Viewer::public(), pair[1], &edit)
+                .await
+                .unwrap();
         assert!(written);
     }
 
@@ -809,7 +819,7 @@ async fn a_dry_run_keeps_what_the_repo_has_since_dropped_as_the_write_does() {
     let fx = fixture(true).await;
     let alice = fx.token("alice", &[ApiScope::TrackerWrite]).await;
     let link = fx.ctx.tracker.as_ref().unwrap();
-    gitquarry_core::tracker_client::create_milestone(link, &fx.repo, "first", "", "", "")
+    gitquarry_core::tracker_client::create_milestone(link, &fx.repo, &Viewer::public(), "first", "", "", "")
         .await
         .unwrap();
     let number = fx.file(&alice, "one", "").await;
@@ -817,7 +827,7 @@ async fn a_dry_run_keeps_what_the_repo_has_since_dropped_as_the_write_does() {
     let input = json!({ "assignees": ["bob"], "milestone": 1 });
     let set = fx.patch(&path, &alice, input, None).await;
     assert_eq!(set.status, StatusCode::OK, "{}", set.body);
-    gitquarry_core::tracker_client::close_milestone(link, &fx.repo, 1)
+    gitquarry_core::tracker_client::close_milestone(link, &fx.repo, &Viewer::public(), 1)
         .await
         .unwrap();
     let _ = gitquarry_core::domain::repo::set_permission(&fx.ctx, &fx.repo, "bob", None, Locale::En)
@@ -1127,7 +1137,7 @@ async fn locked_and_pinned_are_read_but_never_written_here() {
             expected_version: None,
         };
         assert!(
-            gitquarry_core::tracker_client::set_issue_flag(link, &fx.repo, number, &req)
+            gitquarry_core::tracker_client::set_issue_flag(link, &fx.repo, &Viewer::public(), number, &req)
                 .await
                 .unwrap()
         );
@@ -1200,4 +1210,45 @@ async fn issues_are_related_and_unrelated_by_a_developer() {
     assert!(related_numbers(&removed).is_empty());
     let missing = fx.get("/issues/99/related", &alice).await;
     assert_eq!(missing.status, StatusCode::NOT_FOUND, "{}", missing.body);
+}
+
+/// A token has no permission of its own to see what is confidential, so not
+/// even its owner's uid goes along: tracker would show it what it shows them.
+#[tokio::test]
+async fn a_token_asks_the_tracker_only_for_what_is_public() {
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let record = Arc::clone(&seen);
+    let stub = axum::Router::new().fallback(move |uri: axum::http::Uri| async move {
+        record.lock().unwrap().push(uri);
+        StatusCode::INTERNAL_SERVER_ERROR
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, stub).await });
+    let (dir, base) = base();
+    let link = TrackerLink {
+        base_url: format!("http://{addr}"),
+        internal_token: "unused".to_string(),
+        http: reqwest::Client::new(),
+    };
+    let ctx = AppContext {
+        tracker: Some(link),
+        ..base
+    };
+    let f = seeded(dir, Arc::new(ctx)).await;
+    let bearer = f.token("alice", &[ApiScope::TrackerRead]).await;
+    for path in ["/issues", "/issues/1", "/issues/1/comments"] {
+        f.get(path, &bearer).await;
+        let calls = std::mem::take(&mut *seen.lock().unwrap());
+        assert!(!calls.is_empty(), "{path}");
+        for uri in calls {
+            let url = reqwest::Url::parse(&format!("http://tracker{uri}")).unwrap();
+            let sent = url.query_pairs().find(|(key, _)| key == VIEWER_PARAM).unwrap().1;
+            assert_eq!(
+                serde_json::from_str::<Viewer>(&sent).unwrap(),
+                Viewer::public(),
+                "{uri}"
+            );
+        }
+    }
 }

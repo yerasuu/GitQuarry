@@ -102,10 +102,12 @@ pub(crate) async fn handler_create_post(
     let Some(tracker) = &ctx.tracker else {
         return Err(tracker_unavailable(locale));
     };
+    let viewer = tracker_client::viewer_for(&ctx, &me, &resolved).await?;
 
     let milestone = tracker_client::create_milestone(
         tracker,
         &resolved.uid,
+        &viewer,
         &form.title,
         &validate::normalize_newlines(&form.description),
         &form.due_date,
@@ -161,6 +163,7 @@ pub(crate) async fn handler_edit_post(
     let Some(tracker) = &ctx.tracker else {
         return Err(tracker_unavailable(locale));
     };
+    let viewer = tracker_client::viewer_for(&ctx, &me, &resolved).await?;
 
     let req = EditMilestoneRequest {
         title: form.title,
@@ -170,7 +173,7 @@ pub(crate) async fn handler_edit_post(
         expected_version: tracker_client::expected_version(form.version),
     };
     let back = repo_link(&name, "milestones", "").to_string();
-    let ok = tracker_client::edit_milestone(tracker, &resolved.uid, form.number, &req)
+    let ok = tracker_client::edit_milestone(tracker, &resolved.uid, &viewer, form.number, &req)
         .await
         .map_err(|e| tracker_client::edit_error(&headers, &back, locale, e))?;
     check_ok(ok, locale)?;
@@ -211,8 +214,9 @@ pub(crate) async fn handler_close_post(
     let Some(tracker) = &ctx.tracker else {
         return Err(tracker_unavailable(locale));
     };
+    let viewer = tracker_client::viewer_for(&ctx, &me, &resolved).await?;
 
-    let ok = tracker_client::close_milestone(tracker, &resolved.uid, form.number)
+    let ok = tracker_client::close_milestone(tracker, &resolved.uid, &viewer, form.number)
         .await
         .map_err(tracker_client::app_error)?;
     check_ok(ok, locale)?;
@@ -245,8 +249,9 @@ pub(crate) async fn handler_reopen_post(
     let Some(tracker) = &ctx.tracker else {
         return Err(tracker_unavailable(locale));
     };
+    let viewer = tracker_client::viewer_for(&ctx, &me, &resolved).await?;
 
-    let ok = tracker_client::reopen_milestone(tracker, &resolved.uid, form.number)
+    let ok = tracker_client::reopen_milestone(tracker, &resolved.uid, &viewer, form.number)
         .await
         .map_err(tracker_client::app_error)?;
     check_ok(ok, locale)?;
@@ -284,6 +289,7 @@ pub(crate) async fn handler_bulk_post(
     let Some(tracker) = &ctx.tracker else {
         return Err(tracker_unavailable(locale));
     };
+    let viewer = tracker_client::viewer_for(&ctx, &me, &resolved).await?;
 
     if !matches!(form.action.as_str(), "close" | "reopen") {
         return Err(AppError::bad_request(anyhow::anyhow!(
@@ -294,9 +300,9 @@ pub(crate) async fn handler_bulk_post(
     let mut applied = 0usize;
     for number in &form.numbers {
         let result = if form.action == "close" {
-            tracker_client::close_milestone(tracker, &resolved.uid, *number).await
+            tracker_client::close_milestone(tracker, &resolved.uid, &viewer, *number).await
         } else {
-            tracker_client::reopen_milestone(tracker, &resolved.uid, *number).await
+            tracker_client::reopen_milestone(tracker, &resolved.uid, &viewer, *number).await
         };
         if result.is_ok_and(|ok| ok) {
             applied += 1;

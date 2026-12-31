@@ -117,7 +117,7 @@ async fn an_issue_save_after_someone_elses_goes_back_with_a_notice_and_keeps_the
     let to = format!("/team/proj?{query}");
     let notice = gitquarry_i18n::shared::tracker::edit_conflict(Locale::En);
     assert_eq!(error_flash(&page, &to), notice);
-    let stored = issue::get(&f.tracker, &f.target, created.number)
+    let stored = issue::get_unfiltered(&f.tracker, &f.target, created.number)
         .await
         .unwrap()
         .unwrap();
@@ -130,7 +130,7 @@ async fn an_issue_save_after_someone_elses_goes_back_with_a_notice_and_keeps_the
         .post(&app, "/_issues/edit", &edit_issue_fields(&number, "Mine", &current[0]))
         .await;
     no_flash(&page);
-    let stored = issue::get(&f.tracker, &f.target, created.number)
+    let stored = issue::get_unfiltered(&f.tracker, &f.target, created.number)
         .await
         .unwrap()
         .unwrap();
@@ -149,7 +149,7 @@ async fn an_issue_form_without_a_version_still_saves() {
         .post(&app, "/_issues/edit", &edit_issue_fields(&number, "Mine", ""))
         .await;
     no_flash(&page);
-    let stored = issue::get(&f.tracker, &f.target, created.number)
+    let stored = issue::get_unfiltered(&f.tracker, &f.target, created.number)
         .await
         .unwrap()
         .unwrap();
@@ -168,7 +168,7 @@ async fn a_comment_save_after_another_edit_of_it_goes_back_with_a_notice() {
     let rendered = page_versions(&app, &session, &query).await;
     assert_eq!(rendered.len(), 3, "pin, lock and comment forms: {rendered:?}");
 
-    let (comment_id, _) = issue::list_comments(&f.tracker, &f.target, created.number)
+    let (comment_id, _) = issue::list_comments_unfiltered(&f.tracker, &f.target, created.number)
         .await
         .unwrap()
         .remove(0);
@@ -200,7 +200,7 @@ async fn a_comment_save_after_another_edit_of_it_goes_back_with_a_notice() {
     let page = session.post(&app, "/_issues/comment/edit", &fields).await;
     let notice = gitquarry_i18n::shared::tracker::edit_conflict(Locale::En);
     assert_eq!(error_flash(&page, &format!("/team/proj?{query}")), notice);
-    let comments = issue::list_comments(&f.tracker, &f.target, created.number)
+    let comments = issue::list_comments_unfiltered(&f.tracker, &f.target, created.number)
         .await
         .unwrap();
     assert_eq!(comments[0].1.body, "from another tab");

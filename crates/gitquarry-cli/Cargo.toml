@@ -49,6 +49,7 @@ gitquarry-i18n = { workspace = true }
 gitquarry-test-support = { workspace = true }
 # Its pages, where the logins of `gq auth login --web` are approved.
 gitquarry-webui = { workspace = true, features = ["tracker"] }
+gitquarry-wire = { workspace = true }
 s3db = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "process"] }
 

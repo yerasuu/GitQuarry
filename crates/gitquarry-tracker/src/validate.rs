@@ -3,6 +3,7 @@
 
 use anyhow::{Result, bail};
 use gitquarry_wire::Uid;
+use gitquarry_wire::tracker::Viewer;
 
 /// Accepts only the shape [`Uid::new`] produces: 32 lowercase hex digits.
 /// The uid becomes the prefix of every issue, board and milestone key, and
@@ -13,6 +14,18 @@ pub(crate) fn validate_uid(raw: &str) -> Result<Uid> {
         bail!("invalid uid (expected 32 lowercase hex digits)");
     }
     Ok(Uid::from(raw.to_string()))
+}
+
+/// A [`Viewer`] as core sends it, its account in the shape [`validate_uid`]
+/// accepts. The JSON itself is not quoted back.
+pub(crate) fn validate_viewer(raw: &str) -> Result<Viewer> {
+    let Ok(viewer) = serde_json::from_str::<Viewer>(raw) else {
+        bail!("invalid viewer");
+    };
+    if let Some(uid) = viewer.uid() {
+        validate_uid(uid.as_str())?;
+    }
+    Ok(viewer)
 }
 
 /// One issues-by-number call is one page's worth of cards (a board holds at

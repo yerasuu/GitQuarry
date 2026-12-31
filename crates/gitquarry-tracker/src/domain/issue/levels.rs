@@ -72,7 +72,7 @@ pub(super) async fn check_new_kind(
     }
     let own = (issue.number, Some(kind));
     let read = |numbers: Vec<u64>| async move {
-        issues::get_readable_issues(state.backend.as_ref(), &state.cipher, &target.uid, &numbers).await
+        issues::get_readable_issues_unfiltered(state.backend.as_ref(), &state.cipher, &target.uid, &numbers).await
     };
     if let Some(parent) = parent
         && let Some(parent) = read(vec![parent]).await?.issues.first()
@@ -82,7 +82,7 @@ pub(super) async fn check_new_kind(
     let children = match index::issue_links(state, target, issue).await {
         Some((links, _unread)) => read(links.children.into_iter().collect()).await?.issues,
         None => {
-            issues::list_readable_issues(&state.backend, &state.cipher, &target.uid)
+            issues::list_readable_issues_unfiltered(&state.backend, &state.cipher, &target.uid)
                 .await?
                 .items
         }

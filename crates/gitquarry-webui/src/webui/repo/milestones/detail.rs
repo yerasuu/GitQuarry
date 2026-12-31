@@ -10,12 +10,13 @@ use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::issues as issues_t;
 use gitquarry_i18n::web::repo::milestones as t;
-use gitquarry_wire::tracker::{IssueStatus, MilestoneStatus};
+use gitquarry_wire::tracker::{IssueStatus, MilestoneStatus, Viewer};
 use maud::html;
 
 pub async fn render_milestone_detail(
     ctx: &AppContext,
     target: &ResolvedRepo,
+    viewer: &Viewer,
     repo_name: &str,
     number: u64,
     show_closed: bool,
@@ -26,11 +27,11 @@ pub async fn render_milestone_detail(
     };
     // The reconciled listing recomputes the counters from the issues, so the
     // bar agrees with the tabs below it; a plain `get` returns the stored ones.
-    let listed = tracker_client::list_milestones_reconciled(tracker, &target.uid).await?;
+    let listed = tracker_client::list_milestones_reconciled(tracker, &target.uid, viewer).await?;
     let milestone = match listed.items.into_iter().find(|m| m.number == number) {
         // It may be one the listing left out; reading it alone fails then,
         // where a 404 would say it doesn't exist.
-        None if listed.unreadable > 0 => tracker_client::get_milestone(tracker, &target.uid, number).await?,
+        None if listed.unreadable > 0 => tracker_client::get_milestone(tracker, &target.uid, viewer, number).await?,
         found => found,
     };
     let Some(milestone) = milestone else {
@@ -39,14 +40,14 @@ pub async fn render_milestone_detail(
             t::milestone_not_found(locale, number)
         )));
     };
-    let on_it = tracker_client::issues_in_milestone(tracker, &target.uid, number).await?;
+    let on_it = tracker_client::issues_in_milestone(tracker, &target.uid, viewer, number).await?;
     let issues: Vec<_> = on_it
         .items
         .into_iter()
         .filter(|issue| issue.milestone == Some(number))
         .collect();
     let (open, closed): (Vec<_>, Vec<_>) = issues.iter().partition(|issue| issue.status == IssueStatus::Open);
-    let description = render_description(ctx, target, repo_name, &milestone.description).await;
+    let description = render_description(ctx, target, viewer, repo_name, &milestone.description).await;
     let link = |closed: bool| {
         let mut url = repo_link(repo_name, "milestone", "").number(number).to_string();
         if closed {
