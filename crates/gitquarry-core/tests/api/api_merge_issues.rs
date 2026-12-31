@@ -10,12 +10,15 @@ use gitquarry_core::api::limits::ApiLimits;
 use gitquarry_core::app::{AppContext, ResolvedRepo, TrackerLink};
 use gitquarry_core::auth::domain::pat::{self, Lifetime};
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission};
+use gitquarry_core::auth::token_permissions::{Level, Subject};
 use gitquarry_core::config::ApiSection;
 use gitquarry_core::domain;
+use gitquarry_core::migrations::{CONFIDENTIAL_READER_FLOOR, raise_reader_floor};
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::entities::{CloseIssuesOn, Visibility};
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::{Page, Work, account, git, send, serve_core_tracker_api, spawn_tracker};
+use gitquarry_tracker::storage::issues::{get_issue_unfiltered, put_issue};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -248,6 +251,48 @@ async fn both_sides_show_a_link_and_whether_it_closes() {
     assert_eq!(gone["will_close"], json!([named]));
     let merges = fx.read(&format!("/issues/{linked}/merges"), &alice).await;
     assert_eq!(merges["items"], json!([]));
+}
+
+#[tokio::test]
+async fn a_merge_request_names_a_confidential_issue_only_to_a_token_that_may_see_it() {
+    let fx = fixture(Tracker::Up).await;
+    let alice = fx.token("alice", BOTH).await;
+    let (backend, cipher) = (fx.ctx.backend(), &fx.ctx.cipher);
+    let issue = fx.file(&alice, "hidden").await;
+    let mr = fx.open(&alice, ("topic", "main"), "").await;
+    let issues = format!("/merges/{mr}/issues");
+    fx.posted(&issues, &alice, json!({ "add": [{ "number": issue }] }))
+        .await;
+    raise_reader_floor(backend.as_ref(), cipher, CONFIDENTIAL_READER_FLOOR)
+        .await
+        .unwrap();
+    let (stored, etag) = get_issue_unfiltered(backend.as_ref(), cipher, &fx.repo.uid, issue)
+        .await
+        .unwrap();
+    let mut stored = stored.unwrap();
+    stored.confidential = true;
+    let put = put_issue(backend.as_ref(), cipher, &fx.repo.uid, &stored, etag.as_deref()).await;
+    assert_eq!(put.unwrap(), Cas::Ok);
+
+    let owner = gitquarry_core::auth::access::get_user(backend.as_ref(), cipher, "alice").await;
+    let grant = ApiGrant {
+        permissions: BTreeMap::from([
+            (Subject::Contents, Level::Read),
+            (Subject::MergeRequests, Level::Write),
+            (Subject::Issues, Level::Write),
+            (Subject::ConfidentialIssues, Level::Write),
+        ]),
+        ..ApiGrant::default()
+    };
+    let repos = BTreeMap::from([(fx.repo.uid.clone(), Permission::Owner)]);
+    let owner = owner.unwrap().0.unwrap().uid;
+    let made = pat::create_api(&fx.ctx, &owner, "trusted", repos, grant, Lifetime::Default).await;
+    let trusted = format!("Bearer {}", made.unwrap().unwrap().1);
+
+    assert_eq!(fx.read(&issues, &alice).await["items"], json!([]));
+    assert_eq!(fx.read(&issues, &trusted).await["items"][0]["number"], issue);
+    let kept = fx.posted(&issues, &trusted, json!({})).await;
+    assert_eq!(kept["items"][0]["number"], issue, "{kept}");
 }
 
 #[tokio::test]

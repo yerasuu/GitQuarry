@@ -103,12 +103,12 @@ pub(in crate::api) async fn issues(
 ) -> Result<Json<LinkedIssues>, ApiError> {
     let gate = Gate::open(&ctx, &principal, uid, Access::Read).await?;
     let link = tracker::link_for(&ctx, &principal, &gate.target.resolved.uid, Operation::Read).await?;
+    let viewer = tracker::token_viewer(&ctx, &principal, &gate.target.resolved.uid, Operation::Read).await?;
     let mr = existing(&ctx, &gate, number.get()?).await?;
-    let issues =
-        tracker_client::merge_request_issues(link, &gate.target.resolved.uid, &tracker::token_viewer(), mr.number)
-            .await
-            .map_err(|e| tracker_error(&e))?
-            .ok_or_else(super::no_such_mr)?;
+    let issues = tracker_client::merge_request_issues(link, &gate.target.resolved.uid, &viewer, mr.number)
+        .await
+        .map_err(|e| tracker_error(&e))?
+        .ok_or_else(super::no_such_mr)?;
     answer(&gate, &mr, issues).await
 }
 
@@ -140,8 +140,9 @@ pub(in crate::api) async fn edit_issues(
 ) -> Result<Response, ApiError> {
     let gate = Gate::open(&ctx, &principal, uid, Access::Write).await?;
     let link = tracker::link_for(&ctx, &principal, &gate.target.resolved.uid, Operation::Write).await?;
+    let viewer = tracker::token_viewer(&ctx, &principal, &gate.target.resolved.uid, Operation::Write).await?;
     let number = number.get()?;
-    let (ctx, principal, gate) = (&*ctx, &principal, &gate);
+    let (ctx, principal, gate, viewer) = (&*ctx, &principal, &gate, &viewer);
     let response = write
         .run(ctx, principal, |mode, body| async move {
             let input: IssuesInput = parse(&body)?;
@@ -158,15 +159,10 @@ pub(in crate::api) async fn edit_issues(
                 remove: input.remove,
                 dry_run: mode == Mode::DryRun,
             };
-            let issues = tracker_client::edit_merge_request_issues(
-                link,
-                &gate.target.resolved.uid,
-                &tracker::token_viewer(),
-                number,
-                &request,
-            )
-            .await
-            .map_err(|e| tracker_error(&e))?;
+            let issues =
+                tracker_client::edit_merge_request_issues(link, &gate.target.resolved.uid, viewer, number, &request)
+                    .await
+                    .map_err(|e| tracker_error(&e))?;
             if mode == Mode::Apply {
                 record(ctx, principal, "merge_request.issues", gate, number, None).await;
             }

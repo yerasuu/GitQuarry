@@ -294,6 +294,37 @@ async fn a_token_over_a_group_is_made_with_the_ceiling_its_permissions_need() {
 }
 
 #[tokio::test]
+async fn a_token_shown_confidential_issues_is_told_apart_and_reaches_what_they_need() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path()).await;
+    let fields = [
+        ("pat_action", "create"),
+        ("label", "triage"),
+        ("kind", "api"),
+        ("permission:issues", "issues:read"),
+        ("permission:confidential_issues", "confidential_issues:read"),
+        ("place_access:alice", "auto"),
+        ("reauth", PASSWORD),
+    ];
+    let summary = env.post(&[&fields[..], &[("preview", "summary")]].concat()).await;
+    assert!(summary.contains("Class of the token: sensitive"), "{summary}");
+    assert!(summary.contains("sees confidential issues"), "{summary}");
+
+    let html = env.post(&fields).await;
+    assert!(html.contains("flash-ok"), "{html}");
+    let stored = env.tokens().await.remove(0);
+    assert_eq!(
+        stored.namespaces,
+        BTreeMap::from([(env.uid.clone(), Permission::Developer)])
+    );
+    let levels = BTreeMap::from([
+        (Subject::Issues, Level::Read),
+        (Subject::ConfidentialIssues, Level::Read),
+    ]);
+    assert_eq!(stored.api.unwrap().permissions, levels);
+}
+
+#[tokio::test]
 async fn what_no_control_offers_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let env = Env::new(dir.path()).await;

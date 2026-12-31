@@ -79,6 +79,7 @@ answer has them as `permissions`, `{"contents": "write", "issues": "read"}` bein
 | `merge:write` | [Merging](#merging), with `merge_requests:read` |
 | `releases:read`, `releases:write` | Releases and their assets |
 | `issues:read`, `issues:write` | The issue tracker, board and milestones |
+| `confidential_issues:read`, `confidential_issues:write` | The [confidential issues](#the-issue-tracker) of that tracker, together with `issues` |
 | `fork:write` | Forking, with `contents:read` |
 | `settings:write` | The repo's description, making it private and archiving it |
 | `rules:write` | Its [rules and default branch](#rules-and-default-branch), to read and to change |
@@ -231,7 +232,7 @@ How long a token may live depends on the most powerful thing it can do:
 | Token with | Default | Maximum | `[api]` key |
 | --- | --- | --- | --- |
 | `admin:read`, `admin:write` or any `admin_*` | 30 days | 30 days | `max_admin_token_lifetime_days` |
-| `repo:admin`, `repo:create` or `groups:write` | 30 days | 90 days | `max_sensitive_token_lifetime_days` |
+| `repo:admin`, `repo:create`, `groups:write` or `confidential_issues:*` | 30 days | 90 days | `max_sensitive_token_lifetime_days` |
 | anything else, git tokens included | 90 days | 365 days | `max_token_lifetime_days` |
 
 The maximum holds wherever an expiry is set: creating a token on
@@ -654,6 +655,14 @@ owner's permission), so a reporter who files issues in the web UI can't
 through the API. Editing a comment is its author's alone, a developer's
 included (`forbidden` otherwise, as the tracker answers it); deleting one
 is its author's or any developer's, as the web UI lets moderators.
+A confidential issue is `not_found` to a token, and left out of every list, unless
+the token has `confidential_issues` besides `issues`: `read` to see it, `write` to
+change it or comment on it. A write by a token that only reads them is `not_found`
+too. With the permission a token sees what its owner does: every one if the owner is a
+developer or more on the repo and the token's ceiling there is `developer` or more, and
+otherwise those the owner opened or is assigned to. No scope includes it, so no token
+made before it exists has it, and [`gq mcp`](cli.md#mcp-server-gq-mcp) refuses a token that does.
+
 An issue's `locked` and `pinned` are read-only here, set by a developer
 from the web UI: while `locked`, only developers may comment or edit a
 comment, which every API write already needs; `pinned` puts it first on
@@ -1185,8 +1194,7 @@ each one. An issue list whose `q` names a milestone by title counts damaged
 milestones too, since one of them may be the one meant. A record that can't be
 decrypted, or a bucket that can't be read, fails the whole list instead. A
 damaged issue may be a confidential one, so only whoever sees every issue is
-told of it: API tokens aren't yet, and get 0 for issues and `not_found` for its
-number.
+told of it: any other token gets 0 for issues and `not_found` for its number.
 
 `gq` maps the status to its exit code (see below): 401 and 403 to 3, 404 to 4,
 409 and 412 to 5, 429 to 6, 5xx to 8, any other 4xx to 1.

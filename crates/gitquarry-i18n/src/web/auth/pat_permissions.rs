@@ -26,6 +26,14 @@ pub fn sentence(locale: Locale, name: &str) -> String {
         (Locale::En, "issues:read") => "Reads issues, the board and milestones.",
         (Locale::Es, "issues:write") => "Además, crea, edita, comenta y mueve tareas.",
         (Locale::En, "issues:write") => "Also creates, edits, comments on and moves issues.",
+        (Locale::Es, "confidential_issues:read") => {
+            "Junto con issues, ve las tareas confidenciales: todas si eres developer o más y el token puede escribir en el repositorio; si no, solo las que abriste o tienes asignadas. gq mcp rechaza un token que lo tenga."
+        }
+        (Locale::En, "confidential_issues:read") => {
+            "Together with issues, sees confidential issues: all of them if you are a developer or more and the token has write access to the repo; otherwise only those you opened or are assigned to. gq mcp refuses a token that has it."
+        }
+        (Locale::Es, "confidential_issues:write") => "Además, con issues:write, las cambia y comenta.",
+        (Locale::En, "confidential_issues:write") => "Also, with issues:write, changes and comments on them.",
         (Locale::Es, "fork:write") => "Bifurca los repositorios a los que llega.",
         (Locale::En, "fork:write") => "Forks the repos it reaches.",
         (Locale::Es, "settings:write") => "Cambia la descripción, hace privado y archiva el repositorio.",

@@ -694,7 +694,7 @@ async fn damage(fx: &Fixture, kind: &str, number: u64) {
 }
 
 /// One damaged issue or milestone took the whole list down with it (#918). An
-/// issue may be confidential, which no token sees, so only its absence shows.
+/// issue may be confidential, which this token may not see, so only its absence shows.
 #[tokio::test]
 async fn damaged_issues_and_milestones_do_not_take_the_rest_down() {
     let fx = fixture(true).await;

@@ -619,12 +619,14 @@ fn no_older_name_stands_for_a_permission_no_request_uses() {
 
 /// What a handler or the package routes, which are not under `/_api/v1`, ask for
 /// by themselves, so that no operation of the document names it.
-const ASKED_OUTSIDE_THE_TABLE: [&str; 6] = [
+const ASKED_OUTSIDE_THE_TABLE: [&str; 8] = [
     "admin_users:read",
     "admin_groups:read",
     "admin_groups:write",
     "admin_tokens:read",
     "admin_tokens:write",
+    "confidential_issues:read",
+    "confidential_issues:write",
     "packages:read",
 ];
 

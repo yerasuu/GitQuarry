@@ -34,6 +34,7 @@ On Windows it goes to Credential Manager only, or login fails.
 What to give it (the names of the permissions on that page):
   contents:read, merge_requests:read, issues:read     look at them
   contents:write, merge_requests:write, issues:write  change them, except merging
+  confidential_issues:read, confidential_issues:write the confidential issues too, with issues:*; `gq mcp` refuses it
   merge:write                                         `gq mr merge`
   refs:write                                          `gq branch` and `gq tag`: create and delete them
   releases:write                                      publish releases

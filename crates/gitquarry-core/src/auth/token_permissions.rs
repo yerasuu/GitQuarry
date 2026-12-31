@@ -46,6 +46,10 @@ pub enum Subject {
     Releases,
     /// Issues, board and milestones.
     Issues,
+    /// The confidential ones among [`Self::Issues`], which opens nothing of them
+    /// and which this needs as well. Apart from it, so a token that files issues
+    /// isn't shown a vulnerability somebody reported in private.
+    ConfidentialIssues,
     Fork,
     /// A repo's description, visibility and archived state.
     Settings,
@@ -98,6 +102,7 @@ impl Subject {
             | Subject::Merge
             | Subject::Releases
             | Subject::Issues
+            | Subject::ConfidentialIssues
             | Subject::Fork
             | Subject::Settings
             | Subject::Rules
@@ -188,6 +193,20 @@ pub const CATALOGUE: &[Entry] = {
         entry("releases:write", Subject::Releases, Write, Some(Developer), Normal),
         entry("issues:read", Subject::Issues, Read, Some(Reporter), Normal),
         entry("issues:write", Subject::Issues, Write, Some(Developer), Normal),
+        entry(
+            "confidential_issues:read",
+            Subject::ConfidentialIssues,
+            Read,
+            Some(Developer),
+            Sensitive,
+        ),
+        entry(
+            "confidential_issues:write",
+            Subject::ConfidentialIssues,
+            Write,
+            Some(Developer),
+            Sensitive,
+        ),
         entry("fork:write", Subject::Fork, Write, Some(Reporter), Normal),
         entry("settings:write", Subject::Settings, Write, Some(Maintainer), Sensitive),
         entry("rules:write", Subject::Rules, Write, Some(Maintainer), Sensitive),

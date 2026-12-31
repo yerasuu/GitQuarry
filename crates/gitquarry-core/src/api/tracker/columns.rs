@@ -22,7 +22,7 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use gitquarry_wire::tracker::{BoardColumnFields, PlacedBoardColumn};
+use gitquarry_wire::tracker::{BoardColumnFields, PlacedBoardColumn, Viewer};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -89,8 +89,12 @@ impl Gate {
         self.ctx.tracker.as_ref().ok_or_else(unavailable)
     }
 
+    async fn viewer(&self) -> Result<Viewer, ApiError> {
+        token_viewer(&self.ctx, &self.principal, &self.target.resolved.uid, Operation::Write).await
+    }
+
     async fn stored_columns(&self) -> Result<Vec<Stored>, ApiError> {
-        let board = tracker_client::get_board(self.link()?, &self.target.resolved.uid, &token_viewer())
+        let board = tracker_client::get_board(self.link()?, &self.target.resolved.uid, &self.viewer().await?)
             .await
             .map_err(|e| tracker_error(&e))?;
         Ok(board
@@ -220,9 +224,10 @@ impl Gate {
             }
             let expected = stored.into_iter().map(|column| column.fields).collect();
             let uid = &self.target.resolved.uid;
-            let landed = tracker_client::replace_board_columns(self.link()?, uid, &token_viewer(), expected, columns)
-                .await
-                .map_err(|e| tracker_error(&e))?;
+            let landed =
+                tracker_client::replace_board_columns(self.link()?, uid, &self.viewer().await?, expected, columns)
+                    .await
+                    .map_err(|e| tracker_error(&e))?;
             if !landed {
                 return Err(edit_conflict());
             }

@@ -39,7 +39,7 @@ passphrase = "..."         # mandatory: encrypts everything uploaded
 # max_response_bytes = 1048576   # per response body (4096 to 8388608)
 # path_required_above_mib = 256  # log and search on a larger repo need a path (0 to 65536)
 # max_token_lifetime_days = 365  # most days a new or renewed access token (a federation one too) may live; 0 = no maximum (up to 3650)
-# max_sensitive_token_lifetime_days = 90  # the same for one with repo:admin, repo:create or groups:write (1 to max_token_lifetime_days)
+# max_sensitive_token_lifetime_days = 90  # the same for one with repo:admin, repo:create, groups:write or confidential_issues:* (1 to max_token_lifetime_days)
 # max_admin_token_lifetime_days = 30      # the same for one with admin:* or an admin_* permission (1 to max_sensitive_token_lifetime_days)
 
 # [lfs]                            # Git LFS objects over HTTP
