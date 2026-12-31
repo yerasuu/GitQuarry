@@ -483,8 +483,8 @@ pub struct RepoConfig {
     pub is_template: bool,
     /// Branch short names (no `refs/heads/` prefix). Enforced at the
     /// pre-receive hook: no force-push, no delete, and only an owner (repo
-    /// owner / group owner / admin) may push directly at all — see
-    /// `mirror::hook`.
+    /// owner / group owner / admin, though never by an admin's token) may
+    /// push directly at all — see `mirror::RefActor`.
     #[serde(default)]
     pub protected_branches: std::collections::BTreeSet<String>,
     /// Same idea as `protected_branches` but for tags, and stricter: a tag

@@ -889,8 +889,8 @@ below); it is 0 for `repos` and `commits`.
 clone. **It only commits to a branch that is neither the repo's default
 branch nor a protected one.** The default branch and every protected branch
 take changes through a merge request, whoever asks: even the repo's owner or
-an instance admin, who may push to a protected branch over git, gets
-`forbidden` (403) here, with a hint naming `POST /_api/v1/repos/{uid}/merges`.
+an instance admin, who may push to a protected branch over git with a password
+or an SSH key, gets `forbidden` (403) here, with a hint naming `POST /_api/v1/repos/{uid}/merges`.
 Commit to a feature branch, then open a merge request into the target.
 
 ```json
@@ -954,6 +954,9 @@ is one segment, so `release/1.2` is sent as `release%2F1.2`.
   protected branch or tag creates one with a protected name, by a token whose ceiling
   on the repo is owner, and nobody deletes one that exists. The same ceiling is
   needed to push to one with a git token, and to create a protected tag with a release.
+  With any token, a federation one too, an instance admin counts only by being the
+  owner of the repo or of its group; past the protection of any other repo they get
+  with their password or SSH key.
   The default branch and a tag with a release aren't deleted either. Those are `forbidden`,
   as an archived repo and an owner over their quota are.
 - A name that is taken is `already_exists`: nothing here moves a branch or a tag.

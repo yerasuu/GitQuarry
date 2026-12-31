@@ -12,7 +12,7 @@ use gitquarry_core::auth::entities::Permission;
 use gitquarry_core::domain::repo;
 use gitquarry_core::storage::settings;
 use gitquarry_i18n::Locale;
-use gitquarry_test_support::git;
+use gitquarry_test_support::{PASSWORD, git, set_admin};
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -340,42 +340,89 @@ async fn an_owner_pushes_to_a_protected_branch_by_password_or_key() {
     assert_eq!(w.side().await, new);
 }
 
-/// The hook asks federation by itself, from the `[federation]` of its config.
+/// An instance admin who is only a developer on the repo: what an admin may do on any
+/// repo comes with their password and their key, never with a token.
+#[tokio::test]
+async fn an_admins_token_pushes_to_a_protected_ref_only_by_their_role_in_the_repo() {
+    let live = Arc::new(AtomicBool::new(true));
+    let (w, _pause, federation_token) = federated_world(&live).await;
+    protect(&w, "side").await;
+    set_admin(&w.elsewhere, "bob", true).await;
+    git(w.work.path(), &["switch", "-q", "side"]).await;
+    let new = w.work.commit(&[("a.txt", "two\n")], "second").await;
+    let before = w.side().await;
+
+    let (_, secret) = w.token("bob", Permission::Owner).await;
+    for (what, credentials) in [("git", format!("bob:{secret}")), ("federation", federation_token)] {
+        let url = url_of(&w, &credentials);
+        let (taken, told) = push_plainly(&w, &url, None, "side").await;
+        assert!(!taken, "{what}: {told}");
+        assert!(told.contains("only an owner may push directly"), "{what}: {told}");
+        // The token itself is good for the rest of the repo.
+        let (taken, told) = push_plainly(&w, &url, None, &format!("side:refs/heads/{what}")).await;
+        assert!(taken, "{what}: {told}");
+    }
+    assert_eq!(w.side().await, before);
+
+    let url = url_of(&w, &format!("bob:{PASSWORD}"));
+    let (taken, told) = push_plainly(&w, &url, None, "side").await;
+    assert!(taken, "{told}");
+    assert_eq!(w.side().await, new);
+
+    if tools_available() {
+        let newer = w.work.commit(&[("a.txt", "three\n")], "third").await;
+        let (key, port) = serve_ssh(w.dir.path(), &w.server, "bob").await;
+        let _log = SshLog::of(&key);
+        let url = format!("ssh://git@127.0.0.1:{port}/alice/proj");
+        let (taken, told) = push_plainly(&w, &url, Some(&ssh_command(&key)), "side").await;
+        assert!(taken, "{told}");
+        assert_eq!(w.side().await, newer);
+    }
+}
+
+/// [`paused_world`] with a federation that knows one token while `live`, bob's to
+/// write, and the credentials it goes by. The hook asks federation by itself, from
+/// the `[federation]` of its config.
+async fn federated_world(live: &Arc<AtomicBool>) -> (World, Pause, String) {
+    let answers = Arc::clone(live);
+    let federation = axum::Router::new().fallback(move |asked: String| {
+        // Passwords are asked about too.
+        let ok = asked.contains("token_") && answers.load(Ordering::SeqCst);
+        async move { Json(serde_json::json!({"ok": ok, "username": "bob", "write": true})) }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, federation).await.unwrap() });
+
+    let dir = tempfile::tempdir().unwrap();
+    let (pause, exe_path) = Pause::exe(dir.path());
+    let server = server_ctx(dir.path()).await;
+    let mut toml = std::fs::read_to_string(&server.config_path).unwrap();
+    toml.push_str(&format!(
+        "[federation]\ninternal_bind = \"127.0.0.1:1\"\ninternal_token = \"{}\"\nfederation_url = \"http://{address}\"\n",
+        "t".repeat(64)
+    ));
+    std::fs::write(&server.config_path, toml).unwrap();
+    let server = AppContext {
+        exe_path,
+        federation: Some(FederationLink {
+            base_url: format!("http://{address}"),
+            internal_token: "t".repeat(64),
+            http: gitquarry_wire::ipc::loopback_client().unwrap(),
+            peer_transport: gitquarry_core::peer_guard::PeerTransport::SecureOnly,
+        }),
+        ..server
+    };
+    let w = world_on(dir, server).await;
+    (w, pause, format!("token_{}:", "ab".repeat(20)))
+}
+
 #[tokio::test]
 async fn a_push_with_a_federation_token_revoked_while_its_pack_is_stored_does_not_land() {
     for revoked in [false, true] {
         let live = Arc::new(AtomicBool::new(true));
-        let answers = Arc::clone(&live);
-        let federation = axum::Router::new().fallback(move |asked: String| {
-            // Alice's password is asked about too.
-            let ok = asked.contains("token_") && answers.load(Ordering::SeqCst);
-            async move { Json(serde_json::json!({"ok": ok, "username": "bob", "write": true})) }
-        });
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        tokio::spawn(async move { axum::serve(listener, federation).await.unwrap() });
-
-        let dir = tempfile::tempdir().unwrap();
-        let (pause, exe_path) = Pause::exe(dir.path());
-        let server = server_ctx(dir.path()).await;
-        let mut toml = std::fs::read_to_string(&server.config_path).unwrap();
-        toml.push_str(&format!(
-            "[federation]\ninternal_bind = \"127.0.0.1:1\"\ninternal_token = \"{}\"\nfederation_url = \"http://{address}\"\n",
-            "t".repeat(64)
-        ));
-        std::fs::write(&server.config_path, toml).unwrap();
-        let server = AppContext {
-            exe_path,
-            federation: Some(FederationLink {
-                base_url: format!("http://{address}"),
-                internal_token: "t".repeat(64),
-                http: gitquarry_wire::ipc::loopback_client().unwrap(),
-                peer_transport: gitquarry_core::peer_guard::PeerTransport::SecureOnly,
-            }),
-            ..server
-        };
-        let w = world_on(dir, server).await;
-        let url = url_of(&w, &format!("token_{}:", "ab".repeat(20)));
+        let (w, pause, credentials) = federated_world(&live).await;
+        let url = url_of(&w, &credentials);
 
         let revoke = async { live.store(!revoked, Ordering::SeqCst) };
         let pushed = push(&w, &pause, &url, None, revoke).await;

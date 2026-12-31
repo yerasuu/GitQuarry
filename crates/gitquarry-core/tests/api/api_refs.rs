@@ -20,7 +20,7 @@ use gitquarry_i18n::Locale;
 use gitquarry_test_support::counted::Counted;
 use gitquarry_test_support::interrupted::{Before, Interrupted};
 use gitquarry_test_support::namespaces::group_of;
-use gitquarry_test_support::{Page, Work, account, ctx, git, send};
+use gitquarry_test_support::{Page, Work, account, ctx, git, send, set_admin};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, mpsc};
@@ -487,39 +487,30 @@ async fn a_dry_run_changes_nothing_and_a_replay_runs_once() {
 }
 
 /// Whoever holds the token may be the owner: it is as far as the token goes that
-/// decides, for an instance admin's too.
+/// decides. An instance admin's goes no further than their role in the repo.
 #[tokio::test]
-async fn a_token_below_owner_does_not_create_a_protected_name() {
+async fn a_token_below_owner_or_of_an_admin_who_is_not_one_creates_no_protected_name() {
     let w = world().await;
-    let (mut root, etag) = {
-        account(&w.ctx, "root", None).await;
-        access::get_user(w.ctx.backend().as_ref(), &w.ctx.cipher, "root")
-            .await
-            .unwrap()
-    };
-    root.as_mut().unwrap().is_admin = true;
-    let _ = access::put_user(w.ctx.backend().as_ref(), &w.ctx.cipher, &root.unwrap(), etag.as_deref())
-        .await
-        .unwrap();
-    // Being an admin opens no repo to a token by itself.
+    account(&w.ctx, "root", None).await;
+    set_admin(&w.ctx, "root", true).await;
     let _ = repo::set_permission(&w.ctx, &w.proj.uid, "root", Some(Permission::Developer), Locale::En)
         .await
         .unwrap();
     let before = w.refs().await;
-    for owner in ["alice", "root"] {
-        for ceiling in [Permission::Developer, Permission::Maintainer] {
-            let capped = bearer(&w.ctx, owner, &w.proj.uid, ceiling, REFS, &[]).await;
-            for (kind, name) in [("branches", "hotfix"), ("tags", "lts")] {
-                for query in ["?dry_run=true", ""] {
-                    let what = format!("{owner} {ceiling:?} {kind}{query}");
-                    let page = w.create(&capped, &format!("{kind}{query}"), name, "main").await;
-                    assert_error(&page, StatusCode::FORBIDDEN, "forbidden", &what);
-                    assert!(
-                        page.body.contains("this token's ceiling is lower"),
-                        "{what}: {}",
-                        page.body
-                    );
-                }
+    let capped = "this token's ceiling is lower";
+    for (owner, ceiling, why) in [
+        ("alice", Permission::Developer, capped),
+        ("alice", Permission::Maintainer, capped),
+        ("root", Permission::Developer, "only an owner"),
+        ("root", Permission::Owner, "only an owner"),
+    ] {
+        let bearer = bearer(&w.ctx, owner, &w.proj.uid, ceiling, REFS, &[]).await;
+        for (kind, name) in [("branches", "hotfix"), ("tags", "lts")] {
+            for query in ["?dry_run=true", ""] {
+                let what = format!("{owner} {ceiling:?} {kind}{query}");
+                let page = w.create(&bearer, &format!("{kind}{query}"), name, "main").await;
+                assert_error(&page, StatusCode::FORBIDDEN, "forbidden", &what);
+                assert!(page.body.contains(why), "{what}: {}", page.body);
             }
         }
     }
