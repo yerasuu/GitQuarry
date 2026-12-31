@@ -92,12 +92,15 @@ async fn may_name(ctx: &AppContext, principal: &ApiPrincipal, config: &RepoConfi
 
 /// `GET /_api/v1/whoami`: the token's owner, the token with the places it
 /// names, and one page of the repos it names one by one with what it may do on
-/// each right now.
+/// each right now. The token is read past every cache: `gq mcp` takes the
+/// answer for what the token was at any earlier request, which another instance
+/// may have served, and drops what that one answered if it has been given more.
 pub(super) async fn handler(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
     page: PageRequest,
 ) -> Result<Response, ApiError> {
+    let principal = principal.as_stored_now(&ctx).await?;
     let user = principal.user();
     let token = principal.token();
     // Bound to the token, so one token's cursor never pages another's repos.
