@@ -11,7 +11,7 @@ use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain;
 use gitquarry_core::auth::domain::pat::{DEFAULT_MAX_LIFETIME_DAYS, Lifetime, Renewal, RenewalError};
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, PersonalAccessToken};
-use gitquarry_core::auth::token_permissions::{CreateIn, Level, Subject};
+use gitquarry_core::auth::token_permissions::{CreateIn, Level, Permissions, Subject};
 use gitquarry_core::config::ApiSection;
 use gitquarry_core::storage::audit::{self, format_unix_secs};
 use gitquarry_core::storage::entities::Visibility;
@@ -822,4 +822,44 @@ async fn a_demoted_admin_token_with_admin_permissions_or_instance_creation_is_no
     assert_eq!(whoami.status, StatusCode::OK, "{}", whoami.body);
     let revoked = env.call(Method::DELETE, SELF, &anywhere.bearer, None, None).await;
     assert_eq!(revoked.status, StatusCode::OK, "{}", revoked.body);
+}
+
+/// `gq mcp` drops an answer when `whoami`, asked after it, says the token was
+/// given more; the two can be served by different instances.
+#[tokio::test]
+async fn whoami_tells_at_once_what_another_process_gave_the_token() {
+    let dir = tempfile::tempdir().unwrap();
+    let elsewhere = Env::new(&dir.path().join("elsewhere"), None).await;
+    let token = elsewhere.token(Lifetime::Default).await;
+    let backend = Arc::clone(&elsewhere.ctx.backend);
+    let server = Env {
+        ctx: Arc::new(AppContext {
+            backend: Arc::new(s3db::CachedBackend::new(backend, s3db::CacheConfig::default())),
+            cipher: Arc::clone(&elsewhere.ctx.cipher),
+            ..gitquarry_test_support::ctx(&dir.path().join("server"))
+        }),
+        owner: elsewhere.owner.clone(),
+        proj: elsewhere.proj.clone(),
+    };
+    let held = async || {
+        let page = server.call(Method::GET, WHOAMI, &token.bearer, None, None).await;
+        json(&page)["token"]["permissions"].clone()
+    };
+    assert!(held().await["confidential_issues"].is_null());
+
+    let widened = domain::pat::Edit {
+        permissions: Some(Permissions {
+            levels: BTreeMap::from([
+                (Subject::Issues, Level::Read),
+                (Subject::ConfidentialIssues, Level::Read),
+            ]),
+            ..Permissions::default()
+        }),
+        ..domain::pat::Edit::default()
+    };
+    let (edited, _) = domain::pat::edit_confirmed(&elsewhere.ctx, &elsewhere.owner, token.uid.as_str(), &widened)
+        .await
+        .unwrap();
+    assert!(matches!(edited, domain::pat::EditOutcome::Edited(_)));
+    assert_eq!(held().await["confidential_issues"], "read");
 }

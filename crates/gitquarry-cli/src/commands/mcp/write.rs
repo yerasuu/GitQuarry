@@ -422,11 +422,13 @@ async fn send(
     Ok(answer)
 }
 
+/// The hint for a write whose answer is not known, its key still in [`Keys`].
+pub const REPEAT: &str =
+    "the write may have been made: repeat this call unchanged, which gets its answer and never writes it twice";
+
 fn explained(error: Error, uid: &str) -> Error {
     if error.is_answer_lost() {
-        return error.with_hint(
-            "the write may have been made: repeat this call unchanged, which gets its answer and never writes it twice",
-        );
+        return error.with_hint(REPEAT);
     }
     let failed = error.is_server_failure();
     error.map_hint(|hint| {
