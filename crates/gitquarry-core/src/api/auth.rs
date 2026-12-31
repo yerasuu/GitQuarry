@@ -468,8 +468,9 @@ impl ApiPrincipal {
 
     /// `resolved` for a write of this request that lands in `area` and touches
     /// `paths` (`""` for the whole repo): each publication asks again whether
-    /// the request may make it, at [`Permission::Developer`], or at
-    /// [`Permission::Maintainer`] in [`Area::Rules`] and [`Area::TrackerSettings`]. What it needs
+    /// the request may make it, at [`Permission::Developer`], at
+    /// [`Permission::Maintainer`] in [`Area::TrackerSettings`], or at [`Permission::Owner`]
+    /// in [`Area::Rules`], whose only ref is the default branch. What it needs
     /// packed and uploaded first can take hours.
     pub(super) fn guarded(
         &self,
@@ -562,7 +563,8 @@ impl ApiPrincipal {
 
     async fn check_write(&self, ctx: &AppContext, area: Area, uid: &Uid, paths: &[String]) -> Result<()> {
         let needed = match area {
-            Area::Rules | Area::TrackerSettings => Permission::Maintainer,
+            Area::Rules => Permission::Owner,
+            Area::TrackerSettings => Permission::Maintainer,
             Area::Repo
             | Area::Contents
             | Area::Refs

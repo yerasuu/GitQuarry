@@ -4,7 +4,7 @@ use crate::api::routes::Access::{Held, Repo};
 use crate::api::routes::Kind::{Count, Flag, Rev, Text, TreePath};
 use crate::api::routes::{Answer, Body, Op, Param, Route};
 use crate::api::{code, repos};
-use crate::auth::entities::Permission::{Developer, Maintainer, Reporter};
+use crate::auth::entities::Permission::{Developer, Maintainer, Owner, Reporter};
 
 const REPOS_QUERY: &[Param] = &[
     Param::optional(
@@ -145,7 +145,8 @@ An archived repo takes it too. A change landing between this request's read and 
 overwritten. A token confined to paths in the repo can't.";
 
 const SET_DEFAULT_BRANCH: &str = "The branch a clone checks out and the web UI opens on. It has to be a branch the \
-repo has; an archived repo keeps the one it has (`forbidden`). A token confined to paths in the repo can't.";
+repo has; an archived repo keeps the one it has (`forbidden`). It takes what loosening a rule does, a token whose \
+ceiling on the repo is owner, of the owner of the repo or of its group: a grant on the repo alone isn't enough. A token confined to paths in the repo can't.";
 
 pub(super) fn rules_routes() -> Vec<Route> {
     let maintains = Repo("rules:write", Maintainer);
@@ -179,7 +180,7 @@ pub(super) fn rules_routes() -> Vec<Route> {
                     Answer::json("DefaultBranch"),
                 )
                 .doc("Change a repo's default branch", SET_DEFAULT_BRANCH)
-                .needs(maintains)
+                .needs(Repo("rules:write", Owner))
                 .body(Body::Json("DefaultBranchUpdate")),
             ],
         ),

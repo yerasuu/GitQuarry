@@ -58,6 +58,9 @@ pub enum Command {
     )]
     Edit(EditArgs),
     /// Change a repo's default branch to another it has (needs rules:write)
+    ///
+    /// It needs an owner of the repo or of its group, not by a grant on the repo alone,
+    /// and a token whose ceiling is owner.
     #[command(after_help = "Examples:\n  gq rules default-branch -R team/api develop")]
     DefaultBranch {
         #[command(flatten)]

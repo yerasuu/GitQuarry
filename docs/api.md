@@ -492,7 +492,7 @@ changes, and everything in a repo below it:
 | --- | --- |
 | `GET`, `PATCH /_api/v1/repos/{uid}` | The repo; its description, visibility, archived flag. A token may make a repo private or archive it, never the other way round: another visibility, or unarchiving, is `403 forbidden` and done in the repo's settings on the web, which confirm who you are |
 | `GET`, `PATCH /_api/v1/repos/{uid}/rules` | Its protected branches and tags, required signatures and reviewers, LFS limit, topics and template flag (`rules:write`, [below](#rules-and-default-branch)) |
-| `PATCH /_api/v1/repos/{uid}/default-branch` `{default_branch}` | Change its default branch (`rules:write`) |
+| `PATCH /_api/v1/repos/{uid}/default-branch` `{default_branch}` | Change its default branch (`rules:write`, by [an owner](#rules-and-default-branch)) |
 | `POST /_api/v1/repos/{uid}/forks` | Fork it, within the owner's storage quota and the instance's `max_repos_per_account` (`403 forbidden` past either) |
 | `GET /_api/v1/repos/{uid}/{tree,blob,commits,diff,search}` | Read it at `?rev=`, with `path`, `base`, `q` and the rest as query parameters |
 | `POST /_api/v1/repos/{uid}/commits` | Commit file changes to a branch that is neither the default one nor protected (see below) |
@@ -1008,6 +1008,8 @@ is one segment, so `release/1.2` is sent as `release%2F1.2`.
 - `ETag` and `If-Match` work as on the repo itself, but only a change of the rules
   makes a new `ETag`, not a push. A change that lands meanwhile is `edit_conflict`.
 - `PATCH .../default-branch` takes `{"default_branch": "main"}`, a branch the repo has.
+  It needs what loosening a rule does, and is `forbidden` otherwise: the branch that was
+  the default one takes commits through the API afterwards, unless it is protected.
   On an archived repo it is `forbidden`; the rules can still be changed there, as on
   the web.
 - Each rule changed is in the audit log under the name the web uses, such as

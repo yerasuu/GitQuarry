@@ -206,12 +206,13 @@ impl World {
         self.proj.remote.get_latest_manifest().await.unwrap().0.head
     }
 
-    /// The instance's trail of `alice/proj`, newest first, as action and detail.
+    /// The instance's trail of the repo, newest first, as action and detail.
     async fn trail(&self) -> Vec<(String, String)> {
+        let repo = self.config().await.full_name;
         let entries = audit::list_recent(&self.ctx.backend(), &self.ctx.cipher).await.unwrap();
         entries
             .into_iter()
-            .filter(|entry| entry.target == "alice/proj")
+            .filter(|entry| entry.target == repo)
             .map(|entry| (entry.action, entry.detail.unwrap_or_default()))
             .collect()
     }
@@ -312,9 +313,9 @@ async fn a_maintainer_changes_every_rule_and_each_change_is_audited() {
 #[tokio::test]
 async fn the_default_branch_is_one_the_repo_has() {
     let w = world().await;
-    let mia = w.token("mia").await;
+    let alice = w.token("alice").await;
     let topic = json!({ "default_branch": "topic" });
-    assert_ok(&w.patch(&mia, "default-branch?dry_run=true", &topic).await);
+    assert_ok(&w.patch(&alice, "default-branch?dry_run=true", &topic).await);
     assert_eq!(w.head().await.as_deref(), Some("refs/heads/main"));
     for body in [
         json!({ "default_branch": "nowhere" }),
@@ -325,14 +326,14 @@ async fn the_default_branch_is_one_the_repo_has() {
         json!({}),
         json!({ "default_branch": "topic", "force": true }),
     ] {
-        let page = w.patch(&mia, "default-branch", &body).await;
+        let page = w.patch(&alice, "default-branch", &body).await;
         assert_error(&page, StatusCode::BAD_REQUEST, "invalid_parameter", &body.to_string());
     }
     assert_eq!(w.head().await.as_deref(), Some("refs/heads/main"));
     assert!(w.trail().await.is_empty());
 
     for _ in 0..2 {
-        let answer = assert_ok(&w.patch(&mia, "default-branch", &topic).await);
+        let answer = assert_ok(&w.patch(&alice, "default-branch", &topic).await);
         assert_eq!(answer["default_branch"], "topic");
     }
     assert_eq!(w.head().await.as_deref(), Some("refs/heads/topic"));
@@ -604,6 +605,54 @@ async fn owner_granted_on_the_repo_alone_loosens_no_rule() {
     }
 }
 
+/// The API commits to any branch but the default one, so whoever moves that could commit
+/// to the one it was.
+#[tokio::test]
+async fn only_an_owner_by_an_owners_token_changes_the_default_branch() {
+    let (w, _) = world_in_a_group().await;
+    account(&w.ctx, "root", None).await;
+    set_admin(&w.ctx, "root", true).await;
+    let owner = Permission::Owner;
+    let _ = repo::set_permission(&w.ctx, &w.proj.uid, "root", Some(owner), Locale::En)
+        .await
+        .unwrap();
+    for (user, ceiling) in [
+        ("alice", Permission::Maintainer),
+        ("mia", owner),
+        ("bob", owner),
+        ("root", owner),
+    ] {
+        let bearer = bearer(&w.ctx, user, &w.proj.uid, ceiling, RULES, &[]).await;
+        for branch in ["topic", "main", "nowhere"] {
+            for query in ["?dry_run=true", ""] {
+                let body = json!({ "default_branch": branch });
+                let page = w.patch(&bearer, &format!("default-branch{query}"), &body).await;
+                let what = format!("{user} {ceiling:?} {body}{query}");
+                assert_error(&page, StatusCode::FORBIDDEN, "forbidden", &what);
+                assert!(page.body.contains("only an owner"), "{what}: {}", page.body);
+            }
+        }
+    }
+    // Not even an owner's token does by the repo's other settings.
+    let held = &[(Subject::Contents, Level::Read), (Subject::Settings, Level::Write)];
+    let settings = bearer(&w.ctx, "alice", &w.proj.uid, owner, held, &[]).await;
+    let (uri, body) = (w.proj.uid.to_string(), json!({ "default_branch": "topic" }));
+    let page = call(&w.ctx, Method::PATCH, &uri, &settings, &body, None).await;
+    assert_error(&page, StatusCode::BAD_REQUEST, "invalid_parameter", "settings");
+    assert_eq!(w.head().await.as_deref(), Some("refs/heads/main"));
+
+    for (user, branch) in [("alice", "topic"), ("gil", "main")] {
+        let body = json!({ "default_branch": branch });
+        assert_ok(&w.patch(&w.token(user).await, "default-branch", &body).await);
+        assert_eq!(w.head().await, Some(format!("refs/heads/{branch}")));
+    }
+}
+
+#[tokio::test]
+async fn a_group_lost_meanwhile_leaves_the_default_branch() {
+    refused_whenever_the_group_is_lost("default-branch", &json!({ "default_branch": "topic" })).await;
+}
+
 /// Another process takes the group from whoever still has owner on the repo, before any
 /// of the times the request looks at the group: as it is let in and as it is stored.
 async fn refused_whenever_the_group_is_lost(path: &str, body: &Value) {
@@ -747,24 +796,21 @@ async fn a_change_that_lands_first_wins() {
     assert!(w.config().await.protected_branches.contains("main"));
 
     for archives in [true, false] {
-        let w = world().await;
-        let mia = w.token("mia").await;
+        let (w, team) = world_in_a_group().await;
+        let gil = w.token("gil").await;
         let (elsewhere, proj) = (Arc::clone(&w.ctx), Arc::clone(&w.proj));
         let server = w.racing(&format!("repos/{}/refs.json", w.proj.uid), async move {
             if archives {
                 change(&elsewhere, &proj, |config| config.archived = true).await;
             } else {
-                let tier = Some(Permission::Developer);
-                let _ = repo::set_permission(&elsewhere, &proj.uid, "mia", tier, Locale::En)
-                    .await
-                    .unwrap();
+                set_role(&elsewhere, &team, "gil", None).await;
             }
             // The write that loses to this one asks again.
             point(&proj, "refs/heads/other").await;
         });
         let uri = format!("{}/default-branch", w.proj.uid);
         let body = json!({ "default_branch": "topic" });
-        let page = call(&server, Method::PATCH, &uri, &mia, &body, None).await;
+        let page = call(&server, Method::PATCH, &uri, &gil, &body, None).await;
         assert_error(&page, StatusCode::FORBIDDEN, "forbidden", "default branch");
         assert_eq!(w.head().await.as_deref(), Some("refs/heads/main"));
         assert!(

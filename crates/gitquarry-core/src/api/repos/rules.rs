@@ -10,7 +10,8 @@
 //! Taking off or loosening a rule that guards what is pushed or merged takes what
 //! pushing to a protected ref does, an owner of the repo's namespace by a token whose
 //! ceiling is `Owner`: whoever is kept below that could otherwise loosen it first and
-//! write then.
+//! write then. So does changing the default branch, since the API lets nobody commit to
+//! it: the one left behind would take commits.
 //!
 //! What those pages ask to confirm an identity for is not here, nor the mirrors,
 //! nor deleting or moving the repo.
@@ -238,6 +239,11 @@ impl Gate {
         DefaultBranchBody { default_branch: branch }: DefaultBranchBody,
     ) -> Result<Response, ApiError> {
         self.target.require_unarchived()?;
+        self.require_owner(
+            "changes the default branch",
+            "have an owner change it, by such a token or in the repo's settings on the web",
+        )
+        .await?;
         let internal = |e: anyhow::Error| ApiError::internal(&e);
         let latest = landing::latest(&self.ctx, &self.target.resolved.uid);
         let refname = format!("refs/heads/{branch}");
@@ -389,7 +395,8 @@ pub(in crate::api) async fn update(
 }
 
 /// `PATCH /_api/v1/repos/{uid}/default-branch`: apart from the rules, since it is
-/// stored with the refs and one write can't hold both. Never on an archived repo.
+/// stored with the refs and one write can't hold both. Never on an archived repo, and
+/// only by an owner, even to the branch it is.
 pub(in crate::api) async fn set_default_branch(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
