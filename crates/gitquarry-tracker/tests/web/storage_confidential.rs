@@ -1,6 +1,7 @@
 //! Who a confidential issue is there for, and what it is stored as.
 
 use crate::common::test_backend_and_cipher;
+use gitquarry_config::{CONFIDENTIAL_READER_FLOOR, DATA_VERSION};
 use gitquarry_tracker::storage::issues::{
     IssueMeta, get_issue, get_issue_unfiltered, get_readable_issues, issues_collection, put_issue,
 };
@@ -8,6 +9,10 @@ use gitquarry_wire::Uid;
 use gitquarry_wire::tracker::Viewer;
 use s3db::{Backend, Cas};
 use s3db_crypto::Cipher;
+
+/// The data revision of 0.8.0, which refuses to open a bucket with a higher
+/// reader floor.
+const PREVIOUS_RELEASE: u32 = 4;
 
 fn issue(number: u64, confidential: bool, readers: &[&Uid]) -> IssueMeta {
     IssueMeta {
@@ -21,7 +26,17 @@ fn issue(number: u64, confidential: bool, readers: &[&Uid]) -> IssueMeta {
     }
 }
 
+async fn record_floor(backend: &dyn Backend, cipher: &Cipher, floor: u32) {
+    let state = serde_json::json!({ "version": floor, "min_reader": floor });
+    let (_, etag) = DATA_VERSION.get::<serde_json::Value>(backend, cipher).await.unwrap();
+    let put = DATA_VERSION.put(backend, cipher, &state, etag.as_deref()).await;
+    assert_eq!(put.unwrap(), Cas::Ok);
+}
+
 async fn store(backend: &dyn Backend, cipher: &Cipher, repo: &Uid, issue: &IssueMeta) {
+    if issue.confidential {
+        record_floor(backend, cipher, CONFIDENTIAL_READER_FLOOR).await;
+    }
     assert_eq!(put_issue(backend, cipher, repo, issue, None).await.unwrap(), Cas::Ok);
 }
 
@@ -118,4 +133,34 @@ async fn the_mark_and_its_readers_round_trip() {
     let read = read.unwrap();
     assert!(read.confidential);
     assert_eq!(read.readers, [author, assignee]);
+}
+
+/// 0.8.0 would show it to anyone, so it never lands where that release starts.
+#[tokio::test]
+async fn a_bucket_that_the_previous_release_opens_takes_no_confidential_issue() {
+    let dir = tempfile::tempdir().unwrap();
+    let (backend, cipher) = test_backend_and_cipher(dir.path());
+    let (backend, cipher) = (backend.as_ref(), cipher.as_ref());
+    let repo = Uid::new();
+    let marked = issue(1, true, &[]);
+
+    put_issue(backend, cipher, &repo, &marked, None)
+        .await
+        .expect_err("a bucket without a floor");
+    record_floor(backend, cipher, PREVIOUS_RELEASE).await;
+    put_issue(backend, cipher, &repo, &marked, None)
+        .await
+        .expect_err("the floor of the previous release");
+    let (found, _) = get_issue_unfiltered(backend, cipher, &repo, 1).await.unwrap();
+    assert!(found.is_none());
+
+    store(backend, cipher, &repo, &issue(1, false, &[])).await;
+    let (_, etag) = get_issue_unfiltered(backend, cipher, &repo, 1).await.unwrap();
+    put_issue(backend, cipher, &repo, &marked, etag.as_deref())
+        .await
+        .expect_err("marking a public one");
+
+    record_floor(backend, cipher, PREVIOUS_RELEASE + 1).await;
+    let marking = put_issue(backend, cipher, &repo, &marked, etag.as_deref()).await;
+    assert_eq!(marking.unwrap(), Cas::Ok);
 }

@@ -16,8 +16,9 @@
 use crate::storage::scan::{Entries, Undecodable, read_entries};
 use crate::storage::thread::{Thread, append_to_thread, list_thread};
 use crate::storage::{CREATE_ATTEMPTS, READ_CONCURRENCY, REPOS_PREFIX, highest_number};
-use anyhow::{Result, bail};
+use anyhow::{Result, bail, ensure};
 use futures::stream::{self, StreamExt, TryStreamExt};
+use gitquarry_config::CONFIDENTIAL_READER_FLOOR;
 use gitquarry_wire::tracker::{CLOSED_STATE_ID, OPEN_STATE_ID, Viewer, WorkflowState};
 use gitquarry_wire::{PartialListing, Uid};
 use s3db::Collection;
@@ -333,6 +334,12 @@ pub async fn get_issue_unfiltered(
 
 /// Compare-and-swap write, keyed by `issue.number` — same
 /// create-or-edit dual role as `pull_requests::put_pull_request`.
+///
+/// # Errors
+///
+/// The bucket failed, or `issue` is confidential and a release that would show
+/// it to anyone can still open the bucket. Nothing was written in the latter
+/// case.
 pub async fn put_issue(
     backend: &dyn Backend,
     cipher: &Cipher,
@@ -340,6 +347,14 @@ pub async fn put_issue(
     issue: &IssueMeta,
     expected_etag: Option<&str>,
 ) -> Result<Cas> {
+    if issue.confidential {
+        let floor = gitquarry_config::reader_floor(backend, cipher).await?;
+        ensure!(
+            floor >= CONFIDENTIAL_READER_FLOOR,
+            "refusing to store a confidential issue: the bucket's reader floor is {floor} and has to be \
+             {CONFIDENTIAL_READER_FLOOR} first"
+        );
+    }
     issues_collection(uid)
         .put(backend, cipher, &issue.number.to_string(), issue, expected_etag)
         .await
