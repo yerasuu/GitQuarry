@@ -25,6 +25,7 @@
 mod authenticate;
 pub mod deletion;
 pub mod dest;
+mod floored;
 mod heads;
 pub mod inventory;
 mod never_back;

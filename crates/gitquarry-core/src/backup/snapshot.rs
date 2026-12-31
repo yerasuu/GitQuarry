@@ -32,8 +32,8 @@
 //! the cost of history, and it's why this is pointed at the small mutable set
 //! rather than at everything.
 
-use crate::auth::access;
 use crate::backup::deletion::{self, RestoredDeletion};
+use crate::backup::floored::Floored;
 use crate::backup::heads::{self, Broken, Copied, Destination};
 use crate::backup::inventory::{self, Class, Selection, is_package_version};
 use crate::backup::never_back::{self, Sealed};
@@ -420,12 +420,12 @@ async fn is_stream_sealed(sealed: &Body) -> Result<bool> {
     })
 }
 
-async fn is_token_in_new_form(sealed: &Body, cipher: &Cipher, key: &str) -> Result<bool> {
+async fn floor_needed(record: Floored, sealed: &Body, cipher: &Cipher, key: &str) -> Result<Option<u32>> {
     match sealed {
-        Body::Memory(bytes) => access::is_sealed_in_new_form(cipher, key, bytes),
+        Body::Memory(bytes) => record.needs(cipher, key, bytes),
         Body::File(path) => {
             let bytes = tokio::fs::read(path).await.context("reading the downloaded object")?;
-            access::is_sealed_in_new_form(cipher, key, &bytes)
+            record.needs(cipher, key, &bytes)
         }
     }
 }
@@ -941,9 +941,9 @@ pub(crate) async fn verify_one(
 /// a failure for this key; nothing is written for it.
 ///
 /// A stream raises the live bucket's reader floor first, as an upload does, and
-/// so does an access token in the form that needs it: the snapshot may have
-/// captured the floor before the token that raised it. Neither the floor nor a
-/// counter goes back to the snapshot's ([`never_back`]).
+/// so does an access token in the form that needs it or a confidential issue: the
+/// snapshot may have captured the floor before the record that raised it. Neither
+/// the floor nor a counter goes back to the snapshot's ([`never_back`]).
 pub(crate) async fn restore_one(
     snapshot: &dyn Backend,
     snapshot_cipher: &Cipher,
@@ -974,8 +974,10 @@ pub(crate) async fn restore_one(
     if is_stream_sealed(&sealed).await? {
         migrations::raise_reader_floor(dest, dest_cipher, migrations::STREAM_READER_FLOOR).await?;
     }
-    if access::is_token_key(live_key) && is_token_in_new_form(&sealed, snapshot_cipher, snapshot_key).await? {
-        migrations::raise_reader_floor(dest, dest_cipher, migrations::TOKEN_READER_FLOOR).await?;
+    if let Some(record) = Floored::at(live_key)
+        && let Some(floor) = floor_needed(record, &sealed, snapshot_cipher, snapshot_key).await?
+    {
+        migrations::raise_reader_floor(dest, dest_cipher, floor).await?;
     }
     let resealed = reseal_body(sealed, snapshot_cipher, snapshot_key, dest_cipher, live_key)
         .await
