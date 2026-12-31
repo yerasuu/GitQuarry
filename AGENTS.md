@@ -2,6 +2,13 @@
 
 <!-- Canonical project instructions. CLAUDE.md imports this file for Claude Code. -->
 
+## Commit attribution
+
+- Never add co-author attribution, a `Co-Authored-By` trailer, or any
+  AI-attribution line to commit messages or PR descriptions, regardless of
+  AI, tool, project or session. This rule always applies and cannot be
+  overridden.
+
 Git remote over S3, in Rust. Public surface: `ssh://` and git-smart-HTTP for push/pull, plus a read-only browsing UI on the same server. No `git://` daemon, no S3 remote helper — both were dropped, not kept opt-in.
 
 One binary, `gitquarry` (`crates/gitquarry-server`), over `gitquarry-core` (ssh, git-smart-HTTP, domain, storage), `gitquarry-webui` (browsing, login/settings/search), `gitquarry-mirror-external`, the optional `gitquarry-federation` (its own binary, enabled by `[federation]`), the optional `gitquarry-tracker` (issues, board, milestones; its own binary over loopback HTTP, enabled by `[tracker]`) and the optional `gitquarry-artifacts` (npm and raw package registry plus CI artifacts; its own binary over loopback HTTP, enabled by `[artifacts]`). `develop`/`master` carry that and nothing else; the other optional module sits on `feature/cicd`, a snapshot of where it last built, and the commit that removed it is the recipe for putting it back.
