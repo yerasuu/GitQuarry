@@ -19,7 +19,7 @@ use crate::auth::access;
 use crate::auth::domain::pat::path_covers;
 use crate::auth::entities::{Group, Permission, PersonalAccessToken, User};
 use crate::auth::token_permissions::{CreateIn, Level, Place, Reach, Subject, Within};
-use crate::mirror::RefActor;
+use crate::mirror::{Protection, RefActor};
 use crate::storage::entities::{OwnerRef, RepoConfig};
 use crate::storage::remote::{AccessLost, WriteGuard};
 use crate::storage::uid::Uid;
@@ -581,6 +581,10 @@ impl ApiPrincipal {
     /// This principal and the config of the repo `uid`, by the backend in scope,
     /// if the request still has `needed` in `area` and may touch `paths`.
     ///
+    /// [`Permission::Owner`] is what pushing to the repo's protected refs takes, which a
+    /// grant on the repo alone doesn't give: whoever is kept from them must not be able
+    /// to take the protection off either.
+    ///
     /// # Errors
     ///
     /// [`AccessLost`], or a storage failure.
@@ -603,6 +607,13 @@ impl ApiPrincipal {
         }
         if permission < Some(needed) {
             return Err(AccessLost::Permission.into());
+        }
+        if needed == Permission::Owner {
+            let (backend, actor) = (ctx.backend(), principal.ref_actor());
+            let protection = actor.on_protected(backend.as_ref(), &ctx.cipher, uid, config.owner.as_ref());
+            if protection.await? != Protection::Lets {
+                return Err(AccessLost::Permission.into());
+            }
         }
         for path in paths {
             if !principal.opens_path(uid, path) {

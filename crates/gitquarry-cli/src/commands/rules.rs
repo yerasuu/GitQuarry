@@ -51,7 +51,8 @@ pub enum Command {
     /// Each list replaces the whole one, so name what is to stay too; pass \"\"
     /// to empty it. What isn't given stays as it is. Taking a protected branch or tag,
     /// a signed branch or a reviewer off, or lifting or raising the LFS limit, needs an
-    /// owner of the repo, and a token whose ceiling is owner.
+    /// owner of the repo or of its group, not by a grant on the repo alone, and a token
+    /// whose ceiling is owner.
     #[command(
         after_help = "Examples:\n  gq rules edit -R team/api --protected-branches main,release --reviewers bob\n  gq rules edit -R team/api --lfs-max-blob-size 50M --dry-run\n  gq rules edit -R team/api --protected-tags \"\""
     )]

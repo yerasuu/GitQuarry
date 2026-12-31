@@ -7,9 +7,10 @@
 //! since nobody below sees those pages. A token confined to paths gets nothing:
 //! every rule is about the whole repo.
 //!
-//! Taking off or loosening a rule that guards what is pushed or merged takes `Owner`
-//! from both, as writing to a protected ref does: a token kept below that could
-//! otherwise loosen it first and write then.
+//! Taking off or loosening a rule that guards what is pushed or merged takes what
+//! pushing to a protected ref does, an owner of the repo's namespace by a token whose
+//! ceiling is `Owner`: whoever is kept below that could otherwise loosen it first and
+//! write then.
 //!
 //! What those pages ask to confirm an identity for is not here, nor the mirrors,
 //! nor deleting or moving the repo.
@@ -28,6 +29,7 @@ use crate::domain::release::{Rejection, RejectionKind};
 use crate::domain::repo::{NotABranch, RulesPatch, checked_rules, set_default_branch as store_default_branch};
 use crate::mirror::gc::parse_size;
 use crate::storage::entities::RepoConfig;
+use crate::storage::remote::AccessLost;
 use crate::storage::{Cas, settings};
 use axum::Json;
 use axum::extract::State;
@@ -151,6 +153,27 @@ impl Gate {
         audit::record(&self.ctx, &self.principal, action, &resolved.uid, full_name, detail).await;
     }
 
+    /// Refuses whoever couldn't push to the repo's protected refs, as stored now.
+    /// `does` completes who the refusal says may.
+    async fn require_owner(&self, does: &str, hint: &'static str) -> Result<(), ApiError> {
+        let (ctx, uid) = (&self.ctx, &self.target.resolved.uid);
+        let whole_repo = [String::new()];
+        let checked = self
+            .principal
+            .check_repo(ctx, Area::Rules, uid, &whole_repo, Permission::Owner);
+        let Err(refused) = REQUEST_BACKEND.scope(ctx.latest_backend(), checked).await else {
+            return Ok(());
+        };
+        if AccessLost::of(&refused) != Some(AccessLost::Permission) {
+            return Err(ApiError::internal(&refused));
+        }
+        let message = format!(
+            "only an owner of the repo or of its group, not by a grant on the repo alone, and by a token whose \
+             ceiling on it is owner, {does}"
+        );
+        Err(ApiError::new(ErrorCode::Forbidden, message).with_hint(hint))
+    }
+
     async fn update(
         &self,
         headers: &HeaderMap,
@@ -179,13 +202,13 @@ impl Gate {
         } else {
             Permission::Maintainer
         };
-        if self.permission < needed {
-            return Err(ApiError::new(
-                ErrorCode::Forbidden,
-                "only an owner of the repo, by a token whose ceiling on it is owner, takes off a protection, a \
-                 required signature or a required reviewer, or takes off or raises the LFS limit",
+        if needed == Permission::Owner {
+            self.require_owner(
+                "takes off a protection, a required signature or a required reviewer, or takes off or raises the LFS \
+                 limit",
+                "keep every name those lists have now in the ones you send, and the limit no higher",
             )
-            .with_hint("keep every name those lists have now in the ones you send, and the limit no higher"));
+            .await?;
         }
         if mode == Mode::DryRun {
             return Ok(Json(self.rules(headers, config)).into_response());

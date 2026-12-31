@@ -991,8 +991,9 @@ is one segment, so `release/1.2` is sent as `release%2F1.2`.
 - They need the `rules:write` permission, which no older scope includes, and
   maintainer from the token and its owner both, also to read them. A token confined
   to paths in the repo is refused (`forbidden`): the rules are for all of it.
-- **Loosening what guards a push or a merge needs owner** on the repo, from the token's
-  ceiling and its owner's role both. That is leaving a name out of `protected_branches`,
+- **Loosening what guards a push or a merge needs what pushing to a protected branch
+  does**: a token whose ceiling on the repo is owner, of an account that owns the repo or
+  the group it is in. Owner granted on the repo alone isn't enough. Loosening is leaving a name out of `protected_branches`,
   `protected_tags`, `require_signed_commits` or `required_reviewers`, also one the repo
   no longer has, and taking off or raising `lfs_max_blob_size`. It is `forbidden`
   otherwise, and nothing in the request is written. Being an instance admin doesn't
