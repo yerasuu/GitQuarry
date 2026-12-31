@@ -466,6 +466,67 @@ async fn only_an_owner_by_an_owners_token_takes_a_protection_off() {
     assert!(after.protected_branches.is_empty() && after.protected_tags.is_empty());
 }
 
+/// The other rules that stand between a token and what is pushed or merged.
+#[tokio::test]
+async fn only_an_owner_by_an_owners_token_loosens_what_guards_a_push_or_a_merge() {
+    let w = world().await;
+    let guarded = |config: &mut RepoConfig| {
+        config.require_signed_commits = ["gone".to_string(), "main".to_string()].into();
+        config.required_reviewers = ["carol".to_string(), "old".to_string()].into();
+        config.lfs_max_blob_size = Some("50M".to_string());
+    };
+    change(&w.ctx, &w.proj, guarded).await;
+    let loosened = [
+        json!({ "require_signed_commits": [] }),
+        json!({ "require_signed_commits": ["main"] }),
+        json!({ "require_signed_commits": ["gone", "topic"] }),
+        json!({ "required_reviewers": [] }),
+        json!({ "required_reviewers": ["old"] }),
+        json!({ "required_reviewers": ["alice", "carol"] }),
+        json!({ "lfs_max_blob_size": "" }),
+        json!({ "lfs_max_blob_size": "51M" }),
+        json!({ "lfs_max_blob_size": "1G" }),
+        json!({ "topics": ["x"], "required_reviewers": ["old"] }),
+    ];
+    for (user, ceiling) in [("alice", Permission::Maintainer), ("mia", Permission::Owner)] {
+        let before = w.config().await;
+        let bearer = bearer(&w.ctx, user, &w.proj.uid, ceiling, RULES, &[]).await;
+        for body in &loosened {
+            for query in ["?dry_run=true", ""] {
+                let page = w.patch(&bearer, &format!("rules{query}"), body).await;
+                let what = format!("{user} {ceiling:?} {body}{query}");
+                assert_error(&page, StatusCode::FORBIDDEN, "forbidden", &what);
+                assert!(page.body.contains("only an owner"), "{what}: {}", page.body);
+            }
+        }
+        assert_eq!(w.config().await, before, "{user}");
+        // The same limit in another unit, and what is stricter.
+        for body in [
+            json!({ "lfs_max_blob_size": "51200K" }),
+            json!({ "lfs_max_blob_size": "10M" }),
+            json!({ "require_signed_commits": ["gone", "main", "topic"] }),
+            json!({ "required_reviewers": ["alice", "carol", "old"] }),
+        ] {
+            assert_ok(&w.patch(&bearer, "rules", &body).await);
+        }
+        change(&w.ctx, &w.proj, guarded).await;
+    }
+
+    let alice = w.token("alice").await;
+    for body in &loosened {
+        change(&w.ctx, &w.proj, guarded).await;
+        assert_ok(&w.patch(&alice, "rules", body).await);
+    }
+    // One that can't be read refuses every push.
+    change(&w.ctx, &w.proj, |config| {
+        config.lfs_max_blob_size = Some("big".to_string())
+    })
+    .await;
+    let readable = json!({ "lfs_max_blob_size": "1B" });
+    let page = w.patch(&w.token("mia").await, "rules", &readable).await;
+    assert_error(&page, StatusCode::FORBIDDEN, "forbidden", "unreadable");
+}
+
 /// Another process lowers the token once the request is let in.
 #[tokio::test]
 async fn a_token_lowered_meanwhile_takes_no_protection_off() {

@@ -991,13 +991,14 @@ is one segment, so `release/1.2` is sent as `release%2F1.2`.
 - They need the `rules:write` permission, which no older scope includes, and
   maintainer from the token and its owner both, also to read them. A token confined
   to paths in the repo is refused (`forbidden`): the rules are for all of it.
-- **Taking a protection off needs owner** on the repo, from the token's ceiling and its
-  owner's role both: a `protected_branches` or `protected_tags` that leaves out a name
-  protected now, also one the repo no longer has, is `forbidden` otherwise, and nothing
-  in the request is written. Being an instance admin doesn't count. A maintainer can
-  still add names, and take protections off on the web.
-- **`rules:write` can take a required signature or a required reviewer off**, as a
-  maintainer can on the web, and with an owner ceiling a protection too. A token that
+- **Loosening what guards a push or a merge needs owner** on the repo, from the token's
+  ceiling and its owner's role both. That is leaving a name out of `protected_branches`,
+  `protected_tags`, `require_signed_commits` or `required_reviewers`, also one the repo
+  no longer has, and taking off or raising `lfs_max_blob_size`. It is `forbidden`
+  otherwise, and nothing in the request is written. Being an instance admin doesn't
+  count. A maintainer can still add names and set or lower the limit, and loosen the
+  rules on the web.
+- **With an owner ceiling, `rules:write` can take any of those rules off.** A token that
   also has `contents:write` or `merge:write` can then write where the rule stood in its
   way, so give both only to something you trust with the repo.
 - A list takes the place of the whole one: send the names to keep too. A name that is

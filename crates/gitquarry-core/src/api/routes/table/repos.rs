@@ -137,8 +137,9 @@ pub(super) fn repo_routes() -> Vec<Route> {
 }
 
 const UPDATE_RULES: &str = "The fields given, in one write, the rest left as they are; a list takes the place of the \
-whole one. It can take a required signature or a required reviewer off, as the settings pages can; a list that leaves out a \
-branch or tag protected now is `forbidden` unless the token's ceiling on the repo is owner and so is its owner. \
+whole one. Loosening what guards a push or a merge is `forbidden` unless the token's ceiling on the repo is owner and so is \
+its owner: leaving a name out of `protected_branches`, `protected_tags`, `require_signed_commits` or \
+`required_reviewers`, or taking off or raising `lfs_max_blob_size`. \
 Each branch, tag or reviewer added has to be one: a branch or tag the repo has, an account that may read its code. \
 An archived repo takes it too. A change landing between this request's read and its write is `edit_conflict`, never \
 overwritten. A token confined to paths in the repo can't.";
