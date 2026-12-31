@@ -52,8 +52,14 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
                 margin-bottom: 4px; }
 .composer-tabs { display: flex; gap: 4px; margin-right: auto; }
 .composer-tabs[hidden] { display: none; }
-.composer-view { cursor: pointer; }
-.composer-view[aria-pressed="true"] { background: var(--surface-3); }
+/* Switches: these views stay on, unlike the buttons around them, which act once. */
+.composer-bar > .composer-view { display: inline-flex; align-items: center; gap: 6px; cursor: pointer;
+                                 background: none; border-color: transparent; box-shadow: none; color: var(--muted); }
+.composer-bar > .composer-view::before { content: ""; flex: none; width: 28px; height: 16px; border-radius: 999px;
+    forced-color-adjust: none; background: radial-gradient(circle at 8px 50%, #fff 5px, transparent 6px) var(--muted); }
+.composer-bar > .composer-view[aria-pressed="true"] { color: var(--fg); }
+.composer-bar > .composer-view[aria-pressed="true"]::before {
+    background: radial-gradient(circle at 20px 50%, #fff 5px, transparent 6px) var(--accent); }
 .composer-split .composer-view:first-of-type { margin-left: auto; }
 .composer-tab { background: none; border: 1px solid transparent; border-bottom: none; color: var(--muted); cursor: pointer; }
 .composer-tab[aria-selected="true"] { color: var(--fg); border-color: var(--border); background: var(--surface); }

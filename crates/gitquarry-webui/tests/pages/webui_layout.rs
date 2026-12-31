@@ -44,3 +44,10 @@ async fn the_task_dialog_keeps_its_padding_full_width_fields_and_no_empty_error(
     assert!(css.contains("#content .task-dialog .field { max-width: none; }"));
     assert!(css.contains(".task-dialog [data-task-error][hidden] { display: none; }"));
 }
+
+#[tokio::test]
+async fn the_markdown_view_switches_do_not_look_like_action_buttons() {
+    let css = stylesheet().await;
+    assert!(css.contains(".composer-bar > .composer-view::before { content: \"\";"));
+    assert!(css.contains(".composer-bar > .composer-view[aria-pressed=\"true\"]::before {"));
+}
