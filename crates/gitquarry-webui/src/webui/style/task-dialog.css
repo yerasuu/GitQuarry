@@ -4,7 +4,11 @@
                color: var(--fg); background: var(--bg); border: 1px solid var(--border-strong); border-radius: 10px;
                box-shadow: var(--shadow); }
 .task-dialog::backdrop { background: rgb(0 0 0 / 0.5); }
-#content .task-form { margin: 0; padding: 0.9rem 1rem; }
+/* Page forms are inline, which drops the padding around block children. */
+#content .task-form { display: block; margin: 0; padding: 0.9rem 1rem; }
+#content .task-dialog .field { max-width: none; }
+/* `.flash` sets `display`, which beats the `hidden` attribute. */
+.task-dialog [data-task-error][hidden] { display: none; }
 .task-dialog-head { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; margin-bottom: 0.6rem; }
 #content .task-dialog-head > h2 { margin: 0; border: 0; font-size: 1.2em; overflow-wrap: anywhere; }
 .task-dialog-body { display: grid; grid-template-columns: minmax(0, 1fr) 15rem; gap: 1rem; align-items: start; }

@@ -36,3 +36,11 @@ async fn the_issue_title_is_not_held_to_the_width_of_an_ordinary_field() {
             .contains(r#":not([type="file"]):not(.issue-title-input),"#)
     );
 }
+
+#[tokio::test]
+async fn the_task_dialog_keeps_its_padding_full_width_fields_and_no_empty_error() {
+    let css = stylesheet().await;
+    assert!(css.contains("#content .task-form { display: block;"));
+    assert!(css.contains("#content .task-dialog .field { max-width: none; }"));
+    assert!(css.contains(".task-dialog [data-task-error][hidden] { display: none; }"));
+}
