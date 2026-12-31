@@ -176,11 +176,11 @@ impl Gate {
             objects: &mirror.path,
             landing: Landing::Atomic,
         };
-        let actor = Some(principal.user().username.as_str());
+        let actor = principal.ref_actor();
         let updates = std::slice::from_ref(&update);
         let outcome = match mode {
-            Mode::DryRun => mirror::check_push(&push, repository, actor, updates).await,
-            Mode::Apply => mirror::receive(&push, repository, uid.as_str(), actor, updates).await,
+            Mode::DryRun => mirror::check_push(&push, repository, Some(&actor), updates).await,
+            Mode::Apply => mirror::receive(&push, repository, uid.as_str(), Some(&actor), updates).await,
         };
         outcome
             .map_err(|e| ApiError::internal(&e))?

@@ -1,12 +1,16 @@
 //! Manifest writes made from the web UI and the API: default branch, tags and branches.
 
 use crate::app::ResolvedRepo;
-use crate::domain::release::{refuse_archived, require_unarchived};
+use crate::domain::release::{check_protection, refuse_archived, require_unarchived};
+use crate::mirror::RefActor;
 use crate::storage::remote::Remote;
+use crate::storage::uid::Uid;
+use crate::storage::uncached::latest;
 use crate::storage::{self, Cas};
 use anyhow::{Context, Result, bail};
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::Arc;
 
 /// How many times a web-UI manifest write (default branch, tags, branch
 /// deletion, MR merge) re-reads and re-puts after a CAS conflict before
@@ -63,6 +67,34 @@ pub async fn set_default_branch(resolved: &ResolvedRepo, branch: &str, locale: g
     unreachable!("attempt loop always returns")
 }
 
+/// Whether `actor` may create `tag`, as [`create_tag`] asks, writing nothing.
+///
+/// # Errors
+///
+/// A [`crate::domain::release::Rejection`] when the repo is archived or `tag`
+/// is protected and `actor` isn't let push it.
+pub(crate) async fn check_new_tag(
+    remote: &Remote,
+    tag: &str,
+    actor: &RefActor,
+    locale: gitquarry_i18n::Locale,
+) -> Result<()> {
+    let (backend, cipher) = remote.bucket();
+    // One view for the config and the records it is judged by, past the caches:
+    // another process may have protected the tag or lowered the token.
+    let backend = latest(Arc::clone(backend));
+    let (config, _etag) = storage::settings::get_repo_config(backend.as_ref(), remote.repo_uid(), cipher).await?;
+    refuse_archived(&config, locale)?;
+    if !config.protected_tags.contains(tag) {
+        return Ok(());
+    }
+    let repo_uid = Uid::from(remote.repo_uid().to_string());
+    let protection = actor
+        .on_protected(backend.as_ref(), cipher, &repo_uid, config.owner.as_ref())
+        .await?;
+    check_protection(protection, tag, locale)
+}
+
 /// `Err` if `tag` already names a ref (branch or tag) in this repo — no
 /// silent overwrite of someone else's ref from the web UI.
 ///
@@ -74,8 +106,9 @@ pub async fn set_default_branch(resolved: &ResolvedRepo, branch: &str, locale: g
 /// # Errors
 ///
 /// A [`crate::domain::release::Rejection`] when the repo is archived, when
-/// another tag's name leaves no room for `tag` (no mirror could hold both, so
-/// none would sync again), or when `git_dir` lacks `sha` or part of its
+/// `tag` is protected and `actor` isn't let push it, when another tag's name
+/// leaves no room for `tag` (no mirror could hold both, so none would sync
+/// again), or when `git_dir` lacks `sha` or part of its
 /// history. Or the repo was purged meanwhile, and nothing of the tag stays in
 /// the bucket.
 pub async fn create_tag(
@@ -83,12 +116,13 @@ pub async fn create_tag(
     git_dir: &Path,
     tag: &str,
     sha: &str,
+    actor: &RefActor,
     locale: gitquarry_i18n::Locale,
 ) -> Result<Cas> {
-    require_unarchived(resolved, locale).await?;
+    check_new_tag(&resolved.remote, tag, actor, locale).await?;
     let store = resolved.remote.store();
     let mut uploaded = BTreeSet::new();
-    let created = write_tag(&resolved.remote, git_dir, tag, sha, locale, &mut uploaded).await;
+    let created = write_tag(&resolved.remote, git_dir, tag, sha, actor, locale, &mut uploaded).await;
     if store.purged_meanwhile(&uploaded).await {
         bail!("{}", gitquarry_i18n::shared::repo::repo_purged_meanwhile(locale));
     }
@@ -102,6 +136,7 @@ async fn write_tag(
     git_dir: &Path,
     tag: &str,
     sha: &str,
+    actor: &RefActor,
     locale: gitquarry_i18n::Locale,
     uploaded: &mut BTreeSet<String>,
 ) -> Result<Cas> {
@@ -126,6 +161,8 @@ async fn write_tag(
             return Err(crate::domain::release::not_a_commit(sha, locale));
         }
         crate::mirror::upload_new_objects(&store, git_dir, &manifest, [sha], uploaded).await?;
+        // Again after the upload, as `mirror::receive` does: it can take hours.
+        check_new_tag(remote, tag, actor, locale).await?;
         manifest.refs.insert(target.clone(), sha.to_string());
         match store.put_manifest(&manifest, etag.as_deref()).await? {
             Cas::Ok => return Ok(Cas::Ok),

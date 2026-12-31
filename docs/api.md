@@ -501,7 +501,7 @@ changes, and everything in a repo below it:
 | `GET`, `POST /_api/v1/repos/{uid}/merges/{number}/issues` | The issues it is linked to and those its text closes; link and unlink them, choosing which ones the merge closes (below) |
 | `POST /_api/v1/repos/{uid}/merges/{number}/merge` | Merge it (`merge:write`) |
 | `POST /_api/v1/repos/{uid}/merges/{number}/{close,reopen,ready,draft}` | Change its state |
-| `GET`, `POST /_api/v1/repos/{uid}/releases` | List releases (drafts only for a token that could publish them), create one, creating its tag at `target` when missing |
+| `GET`, `POST /_api/v1/repos/{uid}/releases` | List releases (drafts only for a token that could publish them), create one, creating its tag at `target` when missing (a protected one [as here](#branches-and-tags)) |
 | `GET`, `PATCH`, `DELETE /_api/v1/repos/{uid}/releases/{tag}` | One release; edit its title, notes, draft and prerelease flags; delete it and its assets (the tag stays) |
 | `POST /_api/v1/repos/{uid}/releases/{tag}/assets?name=` | Upload the request body as an asset, streamed, up to 2 GiB and within the owner's storage quota (`403 forbidden` past it) |
 | `GET`, `DELETE /_api/v1/repos/{uid}/releases/{tag}/assets/{name}` | Download an asset, delete it |
@@ -945,9 +945,11 @@ is one segment, so `release/1.2` is sent as `release%2F1.2`.
   developer from the token and its owner both. A token confined to paths in the
   repo is refused (`forbidden`): a branch or a tag spans all of it.
 - They land the way a git push does, with the same rules. Only who may push to a
-  protected branch or tag creates one with a protected name, and nobody deletes one
-  that exists. The default branch and a tag with a release aren't deleted either.
-  Those are `forbidden`, as an archived repo and an owner over their quota are.
+  protected branch or tag creates one with a protected name, by a token whose ceiling
+  on the repo is owner, and nobody deletes one that exists. The same ceiling is
+  needed to push to one with a git token, and to create a protected tag with a release.
+  The default branch and a tag with a release aren't deleted either. Those are `forbidden`,
+  as an archived repo and an owner over their quota are.
 - A name that is taken is `already_exists`: nothing here moves a branch or a tag.
   `v1/rc1` can't be created where there is a `v1`, nor the other way round
   (`invalid_parameter`). Names take letters, digits, `-`, `_`, `.` and `/`; delete one

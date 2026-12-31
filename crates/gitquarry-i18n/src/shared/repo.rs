@@ -78,6 +78,24 @@ msg!(
 );
 
 msg!(
+    /// `domain::repo::create_tag`: a protected name that is still free is for
+    /// whoever may push to it, as in a `git push`.
+    protected_tag_is_for_owners(tag: &str) {
+        Locale::Es => "'{tag}' es una etiqueta protegida y solo puede crearla un propietario",
+        Locale::En => "'{tag}' is a protected tag and only an owner can create it",
+    }
+);
+
+msg!(
+    /// As [`protected_tag_is_for_owners`], for an owner who acts by a token
+    /// with a lower ceiling.
+    protected_tag_needs_owner_token(tag: &str) {
+        Locale::Es => "'{tag}' es una etiqueta protegida: solo puede crearla un propietario, y el tope de este token es menor",
+        Locale::En => "'{tag}' is a protected tag: only an owner can create it, and this token's ceiling is lower",
+    }
+);
+
+msg!(
     /// `domain::repo::TagHasRelease`: a tag can't be deleted while its
     /// release exists (decision #278), so the release goes first.
     tag_has_release(tag: &str) {
@@ -89,7 +107,7 @@ msg!(
 msg!(
     /// `domain::repo::delete_branch`: unconditional, same "no owner bypass"
     /// shape as [`protected_tag_cannot_be_deleted`] — the nuanced
-    /// owners-can-still-force-push exception `mirror::hook::can_push_protected`
+    /// owners-can-still-force-push exception `mirror::RefActor`
     /// applies at the git-push layer doesn't carry over to this button.
     protected_branch_cannot_be_deleted(branch: &str) {
         Locale::Es => "'{branch}' es una rama protegida y no puede eliminarse",

@@ -41,8 +41,9 @@ pub(super) fn release_routes() -> Vec<Route> {
                 )
                 .doc(
                     "Create a release",
-                    "Of `tag`, creating the tag at `target` first when the repo doesn't have it. The \
-                         source archives show up as assets once generated in the background.",
+                    "Of `tag`, creating the tag at `target` first when the repo doesn't have it, which \
+                         for a protected name takes one of those who may push it and a token whose ceiling is \
+                         owner. The source archives show up as assets once generated in the background.",
                 )
                 .needs(write)
                 .body(Body::Json("ReleaseCreate")),

@@ -1,5 +1,5 @@
 //! Protected branches — reject force-push/delete, gate direct pushes to
-//! owners-only (enforcement lives in `mirror::hook::can_push_protected`;
+//! owners-only (enforcement lives in `mirror::RefActor`;
 //! this only edits which branches count).
 
 use super::{FlashOutcome, RepoConfForm};
@@ -46,7 +46,7 @@ pub(super) async fn save_protected_branches(
 
 /// A protected branch rejects force-push/delete and only an owner (repo
 /// owner / group owner / admin) may push directly to it at all — see
-/// `mirror::hook::can_push_protected` for the actual enforcement. Lists
+/// `mirror::RefActor` for the actual enforcement. Lists
 /// every branch (not just `manifest.head`'s): unlike the default branch,
 /// more than one can be protected at once (`main` + a `release/*` branch,
 /// say), so this is a text field, not a `<select>`.

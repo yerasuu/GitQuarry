@@ -103,7 +103,8 @@ pub(in crate::api) async fn upload(
                     RejectionKind::NotFound
                     | RejectionKind::Invalid
                     | RejectionKind::TooLarge
-                    | RejectionKind::OverQuota,
+                    | RejectionKind::OverQuota
+                    | RejectionKind::Protected,
                 )
                 | None => false,
             };

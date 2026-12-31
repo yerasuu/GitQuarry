@@ -486,6 +486,50 @@ async fn a_dry_run_changes_nothing_and_a_replay_runs_once() {
     assert_eq!(pushed.await.unwrap(), (true, false));
 }
 
+/// Whoever holds the token may be the owner: it is as far as the token goes that
+/// decides, for an instance admin's too.
+#[tokio::test]
+async fn a_token_below_owner_does_not_create_a_protected_name() {
+    let w = world().await;
+    let (mut root, etag) = {
+        account(&w.ctx, "root", None).await;
+        access::get_user(w.ctx.backend().as_ref(), &w.ctx.cipher, "root")
+            .await
+            .unwrap()
+    };
+    root.as_mut().unwrap().is_admin = true;
+    let _ = access::put_user(w.ctx.backend().as_ref(), &w.ctx.cipher, &root.unwrap(), etag.as_deref())
+        .await
+        .unwrap();
+    // Being an admin opens no repo to a token by itself.
+    let _ = repo::set_permission(&w.ctx, &w.proj.uid, "root", Some(Permission::Developer), Locale::En)
+        .await
+        .unwrap();
+    let before = w.refs().await;
+    for owner in ["alice", "root"] {
+        for ceiling in [Permission::Developer, Permission::Maintainer] {
+            let capped = bearer(&w.ctx, owner, &w.proj.uid, ceiling, REFS, &[]).await;
+            for (kind, name) in [("branches", "hotfix"), ("tags", "lts")] {
+                for query in ["?dry_run=true", ""] {
+                    let what = format!("{owner} {ceiling:?} {kind}{query}");
+                    let page = w.create(&capped, &format!("{kind}{query}"), name, "main").await;
+                    assert_error(&page, StatusCode::FORBIDDEN, "forbidden", &what);
+                    assert!(
+                        page.body.contains("this token's ceiling is lower"),
+                        "{what}: {}",
+                        page.body
+                    );
+                }
+            }
+        }
+    }
+    assert_eq!(w.refs().await, before);
+
+    let capped = bearer(&w.ctx, "alice", &w.proj.uid, Permission::Developer, REFS, &[]).await;
+    let page = w.create(&capped, "branches", "free", "main").await;
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+}
+
 /// Another process moves the branch, protects it, archives the repo or takes the
 /// caller's access right before the refs are stored.
 #[tokio::test]

@@ -15,6 +15,7 @@ use gitquarry_core::domain::merge_request::{
 };
 use gitquarry_core::domain::repo;
 use gitquarry_core::maintenance::repack::{RepackOutcome, repack_repo};
+use gitquarry_core::mirror::RefActor;
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::merge_requests::{MergeStrategy, MrStatus};
 use gitquarry_core::storage::remote::{MANIFEST_SUFFIX, Manifest, Remote};
@@ -748,7 +749,15 @@ async fn a_tag_created_across_a_purge_does_not_bring_the_repo_back() {
     let mirror = fx.ctx.open_mirror(&fx.repo).await.unwrap().path.clone();
     fx.racing.arm(Race::Purged);
 
-    let created = repo::create_tag(&fx.repo, &mirror, "v1", &fx.feature, Locale::En).await;
+    let created = repo::create_tag(
+        &fx.repo,
+        &mirror,
+        "v1",
+        &fx.feature,
+        &RefActor::account("alice"),
+        Locale::En,
+    )
+    .await;
 
     assert!(fx.racing.fired());
     assert!(created.is_err(), "{created:?}");
@@ -790,7 +799,14 @@ async fn a_tag_created_while_a_purge_deletes_leaves_no_pack_behind() {
     let sha = work.commit(&[("tagged.txt", "1\n")], "tagged").await;
 
     let created = fx
-        .race_purge(repo::create_tag(&fx.repo, &work.git_dir(), "v1", &sha, Locale::En))
+        .race_purge(repo::create_tag(
+            &fx.repo,
+            &work.git_dir(),
+            "v1",
+            &sha,
+            &RefActor::account("alice"),
+            Locale::En,
+        ))
         .await;
 
     assert!(fx.racing.fired());
@@ -818,7 +834,15 @@ async fn a_tag_created_after_a_purge_does_not_bring_the_repo_back() {
     let mirror = fx.ctx.open_mirror(&fx.repo).await.unwrap().path.clone();
     fx.repo.remote.delete_all().await.unwrap();
 
-    let created = repo::create_tag(&fx.repo, &mirror, "v1", &fx.feature, Locale::En).await;
+    let created = repo::create_tag(
+        &fx.repo,
+        &mirror,
+        "v1",
+        &fx.feature,
+        &RefActor::account("alice"),
+        Locale::En,
+    )
+    .await;
 
     assert_eq!(left_of(&fx).await, [""; 0], "{created:?}");
     created.unwrap_err();

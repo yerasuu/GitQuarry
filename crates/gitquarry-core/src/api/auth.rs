@@ -19,6 +19,7 @@ use crate::auth::access;
 use crate::auth::domain::pat::path_covers;
 use crate::auth::entities::{Group, Permission, PersonalAccessToken, User};
 use crate::auth::token_permissions::{CreateIn, Level, Place, Reach, Subject, Within};
+use crate::mirror::RefActor;
 use crate::storage::entities::{OwnerRef, RepoConfig};
 use crate::storage::remote::{AccessLost, WriteGuard};
 use crate::storage::uid::Uid;
@@ -179,6 +180,11 @@ impl ApiPrincipal {
 
     pub fn token(&self) -> &PersonalAccessToken {
         &self.token
+    }
+
+    /// Who moves a ref for this request, held to the token's ceiling on the repo.
+    pub(super) fn ref_actor(&self) -> RefActor {
+        RefActor::api_token(&self.user.username, &self.token)
     }
 
     /// The request's `Idempotency-Key`, the id the token's own audit trail

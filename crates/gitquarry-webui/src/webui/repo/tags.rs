@@ -21,6 +21,7 @@ use gitquarry_core::auth::entities::{Permission, User};
 use gitquarry_core::domain;
 use gitquarry_core::domain::repo_lookup::NamedRepo;
 use gitquarry_core::git;
+use gitquarry_core::mirror::RefActor;
 use gitquarry_core::storage::Cas;
 use gitquarry_core::validate;
 use gitquarry_i18n::web::repo::refs as t;
@@ -163,7 +164,8 @@ pub(crate) async fn handler_create_post(
         fail!(t::invalid_tag_source(locale, source));
     };
 
-    let created = domain::repo::create_tag(&resolved, &mirror.path, tag, &sha, locale).await;
+    let actor = RefActor::account(&me.username);
+    let created = domain::repo::create_tag(&resolved, &mirror.path, tag, &sha, &actor, locale).await;
     drop(mirror);
     let cas = match created {
         Ok(cas) => cas,

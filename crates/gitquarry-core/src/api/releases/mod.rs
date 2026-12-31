@@ -308,6 +308,7 @@ fn domain_error(e: &anyhow::Error) -> ApiError {
             .with_hint(format!("an asset holds at most {} bytes", release::MAX_ASSET_BYTES)),
         RejectionKind::OverQuota => ApiError::new(ErrorCode::Forbidden, message)
             .with_hint("free space: delete assets, purge the release trash, or ask an admin for a larger quota"),
+        RejectionKind::Protected => ApiError::new(ErrorCode::Forbidden, message),
         RejectionKind::Archived => archived(),
     }
 }

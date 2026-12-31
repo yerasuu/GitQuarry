@@ -117,8 +117,14 @@ pub(in crate::api) async fn create(
                 input.notes
             };
             let tag_created = matches!(plan, TagPlan::Create(_));
+            let actor = principal.ref_actor();
 
             if mode == Mode::DryRun {
+                if tag_created {
+                    repo::check_new_tag(&resolved.remote, tag, &actor, Locale::DEFAULT)
+                        .await
+                        .map_err(|e| domain_error(&e))?;
+                }
                 let preview = ReleaseMeta {
                     tag: tag.to_string(),
                     title,
@@ -139,7 +145,7 @@ pub(in crate::api) async fn create(
             if let TagPlan::Create(sha) = &plan {
                 ctx.keep_unsaved_refs(resolved).await;
                 let mirror = ctx.open_mirror_read(resolved).await.map_err(|e| domain_error(&e))?;
-                let created = repo::create_tag(resolved, &mirror.path, tag, sha, Locale::DEFAULT).await;
+                let created = repo::create_tag(resolved, &mirror.path, tag, sha, &actor, Locale::DEFAULT).await;
                 drop(mirror);
                 match created.map_err(|e| domain_error(&e))? {
                     Cas::Ok => gate.record(ctx, principal, "tag.create", tag, None).await,

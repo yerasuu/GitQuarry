@@ -3,13 +3,17 @@
 //! don't move.
 
 use super::abandoned_ssh_push::{SshLog, serve_ssh, tools_available};
-use super::late_body::{Loss, World, lose, world_on};
+use super::late_body::{Loss, World, lose, world, world_on};
 use super::server_ctx;
 use axum::Json;
 use gitquarry_core::app::{AppContext, FederationLink};
+use gitquarry_core::auth::domain::pat::{self, Edit, EditOutcome, Widening};
+use gitquarry_core::auth::entities::Permission;
 use gitquarry_core::domain::repo;
+use gitquarry_core::storage::settings;
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::git;
+use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
@@ -138,6 +142,20 @@ fn refused_for(loss: Loss) -> Option<&'static str> {
     }
 }
 
+fn ssh_command(key: &Path) -> String {
+    format!(
+        "ssh -E '{0}.log' -F /dev/null -i '{0}' -o IdentitiesOnly=yes -o BatchMode=yes -o LogLevel=DEBUG1 \
+         -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null",
+        key.display()
+    )
+}
+
+async fn protect(w: &World, branch: &str) {
+    let _ = repo::set_protected_branches(&w.elsewhere, &w.proj, branch, Locale::En)
+        .await
+        .unwrap();
+}
+
 fn url_of(w: &World, credentials: &str) -> String {
     let (_, address) = w.url.split_once('@').unwrap();
     format!("http://{}@{address}", credentials.replace(' ', "%20"))
@@ -184,11 +202,7 @@ async fn a_push_over_ssh_lands_only_if_it_still_may_once_its_pack_is_stored() {
         let (w, pause) = paused_world().await;
         let (key, port) = serve_ssh(w.dir.path(), &w.server, "bob").await;
         let _log = SshLog::of(&key);
-        let ssh = format!(
-            "ssh -E '{0}.log' -F /dev/null -i '{0}' -o IdentitiesOnly=yes -o BatchMode=yes -o LogLevel=DEBUG1 \
-             -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null",
-            key.display()
-        );
+        let ssh = ssh_command(&key);
         let url = format!("ssh://git@127.0.0.1:{port}/alice/proj");
 
         let pushed = push(&w, &pause, &url, Some(&ssh), lose(&w.elsewhere, &w.proj, loss)).await;
@@ -201,15 +215,129 @@ async fn a_push_over_ssh_lands_only_if_it_still_may_once_its_pack_is_stored() {
 async fn a_branch_protected_while_its_pack_is_stored_does_not_move() {
     let (w, pause) = paused_world().await;
     let url = url_of(&w, &w.credentials(Loss::Nothing).await);
-    let protect = async {
-        let _ = repo::set_protected_branches(&w.elsewhere, &w.proj, "side", Locale::En)
-            .await
-            .unwrap();
-    };
 
-    let pushed = push(&w, &pause, &url, None, protect).await;
+    let pushed = push(&w, &pause, &url, None, protect(&w, "side")).await;
 
     pushed.assert_judged("protected", Some("only an owner may push directly"));
+}
+
+#[tokio::test]
+async fn a_token_lowered_while_its_pack_is_stored_does_not_move_a_protected_branch() {
+    for lowered in [false, true] {
+        let (w, pause) = paused_world().await;
+        protect(&w, "side").await;
+        let (token, secret) = w.token("alice", Permission::Owner).await;
+        let url = url_of(&w, &format!("alice:{secret}"));
+        let lower = async {
+            if !lowered {
+                return;
+            }
+            let change = Edit {
+                repos: Some(BTreeMap::from([(w.proj.uid.clone(), Permission::Developer)])),
+                ..Edit::default()
+            };
+            let edited = pat::edit(
+                &w.elsewhere,
+                &token.owner_uid,
+                token.uid.as_str(),
+                &change,
+                Widening::Refused,
+            )
+            .await;
+            assert!(matches!(edited, Ok(EditOutcome::Edited(_))), "{edited:?}");
+        };
+
+        let pushed = push(&w, &pause, &url, None, lower).await;
+
+        pushed.assert_judged(lowered, lowered.then_some("this token's ceiling is lower"));
+    }
+}
+
+/// `git push url refspecs`: whether it was taken, and what the client was told.
+async fn push_plainly(w: &World, url: &str, ssh_command: Option<&str>, refspec: &str) -> (bool, String) {
+    let mut client = tokio::process::Command::new("git");
+    client
+        .current_dir(w.work.path())
+        .args(["push", url, refspec])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null());
+    if let Some(command) = ssh_command {
+        client.env("GIT_SSH_COMMAND", command);
+    }
+    let output = client.output().await.unwrap();
+    let told = String::from_utf8_lossy(&output.stderr).into_owned();
+    (output.status.success(), told)
+}
+
+#[tokio::test]
+async fn an_owners_token_below_owner_pushes_to_no_protected_ref() {
+    let w = world().await;
+    protect(&w, "side").await;
+    let (mut config, etag) = w.proj.remote.get_repo_config().await.unwrap();
+    config.protected_branches.insert("hotfix".to_string());
+    config.protected_tags.insert("lts".to_string());
+    let backend = w.elsewhere.backend();
+    let _ = settings::put_repo_config(
+        backend.as_ref(),
+        w.proj.uid.as_str(),
+        &config,
+        etag.as_deref(),
+        &w.elsewhere.cipher,
+    )
+    .await
+    .unwrap();
+    git(w.work.path(), &["switch", "-q", "side"]).await;
+    w.work.commit(&[("a.txt", "two\n")], "second").await;
+    let before = w.proj.remote.get_latest_manifest().await.unwrap().0.refs;
+    let refspecs = ["side", "side:refs/heads/hotfix", "side:refs/tags/lts"];
+
+    for ceiling in [Permission::Developer, Permission::Maintainer] {
+        let (_, secret) = w.token("alice", ceiling).await;
+        let url = url_of(&w, &format!("alice:{secret}"));
+        for refspec in refspecs {
+            let (taken, told) = push_plainly(&w, &url, None, refspec).await;
+            assert!(!taken, "{ceiling:?} {refspec}: {told}");
+            assert!(
+                told.contains("this token's ceiling is lower"),
+                "{ceiling:?} {refspec}: {told}"
+            );
+        }
+    }
+    assert_eq!(w.proj.remote.get_latest_manifest().await.unwrap().0.refs, before);
+
+    let (_, secret) = w.token("alice", Permission::Developer).await;
+    let url = url_of(&w, &format!("alice:{secret}"));
+    let (taken, told) = push_plainly(&w, &url, None, "side:refs/heads/free").await;
+    assert!(taken, "{told}");
+    let (_, secret) = w.token("alice", Permission::Owner).await;
+    let url = url_of(&w, &format!("alice:{secret}"));
+    for refspec in refspecs {
+        let (taken, told) = push_plainly(&w, &url, None, refspec).await;
+        assert!(taken, "{refspec}: {told}");
+    }
+}
+
+/// A password and an SSH key have no ceiling of their own. Skipped (not failed)
+/// without `ssh`/`ssh-keygen` on `PATH`.
+#[tokio::test]
+async fn an_owner_pushes_to_a_protected_branch_by_password_or_key() {
+    if !tools_available() {
+        return;
+    }
+    let w = world().await;
+    protect(&w, "side").await;
+    git(w.work.path(), &["switch", "-q", "side"]).await;
+    w.work.commit(&[("a.txt", "two\n")], "second").await;
+    let (taken, told) = push_plainly(&w, &w.url, None, "side").await;
+    assert!(taken, "{told}");
+
+    let new = w.work.commit(&[("a.txt", "three\n")], "third").await;
+    let (key, port) = serve_ssh(w.dir.path(), &w.server, "alice").await;
+    let _log = SshLog::of(&key);
+    let url = format!("ssh://git@127.0.0.1:{port}/alice/proj");
+    let (taken, told) = push_plainly(&w, &url, Some(&ssh_command(&key)), "side").await;
+    assert!(taken, "{told}");
+    assert_eq!(w.side().await, new);
 }
 
 /// The hook asks federation by itself, from the `[federation]` of its config.

@@ -12,6 +12,7 @@
 
 use super::git_refusal::{self, Landing};
 use super::push_commands;
+use super::ref_actor::{Protection, RefActor};
 use crate::app::FederationLink;
 use crate::auth::access;
 use crate::auth::entities::Permission;
@@ -131,47 +132,6 @@ async fn build_target(cfg: &config::Config, bucket: &str, repo_prefix: String) -
     })
 }
 
-/// Whether `actor` may push directly to a protected branch: a global admin,
-/// the repo's own owner (user-owned repo), or a `Permission::Owner` member
-/// of the group that owns it — the same "who runs this namespace" set
-/// `auth::web::groups`/`webui::repo_settings` already use, never just plain
-/// `Permission::Developer` (which most group members have). Fetches only the
-/// actor's own record, plus (if the owner names a group) that one group's,
-/// never the rest of the bucket's users/groups. The decision itself is
-/// [`can_push_protected_decision`], over the records fetched here.
-async fn can_push_protected(
-    backend: &dyn Backend,
-    cipher: &Cipher,
-    owner: Option<&crate::storage::entities::OwnerRef>,
-    actor: Option<&str>,
-) -> Result<bool> {
-    let Some(actor) = actor else { return Ok(false) };
-    let user = access::get_user(backend, cipher, actor).await?.0;
-    let owner_group = match owner {
-        Some(crate::storage::entities::OwnerRef::Group(uid)) => access::resolve_group_uid(backend, cipher, uid).await?,
-        _ => None,
-    };
-    Ok(can_push_protected_decision(user.as_ref(), owner, owner_group.as_ref()))
-}
-
-fn can_push_protected_decision(
-    user: Option<&crate::auth::entities::User>,
-    owner: Option<&crate::storage::entities::OwnerRef>,
-    owner_group: Option<&crate::auth::entities::Group>,
-) -> bool {
-    use crate::storage::entities::OwnerRef;
-    if user.is_some_and(|u| u.is_admin) {
-        return true;
-    }
-    match owner {
-        Some(OwnerRef::User(owner_uid)) => user.is_some_and(|u| &u.uid == owner_uid),
-        Some(OwnerRef::Group(_)) => user.is_some_and(|u| {
-            owner_group.is_some_and(|g| g.role_of(&u.uid) >= Some(crate::auth::entities::Permission::Owner))
-        }),
-        None => false,
-    }
-}
-
 fn touched_refs<'a>(
     updates: &'a [RefUpdate],
     ref_prefix: &str,
@@ -196,16 +156,24 @@ fn touched_refs<'a>(
 async fn check_protected(
     git_dir: &Path,
     touched: &[&RefUpdate],
-    allowed: bool,
+    protection: Protection,
     allow_fast_forward: bool,
     kind_label: &str,
 ) -> Result<Option<String>> {
     for update in touched {
         let short = update.refname.rsplit('/').next().unwrap_or(&update.refname);
-        if !allowed {
-            return Ok(Some(format!(
-                "{kind_label} '{short}': only an owner may push directly."
-            )));
+        match protection {
+            Protection::Lets => {}
+            Protection::OwnersOnly => {
+                return Ok(Some(format!(
+                    "{kind_label} '{short}': only an owner may push directly."
+                )));
+            }
+            Protection::TokenBelowOwner => {
+                return Ok(Some(format!(
+                    "{kind_label} '{short}': only an owner may push directly, and this token's ceiling is lower."
+                )));
+            }
         }
         if is_zero_sha(&update.new) {
             return Ok(Some(format!("{kind_label} '{short}': can't be deleted.")));
@@ -225,14 +193,14 @@ async fn check_protected(
     Ok(None)
 }
 
-/// The refusal of `updates` by the protected branches and tags of `config`, for `actor` as `backend`
-/// has them and the owner of the repo.
+/// The refusal of `updates` by the protected branches and tags of `config`, the repo `repo_uid`'s, for
+/// `actor` as `backend` has them, their token and the owner of the repo.
 async fn refused_by_protection(
     backend: &dyn Backend,
     cipher: &Cipher,
     git_dir: &Path,
-    config: &RepoConfig,
-    actor: Option<&str>,
+    (repo_uid, config): (&str, &RepoConfig),
+    actor: Option<&RefActor>,
     updates: &[RefUpdate],
 ) -> Result<Option<String>> {
     let branches = touched_refs(updates, "refs/heads/", &config.protected_branches);
@@ -240,23 +208,31 @@ async fn refused_by_protection(
     if branches.is_empty() && tags.is_empty() {
         return Ok(None);
     }
-    let allowed = can_push_protected(backend, cipher, config.owner.as_ref(), actor).await?;
+    let protection = match actor {
+        Some(actor) => {
+            let repo_uid = Uid::from(repo_uid.to_string());
+            actor
+                .on_protected(backend, cipher, &repo_uid, config.owner.as_ref())
+                .await?
+        }
+        None => Protection::OwnersOnly,
+    };
     // Branches allow a fast-forward; tags never move once protected —
     // there's no such thing as a "fast-forward" re-tag, any change to
     // an existing one is a rewrite of what that tag meant.
-    if let Some(message) = check_protected(git_dir, &branches, allowed, true, "protected branch").await? {
+    if let Some(message) = check_protected(git_dir, &branches, protection, true, "protected branch").await? {
         return Ok(Some(message));
     }
-    check_protected(git_dir, &tags, allowed, false, "protected tag").await
+    check_protected(git_dir, &tags, protection, false, "protected tag").await
 }
 
 /// Why the repo as the bucket has it now takes `updates` no more. The gates of [`receive`] come before
 /// the upload, which can take hours: meanwhile the repo may be deleted or archived, one of the refs
-/// protected, or `actor` taken out of who may push to a protected one.
+/// protected, or `actor` or their token taken out of who may push to a protected one.
 async fn refused_since(
     target: &PushTarget,
     git_dir: &Path,
-    actor: Option<&str>,
+    actor: Option<&RefActor>,
     updates: &[RefUpdate],
 ) -> Result<Option<Refusal>> {
     let backend = latest(Arc::clone(&target.backend));
@@ -267,7 +243,8 @@ async fn refused_since(
     if config.archived {
         return Ok(Some(Refusal::Access(AccessLost::Archived)));
     }
-    let message = refused_by_protection(backend.as_ref(), &target.cipher, git_dir, &config, actor, updates).await?;
+    let repo = (target.remote.repo_uid(), &config);
+    let message = refused_by_protection(backend.as_ref(), &target.cipher, git_dir, repo, actor, updates).await?;
     Ok(message.map(Refusal::Policy))
 }
 
@@ -317,7 +294,7 @@ enum Pusher {
         actor: Option<String>,
     },
     Http {
-        credential: Credential,
+        credential: Arc<Credential>,
         federation: Option<FederationLink>,
     },
 }
@@ -333,9 +310,19 @@ impl Pusher {
             return Ok(None);
         };
         Ok(Some(Pusher::Http {
-            credential: serde_json::from_str(&credential).context("reading GITQUARRY_CREDENTIAL")?,
+            credential: Arc::new(serde_json::from_str(&credential).context("reading GITQUARRY_CREDENTIAL")?),
             federation: cfg.federation().map(FederationLink::new).transpose()?,
         }))
+    }
+
+    /// `username`, who pushes, held to what they were let in by.
+    fn acting_as(&self, username: &str) -> RefActor {
+        match self {
+            Pusher::SshKey { .. } => RefActor::account(username),
+            Pusher::Http { credential, federation } => {
+                RefActor::git(username, Arc::clone(credential), federation.clone())
+            }
+        }
     }
 
     /// Whether they still may push to the repo, by what `backend` has, which must not answer from a cache.
@@ -421,8 +408,10 @@ pub async fn run_pre_receive_hook() -> Result<bool> {
         .await
         .context("reading pre-receive hook stdin")?;
     let updates = parse_hook_input(&input);
-    let actor = std::env::var("GITQUARRY_ACTOR").ok();
-    if let Some(pusher) = Pusher::from_env(&cfg, actor.as_deref())? {
+    let username = std::env::var("GITQUARRY_ACTOR").ok();
+    let mut actor = username.as_deref().map(RefActor::account);
+    if let Some(pusher) = Pusher::from_env(&cfg, username.as_deref())? {
+        actor = username.as_deref().map(|username| pusher.acting_as(username));
         let over_ssh = matches!(pusher, Pusher::SshKey { .. });
         let guard = guard(pusher, &target, &repo_uid);
         target.remote = target.remote.guarded_by(guard);
@@ -447,7 +436,7 @@ pub async fn run_pre_receive_hook() -> Result<bool> {
         objects: git_dir,
         landing: push_commands::landing(git_dir).await?,
     };
-    match receive(&target, repository, &repo_uid, actor.as_deref(), &updates).await? {
+    match receive(&target, repository, &repo_uid, actor.as_ref(), &updates).await? {
         Ok(()) => Ok(true),
         Err(refusal) => {
             for line in refusal.message().lines() {
@@ -602,7 +591,7 @@ struct Landed {
 async fn land(
     target: &PushTarget,
     git_dir: &Path,
-    actor: Option<&str>,
+    actor: Option<&RefActor>,
     (mut manifest, mut etag): (Manifest, Option<String>),
     updates: &[RefUpdate],
     uploaded: &mut BTreeSet<String>,
@@ -666,7 +655,7 @@ fn repo_gone() -> Refusal {
 async fn gates(
     target: &PushTarget,
     repository: &Repository<'_>,
-    actor: Option<&str>,
+    actor: Option<&RefActor>,
     updates: &[RefUpdate],
 ) -> Result<Result<Option<(Manifest, Option<String>)>, Refusal>> {
     let git_dir = repository.objects;
@@ -706,7 +695,7 @@ async fn gates(
         target.backend.as_ref(),
         &target.cipher,
         git_dir,
-        &repo_config,
+        (remote.repo_uid(), &repo_config),
         actor,
         updates,
     )
@@ -823,7 +812,7 @@ async fn gates(
 pub(crate) async fn check_push(
     target: &PushTarget,
     repository: Repository<'_>,
-    actor: Option<&str>,
+    actor: Option<&RefActor>,
     updates: &[RefUpdate],
 ) -> Result<Result<(), Refusal>> {
     Ok(gates(target, &repository, actor, updates).await?.map(|_| ()))
@@ -831,11 +820,12 @@ pub(crate) async fn check_push(
 
 /// Lands `updates` in the bucket as a push does: checks that the repo
 /// has a config and isn't deleted, archived or over its owner's quota, that no protected
-/// branch/tag is force-pushed, moved, or deleted by a non-owner, that no
-/// tag with a release is deleted, that `require_signed_commits` holds and
-/// no blob is over `lfs_max_blob_size`, that no ref moved in S3 since
-/// `old` was read (avoids stomping a concurrent push from another host),
-/// and that git will take every ref once this returns ([`git_refusal`]);
+/// branch/tag is force-pushed, moved, or deleted by a non-owner or by a token
+/// whose ceiling is lower, that no tag with a release is deleted, that
+/// `require_signed_commits` holds and no blob is over `lfs_max_blob_size`,
+/// that no ref moved in S3 since `old` was read (avoids stomping a concurrent
+/// push from another host), and that git will take every ref once this returns
+/// ([`git_refusal`]);
 /// then uploads new packs, checks once more that the push may land,
 /// updates `refs.json` with CAS and does the size and "last push" accounting.
 /// `actor` is who pushes, `None` for an anonymous caller.
@@ -851,7 +841,7 @@ pub(crate) async fn receive(
     target: &PushTarget,
     repository: Repository<'_>,
     repo_uid: &str,
-    actor: Option<&str>,
+    actor: Option<&RefActor>,
     updates: &[RefUpdate],
 ) -> Result<Result<(), Refusal>> {
     let git_dir = repository.objects;

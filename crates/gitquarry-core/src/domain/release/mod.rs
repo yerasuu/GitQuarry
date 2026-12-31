@@ -23,6 +23,7 @@ pub use rejection::{Rejection, RejectionKind};
 use crate::app::{AppContext, ResolvedRepo};
 use crate::auth::entities::Permission;
 use crate::git;
+use crate::mirror::Protection;
 use crate::storage::entities::RepoConfig;
 use crate::storage::remote::{Manifest, ReleaseMeta};
 use crate::storage::{Cas, cas_retry_backoff};
@@ -98,6 +99,17 @@ pub async fn tag_exists(resolved: &ResolvedRepo, tag: &str) -> Result<bool> {
     let name = format!("refs/tags/{tag}");
     let (manifest, _etag) = resolved.remote.get_manifest_with([&name]).await?;
     Ok(manifest.refs.contains_key(&name))
+}
+
+/// [`RejectionKind::Protected`] unless `protection` lets `tag`, a protected one,
+/// be created.
+pub(crate) fn check_protection(protection: Protection, tag: &str, locale: gitquarry_i18n::Locale) -> Result<()> {
+    let message = match protection {
+        Protection::Lets => return Ok(()),
+        Protection::OwnersOnly => gitquarry_i18n::shared::repo::protected_tag_is_for_owners(locale, tag),
+        Protection::TokenBelowOwner => gitquarry_i18n::shared::repo::protected_tag_needs_owner_token(locale, tag),
+    };
+    Err(reject(RejectionKind::Protected, message))
 }
 
 fn not_a_tag(tag: &str, locale: gitquarry_i18n::Locale) -> anyhow::Error {

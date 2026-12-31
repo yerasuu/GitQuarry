@@ -9,6 +9,7 @@ use gitquarry_core::domain::merge_request::{
 };
 use gitquarry_core::domain::release::{self, TagPlan};
 use gitquarry_core::domain::repo;
+use gitquarry_core::mirror::RefActor;
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::entities::{RepoConfig, Visibility};
 use gitquarry_core::storage::merge_requests::{MergeRequestMeta, MergeStrategy};
@@ -226,7 +227,15 @@ async fn refs_changed_a_moment_ago_can_be_created_and_deleted() {
     let deleted = repo::delete_tag(&w.pushed, "v1", Locale::En).await;
     assert_eq!(deleted.unwrap(), Cas::Ok);
     let mirror = w.server.open_mirror(&w.target).await.unwrap();
-    let created = repo::create_tag(&w.target, &mirror.path, "v1", &sha, Locale::En).await;
+    let created = repo::create_tag(
+        &w.target,
+        &mirror.path,
+        "v1",
+        &sha,
+        &RefActor::account("alice"),
+        Locale::En,
+    )
+    .await;
     assert_eq!(created.unwrap(), Cas::Ok);
     assert_eq!(w.stored("refs/tags/v1").await, Some(sha));
 }

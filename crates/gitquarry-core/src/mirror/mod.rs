@@ -17,11 +17,14 @@ pub mod peer;
 pub mod policy;
 mod push_commands;
 pub mod recent;
+mod ref_actor;
 
 pub(crate) use git_refusal::{Landing, nested_ref};
 pub use hook::{HOOK_CLIENT_TARGET, run_pre_receive_hook};
 pub(crate) use hook::{PushTarget, RefUpdate, Refusal, Repository, check_push, receive, upload_new_objects};
 pub(crate) use push_commands::{Commands, PushCommands};
+pub(crate) use ref_actor::Protection;
+pub use ref_actor::RefActor;
 
 use crate::app::{AppContext, Mirror, ResolvedRepo};
 use crate::git;
@@ -709,7 +712,7 @@ pub(crate) fn spawn_git_subcommand(
 /// stdin, then reads stdout/stderr to completion — see
 /// `run_stateless_rpc` in `crate::git::http`. `credential` is what a push was
 /// let in by: its hook gets it as `GITQUARRY_CREDENTIAL`, and checks that it
-/// still counts before it writes the refs.
+/// still counts before it writes the refs, and that its ceiling reaches the protected ones among them.
 pub(crate) fn spawn_git_subcommand_http(
     ctx: &AppContext,
     git_subcmd: &str,

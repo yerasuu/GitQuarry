@@ -19,6 +19,8 @@ pub enum RejectionKind {
     TooLarge,
     /// An asset that would take the repo's owner past their storage quota.
     OverQuota,
+    /// A protected tag, which whoever asked may not create.
+    Protected,
     /// The repo is archived, so none of its releases or refs changes.
     Archived,
 }

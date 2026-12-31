@@ -72,7 +72,7 @@ pub(crate) struct NamespaceReservation {
 /// fail-closed-on-display choice
 /// [`super::users::resolve_user_uid`]/[`super::groups::resolve_group_uid`]
 /// already make on their own. Purely for display — nothing security-relevant
-/// goes through this; `mirror::hook::can_push_protected` compares uids
+/// goes through this; `mirror::RefActor` compares uids
 /// against a freshly-fetched `User`/`Group` directly instead.
 pub async fn resolve_owner_display(
     backend: &dyn Backend,

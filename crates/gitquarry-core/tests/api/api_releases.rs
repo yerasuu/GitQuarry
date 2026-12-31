@@ -1594,3 +1594,57 @@ async fn the_domain_refuses_release_changes_on_an_archived_repo() {
     let (stored, _) = repo.remote.get_release("v1.0").await.unwrap();
     assert_eq!((stored.title.as_str(), stored.assets.len()), ("First", 3));
 }
+
+/// Creating the release's tag is creating a tag: a protected name takes an owner,
+/// and a token that reaches as far as one.
+#[tokio::test]
+async fn a_release_creates_a_protected_tag_only_for_an_owner_by_a_token_that_reaches_that_far() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = fixture(dir.path()).await;
+    let owner = gitquarry_core::domain::repo::resolve_owner_ref(&f.ctx, "alice")
+        .await
+        .unwrap();
+    let (mut config, etag) = f.resolved.remote.get_repo_config().await.unwrap();
+    config.owner = owner;
+    config.protected_tags = ["v2".to_string(), "v1.0".to_string()].into();
+    let _ = settings::put_repo_config(
+        f.ctx.backend().as_ref(),
+        f.repo.as_str(),
+        &config,
+        etag.as_deref(),
+        &f.ctx.cipher,
+    )
+    .await
+    .unwrap();
+    let (alice, _) = gitquarry_core::auth::access::get_user(f.ctx.backend().as_ref(), &f.ctx.cipher, "alice")
+        .await
+        .unwrap();
+    let grant = ApiGrant {
+        scopes: WRITE.iter().copied().collect(),
+        ..ApiGrant::default()
+    };
+    let repos = BTreeMap::from([(f.repo.clone(), Permission::Developer)]);
+    let made = domain::pat::create_api(&f.ctx, &alice.unwrap().uid, "capped", repos, grant, Lifetime::Default).await;
+    let capped = format!("Bearer {}", made.unwrap().unwrap().1);
+    let releases = "/_api/v1/repos/:uid/releases";
+    let new = json!({"tag": "v2", "target": "main"});
+
+    for (bearer, why) in [
+        (f.token("bob", WRITE).await, "only an owner can create it"),
+        (capped.clone(), "this token's ceiling is lower"),
+    ] {
+        for query in ["?dry_run=true", ""] {
+            let page = f.post(&format!("{releases}{query}"), &bearer, new.clone()).await;
+            assert_eq!(page.status, StatusCode::FORBIDDEN, "{why}{query}: {}", page.body);
+            assert!(page.body.contains(why), "{why}{query}: {}", page.body);
+        }
+    }
+    let (manifest, _) = f.resolved.remote.get_latest_manifest().await.unwrap();
+    assert!(!manifest.refs.contains_key("refs/tags/v2"));
+
+    // The tag is there and doesn't move.
+    let page = f.post(releases, &capped, json!({"tag": "v1.0"})).await;
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+    let page = f.post(releases, &f.token("alice", WRITE).await, new).await;
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+}

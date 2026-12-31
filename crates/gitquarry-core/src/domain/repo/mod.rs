@@ -49,6 +49,7 @@ pub use protection::{
     parse_csv_field, required_reviewers_without_grant, set_protected_branches, set_protected_tags,
     set_require_signed_commits, set_required_reviewers,
 };
+pub(crate) use refs::check_new_tag;
 pub(crate) use refs::delete_branch_at;
 pub use refs::{NotABranch, TagHasRelease, create_tag, delete_branch, delete_tag, set_default_branch};
 pub use rename::{MoveOverQuota, MoveUnsettled, NameTrouble, audited_new_name, rename, rename_over};

@@ -249,7 +249,7 @@ async fn run_commit(
                     landing: Landing::Atomic,
                 },
                 resolved.uid.as_str(),
-                Some(username),
+                Some(&principal.ref_actor()),
                 std::slice::from_ref(&update),
             )
             .await

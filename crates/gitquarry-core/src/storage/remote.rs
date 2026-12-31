@@ -234,6 +234,12 @@ impl Remote {
         }
     }
 
+    /// What this remote reads and seals with, for a decision on its repo that
+    /// takes what is stored outside it.
+    pub(crate) fn bucket(&self) -> (&Arc<dyn Backend>, &Cipher) {
+        (&self.backend, &self.cipher)
+    }
+
     /// The guard of [`Self::guarded_by`], for a write about this repo that goes
     /// elsewhere ([`crate::app::AppContext::while_allowed`]).
     pub fn write_guard(&self) -> Option<&WriteGuard> {

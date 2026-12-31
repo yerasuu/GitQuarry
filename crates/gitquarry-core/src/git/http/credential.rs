@@ -134,6 +134,26 @@ impl Credential {
         )
     }
 
+    /// The most the credential gives `user` on the repo `repo_uid`; `None` if it
+    /// isn't theirs or no longer counts, or if federation can't say whether it does.
+    ///
+    /// # Errors
+    ///
+    /// Storage failures.
+    pub(crate) async fn ceiling_for(
+        &self,
+        user: &User,
+        backend: &dyn Backend,
+        cipher: &Cipher,
+        federation: Option<&FederationLink>,
+        repo_uid: &Uid,
+    ) -> Result<Option<Permission>> {
+        if user.uid != self.uid {
+            return Ok(None);
+        }
+        Ok(self.ceiling(user, backend, cipher, federation, repo_uid).await?.ok())
+    }
+
     /// The most the credential gives `user`, as whom it was accepted.
     async fn ceiling(
         &self,

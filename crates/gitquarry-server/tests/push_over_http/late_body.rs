@@ -13,7 +13,7 @@ use gitquarry_core::app::{AppContext, FederationLink, REQUEST_BACKEND, ResolvedR
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::pat::{self, Lifetime};
 use gitquarry_core::auth::domain::user as accounts;
-use gitquarry_core::auth::entities::Permission;
+use gitquarry_core::auth::entities::{Permission, PersonalAccessToken};
 use gitquarry_core::domain::{release, repo};
 use gitquarry_core::storage::lfs_locks::{CreatedLock, create_lock, list_locks};
 use gitquarry_core::storage::settings;
@@ -178,18 +178,22 @@ impl World {
         match loss {
             Loss::Password | Loss::Account | Loss::Successor => format!("bob:{PASSWORD}"),
             _ => {
-                let (bob, _) = access::get_user(self.elsewhere.backend().as_ref(), &self.elsewhere.cipher, "bob")
-                    .await
-                    .unwrap();
-                let repos = BTreeMap::from([(self.proj.uid.clone(), Permission::Owner)]);
-                let owner = bob.unwrap().uid;
-                let (_, secret) = pat::create(&self.elsewhere, &owner, "git", repos, Lifetime::Default)
-                    .await
-                    .unwrap()
-                    .unwrap();
+                let (_, secret) = self.token("bob", Permission::Owner).await;
                 format!("bob:{secret}")
             }
         }
+    }
+
+    /// A new git token of `username`'s for the repo, and its secret.
+    pub(super) async fn token(&self, username: &str, ceiling: Permission) -> (PersonalAccessToken, String) {
+        let (user, _) = access::get_user(self.elsewhere.backend().as_ref(), &self.elsewhere.cipher, username)
+            .await
+            .unwrap();
+        let repos = BTreeMap::from([(self.proj.uid.clone(), ceiling)]);
+        pat::create(&self.elsewhere, &user.unwrap().uid, "git", repos, Lifetime::Default)
+            .await
+            .unwrap()
+            .unwrap()
     }
 
     /// `body` as bob's request for `endpoint`, which loses `loss` before the

@@ -1,5 +1,6 @@
 use gitquarry_core::app::ResolvedRepo;
 use gitquarry_core::domain::repo::*;
+use gitquarry_core::mirror::RefActor;
 use gitquarry_core::storage::remote::{Manifest, Remote};
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{self, Cas};
@@ -109,9 +110,16 @@ async fn manifest_writers_retry_once_past_a_push_that_raced_their_cached_etag() 
         Cas::Conflict
     );
     assert_eq!(
-        create_tag(&ui, &work.git_dir(), "v1.0", &tagged, gitquarry_i18n::Locale::Es)
-            .await
-            .unwrap(),
+        create_tag(
+            &ui,
+            &work.git_dir(),
+            "v1.0",
+            &tagged,
+            &RefActor::account("alice"),
+            gitquarry_i18n::Locale::Es
+        )
+        .await
+        .unwrap(),
         Cas::Ok
     );
 
@@ -142,9 +150,16 @@ async fn create_tag_writes_the_ref_into_the_manifest() {
     let tagged = work.commit(&[("f.txt", "1\n")], "tagged").await;
     let resolved = test_resolved(dir.path()).await;
     assert_eq!(
-        create_tag(&resolved, &work.git_dir(), "v1.0", &tagged, gitquarry_i18n::Locale::Es)
-            .await
-            .unwrap(),
+        create_tag(
+            &resolved,
+            &work.git_dir(),
+            "v1.0",
+            &tagged,
+            &RefActor::account("alice"),
+            gitquarry_i18n::Locale::Es
+        )
+        .await
+        .unwrap(),
         Cas::Ok
     );
     let (manifest, _etag) = resolved.remote.get_manifest().await.unwrap();
@@ -162,9 +177,16 @@ async fn create_tag_rejects_a_name_that_already_names_a_ref() {
     let _ = resolved.remote.put_manifest(&manifest, None).await.unwrap();
 
     assert!(
-        create_tag(&resolved, &work.git_dir(), "v1.0", &tagged, gitquarry_i18n::Locale::Es)
-            .await
-            .is_err()
+        create_tag(
+            &resolved,
+            &work.git_dir(),
+            "v1.0",
+            &tagged,
+            &RefActor::account("alice"),
+            gitquarry_i18n::Locale::Es
+        )
+        .await
+        .is_err()
     );
 }
 
@@ -183,16 +205,30 @@ async fn create_tag_rejects_a_name_nested_in_another_tags_or_around_it() {
     let _ = resolved.remote.put_manifest(&manifest, None).await.unwrap();
 
     for (tag, other) in [("v1/rc1", "v1"), ("v2", "v2/rc1")] {
-        let err = create_tag(&resolved, &work.git_dir(), tag, &tagged, gitquarry_i18n::Locale::En)
-            .await
-            .unwrap_err();
+        let err = create_tag(
+            &resolved,
+            &work.git_dir(),
+            tag,
+            &tagged,
+            &RefActor::account("alice"),
+            gitquarry_i18n::Locale::En,
+        )
+        .await
+        .unwrap_err();
         assert!(err.to_string().contains(&format!("'{other}'")), "{err}");
     }
     assert_eq!(resolved.remote.get_manifest().await.unwrap().0.refs, manifest.refs);
     for tag in ["v1.1", "v2/rc2"] {
-        let _ = create_tag(&resolved, &work.git_dir(), tag, &tagged, gitquarry_i18n::Locale::En)
-            .await
-            .unwrap();
+        let _ = create_tag(
+            &resolved,
+            &work.git_dir(),
+            tag,
+            &tagged,
+            &RefActor::account("alice"),
+            gitquarry_i18n::Locale::En,
+        )
+        .await
+        .unwrap();
     }
 }
 
@@ -476,7 +512,7 @@ async fn an_archived_repo_keeps_its_refs_and_default_branch() {
         ),
         (
             "create tag",
-            create_tag(&resolved, &git_dir, "v2", &sha, Locale::En).await,
+            create_tag(&resolved, &git_dir, "v2", &sha, &RefActor::account("alice"), Locale::En).await,
         ),
         ("delete tag", delete_tag(&resolved, "v1", Locale::En).await),
         ("delete branch", delete_branch(&resolved, "side", Locale::En).await),

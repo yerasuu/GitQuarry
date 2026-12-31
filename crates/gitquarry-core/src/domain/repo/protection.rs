@@ -31,7 +31,7 @@ pub(super) async fn first_missing<'a>(
 }
 
 /// Protected branches reject force-push/delete and gate direct pushes to
-/// owners-only — see `mirror::hook::can_push_protected` for the actual
+/// owners-only — see `mirror::RefActor` for the actual
 /// enforcement, this only edits which branches count. `raw_csv` is
 /// comma-separated; each name is checked against the repo's actual
 /// branches so a typo can't silently "protect" one that doesn't exist.

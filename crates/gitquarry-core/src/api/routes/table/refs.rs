@@ -4,14 +4,14 @@ use crate::api::routes::{Answer, Body, Op, Route};
 use crate::auth::entities::Permission::Developer;
 
 const CREATE_BRANCH: &str = "At `target`, a branch, tag or commit the repo has. It lands as a git push does: a \
-protected name takes one of those who may push to it, the owner's quota applies, and it sends a `push` webhook \
-event. `already_exists` when there is one, never moved. A token confined to paths in the repo can't, since a \
-branch spans the tree.";
+protected name takes one of those who may push to it and a token whose ceiling is owner, the owner's quota \
+applies, and it sends a `push` webhook event. `already_exists` when there is one, never moved. A token confined to \
+paths in the repo can't, since a branch spans the tree.";
 
 const CREATE_TAG: &str = "A lightweight tag at `target`, a branch, tag or commit the repo has. It lands as a git \
-push does: a protected name takes one of those who may push it, the owner's quota applies, and it sends a `push` \
-webhook event. `already_exists` when there is one, never moved. A token confined to paths in the repo can't, \
-since a tag spans the tree.";
+push does: a protected name takes one of those who may push it and a token whose ceiling is owner, the owner's \
+quota applies, and it sends a `push` webhook event. `already_exists` when there is one, never moved. A token \
+confined to paths in the repo can't, since a tag spans the tree.";
 
 const DELETE_BRANCH: &str = "Only the name goes, and with it the way to the commits nothing else reaches; the \
 answer has the `sha` to create it again at. Never the default branch nor a protected one, whoever asks: those are \

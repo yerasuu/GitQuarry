@@ -19,6 +19,7 @@ mod webui_repo_merges;
 mod webui_repo_merges_annotated_diff;
 mod webui_repo_moved;
 mod webui_repo_new;
+mod webui_repo_protected_tags;
 mod webui_repo_releases;
 mod webui_repo_summary;
 mod webui_repo_unlisted;
