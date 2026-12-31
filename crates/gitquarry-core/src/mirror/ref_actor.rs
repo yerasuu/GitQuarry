@@ -71,9 +71,9 @@ impl RefActor {
 
     /// What the protected refs of the repo `repo_uid`, of `owner`, let this actor
     /// do, by the account, the group and the token `backend` has. On the account's
-    /// side only a global admin, the user who owns the repo or an
-    /// [`Permission::Owner`] of the group that does counts, never a grant on the
-    /// repo alone.
+    /// side only the user who owns the repo or an [`Permission::Owner`] of the
+    /// group that does counts, never a grant on the repo alone, and a global admin
+    /// unless they act by a token, which never carries that privilege.
     ///
     /// # Errors
     ///
@@ -90,7 +90,8 @@ impl RefActor {
         let Some(user) = user else {
             return Ok(Protection::OwnersOnly);
         };
-        if !runs_namespace(backend, cipher, &user, owner).await? {
+        let is_admin = user.is_admin && !self.is_by_token();
+        if !is_admin && !runs_namespace(backend, cipher, &user, owner).await? {
             return Ok(Protection::OwnersOnly);
         }
         Ok(match self.ceiling(backend, cipher, &user, repo_uid).await? {
@@ -99,6 +100,14 @@ impl RefActor {
             // Revoked, or a password changed since: not a low ceiling, so not told as one.
             None => Protection::OwnersOnly,
         })
+    }
+
+    fn is_by_token(&self) -> bool {
+        match &self.credential {
+            ActsBy::Account => false,
+            ActsBy::ApiToken { .. } => true,
+            ActsBy::Git { credential, .. } => credential.is_token(),
+        }
     }
 
     async fn ceiling(
@@ -127,9 +136,6 @@ impl RefActor {
 }
 
 async fn runs_namespace(backend: &dyn Backend, cipher: &Cipher, user: &User, owner: Option<&OwnerRef>) -> Result<bool> {
-    if user.is_admin {
-        return Ok(true);
-    }
     Ok(match owner {
         Some(OwnerRef::User(uid)) => user.uid == *uid,
         Some(OwnerRef::Group(uid)) => access::resolve_group_uid(backend, cipher, uid)

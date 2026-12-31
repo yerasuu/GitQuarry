@@ -889,8 +889,8 @@ below); it is 0 for `repos` and `commits`.
 clone. **It only commits to a branch that is neither the repo's default
 branch nor a protected one.** The default branch and every protected branch
 take changes through a merge request, whoever asks: even the repo's owner or
-an instance admin, who may push to a protected branch over git, gets
-`forbidden` (403) here, with a hint naming `POST /_api/v1/repos/{uid}/merges`.
+an instance admin, who may push to a protected branch over git with a password
+or an SSH key, gets `forbidden` (403) here, with a hint naming `POST /_api/v1/repos/{uid}/merges`.
 Commit to a feature branch, then open a merge request into the target.
 
 ```json
@@ -954,6 +954,9 @@ is one segment, so `release/1.2` is sent as `release%2F1.2`.
   protected branch or tag creates one with a protected name, by a token whose ceiling
   on the repo is owner, and nobody deletes one that exists. The same ceiling is
   needed to push to one with a git token, and to create a protected tag with a release.
+  With any token, a federation one too, an instance admin counts only by being the
+  owner of the repo or of its group; past the protection of any other repo they get
+  with their password or SSH key.
   The default branch and a tag with a release aren't deleted either. Those are `forbidden`,
   as an archived repo and an owner over their quota are.
 - A name that is taken is `already_exists`: nothing here moves a branch or a tag.
@@ -988,10 +991,15 @@ is one segment, so `release/1.2` is sent as `release%2F1.2`.
 - They need the `rules:write` permission, which no older scope includes, and
   maintainer from the token and its owner both, also to read them. A token confined
   to paths in the repo is refused (`forbidden`): the rules are for all of it.
-- **`rules:write` can take a protection or a required reviewer off**, as a maintainer
-  can on the web. A token that also has `contents:write` or `merge:write` can then
-  write where the rule stood in its way, so give both only to something you trust
-  with the repo.
+- **Taking a protection off needs owner** on the repo, from the token's ceiling and its
+  owner's role both: a `protected_branches` or `protected_tags` that leaves out a name
+  protected now, also one the repo no longer has, is `forbidden` otherwise, and nothing
+  in the request is written. Being an instance admin doesn't count. A maintainer can
+  still add names, and take protections off on the web.
+- **`rules:write` can take a required signature or a required reviewer off**, as a
+  maintainer can on the web, and with an owner ceiling a protection too. A token that
+  also has `contents:write` or `merge:write` can then write where the rule stood in its
+  way, so give both only to something you trust with the repo.
 - A list takes the place of the whole one: send the names to keep too. A name that is
   added and isn't a branch or a tag of the repo, or an account that can't read it, is
   `invalid_parameter`, and nothing is written. One that was already there may stay.

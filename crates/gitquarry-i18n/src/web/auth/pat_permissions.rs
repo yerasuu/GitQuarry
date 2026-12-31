@@ -31,10 +31,10 @@ pub fn sentence(locale: Locale, name: &str) -> String {
         (Locale::Es, "settings:write") => "Cambia la descripción, hace privado y archiva el repositorio.",
         (Locale::En, "settings:write") => "Changes the description, makes the repo private and archives it.",
         (Locale::Es, "rules:write") => {
-            "Cambia rama por defecto, temas, plantilla, LFS, protecciones, firmas y revisores; también puede quitarlos."
+            "Cambia rama por defecto, temas, plantilla, LFS, protecciones, firmas y revisores; también puede quitarlos, las protecciones solo con tope de propietario."
         }
         (Locale::En, "rules:write") => {
-            "Changes the default branch, topics, template, LFS, protections, signatures and reviewers; can take them off too."
+            "Changes the default branch, topics, template, LFS, protections, signatures and reviewers; can take them off too, protections only with an owner ceiling."
         }
         (Locale::Es, "tracker_settings:write") => {
             "Cambia etiquetas, estados, prioridades, tipos y columnas; también puede quitarlos."

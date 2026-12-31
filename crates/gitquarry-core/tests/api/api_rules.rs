@@ -7,7 +7,7 @@ use axum::http::{Method, Request, StatusCode, header};
 use gitquarry_core::api;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::auth::access;
-use gitquarry_core::auth::domain::pat::{self, Lifetime, Selection};
+use gitquarry_core::auth::domain::pat::{self, Edit, EditOutcome, Lifetime, Selection, Widening};
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission};
 use gitquarry_core::auth::token_permissions::{Level, Subject};
 use gitquarry_core::domain::repo;
@@ -18,7 +18,7 @@ use gitquarry_i18n::Locale;
 use gitquarry_test_support::counted::Counted;
 use gitquarry_test_support::interrupted::{Before, Interrupted};
 use gitquarry_test_support::namespaces::group_of;
-use gitquarry_test_support::{Page, account, ctx, send};
+use gitquarry_test_support::{Page, account, ctx, send, set_admin};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -262,7 +262,7 @@ async fn a_maintainer_changes_every_rule_and_each_change_is_audited() {
     assert_eq!(w.trail().await.len(), 7);
 
     let cleared = json!({ "lfs_max_blob_size": "", "protected_tags": [] });
-    let answer = assert_ok(&w.patch(&mia, "rules", &cleared).await);
+    let answer = assert_ok(&w.patch(&w.token("alice").await, "rules", &cleared).await);
     assert_eq!(
         (&answer["lfs_max_blob_size"], &answer["protected_tags"]),
         (&Value::Null, &json!([]))
@@ -418,6 +418,104 @@ async fn a_rule_that_can_not_be_leaves_every_other_as_it_was() {
     assert!(w.trail().await.is_empty());
 }
 
+/// Or a token kept from a protected ref could take the protection off and write then.
+#[tokio::test]
+async fn only_an_owner_by_an_owners_token_takes_a_protection_off() {
+    let w = world().await;
+    account(&w.ctx, "root", None).await;
+    set_admin(&w.ctx, "root", true).await;
+    let _ = repo::set_permission(&w.ctx, &w.proj.uid, "root", Some(Permission::Maintainer), Locale::En)
+        .await
+        .unwrap();
+    change(&w.ctx, &w.proj, |config| {
+        config.protected_branches.insert("main".to_string());
+        config.protected_tags = ["v1".to_string()].into();
+    })
+    .await;
+    let before = w.config().await;
+    let owner = Permission::Owner;
+    for (user, ceiling) in [("alice", Permission::Maintainer), ("mia", owner), ("root", owner)] {
+        let bearer = bearer(&w.ctx, user, &w.proj.uid, ceiling, RULES, &[]).await;
+        for body in [
+            json!({ "protected_branches": [] }),
+            json!({ "protected_tags": [] }),
+            // One for another, and one that isn't there any more.
+            json!({ "protected_branches": ["gone", "topic"] }),
+            json!({ "protected_branches": ["main"] }),
+            json!({ "protected_branches": ["gone", "main", "topic"], "protected_tags": [], "topics": ["x"] }),
+        ] {
+            for query in ["?dry_run=true", ""] {
+                let page = w.patch(&bearer, &format!("rules{query}"), &body).await;
+                let what = format!("{user} {ceiling:?} {body}{query}");
+                assert_error(&page, StatusCode::FORBIDDEN, "forbidden", &what);
+                assert!(page.body.contains("only an owner"), "{what}: {}", page.body);
+            }
+        }
+        assert_eq!(w.config().await, before, "{user}");
+        // What takes no protection off is still a maintainer's.
+        let kept = json!({ "protected_branches": ["gone", "main"], "required_reviewers": ["old"] });
+        assert_ok(&w.patch(&bearer, "rules", &kept).await);
+    }
+    assert!(w.trail().await.is_empty());
+
+    let more = json!({ "protected_branches": ["gone", "main", "topic"] });
+    assert_ok(&w.patch(&w.token("mia").await, "rules", &more).await);
+    let none = json!({ "protected_branches": [], "protected_tags": [] });
+    assert_ok(&w.patch(&w.token("alice").await, "rules", &none).await);
+    let after = w.config().await;
+    assert!(after.protected_branches.is_empty() && after.protected_tags.is_empty());
+}
+
+/// Another process lowers the token once the request is let in.
+#[tokio::test]
+async fn a_token_lowered_meanwhile_takes_no_protection_off() {
+    for lowered in [false, true] {
+        let w = world().await;
+        let (alice, _) = access::get_user(w.ctx.backend().as_ref(), &w.ctx.cipher, "alice")
+            .await
+            .unwrap();
+        let alice = alice.unwrap().uid;
+        let grant = ApiGrant {
+            permissions: RULES.iter().copied().collect(),
+            ..ApiGrant::default()
+        };
+        let repos = |ceiling| BTreeMap::from([(w.proj.uid.clone(), ceiling)]);
+        let made = pat::create_api(
+            &w.ctx,
+            &alice,
+            "agent",
+            repos(Permission::Owner),
+            grant,
+            Lifetime::Default,
+        );
+        let (token, secret) = made.await.unwrap().unwrap();
+        let (elsewhere, lower) = (Arc::clone(&w.ctx), repos(Permission::Maintainer));
+        let first = async move {
+            if !lowered {
+                return;
+            }
+            let edit = Edit {
+                repos: Some(lower),
+                ..Edit::default()
+            };
+            let edited = pat::edit(&elsewhere, &alice, token.uid.as_str(), &edit, Widening::Refused).await;
+            assert!(matches!(edited, Ok(EditOutcome::Edited(_))), "{edited:?}");
+        };
+        let server = w.interrupted(Before::Get, ".conf/users/carol.json", first);
+
+        let uri = format!("{}/rules", w.proj.uid);
+        // Whether carol may review is looked up between the first check and the write.
+        let body = json!({ "protected_branches": [], "required_reviewers": ["carol", "old"] });
+        let page = call(&server, Method::PATCH, &uri, &format!("Bearer {secret}"), &body, None).await;
+        if lowered {
+            assert_error(&page, StatusCode::FORBIDDEN, "forbidden", "lowered");
+        } else {
+            assert_ok(&page);
+        }
+        assert_eq!(w.config().await.protected_branches.contains("gone"), lowered);
+    }
+}
+
 /// As the settings pages do: what moves a ref is refused, the rest isn't.
 #[tokio::test]
 async fn an_archived_repo_keeps_its_default_branch() {
@@ -447,7 +545,7 @@ async fn if_match_holds_a_change_to_the_rules_it_was_decided_on() {
     let first = tag().await;
     // What a push leaves in the config is no change of the rules.
     change(&w.ctx, &w.proj, |config| config.last_push = Some(1)).await;
-    let body = json!({ "protected_branches": ["main"] });
+    let body = json!({ "protected_branches": ["gone", "main"] });
     let page = call(&w.ctx, Method::PATCH, &uri, &mia, &body, Some(&first)).await;
     assert_ok(&page);
     assert_eq!(page.headers[header::ETAG].to_str().unwrap(), tag().await);
@@ -463,7 +561,7 @@ async fn if_match_holds_a_change_to_the_rules_it_was_decided_on() {
 #[tokio::test]
 async fn a_change_that_lands_first_wins() {
     let w = world().await;
-    let mia = w.token("mia").await;
+    let alice = w.token("alice").await;
     let (elsewhere, proj) = (Arc::clone(&w.ctx), Arc::clone(&w.proj));
     let server = w.racing(&format!("repos/{}/.conf/config.json", w.proj.uid), async move {
         change(&elsewhere, &proj, |config| {
@@ -473,7 +571,7 @@ async fn a_change_that_lands_first_wins() {
     });
     let uri = format!("{}/rules", w.proj.uid);
     let body = json!({ "protected_branches": [] });
-    let page = call(&server, Method::PATCH, &uri, &mia, &body, None).await;
+    let page = call(&server, Method::PATCH, &uri, &alice, &body, None).await;
     assert_error(&page, StatusCode::CONFLICT, "edit_conflict", "rules");
     assert!(w.config().await.protected_branches.contains("main"));
 
@@ -511,7 +609,17 @@ impl World {
     /// Another process over the same bucket, where `first` happens right before
     /// `key` is written.
     fn racing(&self, key: &str, first: impl Future<Output = ()> + Send + 'static) -> Arc<AppContext> {
-        let backend = Interrupted::new(self.ctx.backend(), Before::Put, key.to_string(), first);
+        self.interrupted(Before::Put, key, first)
+    }
+
+    /// [`Self::racing`], with `first` right before what `before` says of `key`.
+    fn interrupted(
+        &self,
+        before: Before,
+        key: &str,
+        first: impl Future<Output = ()> + Send + 'static,
+    ) -> Arc<AppContext> {
+        let backend = Interrupted::new(self.ctx.backend(), before, key.to_string(), first);
         Arc::new(AppContext {
             backend: Arc::new(backend) as Arc<dyn Backend>,
             cipher: Arc::clone(&self.ctx.cipher),

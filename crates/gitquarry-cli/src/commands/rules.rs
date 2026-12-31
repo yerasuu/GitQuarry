@@ -49,7 +49,8 @@ pub enum Command {
     /// Change a repo's rules (needs rules:write)
     ///
     /// Each list replaces the whole one, so name what is to stay too; pass \"\"
-    /// to empty it. What isn't given stays as it is.
+    /// to empty it. What isn't given stays as it is. Taking a branch or tag off the
+    /// protected ones needs an owner of the repo, and a token whose ceiling is owner.
     #[command(
         after_help = "Examples:\n  gq rules edit -R team/api --protected-branches main,release --reviewers bob\n  gq rules edit -R team/api --lfs-max-blob-size 50M --dry-run\n  gq rules edit -R team/api --protected-tags \"\""
     )]

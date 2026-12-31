@@ -501,15 +501,21 @@ impl ApiPrincipal {
     }
 
     /// A guard that this request may still change the settings `area` covers of
-    /// the repo `uid`: a `Maintainer`'s, over the whole repo, archived or not.
-    pub(super) fn settings_guard(&self, ctx: &Arc<AppContext>, area: Area, uid: &Uid) -> WriteGuard {
+    /// the repo `uid`, which takes `needed` over the whole repo, archived or not.
+    pub(super) fn settings_guard(
+        &self,
+        ctx: &Arc<AppContext>,
+        area: Area,
+        uid: &Uid,
+        needed: Permission,
+    ) -> WriteGuard {
         let (ctx, asked) = (Arc::clone(ctx), Arc::new((self.clone(), uid.clone())));
         WriteGuard::new(move || {
             let (ctx, asked) = (Arc::clone(&ctx), Arc::clone(&asked));
             REQUEST_BACKEND.scope(ctx.latest_backend(), async move {
                 let (principal, uid) = asked.as_ref();
                 let whole_repo = [String::new()];
-                let checked = principal.check_repo(&ctx, area, uid, &whole_repo, Permission::Maintainer);
+                let checked = principal.check_repo(&ctx, area, uid, &whole_repo, needed);
                 checked.await.map(drop)
             })
         })

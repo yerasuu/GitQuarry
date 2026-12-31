@@ -91,7 +91,7 @@ impl Credential {
     }
 
     /// Whether it is a token, which is only good for the repos it covers.
-    pub(super) fn is_token(&self) -> bool {
+    pub(crate) fn is_token(&self) -> bool {
         match self.proof {
             Proof::Password { .. } => false,
             Proof::FederationToken { .. } | Proof::Pat { .. } => true,
