@@ -7,8 +7,11 @@
 //! since nobody below sees those pages. A token confined to paths gets nothing:
 //! every rule is about the whole repo.
 //!
-//! Taking a protection off takes `Owner` from both, as writing to what it protects
-//! does: a token kept below that could otherwise take it off first and write then.
+//! Taking off or loosening a rule that guards what is pushed or merged takes what
+//! pushing to a protected ref does, an owner of the repo's namespace by a token whose
+//! ceiling is `Owner`: whoever is kept below that could otherwise loosen it first and
+//! write then. So does changing the default branch, since the API lets nobody commit to
+//! it: the one left behind would take commits.
 //!
 //! What those pages ask to confirm an identity for is not here, nor the mirrors,
 //! nor deleting or moving the repo.
@@ -25,7 +28,9 @@ use crate::auth::entities::Permission;
 use crate::auth::token_permissions::{Level, Subject};
 use crate::domain::release::{Rejection, RejectionKind};
 use crate::domain::repo::{NotABranch, RulesPatch, checked_rules, set_default_branch as store_default_branch};
+use crate::mirror::gc::parse_size;
 use crate::storage::entities::RepoConfig;
+use crate::storage::remote::AccessLost;
 use crate::storage::{Cas, settings};
 use axum::Json;
 use axum::extract::State;
@@ -149,6 +154,27 @@ impl Gate {
         audit::record(&self.ctx, &self.principal, action, &resolved.uid, full_name, detail).await;
     }
 
+    /// Refuses whoever couldn't push to the repo's protected refs, as stored now.
+    /// `does` completes who the refusal says may.
+    async fn require_owner(&self, does: &str, hint: &'static str) -> Result<(), ApiError> {
+        let (ctx, uid) = (&self.ctx, &self.target.resolved.uid);
+        let whole_repo = [String::new()];
+        let checked = self
+            .principal
+            .check_repo(ctx, Area::Rules, uid, &whole_repo, Permission::Owner);
+        let Err(refused) = REQUEST_BACKEND.scope(ctx.latest_backend(), checked).await else {
+            return Ok(());
+        };
+        if AccessLost::of(&refused) != Some(AccessLost::Permission) {
+            return Err(ApiError::internal(&refused));
+        }
+        let message = format!(
+            "only an owner of the repo or of its group, not by a grant on the repo alone, and by a token whose \
+             ceiling on it is owner, {does}"
+        );
+        Err(ApiError::new(ErrorCode::Forbidden, message).with_hint(hint))
+    }
+
     async fn update(
         &self,
         headers: &HeaderMap,
@@ -172,18 +198,18 @@ impl Gate {
                     format!("`{}`: {}", refused.field, refused.message),
                 )
             })?;
-        let needed = if unprotects(current, &config) {
+        let needed = if loosens(current, &config) {
             Permission::Owner
         } else {
             Permission::Maintainer
         };
-        if self.permission < needed {
-            return Err(ApiError::new(
-                ErrorCode::Forbidden,
-                "only an owner of the repo, by a token whose ceiling on it is owner, takes the protection off a \
-                 branch or a tag",
+        if needed == Permission::Owner {
+            self.require_owner(
+                "takes off a protection, a required signature or a required reviewer, or takes off or raises the LFS \
+                 limit",
+                "keep every name those lists have now in the ones you send, and the limit no higher",
             )
-            .with_hint("name every branch and tag that is protected now in the list you send"));
+            .await?;
         }
         if mode == Mode::DryRun {
             return Ok(Json(self.rules(headers, config)).into_response());
@@ -213,6 +239,11 @@ impl Gate {
         DefaultBranchBody { default_branch: branch }: DefaultBranchBody,
     ) -> Result<Response, ApiError> {
         self.target.require_unarchived()?;
+        self.require_owner(
+            "changes the default branch",
+            "have an owner change it, by such a token or in the repo's settings on the web",
+        )
+        .await?;
         let internal = |e: anyhow::Error| ApiError::internal(&e);
         let latest = landing::latest(&self.ctx, &self.target.resolved.uid);
         let refname = format!("refs/heads/{branch}");
@@ -235,11 +266,29 @@ impl Gate {
     }
 }
 
-/// Whether `after` leaves open a branch or a tag that `before` protects, one the repo
-/// no longer has included: whoever creates it again would find it open.
-fn unprotects(before: &RepoConfig, after: &RepoConfig) -> bool {
-    !before.protected_branches.is_subset(&after.protected_branches)
-        || !before.protected_tags.is_subset(&after.protected_tags)
+/// Whether `after` lets something be pushed or merged that `before` refuses. A name
+/// the repo no longer has counts too: whoever creates that branch or tag again, or
+/// gives that reviewer access back, would find the rule gone.
+fn loosens(before: &RepoConfig, after: &RepoConfig) -> bool {
+    [
+        (&before.protected_branches, &after.protected_branches),
+        (&before.protected_tags, &after.protected_tags),
+        (&before.require_signed_commits, &after.require_signed_commits),
+        (&before.required_reviewers, &after.required_reviewers),
+    ]
+    .iter()
+    .any(|(was, is)| !was.is_subset(is))
+        || raises_limit(before.lfs_max_blob_size.as_deref(), after.lfs_max_blob_size.as_deref())
+}
+
+fn raises_limit(before: Option<&str>, after: Option<&str>) -> bool {
+    let Some(was) = before else { return false };
+    let Some(is) = after else { return true };
+    match (parse_size(was), parse_size(is)) {
+        (Ok(was), Ok(is)) => is > was,
+        // A stored limit that can't be read refuses every push, so any other lets more through.
+        _ => was != is,
+    }
 }
 
 fn not_a_branch() -> ApiError {
@@ -317,7 +366,7 @@ pub(in crate::api) async fn view(
 
 /// `PATCH /_api/v1/repos/{uid}/rules`: the fields given, all in one write, the
 /// rest left as they are. Like the settings pages, on an archived repo too. Unlike
-/// them, a list that leaves a protected branch or tag out takes an owner. A
+/// them, what [`loosens`] a rule that guards a push or a merge takes an owner. A
 /// change that lands in between is `edit_conflict`, never overwritten, and
 /// whether the request may is asked again as it is stored.
 pub(in crate::api) async fn update(
@@ -346,7 +395,8 @@ pub(in crate::api) async fn update(
 }
 
 /// `PATCH /_api/v1/repos/{uid}/default-branch`: apart from the rules, since it is
-/// stored with the refs and one write can't hold both. Never on an archived repo.
+/// stored with the refs and one write can't hold both. Never on an archived repo, and
+/// only by an owner, even to the branch it is.
 pub(in crate::api) async fn set_default_branch(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,

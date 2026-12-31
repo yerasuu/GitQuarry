@@ -19,7 +19,7 @@ use crate::auth::access;
 use crate::auth::domain::pat::path_covers;
 use crate::auth::entities::{Group, Permission, PersonalAccessToken, User};
 use crate::auth::token_permissions::{CreateIn, Level, Place, Reach, Subject, Within};
-use crate::mirror::RefActor;
+use crate::mirror::{Protection, RefActor};
 use crate::storage::entities::{OwnerRef, RepoConfig};
 use crate::storage::remote::{AccessLost, WriteGuard};
 use crate::storage::uid::Uid;
@@ -468,8 +468,9 @@ impl ApiPrincipal {
 
     /// `resolved` for a write of this request that lands in `area` and touches
     /// `paths` (`""` for the whole repo): each publication asks again whether
-    /// the request may make it, at [`Permission::Developer`], or at
-    /// [`Permission::Maintainer`] in [`Area::Rules`] and [`Area::TrackerSettings`]. What it needs
+    /// the request may make it, at [`Permission::Developer`], at
+    /// [`Permission::Maintainer`] in [`Area::TrackerSettings`], or at [`Permission::Owner`]
+    /// in [`Area::Rules`], whose only ref is the default branch. What it needs
     /// packed and uploaded first can take hours.
     pub(super) fn guarded(
         &self,
@@ -562,7 +563,8 @@ impl ApiPrincipal {
 
     async fn check_write(&self, ctx: &AppContext, area: Area, uid: &Uid, paths: &[String]) -> Result<()> {
         let needed = match area {
-            Area::Rules | Area::TrackerSettings => Permission::Maintainer,
+            Area::Rules => Permission::Owner,
+            Area::TrackerSettings => Permission::Maintainer,
             Area::Repo
             | Area::Contents
             | Area::Refs
@@ -580,6 +582,10 @@ impl ApiPrincipal {
 
     /// This principal and the config of the repo `uid`, by the backend in scope,
     /// if the request still has `needed` in `area` and may touch `paths`.
+    ///
+    /// [`Permission::Owner`] is what pushing to the repo's protected refs takes, which a
+    /// grant on the repo alone doesn't give: whoever is kept from them must not be able
+    /// to take the protection off either.
     ///
     /// # Errors
     ///
@@ -603,6 +609,13 @@ impl ApiPrincipal {
         }
         if permission < Some(needed) {
             return Err(AccessLost::Permission.into());
+        }
+        if needed == Permission::Owner {
+            let (backend, actor) = (ctx.backend(), principal.ref_actor());
+            let protection = actor.on_protected(backend.as_ref(), &ctx.cipher, uid, config.owner.as_ref());
+            if protection.await? != Protection::Lets {
+                return Err(AccessLost::Permission.into());
+            }
         }
         for path in paths {
             if !principal.opens_path(uid, path) {

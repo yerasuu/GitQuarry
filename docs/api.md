@@ -492,7 +492,7 @@ changes, and everything in a repo below it:
 | --- | --- |
 | `GET`, `PATCH /_api/v1/repos/{uid}` | The repo; its description, visibility, archived flag. A token may make a repo private or archive it, never the other way round: another visibility, or unarchiving, is `403 forbidden` and done in the repo's settings on the web, which confirm who you are |
 | `GET`, `PATCH /_api/v1/repos/{uid}/rules` | Its protected branches and tags, required signatures and reviewers, LFS limit, topics and template flag (`rules:write`, [below](#rules-and-default-branch)) |
-| `PATCH /_api/v1/repos/{uid}/default-branch` `{default_branch}` | Change its default branch (`rules:write`) |
+| `PATCH /_api/v1/repos/{uid}/default-branch` `{default_branch}` | Change its default branch (`rules:write`, by [an owner](#rules-and-default-branch)) |
 | `POST /_api/v1/repos/{uid}/forks` | Fork it, within the owner's storage quota and the instance's `max_repos_per_account` (`403 forbidden` past either) |
 | `GET /_api/v1/repos/{uid}/{tree,blob,commits,diff,search}` | Read it at `?rev=`, with `path`, `base`, `q` and the rest as query parameters |
 | `POST /_api/v1/repos/{uid}/commits` | Commit file changes to a branch that is neither the default one nor protected (see below) |
@@ -991,13 +991,15 @@ is one segment, so `release/1.2` is sent as `release%2F1.2`.
 - They need the `rules:write` permission, which no older scope includes, and
   maintainer from the token and its owner both, also to read them. A token confined
   to paths in the repo is refused (`forbidden`): the rules are for all of it.
-- **Taking a protection off needs owner** on the repo, from the token's ceiling and its
-  owner's role both: a `protected_branches` or `protected_tags` that leaves out a name
-  protected now, also one the repo no longer has, is `forbidden` otherwise, and nothing
-  in the request is written. Being an instance admin doesn't count. A maintainer can
-  still add names, and take protections off on the web.
-- **`rules:write` can take a required signature or a required reviewer off**, as a
-  maintainer can on the web, and with an owner ceiling a protection too. A token that
+- **Loosening what guards a push or a merge needs what pushing to a protected branch
+  does**: a token whose ceiling on the repo is owner, of an account that owns the repo or
+  the group it is in. Owner granted on the repo alone isn't enough. Loosening is leaving a name out of `protected_branches`,
+  `protected_tags`, `require_signed_commits` or `required_reviewers`, also one the repo
+  no longer has, and taking off or raising `lfs_max_blob_size`. It is `forbidden`
+  otherwise, and nothing in the request is written. Being an instance admin doesn't
+  count. A maintainer can still add names and set or lower the limit, and loosen the
+  rules on the web.
+- **With an owner ceiling, `rules:write` can take any of those rules off.** A token that
   also has `contents:write` or `merge:write` can then write where the rule stood in its
   way, so give both only to something you trust with the repo.
 - A list takes the place of the whole one: send the names to keep too. A name that is
@@ -1006,6 +1008,8 @@ is one segment, so `release/1.2` is sent as `release%2F1.2`.
 - `ETag` and `If-Match` work as on the repo itself, but only a change of the rules
   makes a new `ETag`, not a push. A change that lands meanwhile is `edit_conflict`.
 - `PATCH .../default-branch` takes `{"default_branch": "main"}`, a branch the repo has.
+  It needs what loosening a rule does, and is `forbidden` otherwise: the branch that was
+  the default one takes commits through the API afterwards, unless it is protected.
   On an archived repo it is `forbidden`; the rules can still be changed there, as on
   the web.
 - Each rule changed is in the audit log under the name the web uses, such as

@@ -8,7 +8,7 @@ use gitquarry_core::api;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::pat::{self, Edit, EditOutcome, Lifetime, Selection, Widening};
-use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission};
+use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Group, Permission};
 use gitquarry_core::auth::token_permissions::{Level, Subject};
 use gitquarry_core::domain::repo;
 use gitquarry_core::storage::entities::{OwnerRef, RepoConfig, Visibility};
@@ -17,7 +17,7 @@ use gitquarry_core::storage::{Backend, audit, settings};
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::counted::Counted;
 use gitquarry_test_support::interrupted::{Before, Interrupted};
-use gitquarry_test_support::namespaces::group_of;
+use gitquarry_test_support::namespaces::{group_of, owned_repo, set_role};
 use gitquarry_test_support::{Page, account, ctx, send, set_admin};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -70,6 +70,44 @@ async fn world() -> World {
         ctx,
         proj: Arc::new(proj),
     }
+}
+
+/// Private `team/app` of the group `team`, which `alice` and `gil` own and `mia`
+/// maintains. `gil` and `mia` are granted owner on the repo itself too, and so is `bob`,
+/// who isn't in the group. The branches, the tag and the rules are [`world`]'s, with
+/// `main` and `v1` protected, `main` signed and a limit of 50M.
+async fn world_in_a_group() -> (World, Group) {
+    let mut w = world().await;
+    let (alice, _) = access::get_user(w.ctx.backend().as_ref(), &w.ctx.cipher, "alice")
+        .await
+        .unwrap();
+    account(&w.ctx, "gil", None).await;
+    let team = group_of(&w.ctx, &alice.unwrap().uid, "team", None).await;
+    set_role(&w.ctx, &team, "gil", Some("owner")).await;
+    set_role(&w.ctx, &team, "mia", Some("maintainer")).await;
+    let app = owned_repo(&w.ctx, "team/app").await;
+    for user in ["gil", "mia", "bob"] {
+        let _ = repo::set_permission(&w.ctx, &app.uid, user, Some(Permission::Owner), Locale::En)
+            .await
+            .unwrap();
+    }
+    for name in ["refs/heads/main", "refs/heads/topic", "refs/tags/v1"] {
+        point(&app, name).await;
+    }
+    w.proj = Arc::new(app);
+    guard(&w).await;
+    (w, team)
+}
+
+async fn guard(w: &World) {
+    change(&w.ctx, &w.proj, |config| {
+        config.protected_branches = ["gone".to_string(), "main".to_string()].into();
+        config.protected_tags = ["v1".to_string()].into();
+        config.require_signed_commits = ["main".to_string()].into();
+        config.required_reviewers = ["old".to_string()].into();
+        config.lfs_max_blob_size = Some("50M".to_string());
+    })
+    .await;
 }
 
 async fn point(repo: &ResolvedRepo, refname: &str) {
@@ -168,12 +206,13 @@ impl World {
         self.proj.remote.get_latest_manifest().await.unwrap().0.head
     }
 
-    /// The instance's trail of `alice/proj`, newest first, as action and detail.
+    /// The instance's trail of the repo, newest first, as action and detail.
     async fn trail(&self) -> Vec<(String, String)> {
+        let repo = self.config().await.full_name;
         let entries = audit::list_recent(&self.ctx.backend(), &self.ctx.cipher).await.unwrap();
         entries
             .into_iter()
-            .filter(|entry| entry.target == "alice/proj")
+            .filter(|entry| entry.target == repo)
             .map(|entry| (entry.action, entry.detail.unwrap_or_default()))
             .collect()
     }
@@ -274,9 +313,9 @@ async fn a_maintainer_changes_every_rule_and_each_change_is_audited() {
 #[tokio::test]
 async fn the_default_branch_is_one_the_repo_has() {
     let w = world().await;
-    let mia = w.token("mia").await;
+    let alice = w.token("alice").await;
     let topic = json!({ "default_branch": "topic" });
-    assert_ok(&w.patch(&mia, "default-branch?dry_run=true", &topic).await);
+    assert_ok(&w.patch(&alice, "default-branch?dry_run=true", &topic).await);
     assert_eq!(w.head().await.as_deref(), Some("refs/heads/main"));
     for body in [
         json!({ "default_branch": "nowhere" }),
@@ -287,14 +326,14 @@ async fn the_default_branch_is_one_the_repo_has() {
         json!({}),
         json!({ "default_branch": "topic", "force": true }),
     ] {
-        let page = w.patch(&mia, "default-branch", &body).await;
+        let page = w.patch(&alice, "default-branch", &body).await;
         assert_error(&page, StatusCode::BAD_REQUEST, "invalid_parameter", &body.to_string());
     }
     assert_eq!(w.head().await.as_deref(), Some("refs/heads/main"));
     assert!(w.trail().await.is_empty());
 
     for _ in 0..2 {
-        let answer = assert_ok(&w.patch(&mia, "default-branch", &topic).await);
+        let answer = assert_ok(&w.patch(&alice, "default-branch", &topic).await);
         assert_eq!(answer["default_branch"], "topic");
     }
     assert_eq!(w.head().await.as_deref(), Some("refs/heads/topic"));
@@ -466,6 +505,187 @@ async fn only_an_owner_by_an_owners_token_takes_a_protection_off() {
     assert!(after.protected_branches.is_empty() && after.protected_tags.is_empty());
 }
 
+/// The other rules that stand between a token and what is pushed or merged.
+#[tokio::test]
+async fn only_an_owner_by_an_owners_token_loosens_what_guards_a_push_or_a_merge() {
+    let w = world().await;
+    let guarded = |config: &mut RepoConfig| {
+        config.require_signed_commits = ["gone".to_string(), "main".to_string()].into();
+        config.required_reviewers = ["carol".to_string(), "old".to_string()].into();
+        config.lfs_max_blob_size = Some("50M".to_string());
+    };
+    change(&w.ctx, &w.proj, guarded).await;
+    let loosened = [
+        json!({ "require_signed_commits": [] }),
+        json!({ "require_signed_commits": ["main"] }),
+        json!({ "require_signed_commits": ["gone", "topic"] }),
+        json!({ "required_reviewers": [] }),
+        json!({ "required_reviewers": ["old"] }),
+        json!({ "required_reviewers": ["alice", "carol"] }),
+        json!({ "lfs_max_blob_size": "" }),
+        json!({ "lfs_max_blob_size": "51M" }),
+        json!({ "lfs_max_blob_size": "1G" }),
+        json!({ "topics": ["x"], "required_reviewers": ["old"] }),
+    ];
+    for (user, ceiling) in [("alice", Permission::Maintainer), ("mia", Permission::Owner)] {
+        let before = w.config().await;
+        let bearer = bearer(&w.ctx, user, &w.proj.uid, ceiling, RULES, &[]).await;
+        for body in &loosened {
+            for query in ["?dry_run=true", ""] {
+                let page = w.patch(&bearer, &format!("rules{query}"), body).await;
+                let what = format!("{user} {ceiling:?} {body}{query}");
+                assert_error(&page, StatusCode::FORBIDDEN, "forbidden", &what);
+                assert!(page.body.contains("only an owner"), "{what}: {}", page.body);
+            }
+        }
+        assert_eq!(w.config().await, before, "{user}");
+        // The same limit in another unit, and what is stricter.
+        for body in [
+            json!({ "lfs_max_blob_size": "51200K" }),
+            json!({ "lfs_max_blob_size": "10M" }),
+            json!({ "require_signed_commits": ["gone", "main", "topic"] }),
+            json!({ "required_reviewers": ["alice", "carol", "old"] }),
+        ] {
+            assert_ok(&w.patch(&bearer, "rules", &body).await);
+        }
+        change(&w.ctx, &w.proj, guarded).await;
+    }
+
+    let alice = w.token("alice").await;
+    for body in &loosened {
+        change(&w.ctx, &w.proj, guarded).await;
+        assert_ok(&w.patch(&alice, "rules", body).await);
+    }
+    // One that can't be read refuses every push.
+    change(&w.ctx, &w.proj, |config| {
+        config.lfs_max_blob_size = Some("big".to_string())
+    })
+    .await;
+    let readable = json!({ "lfs_max_blob_size": "1B" });
+    let page = w.patch(&w.token("mia").await, "rules", &readable).await;
+    assert_error(&page, StatusCode::FORBIDDEN, "forbidden", "unreadable");
+}
+
+/// Who may not push to a protected ref may not take the protection off and push then.
+#[tokio::test]
+async fn owner_granted_on_the_repo_alone_loosens_no_rule() {
+    let (w, _) = world_in_a_group().await;
+    let loosened = [
+        json!({ "protected_branches": [] }),
+        json!({ "protected_branches": ["main"] }),
+        json!({ "protected_tags": [] }),
+        json!({ "require_signed_commits": [] }),
+        json!({ "required_reviewers": [] }),
+        json!({ "lfs_max_blob_size": "" }),
+    ];
+    for user in ["bob", "mia"] {
+        let before = w.config().await;
+        let bearer = w.token(user).await;
+        assert_eq!(assert_ok(&w.view(&bearer).await)["permission"], "owner", "{user}");
+        for body in &loosened {
+            for query in ["?dry_run=true", ""] {
+                let page = w.patch(&bearer, &format!("rules{query}"), body).await;
+                let what = format!("{user} {body}{query}");
+                assert_error(&page, StatusCode::FORBIDDEN, "forbidden", &what);
+                assert!(page.body.contains("only an owner"), "{what}: {}", page.body);
+            }
+        }
+        assert_eq!(w.config().await, before, "{user}");
+        let stricter = json!({ "protected_branches": ["gone", "main", "topic"], "lfs_max_blob_size": "10M" });
+        assert_ok(&w.patch(&bearer, "rules", &stricter).await);
+        guard(&w).await;
+    }
+    for user in ["alice", "gil"] {
+        let bearer = w.token(user).await;
+        for body in &loosened {
+            guard(&w).await;
+            assert_ok(&w.patch(&bearer, "rules?dry_run=true", body).await);
+            assert_ok(&w.patch(&bearer, "rules", body).await);
+        }
+    }
+}
+
+/// The API commits to any branch but the default one, so whoever moves that could commit
+/// to the one it was.
+#[tokio::test]
+async fn only_an_owner_by_an_owners_token_changes_the_default_branch() {
+    let (w, _) = world_in_a_group().await;
+    account(&w.ctx, "root", None).await;
+    set_admin(&w.ctx, "root", true).await;
+    let owner = Permission::Owner;
+    let _ = repo::set_permission(&w.ctx, &w.proj.uid, "root", Some(owner), Locale::En)
+        .await
+        .unwrap();
+    for (user, ceiling) in [
+        ("alice", Permission::Maintainer),
+        ("mia", owner),
+        ("bob", owner),
+        ("root", owner),
+    ] {
+        let bearer = bearer(&w.ctx, user, &w.proj.uid, ceiling, RULES, &[]).await;
+        for branch in ["topic", "main", "nowhere"] {
+            for query in ["?dry_run=true", ""] {
+                let body = json!({ "default_branch": branch });
+                let page = w.patch(&bearer, &format!("default-branch{query}"), &body).await;
+                let what = format!("{user} {ceiling:?} {body}{query}");
+                assert_error(&page, StatusCode::FORBIDDEN, "forbidden", &what);
+                assert!(page.body.contains("only an owner"), "{what}: {}", page.body);
+            }
+        }
+    }
+    // Not even an owner's token does by the repo's other settings.
+    let held = &[(Subject::Contents, Level::Read), (Subject::Settings, Level::Write)];
+    let settings = bearer(&w.ctx, "alice", &w.proj.uid, owner, held, &[]).await;
+    let (uri, body) = (w.proj.uid.to_string(), json!({ "default_branch": "topic" }));
+    let page = call(&w.ctx, Method::PATCH, &uri, &settings, &body, None).await;
+    assert_error(&page, StatusCode::BAD_REQUEST, "invalid_parameter", "settings");
+    assert_eq!(w.head().await.as_deref(), Some("refs/heads/main"));
+
+    for (user, branch) in [("alice", "topic"), ("gil", "main")] {
+        let body = json!({ "default_branch": branch });
+        assert_ok(&w.patch(&w.token(user).await, "default-branch", &body).await);
+        assert_eq!(w.head().await, Some(format!("refs/heads/{branch}")));
+    }
+}
+
+#[tokio::test]
+async fn a_group_lost_meanwhile_leaves_the_default_branch() {
+    refused_whenever_the_group_is_lost("default-branch", &json!({ "default_branch": "topic" })).await;
+}
+
+/// Another process takes the group from whoever still has owner on the repo, before any
+/// of the times the request looks at the group: as it is let in and as it is stored.
+async fn refused_whenever_the_group_is_lost(path: &str, body: &Value) {
+    for skips in 0.. {
+        let (w, team) = world_in_a_group().await;
+        let gil = w.token("gil").await;
+        let (config, head) = (w.config().await, w.head().await);
+        let elsewhere = Arc::clone(&w.ctx);
+        let losing = async move { set_role(&elsewhere, &team, "gil", None).await };
+        let racing = Interrupted::new(w.ctx.backend(), Before::Get, ".conf/groups/team.json", losing);
+        let racing = Arc::new(racing.skipping(skips));
+        let server = Arc::new(AppContext {
+            backend: Arc::clone(&racing) as Arc<dyn Backend>,
+            cipher: Arc::clone(&w.ctx.cipher),
+            ..ctx(&w.dir.path().join("server"))
+        });
+        let uri = format!("{}/{path}", w.proj.uid);
+        let page = call(&server, Method::PATCH, &uri, &gil, body, None).await;
+        if !racing.happened().await {
+            assert_ok(&page);
+            assert!(skips >= 2, "asked {skips} times");
+            return;
+        }
+        assert_error(&page, StatusCode::FORBIDDEN, "forbidden", &format!("{path}, {skips}"));
+        assert_eq!((w.config().await, w.head().await), (config, head), "{path}, {skips}");
+    }
+}
+
+#[tokio::test]
+async fn a_group_lost_meanwhile_loosens_no_rule() {
+    refused_whenever_the_group_is_lost("rules", &json!({ "protected_tags": [] })).await;
+}
+
 /// Another process lowers the token once the request is let in.
 #[tokio::test]
 async fn a_token_lowered_meanwhile_takes_no_protection_off() {
@@ -576,24 +796,21 @@ async fn a_change_that_lands_first_wins() {
     assert!(w.config().await.protected_branches.contains("main"));
 
     for archives in [true, false] {
-        let w = world().await;
-        let mia = w.token("mia").await;
+        let (w, team) = world_in_a_group().await;
+        let gil = w.token("gil").await;
         let (elsewhere, proj) = (Arc::clone(&w.ctx), Arc::clone(&w.proj));
         let server = w.racing(&format!("repos/{}/refs.json", w.proj.uid), async move {
             if archives {
                 change(&elsewhere, &proj, |config| config.archived = true).await;
             } else {
-                let tier = Some(Permission::Developer);
-                let _ = repo::set_permission(&elsewhere, &proj.uid, "mia", tier, Locale::En)
-                    .await
-                    .unwrap();
+                set_role(&elsewhere, &team, "gil", None).await;
             }
             // The write that loses to this one asks again.
             point(&proj, "refs/heads/other").await;
         });
         let uri = format!("{}/default-branch", w.proj.uid);
         let body = json!({ "default_branch": "topic" });
-        let page = call(&server, Method::PATCH, &uri, &mia, &body, None).await;
+        let page = call(&server, Method::PATCH, &uri, &gil, &body, None).await;
         assert_error(&page, StatusCode::FORBIDDEN, "forbidden", "default branch");
         assert_eq!(w.head().await.as_deref(), Some("refs/heads/main"));
         assert!(

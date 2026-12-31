@@ -7,7 +7,7 @@ use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::domain::pat::Lifetime;
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission};
 use gitquarry_core::auth::token_permissions::{Level, Subject};
-use gitquarry_core::storage::entities::Visibility;
+use gitquarry_core::storage::entities::{OwnerRef, Visibility};
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_test_support::{Work, git, serve_core_tracker_api, spawn_tracker};
 use serde_json::Value;
@@ -100,7 +100,7 @@ impl Server {
             &ctx,
             REPO,
             None,
-            None,
+            Some(OwnerRef::User(alice.clone())),
             Some("the project".to_string()),
             Visibility::Private,
         )
