@@ -17,6 +17,7 @@
 //! - **The live pack set is a LIST** of `objects/pack/`: the catalog is advisory and nothing writes it yet,
 //!   so a pack becomes live as soon as its `.pack` lands. Packs are immutable, and no name is ever uploaded
 //!   twice (`git::unique_pack_name`), or an upload could land under a name a repack is about to delete.
+//!   A restore from a backup names its packs by a rule of its own to the same end (`backup::restore_packs`).
 //!   Its `.idx` may be missing, before the upload ends or when the bucket kept only the `.pack` of a deleted
 //!   pack: [`RepoStore::download_pack`] then makes it. Leaving such a pack out of the list instead would let a
 //!   repack drop objects that no ref reaches but a mirror's record still needs.
@@ -332,8 +333,8 @@ impl<'a> RepoStore<'a> {
     /// One listing isn't enough: a page or a directory read while a pack is
     /// uploaded can have its `.idx` and not the `.pack` that landed before. Once
     /// an `.idx` was seen its `.pack` had landed, so a listing begun later that
-    /// lacks it means that it was deleted. A copy of a whole repo, as a restore
-    /// makes, may write the `.idx` first; losing it then costs what
+    /// lacks it means that it was deleted. A copy of a whole repo, as a fork
+    /// starts as, may write the `.idx` first; losing it then costs what
     /// [`Self::download_pack`] does without one.
     ///
     /// # Errors

@@ -38,6 +38,7 @@ pub mod report;
 pub mod restore_avatars;
 pub mod restore_blobs;
 mod restore_missing;
+mod restore_packs;
 mod restore_redirects;
 pub mod restore_refs;
 pub mod restore_repo;

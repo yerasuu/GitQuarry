@@ -120,12 +120,8 @@ async fn a_purged_repo_comes_back_from_the_replica_and_a_snapshot() {
     assert_eq!(applied.entity_objects, dry.entity_objects);
     assert!(applied.refs_restored);
 
-    // Git data goes back as the very same ciphertext.
-    for key in list_all_keys(backup.as_ref(), &prefix).await.unwrap() {
-        if key.ends_with("/refs.json") || key.contains("/objects/pack/") {
-            assert_eq!(read(&live, &key).await, read(&backup, &key).await, "{key}");
-        }
-    }
+    let refs = format!("{prefix}refs.json");
+    assert_eq!(read(&live, &refs).await, read(&backup, &refs).await);
     let (config, etag) = storage::settings::get_repo_config(live.as_ref(), uid.as_str(), &ctx.cipher)
         .await
         .unwrap();
@@ -299,7 +295,7 @@ async fn a_corrupt_replica_pack_is_refused(content: &str, min_pack_bytes: usize,
     assert!(!report.refs_restored, "{report:?}");
     assert_eq!(report.failures.len(), 1, "{report:?}");
     assert!(report.failures[0].starts_with(&format!("{pack}: ")), "{report:?}");
-    assert!(report.failures[0].contains("doesn't decrypt"), "{report:?}");
+    assert!(report.failures[0].contains("couldn't decrypt"), "{report:?}");
     assert!(read(live, &format!("{prefix}refs.json")).await.is_none());
     assert!(
         read(live, &format!("{prefix}packs.json")).await.is_none(),
@@ -367,11 +363,16 @@ async fn a_large_clean_replica_pack_restores() {
     let prefix = format!("repos/{uid}/");
     let catalog_key = format!("{prefix}packs.json");
     assert!(read(live, &catalog_key).await.is_some());
-    for key in list_all_keys(backup.as_ref(), &prefix).await.unwrap() {
-        if key.ends_with("/refs.json") || key == catalog_key || key.contains("/objects/pack/") {
-            assert_eq!(read(live, &key).await, read(backup, &key).await, "{key}");
-        }
+    for key in [format!("{prefix}refs.json"), catalog_key] {
+        assert_eq!(read(live, &key).await, read(backup, &key).await, "{key}");
     }
+    let restored = ResolvedRepo {
+        remote: ctx.remote_for_uid(uid),
+        uid: uid.clone(),
+    };
+    let mirror = ctx.open_mirror(&restored).await.unwrap();
+    let content = git(&mirror.path, &["show", "refs/heads/main:data.txt"]).await;
+    assert!(content == noise(3 << 20), "not the content that was pushed");
 }
 
 #[tokio::test]

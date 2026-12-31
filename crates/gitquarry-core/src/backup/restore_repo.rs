@@ -5,10 +5,12 @@
 //!
 //! - The replica ([`super::replica`]) holds the repo's git data, LFS objects
 //!   and release files at their own keys, sealed under this bucket's own data
-//!   key, so they go back as the same ciphertext, never re-sealed. Each one is
-//!   still opened under its key before it is written, since a copy that skips
-//!   the AEAD check would publish a corrupt replica object and the repo would
-//!   only fail later, on the first clone.
+//!   key, so they go back as the same ciphertext. Each one is still opened under
+//!   its key before it is written, since a copy that skips the AEAD check would
+//!   publish a corrupt replica object and the repo would only fail later, on the
+//!   first clone. The packs are the exception: they are sealed again under new
+//!   names, or a repack running meanwhile could delete them
+//!   ([`super::restore_packs`]).
 //! - A snapshot ([`super::snapshot`]) holds the repo's entities
 //!   (`.conf/config.json`, merge requests, LFS locks, mirror configs) as they
 //!   were at that run, and is re-sealed back under each live key. The replica
@@ -24,9 +26,10 @@
 //! `refs.json` is read before anything is written and written last, and only
 //! when every other object made it (kb note #30): refs pointing at a pack not
 //! yet copied is a repo every clone fails on, while packs without refs are
-//! just unreachable data the next run overwrites. The pack catalog
+//! just unreachable data the next run finds again. The pack catalog
 //! `packs.json` follows the same rule one step earlier (decision #588): read
-//! and checked up front, written after the packs and before `refs.json`.
+//! and checked up front, written after the packs, with the names they got, and
+//! before `refs.json`.
 //!
 //! The redirects from the repo's former names come last, from the same place as
 //! the entities ([`super::restore_redirects`]): they aren't under the repo's
@@ -43,6 +46,7 @@ use crate::backup::inventory::{self, Class};
 use crate::backup::never_back::{self, Sealed};
 use crate::backup::pager::KeyPages;
 use crate::backup::replica::DEFAULT_CONCURRENCY;
+use crate::backup::restore_packs::{self, PACK_WITHOUT_IDX, Packs, Reuse};
 use crate::backup::restore_redirects::{self, Held};
 use crate::backup::{restore_blobs, restore_missing, snapshot};
 use crate::crypto::Cipher;
@@ -122,6 +126,8 @@ pub struct RepoRestoreReport {
     pub replica_bytes: u64,
     /// LFS objects left as they are: the live bucket already holds them intact.
     pub lfs_kept: u64,
+    /// Packs not written, for the same reason.
+    pub packs_kept: u64,
     pub entity_objects: u64,
     /// `false` when the replica holds no `refs.json` for the repo (it was
     /// never pushed to), or when it was withheld because of `failures`.
@@ -191,7 +197,9 @@ impl RepoKeys {
 /// The caller must have validated `uid` (`validate::validate_repo_uid`).
 /// Overwrites the repo's live objects, except an LFS object that is live and
 /// intact, and only if its live refs are the backup's or in
-/// [`Mode::ApplyOverRefs`].
+/// [`Mode::ApplyOverRefs`]. The packs come back under new names, unless the live
+/// ones are intact and the live refs are the backup's; those of the live repo
+/// that the restored refs don't need stay until the next repack.
 ///
 /// Afterwards it looks for what the restored repo names and nobody holds
 /// ([`RepoRestoreReport::missing`]), which takes a second download of the
@@ -246,16 +254,21 @@ pub async fn restore_repo(
     };
     let refs = backed_up.is_some().then_some(refs_sealed);
     let (live_sealed, live_refs_etag) = live.get(&keys.refs).await.context("reading the live refs.json")?;
-    let refs_changed = match (&backed_up, &live_refs_etag) {
+    let compared = match (&backed_up, &live_refs_etag) {
         (Some(backed_up), Some(_)) => match decode_refs(cipher, &keys.refs, &live_sealed) {
-            Ok(current) => differing(&current, backed_up),
+            Ok(current) => Some(differing(&current, backed_up)),
             Err(e) => {
                 tracing::warn!(target: "gitquarry_core::backup", %uid, error = %e, "the live refs.json is damaged");
-                Vec::new()
+                None
             }
         },
-        _ => Vec::new(),
+        _ => None,
     };
+    let reuse = match &live_refs_etag {
+        Some(etag) if compared.as_ref().is_none_or(|differing| !differing.is_empty()) => Reuse::SinceRefs(etag.clone()),
+        _ => Reuse::Any,
+    };
+    let refs_changed = compared.unwrap_or_default();
     if matches!(mode, Mode::Apply | Mode::ApplyKeepRefs) && !refs_changed.is_empty() {
         return Err(RefsDiffer(refs_changed).into());
     }
@@ -268,6 +281,7 @@ pub async fn restore_repo(
         replica_objects: 0,
         replica_bytes: 0,
         lfs_kept: 0,
+        packs_kept: 0,
         entity_objects: 0,
         refs_restored: false,
         refs_changed,
@@ -283,6 +297,20 @@ pub async fn restore_repo(
         inherit_reader_floor(backup.as_ref(), live.as_ref(), cipher).await?;
     }
 
+    let [from, to] = [backup.as_ref(), live.as_ref()].map(|backend| Sealed { backend, cipher });
+    let packs = Packs {
+        backup: from,
+        backup_prefix: "",
+        live: to,
+        uid: uid.as_str(),
+        dry_run,
+    };
+    let packs = packs.restore(&reuse).await?;
+    report.replica_objects += packs.objects;
+    report.replica_bytes += packs.bytes;
+    report.packs_kept = packs.kept;
+    report.failures.extend(packs.failures);
+
     let mut restored_idx: HashSet<String> = HashSet::new();
     // The copies overlap, and a `.pack` may only follow its own `.idx`.
     for packs in [false, true] {
@@ -290,6 +318,7 @@ pub async fn restore_repo(
             future::ready(
                 *key != keys.refs
                     && *key != keys.catalog
+                    && !restore_packs::is_repo_pack(key)
                     && idx_of_pack(key).is_some() == packs
                     && matches!(
                         inventory::classify(key),
@@ -378,6 +407,15 @@ pub async fn restore_repo(
     if !report.failures.is_empty() {
         return Ok(report);
     }
+    let catalog = match catalog {
+        Some((sealed, plain)) => Some(
+            match restore_packs::rename_in_catalog(&keys.catalog, &plain, &packs.renamed)? {
+                Some(renamed) => restore_packs::seal_catalog(cipher, &keys.catalog, &renamed)?,
+                None => sealed,
+            },
+        ),
+        None => None,
+    };
     let held = Held {
         backup,
         prefix: source_prefix,
@@ -421,10 +459,9 @@ pub async fn restore_repo(
     Ok(report)
 }
 
-pub(super) const PACK_WITHOUT_IDX: &str = "not restored: its .idx couldn't be, and git can't read a pack without it";
-
 /// The key of the `.idx` that goes with the pack at `key`, `None` if `key` isn't
-/// a `.pack`. A publish mirror's packs count too.
+/// a `.pack`. For a publish mirror's packs, as a repo's own go through
+/// [`super::restore_packs`].
 pub(super) fn idx_of_pack(key: &str) -> Option<String> {
     let base = key.strip_suffix(".pack").filter(|key| key.contains("/objects/pack/"))?;
     Some(format!("{base}.idx"))
@@ -556,11 +593,11 @@ pub(super) async fn inherit_reader_floor(replica: &dyn Backend, live: &dyn Backe
     migrations::raise_reader_floor(live, cipher, held.min_reader).await
 }
 
-/// The replica's `packs.json`, sealed as it stands, or `None` when the repo
-/// has none. Decoded only to refuse a catalog this binary can't read before
+/// The replica's `packs.json`, sealed as it stands and opened, or `None` when
+/// the repo has none. Decoded only to refuse a catalog this binary can't read before
 /// anything is written, rather than restoring one the restored repo then
 /// fails on.
-async fn read_catalog(backup: &dyn Backend, cipher: &Cipher, key: &str) -> Result<Option<Vec<u8>>> {
+async fn read_catalog(backup: &dyn Backend, cipher: &Cipher, key: &str) -> Result<Option<(Vec<u8>, Vec<u8>)>> {
     let (sealed, etag) = backup.get(key).await.context("reading the replica's packs.json")?;
     if etag.is_none() {
         return Ok(None);
@@ -569,7 +606,7 @@ async fn read_catalog(backup: &dyn Backend, cipher: &Cipher, key: &str) -> Resul
         .open(key, &sealed)
         .context("decrypting the replica's packs.json")?;
     PackCatalog::decode(key, &plain)?;
-    Ok(Some(sealed))
+    Ok(Some((sealed, plain)))
 }
 
 /// Read-only twin of `replica::ensure_same_data_key`, which would install
@@ -713,7 +750,7 @@ fn scratch_file() -> Result<TempPath> {
 
 /// Unconditional overwrite through CAS, so losing a write race is retried
 /// instead of silently leaving the object un-restored.
-async fn overwrite(dest: &dyn Backend, key: &str, bytes: Vec<u8>) -> Result<u64> {
+pub(super) async fn overwrite(dest: &dyn Backend, key: &str, bytes: Vec<u8>) -> Result<u64> {
     let written = bytes.len() as u64;
     let (_, mut etag) = dest.get(key).await.context("reading the live object")?;
     for _ in 0..3 {

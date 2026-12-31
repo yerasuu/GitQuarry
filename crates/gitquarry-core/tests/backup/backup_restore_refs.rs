@@ -7,7 +7,7 @@ use gitquarry_core::backup::restore_refs::ReposDiffer;
 use gitquarry_core::backup::restore_repo::Mode;
 use gitquarry_core::backup::snapshot::{self, RestoreReport};
 use gitquarry_core::storage::entities::RepoConfig;
-use gitquarry_core::storage::remote::Manifest;
+use gitquarry_core::storage::remote::{Manifest, PACK_CATALOG_FORMAT, PackCatalog};
 use gitquarry_core::storage::{Backend, Cas, get_json, list_all_keys, put_json, settings};
 use gitquarry_test_support::interrupted::{Before, Interrupted};
 use gitquarry_test_support::{backend, cipher};
@@ -20,6 +20,15 @@ const MAIN: &str = "refs/heads/main";
 const CATALOG: &str = "repos/r1/packs.json";
 /// One pack of `r1`, by its two keys.
 const PACK: [&str; 2] = ["repos/r1/objects/pack/pack-1.idx", "repos/r1/objects/pack/pack-1.pack"];
+
+fn catalog(generation: u64) -> PackCatalog {
+    PackCatalog {
+        format: PACK_CATALOG_FORMAT,
+        generation,
+        packs: Vec::new(),
+        retired: Vec::new(),
+    }
+}
 
 fn refs_key(uid: &str) -> String {
     format!("repos/{uid}/refs.json")
@@ -73,9 +82,10 @@ impl Instance {
             assert_eq!(written.unwrap(), Cas::Ok);
             put(live.as_ref(), &refs_key(uid), &main_at(OLD)).await;
         }
-        for key in PACK.into_iter().chain([CATALOG]) {
+        for key in PACK {
             put(live.as_ref(), key, &"the snapshot's").await;
         }
+        put(live.as_ref(), CATALOG, &catalog(1)).await;
         let mut run = BackupRun::starting("test", Trigger::Cli);
         let classes = [Class::Entities, Class::Git];
         let manifest = snapshot::capture(&live, &cipher(), &backup, &cipher(), "snap1", &classes, 2, &mut run)
@@ -217,7 +227,7 @@ async fn a_push_during_the_restore_is_not_overwritten() {
         (refs_key("r1").as_str(), vec![refs_key("r1")]),
     ] {
         let instance = Instance::backed_up().await;
-        put(instance.live.as_ref(), CATALOG, &"the live one").await;
+        put(instance.live.as_ref(), CATALOG, &catalog(7)).await;
         let pushing = Arc::clone(&instance.live);
         let push = async move { put(pushing.as_ref(), &refs_key("r1"), &main_at(NEW)).await };
         let busy = Interrupted::new(Arc::clone(&instance.live), Before::Put, at, push);
@@ -230,9 +240,10 @@ async fn a_push_during_the_restore_is_not_overwritten() {
         for (line, key) in report.failures.iter().zip(&failing) {
             assert!(line.starts_with(key) && line.contains("someone pushed"), "{line}");
         }
-        let (catalog, _etag) = get_json::<String>(instance.live.as_ref(), CATALOG, &cipher())
+        let (stored, _etag) = get_json::<Option<PackCatalog>>(instance.live.as_ref(), CATALOG, &cipher())
             .await
             .unwrap();
-        assert_eq!(catalog == "the live one", failing.len() == 2, "{at}: {catalog}");
+        let live_one = Some(catalog(7));
+        assert_eq!(stored == live_one, failing.len() == 2, "{at}: {stored:?}");
     }
 }

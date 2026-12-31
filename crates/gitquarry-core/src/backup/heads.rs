@@ -36,8 +36,8 @@ use crate::backup::inventory::{self, Class};
 use crate::backup::pager::KeyPages;
 use crate::backup::report::BackupRun;
 use crate::backup::restore_blobs;
-use crate::storage::Backend;
 use crate::storage::remote::MANIFEST_SUFFIX;
+use crate::storage::{Backend, cas_retry_backoff};
 use anyhow::{Context, Result, anyhow, bail};
 use futures::stream::{self, StreamExt};
 use gitquarry_wire::without_contents;
@@ -102,7 +102,7 @@ struct Head {
 }
 
 /// How often [`read_changed`] reads a head that is rewritten under it.
-const READ_ATTEMPTS: usize = 5;
+const READ_ATTEMPTS: u32 = 5;
 
 /// The heads [`read`] took, in listing order.
 pub(crate) struct Heads {
@@ -190,7 +190,11 @@ pub(crate) async fn read(
 ///
 /// What is beside a head is listed while the head stands: it reads the same
 /// after the listing as before. Writers remove an object only once no head
-/// needs it, so the listing holds all that this one names.
+/// needs it, but a repack leaves the head as it is from before it stores its
+/// packs until it has deleted the old ones, and a listing in pages can miss
+/// both. So a second listing has to hold all of the first, as in
+/// `storage::remote`'s `settled_packs`: a pack that went before the first got
+/// to it was replaced by then, and the second has the replacement.
 async fn read_changed(src: &Arc<dyn Backend>, replica: Option<&dyn Backend>, key: &str) -> Result<Option<Head>> {
     let (mut sealed, etag) = src.get(key).await.context("reading the source object")?;
     if etag.is_none() {
@@ -209,26 +213,36 @@ async fn read_changed(src: &Arc<dyn Backend>, replica: Option<&dyn Backend>, key
             beside: Vec::new(),
         }));
     };
-    for _ in 0..READ_ATTEMPTS {
-        let mut beside = Vec::new();
-        let mut keys = KeyPages::new(Arc::clone(src), &dir);
-        while let Some((named, _size)) = keys.next().await? {
-            // A tag may contain `/`, so the assets of `v1` can share their
-            // directory with the whole release of a tag like `v1/assets/x`.
-            if named.strip_prefix(&dir).is_some_and(|name| !name.contains('/')) {
-                beside.push(named);
-            }
-        }
+    for attempt in 1..=READ_ATTEMPTS {
+        let earlier = list_beside(src, &dir).await?;
+        let beside = list_beside(src, &dir).await?;
         let (current, etag) = src.get(key).await.context("reading the source object again")?;
         if etag.is_none() {
             return Ok(None);
         }
-        if current == sealed {
+        // Both in key order.
+        let is_settled = earlier.iter().all(|named| beside.binary_search(named).is_ok());
+        if current == sealed && is_settled {
             return Ok(Some(Head { sealed, beside }));
         }
         sealed = current;
+        cas_retry_backoff(attempt).await;
     }
     bail!("it kept changing while it was being read; the next run tries again")
+}
+
+/// The keys directly in `dir`, in order.
+async fn list_beside(src: &Arc<dyn Backend>, dir: &str) -> Result<Vec<String>> {
+    let mut beside = Vec::new();
+    let mut keys = KeyPages::new(Arc::clone(src), dir);
+    while let Some((named, _size)) = keys.next().await? {
+        // A tag may contain `/`, so the assets of `v1` can share their
+        // directory with the whole release of a tag like `v1/assets/x`.
+        if named.strip_prefix(dir).is_some_and(|name| !name.contains('/')) {
+            beside.push(named);
+        }
+    }
+    Ok(beside)
 }
 
 /// Where a run stores what it copies: each object of the source at its own key

@@ -218,7 +218,10 @@ objects, releases) is restored like everyone else's, so a merge request or a
 release may name a branch, tag or commit the repo no longer has. A repo that is
 gone or whose live `refs.json` is damaged doesn't stop it. A repo pushed to
 while the restore runs keeps its live refs and is
-listed as a failure. `restore --repo` takes git, LFS and releases from the
+listed as a failure. Packs come back under new names, so a repack running at the
+same time never deletes them; when the live refs already are the backup's, the
+packs that are live and intact stay instead. The repo takes more space until its
+next repack. `restore --repo` takes git, LFS and releases from the
 replica even when the snapshot has them. An LFS object that is live and intact
 stays as it is. LFS objects and release assets that the repo needs and that
 neither the live bucket nor the replica holds are listed as a warning and don't

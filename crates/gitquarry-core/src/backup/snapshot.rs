@@ -41,11 +41,12 @@ use crate::backup::pager::{KeyPages, PAGE_SIZE};
 use crate::backup::report::BackupRun;
 use crate::backup::restore_avatars::{self, AvatarRestore, RestoredAvatar};
 use crate::backup::restore_blobs::{BlobReport, BlobRestore, stored};
+use crate::backup::restore_packs::{self, PACK_WITHOUT_IDX, Packs};
 use crate::backup::restore_refs::{ChangedRepo, LiveRefs, ReposDiffer, repo_key};
-use crate::backup::restore_repo::{Mode, PACK_WITHOUT_IDX, REFS_CHANGED, idx_of_pack};
+use crate::backup::restore_repo::{Mode, REFS_CHANGED, idx_of_pack, overwrite};
 use crate::crypto::{Cipher, CompressionStrategy};
 use crate::migrations;
-use crate::storage::remote::{MANIFEST_SUFFIX, PACK_CATALOG_SUFFIX};
+use crate::storage::remote::{MANIFEST_SUFFIX, PACK_CATALOG_SUFFIX, PackCatalog};
 use crate::storage::uid::Uid;
 use crate::storage::{Backend, Cas, get_json, put_json, settings};
 use anyhow::{Context, Result, bail};
@@ -559,6 +560,8 @@ pub struct RestoreReport {
     /// Keys written back (or that would be, under [`Mode::DryRun`]).
     pub restored: u64,
     pub bytes: u64,
+    /// Packs not written: the live bucket already holds them intact.
+    pub packs_kept: u64,
     /// `key: error` lines for objects that couldn't be restored.
     pub failures: Vec<String>,
     /// The package blobs brought back from the replica beside the snapshot,
@@ -592,7 +595,8 @@ pub struct RestoreReport {
 /// failures. So are those of a repo pushed to since the restore began. A
 /// `.pack` whose `.idx` neither opened nor is live isn't written: every `.pack`
 /// that is there counts as a pack of the repo, and one without its `.idx` fails
-/// the clones that the live refs still serve.
+/// the clones that the live refs still serve. Packs come back under new names,
+/// as in [`super::restore_repo::restore_repo`].
 ///
 /// A restored package version whose blobs the live bucket lacks gets them
 /// from the replica at `snapshot`, each written before the version that
@@ -658,6 +662,8 @@ pub async fn restore(
     let mut withheld: HashMap<String, &str> = HashMap::new();
     // A pack's `.idx` comes right before its `.pack` in that order.
     let mut last_idx: Option<String> = None;
+    // The repo whose packs were restored last, and the names they got.
+    let mut repacked: Option<(String, HashMap<String, String>)> = None;
     let mut blobs = BlobRestore {
         backup: snapshot.as_ref(),
         snapshot_prefix: &prefix,
@@ -763,6 +769,61 @@ pub async fn restore(
                 }
             }
         }
+        if let Some((uid, _file)) = repo
+            && restore_packs::is_repo_pack(live_key)
+        {
+            // All of them at the first one: which are copies of others takes
+            // the whole list to tell.
+            if repacked.as_ref().is_some_and(|(done, _)| done == uid) {
+                continue;
+            }
+            let packs = Packs {
+                backup: Sealed {
+                    backend: snapshot.as_ref(),
+                    cipher: snapshot_cipher,
+                },
+                backup_prefix: &prefix,
+                live: Sealed {
+                    backend: dest,
+                    cipher: dest_cipher,
+                },
+                uid,
+                dry_run,
+            };
+            let packs = packs.restore(&live_refs.reusable_packs(uid)).await?;
+            report.restored += packs.objects;
+            report.bytes += packs.bytes;
+            report.packs_kept += packs.kept;
+            if !packs.failures.is_empty() {
+                withheld.insert(uid.to_string(), PACK_FAILED);
+            }
+            report.failures.extend(packs.failures);
+            repacked = Some((uid.to_string(), packs.renamed));
+            continue;
+        }
+        if let Some((uid, PACK_CATALOG_SUFFIX)) = repo
+            && let Some((_, renamed)) = repacked.as_ref().filter(|(done, _)| done == uid)
+        {
+            let catalog = renamed_catalog(snapshot.as_ref(), snapshot_cipher, &snapshot_key, live_key, renamed).await;
+            let written = match catalog {
+                Ok(None) => None,
+                Ok(Some(catalog)) => Some(write_catalog(dest, dest_cipher, live_key, &catalog, dry_run).await),
+                Err(e) => Some(Err(e)),
+            };
+            match written {
+                None => {}
+                Some(Ok(bytes)) => {
+                    report.restored += 1;
+                    report.bytes += bytes;
+                    continue;
+                }
+                Some(Err(e)) => {
+                    withheld.insert(uid.to_string(), "the pack catalog of this repo failed to restore");
+                    report.failures.push(format!("{live_key}: {}", without_contents(&e)));
+                    continue;
+                }
+            }
+        }
         let idx = idx_of_pack(live_key);
         let outcome = if let Some(idx) = &idx
             && last_idx.as_ref() != Some(idx)
@@ -806,7 +867,7 @@ pub async fn restore(
                 if let Some((uid, tail)) = repo
                     && tail.starts_with("objects/pack/")
                 {
-                    withheld.insert(uid.to_string(), "a pack of this repo failed to restore");
+                    withheld.insert(uid.to_string(), PACK_FAILED);
                 }
                 report.failures.push(format!("{live_key}: {}", without_contents(&e)));
             }
@@ -819,6 +880,42 @@ pub async fn restore(
     Ok(report)
 }
 
+const PACK_FAILED: &str = "a pack of this repo failed to restore";
+
+/// The snapshot's pack catalog with the names that the restored packs got, or
+/// `None` if it goes back as it is.
+async fn renamed_catalog(
+    snapshot: &dyn Backend,
+    snapshot_cipher: &Cipher,
+    snapshot_key: &str,
+    live_key: &str,
+    renamed: &HashMap<String, String>,
+) -> Result<Option<PackCatalog>> {
+    let (sealed, etag) = snapshot.get(snapshot_key).await.context("reading the backup object")?;
+    if etag.is_none() {
+        bail!("vanished from the backup mid-restore");
+    }
+    let plain = snapshot_cipher
+        .open(snapshot_key, &sealed)
+        .context("opening the backup object")?;
+    restore_packs::rename_in_catalog(live_key, &plain, renamed)
+}
+
+/// Returns the bytes written, or that a dry run would write.
+async fn write_catalog(
+    dest: &dyn Backend,
+    dest_cipher: &Cipher,
+    live_key: &str,
+    catalog: &PackCatalog,
+    dry_run: bool,
+) -> Result<u64> {
+    let sealed = restore_packs::seal_catalog(dest_cipher, live_key, catalog)?;
+    if dry_run {
+        return Ok(sealed.len() as u64);
+    }
+    overwrite(dest, live_key, sealed).await
+}
+
 /// What [`restore_one`] would find, without writing: opens the snapshot copy
 /// of `size` bytes under its own key, in the envelope it is in. Returns `size`.
 pub(crate) async fn verify_one(
@@ -829,13 +926,13 @@ pub(crate) async fn verify_one(
 ) -> Result<u64> {
     let Some(sealed) = fetch(snapshot, snapshot_key, size)
         .await
-        .context("reading the snapshot object")?
+        .context("reading the backup object")?
     else {
-        bail!("vanished from the snapshot mid-restore");
+        bail!("vanished from the backup mid-restore");
     };
     authenticate_body(sealed, snapshot_cipher, snapshot_key)
         .await
-        .context("opening the snapshot object")?;
+        .context("opening the backup object")?;
     Ok(size)
 }
 
@@ -870,9 +967,9 @@ pub(crate) async fn restore_one(
     }
     let Some(sealed) = fetch(snapshot, snapshot_key, size)
         .await
-        .context("reading the snapshot object")?
+        .context("reading the backup object")?
     else {
-        bail!("vanished from the snapshot mid-restore");
+        bail!("vanished from the backup mid-restore");
     };
     if is_stream_sealed(&sealed).await? {
         migrations::raise_reader_floor(dest, dest_cipher, migrations::STREAM_READER_FLOOR).await?;
@@ -882,7 +979,7 @@ pub(crate) async fn restore_one(
     }
     let resealed = reseal_body(sealed, snapshot_cipher, snapshot_key, dest_cipher, live_key)
         .await
-        .context("re-sealing the snapshot object for the live key")?;
+        .context("re-sealing the backup object for the live key")?;
     let resealed = match resealed {
         Body::Memory(resealed) => resealed,
         Body::File(path) => {

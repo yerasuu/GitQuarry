@@ -473,8 +473,14 @@ async fn pruning_a_blob_snapshot_keeps_the_newer_snapshots_copies_and_the_live_b
         .await
         .unwrap();
     assert!(report.failures.is_empty(), "{:?}", report.failures);
+    let packs = crate::restored_pack_files(restored.as_ref(), &c).await;
+    assert_eq!(packs.len(), 4);
     for (key, len) in BLOBS {
-        assert_eq!(read_stream_sealed(&restored, &c, key).await, body(len), "{key}");
+        if key.contains("/objects/pack/") {
+            assert!(packs.contains(&body(len)), "{key}");
+        } else {
+            assert_eq!(read_stream_sealed(&restored, &c, key).await, body(len), "{key}");
+        }
     }
 }
 

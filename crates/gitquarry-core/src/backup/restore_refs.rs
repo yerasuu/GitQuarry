@@ -6,13 +6,14 @@
 //! same as [`super::restore_repo`] does for one repo.
 
 use crate::backup::pager::KeyPages;
+use crate::backup::restore_packs::Reuse;
 use crate::backup::restore_repo::{decode_refs, differing, put_refs};
 use crate::crypto::{Cipher, CompressionStrategy};
 use crate::storage::remote::{MANIFEST_SUFFIX, Manifest};
 use crate::storage::uid::Uid;
 use crate::storage::{Backend, REPOS_PREFIX, settings};
 use anyhow::{Context, Result, bail};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// A live repo whose refs aren't the snapshot's.
@@ -57,6 +58,8 @@ pub(super) struct LiveRefs {
     /// By uid, for each repo whose `refs.json` the snapshot holds; `None` if
     /// there is no live one.
     etags: HashMap<String, Option<String>>,
+    /// The uids of those whose live refs are the snapshot's.
+    same: HashSet<String>,
     pub(super) changed: Vec<ChangedRepo>,
 }
 
@@ -78,6 +81,7 @@ impl LiveRefs {
     ) -> Result<Self> {
         let mut found = LiveRefs {
             etags: HashMap::new(),
+            same: HashSet::new(),
             changed: Vec::new(),
         };
         let mut keys = KeyPages::new(Arc::clone(snapshot), &format!("{prefix}{REPOS_PREFIX}/"));
@@ -117,7 +121,9 @@ impl LiveRefs {
             // read count as undoing all the live ones.
             let held = rmp_serde::from_slice::<Manifest>(&plain).unwrap_or_default();
             let refs = differing(&current, &held);
-            if !refs.is_empty() {
+            if refs.is_empty() {
+                found.same.insert(uid.to_string());
+            } else {
                 // Only a label for the operator: the uid is enough without it.
                 let config = settings::find_repo_config(live, uid, live_cipher).await.ok().flatten();
                 found.changed.push(ChangedRepo {
@@ -128,6 +134,15 @@ impl LiveRefs {
             }
         }
         Ok(found)
+    }
+
+    /// Which live packs of repo `uid` can stay for the snapshot's refs. Without
+    /// any refs in the snapshot the live ones stay, and with them their packs.
+    pub(super) fn reusable_packs(&self, uid: &str) -> Reuse {
+        match self.etags.get(uid) {
+            Some(Some(etag)) if !self.same.contains(uid) => Reuse::SinceRefs(etag.clone()),
+            _ => Reuse::Any,
+        }
     }
 
     /// Whether `live_key`, of repo `uid`, still is the `refs.json` that was

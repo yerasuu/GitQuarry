@@ -65,6 +65,9 @@ enum When {
     /// When the walk over the whole bucket asks for what follows this key.
     /// Listings come one key a page.
     ListingPast(&'static str),
+    /// When a listing of the packs asks for what follows this one, also one key
+    /// a page.
+    ListingPacksPast(&'static str),
 }
 
 /// The real backend with an [`Event`] in the middle of whoever reads it.
@@ -138,10 +141,12 @@ impl Backend for Busy {
     }
 
     async fn list_page(&self, prefix: &str, after: Option<&str>, limit: usize) -> anyhow::Result<s3db::ListPage> {
-        let When::ListingPast(at) = self.when else {
-            return self.inner.list_page(prefix, after, limit).await;
+        let (walked, at) = match self.when {
+            When::ListingPast(at) => ("", at),
+            When::ListingPacksPast(at) => ("repos/r1/objects/pack/", at),
+            When::Reading(_) => return self.inner.list_page(prefix, after, limit).await,
         };
-        if prefix.is_empty() && after == Some(at) {
+        if prefix == walked && after == Some(at) {
             self.happen().await?;
         }
         self.inner.list_page(prefix, after, 1).await
@@ -411,6 +416,38 @@ async fn a_pack_the_replica_could_not_copy_withholds_the_new_catalog_and_refs() 
         assert_eq!(run.outcome, Outcome::Ok, "{when:?} {event:?}: {:?}", run.failures);
         assert_eq!(read(backup.as_ref(), &cipher(), REFS).await.unwrap(), "names aa");
     }
+}
+
+/// The packs beside the refs are listed while a repack replaces one, and the walk
+/// comes by while another repack replaces that one: neither sees what holds the
+/// objects, and the refs read the same all along.
+#[tokio::test]
+async fn refs_whose_packs_were_replaced_as_they_were_listed_are_withheld() {
+    const FIRST: &str = "repos/r1/objects/pack/pack-a0.pack";
+    let Buckets { live, backup, _dirs } = buckets_backed_up_before().await;
+    put(live.as_ref(), &cipher(), "repos/r1/objects/pack/pack-9z.pack", b"spare").await;
+    let _ = live.delete(CATALOG).await.unwrap();
+    let (when, event) = UNSEEN_REPACK;
+    let When::ListingPast(at) = when else {
+        panic!("{when:?}");
+    };
+    let repacked = Busy::over(&live, When::ListingPacksPast(at), event);
+    let again = Event::Changed {
+        written: &[("repos/r1/objects/pack/pack-90.pack", "repacked again")],
+        deleted: &[FIRST],
+    };
+    let busy = Busy::over(
+        &repacked,
+        When::ListingPast("repos/r1/objects/pack/pack-9z.pack"),
+        again,
+    );
+
+    let run = replicate(&busy, &backup).await;
+
+    assert_eq!(read(live.as_ref(), &cipher(), FIRST).await, None, "both repacks ran");
+    assert_eq!(read(backup.as_ref(), &cipher(), FIRST).await, None);
+    assert_withheld(&run, REFS);
+    assert_eq!(read(backup.as_ref(), &cipher(), REFS).await.unwrap(), "previous run");
 }
 
 #[tokio::test]

@@ -285,6 +285,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         );
         list_changed(&report.refs_changed);
     }
+    say_packs_kept(report.packs_kept);
     if !apply {
         info!(
             "gitquarry: would restore {} object(s) ({} bytes) from snapshot {id} over the live data in {bucket}.",
@@ -374,6 +375,12 @@ fn warn_missing_blobs(blobs: &BlobReport) {
     );
     for missing in &blobs.missing {
         warn!("  - {missing}");
+    }
+}
+
+fn say_packs_kept(packs: u64) {
+    if packs > 0 {
+        info!("{packs} pack(s) are already live and intact, so they stay as they are");
     }
 }
 
@@ -555,6 +562,7 @@ async fn run_repo(
             report.lfs_kept
         );
     }
+    say_packs_kept(report.packs_kept);
     if report.undeleted {
         info!("the backed-up config marks repo {uid} as deleted; the restore clears that so it serves again");
     }

@@ -382,7 +382,12 @@ async fn with_the_setting_on_a_snapshot_holds_git_lfs_and_releases_and_restores_
     .await
     .unwrap();
     assert!(report.failures.is_empty(), "restore failures: {:?}", report.failures);
+    let packs = crate::restored_pack_files(restored.as_ref(), &ctx.cipher).await;
     for (key, body) in blobs() {
+        if key.contains("/objects/pack/") {
+            assert!(packs.contains(&body), "{key}");
+            continue;
+        }
         let (sealed, _) = restored.get(key).await.unwrap();
         assert!(Cipher::is_stream_sealed(&sealed), "{key} changed envelope");
         assert_eq!(read_stream_sealed(&restored, &ctx.cipher, key).await, body, "{key}");

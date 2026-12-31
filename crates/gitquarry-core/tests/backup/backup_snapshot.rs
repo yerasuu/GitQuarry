@@ -444,10 +444,16 @@ async fn lfs_objects_and_packs_survive_a_snapshot_restore_at_any_size() {
     assert!(report.failures.is_empty(), "restore failures: {:?}", report.failures);
     assert_eq!(report.restored, 6);
 
+    let packs = crate::restored_pack_files(restored.as_ref(), &c).await;
+    assert_eq!(packs.len(), 4);
     for (key, body) in &objects {
         // The envelope is kept end to end: the live readers of these keys
         // only ever `open_stream` them.
         assert!(is_stream_sealed(&backup, &format!(".conf/backups/snap1/{key}")).await);
+        if key.contains("/objects/pack/") {
+            assert!(packs.contains(body), "{key}");
+            continue;
+        }
         assert!(is_stream_sealed(&restored, key).await);
         assert_eq!(&read_stream_sealed(&restored, &c, key).await, body, "{key}");
     }
@@ -632,7 +638,7 @@ async fn a_pack_that_fails_its_restore_withholds_that_repos_catalog_and_refs() {
             "{:?}",
             report.failures
         );
-        assert_eq!(report.restored, 4, "{mode:?}: r1's idx, r2's pack, idx and refs");
+        assert_eq!(report.restored, 3, "{mode:?}: r2's pack, idx and refs");
     }
     assert_eq!(
         read_sealed(&restored, &c, "repos/r1/refs.json").await.unwrap(),
@@ -679,16 +685,13 @@ async fn a_pack_whose_idx_fails_its_restore_is_not_written() {
         assert_eq!(report.failures.len(), 4, "{mode:?}: {:?}", report.failures);
         assert_eq!(report.restored, 2, "{mode:?}");
     }
-    assert_eq!(
-        list_all_keys(restored.as_ref(), "").await.unwrap(),
-        [
-            // The reader floor that a stream needs.
-            ".conf/data-version.json",
-            "repos/r1/objects/pack/pack-cc.idx",
-            "repos/r1/objects/pack/pack-cc.pack",
-            "repos/r1/refs.json"
-        ]
-    );
+    let written = list_all_keys(restored.as_ref(), "").await.unwrap();
+    // `cc` alone, and the reader floor that a stream needs.
+    let [floor, idx, pack, refs] = written.as_slice() else {
+        panic!("{written:?}");
+    };
+    assert_eq!([floor, refs], [".conf/data-version.json", "repos/r1/refs.json"]);
+    assert_eq!(idx.strip_suffix(".idx"), pack.strip_suffix(".pack"));
     assert_eq!(
         read_sealed(&restored, &c, "repos/r1/refs.json").await.unwrap(),
         b"{\"old\":true}"
