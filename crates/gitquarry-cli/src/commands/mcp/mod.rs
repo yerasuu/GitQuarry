@@ -27,6 +27,7 @@ use rmcp::model::{
 use rmcp::service::{NotificationContext, QuitReason, RequestContext, ServerInitializeError};
 use rmcp::{ErrorData, RoleServer, ServerHandler};
 use serde_json::Value;
+use std::sync::OnceLock;
 use tokio::io::DuplexStream;
 use tools::{Areas, Tool};
 use write::{Keys, WriteTool};
@@ -41,7 +42,8 @@ https:// except on loopback. Give the agent a token of its own with contents:rea
 over the repos it needs, and issues:read for their issues. One that may do
 anything but read or write contents, merge requests, issues, releases and
 packages, and fork, is refused: confidential_issues too, since a text the agent
-reads could have it copy a confidential issue where others see it.
+reads could have it copy a confidential issue where others see it. A token given
+more than that later is refused from then on, until gq mcp is started again.
 
 Without --allow-write there are only tools that read, whatever the token
 holds. With it, a token with contents:write also gets create_commit (never to
@@ -104,9 +106,7 @@ pub async fn run(args: &Args, ctx: &Ctx) -> Result<()> {
             .with_hint("set GQ_HOST and GQ_TOKEN in the MCP client's configuration"));
     }
     let client = Client::new(&config::from_env()?, ctx.out)?;
-    let mut url = client.url(&["whoami"])?;
-    url.query_pairs_mut().append_pair("limit", "1");
-    let (tools, mut writes) = permitted(&client.get(url).await?)?;
+    let (tools, mut writes) = permitted(&whoami(&client).await?)?;
     if !args.allow_write {
         writes.clear();
     }
@@ -116,6 +116,7 @@ pub async fn run(args: &Args, ctx: &Ctx) -> Result<()> {
         writes,
         repos: Repos::default(),
         keys: Keys::default(),
+        refused: OnceLock::new(),
     };
 
     let stdio = stdio::open();
@@ -138,6 +139,54 @@ async fn serve(server: Server, reader: DuplexStream, writer: DuplexStream) -> Re
     }
 }
 
+/// What the token is now, with as little of what it names as can be asked for.
+async fn whoami(client: &Client) -> Result<Value> {
+    let mut url = client.url(&["whoami"])?;
+    url.query_pairs_mut().append_pair("limit", "1");
+    client.get(url).await
+}
+
+/// Each permission of the token `whoami` describes, with its level.
+///
+/// # Errors
+///
+/// `invalid_response` when the answer doesn't say what the token may do, which
+/// must not pass for nothing.
+fn held(whoami: &Value) -> Result<Vec<(&str, &str)>> {
+    whoami["token"]["permissions"]
+        .as_object()
+        .and_then(|held| {
+            held.iter()
+                .map(|(resource, level)| Some((resource.as_str(), level.as_str()?)))
+                .collect()
+        })
+        .ok_or_else(|| {
+            Error::invalid_response("whoami did not say what the token may do")
+                .with_hint("the server may be older than this gq: use the gq of its version")
+        })
+}
+
+/// Those of `held` outside [`PERMISSIONS`], for a message; `None` without any.
+fn excess(held: &[(&str, &str)]) -> Option<String> {
+    let is_allowed = |(resource, level): &(&str, &str)| {
+        PERMISSIONS
+            .iter()
+            .any(|(known, levels)| known == resource && levels.contains(level))
+    };
+    let excess: Vec<String> = held
+        .iter()
+        .filter(|held| !is_allowed(held))
+        .map(|(resource, level)| format!("{resource}:{level}"))
+        .collect();
+    (!excess.is_empty()).then(|| excess.join(", "))
+}
+
+fn refusal(excess: &str) -> Error {
+    Error::config(format!(
+        "refusing a token with permissions no agent should hold: {excess}"
+    ))
+}
+
 /// The tools the token `whoami` describes can use, those that read and those
 /// that write.
 ///
@@ -146,36 +195,11 @@ async fn serve(server: Server, reader: DuplexStream, writer: DuplexStream) -> Re
 /// `config` for a token with a permission outside [`PERMISSIONS`], since an
 /// agent steered by text it read could then change accounts, repos or other
 /// tokens, or land its own changes, from a shell, whatever tools this server
-/// has; `invalid_response` when the answer doesn't say what the token may do,
-/// which must not pass for nothing.
+/// has; else as [`held`].
 fn permitted(whoami: &Value) -> Result<(Vec<Tool>, Vec<WriteTool>)> {
-    let held = whoami["token"]["permissions"]
-        .as_object()
-        .and_then(|held| {
-            held.iter()
-                .map(|(resource, level)| Some((resource.as_str(), level.as_str()?)))
-                .collect::<Option<Vec<_>>>()
-        })
-        .ok_or_else(|| {
-            Error::invalid_response("whoami did not say what the token may do")
-                .with_hint("the server may be older than this gq: use the gq of its version")
-        })?;
-    let allowed = |(resource, level): &(&str, &str)| {
-        PERMISSIONS
-            .iter()
-            .any(|(known, levels)| known == resource && levels.contains(level))
-    };
-    let refused: Vec<String> = held
-        .iter()
-        .filter(|held| !allowed(held))
-        .map(|(resource, level)| format!("{resource}:{level}"))
-        .collect();
-    if !refused.is_empty() {
-        return Err(Error::config(format!(
-            "refusing a token with permissions no agent should hold: {}",
-            refused.join(", ")
-        ))
-        .with_hint(
+    let held = held(whoami)?;
+    if let Some(excess) = excess(&held) {
+        return Err(refusal(&excess).with_hint(
             "create a token for the agent with `contents:read`, and `issues:read` for issues, over the repos it needs; \
              `contents:write`, `merge_requests:write` and `issues:write` only for --allow-write",
         ));
@@ -209,6 +233,10 @@ struct Server {
     writes: Vec<WriteTool>,
     repos: Repos,
     keys: Keys,
+    /// What the token was found to have outside [`PERMISSIONS`] since the start.
+    /// Never cleared: taking it off again must not let through an answer that
+    /// was read meanwhile.
+    refused: OnceLock<String>,
 }
 
 impl Server {
@@ -219,12 +247,63 @@ impl Server {
         args: JsonObject,
     ) -> std::result::Result<Result<Value>, ErrorData> {
         if let Some(tool) = self.tools.iter().find(|tool| tool.name() == name) {
-            Ok(tool.call(&self.client, &self.repos, args).await)
+            Ok(self.read(*tool, args).await)
         } else if let Some(tool) = self.writes.iter().find(|tool| tool.name() == name) {
-            Ok(tool.call(&self.client, &self.repos, &self.keys, id, args).await)
+            Ok(self.write(*tool, id, args).await)
         } else {
             Err(ErrorData::invalid_params(format!("Unknown tool: {name}"), None))
         }
+    }
+
+    /// The token is checked after the read, not before: one given more in
+    /// between would have its answer let through. An error is held back too,
+    /// since it can tell what exists.
+    async fn read(&self, tool: Tool, args: JsonObject) -> Result<Value> {
+        self.not_refused()?;
+        let answer = tool.call(&self.client, &self.repos, args).await;
+        self.recheck().await?;
+        answer
+    }
+
+    /// Checked before as well, since what is written can't be held back.
+    async fn write(&self, tool: WriteTool, id: &RequestId, args: JsonObject) -> Result<Value> {
+        self.recheck().await?;
+        let answer = tool.call(&self.client, &self.repos, &self.keys, id, args).await;
+        if let Err(e) = self.recheck().await {
+            // The client never gets the answer, so its repeat isn't a new write.
+            self.keys.cancelled(id);
+            return Err(if self.refused.get().is_some() {
+                e.map_hint(|hint| format!("the write may have been made all the same; {hint}"))
+            } else {
+                e.with_hint(write::REPEAT)
+            });
+        }
+        answer
+    }
+
+    fn not_refused(&self) -> Result<()> {
+        match self.refused.get() {
+            None => Ok(()),
+            Some(excess) => Err(refusal(excess).with_hint(
+                "the token was given them while gq mcp was running: tell your user, who can take them off it and \
+                 start gq mcp again",
+            )),
+        }
+    }
+
+    /// Asks the server whether the token is still one [`permitted`] lets through.
+    ///
+    /// # Errors
+    ///
+    /// `config` once it was seen with a permission outside [`PERMISSIONS`];
+    /// whatever `GET /whoami` fails with, as nothing is known of the token then.
+    async fn recheck(&self) -> Result<()> {
+        self.not_refused()?;
+        if let Some(excess) = excess(&held(&whoami(&self.client).await?)?) {
+            self.refused.get_or_init(|| excess);
+        }
+        // Again, for what a call running alongside saw meanwhile.
+        self.not_refused()
     }
 }
 
@@ -261,7 +340,11 @@ impl ServerHandler for Server {
         let answer = tokio::select! {
             answer = self.call(&context.id, &request.name, request.arguments.unwrap_or_default()) => answer?,
             // Drops the request to the server; `rmcp` sends no response for it.
-            () = context.ct.cancelled() => return Err(ErrorData::internal_error("cancelled", None)),
+            () = context.ct.cancelled() => {
+                // The write may have been answered, with only the token left to check.
+                self.keys.cancelled(&context.id);
+                return Err(ErrorData::internal_error("cancelled", None));
+            }
         };
         // `rmcp` drops this answer if the cancellation got here first, and
         // `on_cancelled` may have run before there was one to take back.

@@ -4,9 +4,9 @@
 
 use gitquarry_core::api;
 use gitquarry_core::app::AppContext;
-use gitquarry_core::auth::domain::pat::Lifetime;
+use gitquarry_core::auth::domain::pat::{self, Edit, EditOutcome, Lifetime};
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission};
-use gitquarry_core::auth::token_permissions::{Level, Subject};
+use gitquarry_core::auth::token_permissions::{Level, Permissions, Subject};
 use gitquarry_core::storage::entities::{OwnerRef, Visibility};
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_test_support::{Work, git, serve_core_tracker_api, spawn_tracker};
@@ -245,6 +245,27 @@ impl Server {
         grant.permissions.insert(subject, level);
         self.granted_over("alice", BTreeMap::from([(repo, Permission::Owner)]), grant)
             .await
+    }
+
+    /// Makes alice's token `secret` hold `levels` and nothing else, as she can on
+    /// its page while it is in use.
+    pub async fn regrant(&self, secret: &str, levels: &[(Subject, Level)]) {
+        let backend = self.ctx.backend();
+        let token = gitquarry_core::auth::access::resolve_by_secret(backend.as_ref(), &self.ctx.cipher, secret)
+            .await
+            .unwrap()
+            .unwrap();
+        let change = Edit {
+            permissions: Some(Permissions {
+                levels: levels.iter().copied().collect(),
+                ..Permissions::default()
+            }),
+            ..Edit::default()
+        };
+        let (outcome, _) = pat::edit_confirmed(&self.ctx, &self.alice, token.uid.as_str(), &change)
+            .await
+            .unwrap();
+        assert!(matches!(outcome, EditOutcome::Edited(_)));
     }
 
     async fn granted(&self, owner: &str, grant: ApiGrant) -> String {

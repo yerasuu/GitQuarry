@@ -20,7 +20,7 @@ const WRITE_TOOLS: [&str; 6] = [
 ];
 
 /// What a [`Proxy`] does with the server's answer to a `POST`.
-enum Fault {
+pub(super) enum Fault {
     /// Breaks the connection halfway through it.
     Cut,
     /// Answers a gateway's own error page instead.
@@ -33,7 +33,7 @@ enum Fault {
 
 /// A proxy in front of the real server that spoils the answers to the first
 /// `POST`s, after the server has run them.
-struct Proxy {
+pub(super) struct Proxy {
     upstream: String,
     http: reqwest::Client,
     /// One entry per `POST`; `None` lets its answer through.
@@ -43,11 +43,26 @@ struct Proxy {
     /// How many times a repo was looked up by name.
     lookups: AtomicUsize,
     /// Added to what `whoami` answers the token may do.
-    extra: Option<(&'static str, Value)>,
+    extra: Mutex<Option<(&'static str, Value)>>,
+    /// What changes once the answer to a request for a path that ends so has
+    /// come from the server.
+    turn: Mutex<Option<(&'static str, Turn)>>,
+    /// What the next `whoami` meets instead of its answer.
+    whoami: Mutex<Option<Fault>>,
+}
+
+/// See [`Proxy::turn`].
+pub(super) enum Turn {
+    /// The token shows confidential issues from then on.
+    Widens,
+    /// The next `whoami` fails.
+    WhoamiFails,
+    /// The next `whoami` is never answered; the notification says it was asked.
+    WhoamiHangs(Arc<Notify>),
 }
 
 impl Proxy {
-    async fn start(
+    pub(super) async fn start(
         server: &Server,
         faults: Vec<Option<Fault>>,
         extra: Option<(&'static str, Value)>,
@@ -58,7 +73,9 @@ impl Proxy {
             faults: Mutex::new(faults.into()),
             keys: Mutex::default(),
             lookups: AtomicUsize::new(0),
-            extra,
+            extra: Mutex::new(extra),
+            turn: Mutex::default(),
+            whoami: Mutex::default(),
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -67,7 +84,11 @@ impl Proxy {
         (proxy, url)
     }
 
-    fn keys(&self) -> Vec<String> {
+    pub(super) fn turn_after(&self, path: &'static str, turn: Turn) {
+        *self.turn.lock().unwrap() = Some((path, turn));
+    }
+
+    pub(super) fn keys(&self) -> Vec<String> {
         self.keys.lock().unwrap().clone()
     }
 }
@@ -95,15 +116,31 @@ async fn forward(State(proxy): State<Arc<Proxy>>, request: Request) -> Response 
         .unwrap();
     let status = answer.status();
     let mut body = answer.bytes().await.unwrap();
-    if let (Some((resource, level)), "/_api/v1/whoami") = (&proxy.extra, parts.uri.path()) {
+    let is_whoami = parts.uri.path() == "/_api/v1/whoami";
+    if let (Some((resource, level)), true) = (proxy.extra.lock().unwrap().as_ref(), is_whoami) {
         let mut whoami: Value = serde_json::from_slice(&body).unwrap();
-        whoami["token"]["permissions"][resource] = level.clone();
+        whoami["token"]["permissions"][*resource] = level.clone();
         body = whoami.to_string().into();
     }
-    let fault = is_write
-        .then(|| proxy.faults.lock().unwrap().pop_front())
-        .flatten()
-        .flatten();
+    let turn = proxy
+        .turn
+        .lock()
+        .unwrap()
+        .take_if(|(path, _)| parts.uri.path().ends_with(*path));
+    match turn {
+        None => {}
+        Some((_, Turn::Widens)) => *proxy.extra.lock().unwrap() = Some(("confidential_issues", json!("read"))),
+        Some((_, Turn::WhoamiFails)) => *proxy.whoami.lock().unwrap() = Some(Fault::GatewayTimeout),
+        Some((_, Turn::WhoamiHangs(asked))) => *proxy.whoami.lock().unwrap() = Some(Fault::Hold(asked)),
+    }
+    let fault = if is_whoami {
+        proxy.whoami.lock().unwrap().take()
+    } else {
+        is_write
+            .then(|| proxy.faults.lock().unwrap().pop_front())
+            .flatten()
+            .flatten()
+    };
     match fault {
         None => (status, body).into_response(),
         Some(Fault::Cut) => {
@@ -125,7 +162,7 @@ async fn forward(State(proxy): State<Arc<Proxy>>, request: Request) -> Response 
 
 /// A `--allow-write` session of a token that writes code and, on a server
 /// with a tracker, issues.
-async fn writer(server: &Server, url: &str) -> Session {
+pub(super) async fn writer(server: &Server, url: &str) -> Session {
     let scopes = [ApiScope::RepoWrite, ApiScope::TrackerWrite];
     let token = server.token_with(&[REPO], &scopes, &[]).await;
     Session::spawn_at(server, url, &token, &["--allow-write"])
@@ -510,7 +547,7 @@ async fn an_issue_is_filed_with_its_kind_and_parent() {
     session.close().await;
 }
 
-async fn comments_total(session: &mut Session) -> Value {
+pub(super) async fn comments_total(session: &mut Session) -> Value {
     let mr = session
         .ok("get_merge_request", json!({"repo": REPO, "number": 1}))
         .await;

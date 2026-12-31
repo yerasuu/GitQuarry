@@ -308,8 +308,18 @@ so `confidential_issues:*`, `refs:write`, `rules:write`, `tracker_settings:write
 this `gq`, are refused. The ones that write are accepted without that
 flag but no tool writes with them, and no tool uses `releases`, `fork` or `packages` at all.
 `confidential_issues` is refused because a text the agent reads could have it copy a
-confidential issue where others see it. The
-server has to be of the same version as `gq` or newer. An agent
+confidential issue where others see it.
+
+A token can be given more while `gq mcp` runs, so each call asks again: a read
+once it is done and before its answer is handed over, a write before and after.
+From the first call that finds such a permission every tool fails with the code
+`config`, naming it, and what that call had read is dropped. A write that was
+under way then may have been made, and the error says so. Taking the permission
+off again is not enough: `gq mcp` has to be started again. A call whose check
+fails (network, `rate_limited`, a revoked token) fails too. What isn't noticed is
+a permission given and taken off again while a single call runs.
+
+The server has to be of the same version as `gq` or newer. An agent
 that also has a shell could use any of them: leave them out. Only the tools the token can use are offered: the issue ones need
 `issues`, the merge request ones `merge_requests` and `contents`, and all the others but `whoami` `contents`.
 
@@ -442,7 +452,8 @@ it in an issue or a commit somewhere others can read. Without `--allow-write`
 `gq mcp` can't write, but the client's other tools can; with it, name in the
 token only repos whose readers may see each other's contents. Don't give one
 agent both private repos and a way to publish, and keep the client's
-confirmation prompts on. Every request counts against the token's rate limit. A repo's
+confirmation prompts on. Every request counts against the token's rate limit, and
+checking the token takes one more for each read and two for each write. A repo's
 name is looked up with one more request, which later reads reuse for a minute and
 every write repeats, so that it can't land in another repo that has just taken
 the name.

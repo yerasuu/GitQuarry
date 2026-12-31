@@ -1,6 +1,7 @@
 //! `gq mcp` driven as an MCP client drives it: JSON-RPC lines on its stdin
 //! and stdout, against a real server.
 
+mod recheck;
 mod write;
 
 use crate::server::{REPO, Run, Server, comment_past_the_response_cap, review_past_the_response_cap, run_gq};
