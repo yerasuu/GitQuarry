@@ -42,17 +42,28 @@ async fn fixture_with_tracker_data() -> TrackerFixture {
     let filed = issue::create(&f.tracker, &f.target, "Leaked key", "rotate it", "alice")
         .await
         .unwrap();
-    issue::add_comment(&f.tracker, &f.target, filed.number, "alice", "the key is k", Locale::En)
-        .await
-        .unwrap();
+    issue::add_comment(
+        &f.tracker,
+        &f.target,
+        &Viewer::public(),
+        filed.number,
+        "alice",
+        "the key is k",
+        Locale::En,
+    )
+    .await
+    .unwrap();
     let comments = issue::list_comments_unfiltered(&f.tracker, &f.target, filed.number)
         .await
         .unwrap();
     issue::delete_comment(
         &f.tracker,
         &f.target,
-        filed.number,
-        &comments[0].0,
+        &Viewer::public(),
+        issue::CommentRef {
+            issue: filed.number,
+            id: &comments[0].0,
+        },
         "alice",
         false,
         Locale::En,

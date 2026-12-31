@@ -11,7 +11,7 @@ use gitquarry_i18n::Locale;
 use gitquarry_tracker::domain::{issue, milestone};
 use gitquarry_tracker::state::{TrackerState, TrackerTarget};
 use gitquarry_tracker::storage::issues::issues_collection;
-use gitquarry_wire::tracker::{IssueSummary, MilestoneSummaryDto};
+use gitquarry_wire::tracker::{IssueSummary, MilestoneSummaryDto, Viewer};
 use s3db::Backend;
 use std::sync::Arc;
 
@@ -287,7 +287,7 @@ async fn a_view_from_a_kept_listing_leaves_the_stored_counters_alone() {
     served.issue_on_milestone(&target, 1).await;
     assert_eq!(served.milestone_counts(&target, true).await, (1, 0));
 
-    let _ = issue::close(&served.state, &target, 1, "alice", Locale::En)
+    let _ = issue::close(&served.state, &target, &Viewer::public(), 1, "alice", Locale::En)
         .await
         .unwrap();
     served.milestone_counts(&target, true).await;
@@ -404,5 +404,9 @@ async fn what_writes_rely_on_still_fails_on_a_damaged_issue() {
         enabled: true,
         expected_version: None,
     };
-    assert!(issue::set_flag(state, &target, 1, pin, Locale::En).await.is_err());
+    assert!(
+        issue::set_flag(state, &target, &Viewer::public(), 1, pin, Locale::En)
+            .await
+            .is_err()
+    );
 }

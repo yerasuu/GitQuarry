@@ -39,7 +39,7 @@ async fn set(
         estimate,
         is_moderator: true,
     };
-    edit_relations(state, target, number, edit, Locale::En).await
+    edit_relations(state, target, &Viewer::public(), number, edit, Locale::En).await
 }
 
 async fn stored(state: &TrackerState, target: &TrackerTarget, number: u64) -> IssueMeta {
@@ -397,7 +397,9 @@ async fn a_blockers_status_follows_its_current_state() {
         .unwrap()
         .unwrap();
     assert_eq!(blocked.blocked_by[0].status, IssueStatus::Open);
-    let _ = close(&state, &target, n[0], "tester", Locale::En).await.unwrap();
+    let _ = close(&state, &target, &Viewer::public(), n[0], "tester", Locale::En)
+        .await
+        .unwrap();
     let blocked = relations(&state, &target, &Viewer::public(), n[1])
         .await
         .unwrap()

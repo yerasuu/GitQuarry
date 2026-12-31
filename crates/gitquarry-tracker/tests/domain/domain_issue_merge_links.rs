@@ -93,6 +93,7 @@ async fn timeline(state: &TrackerState, target: &TrackerTarget, number: u64) -> 
     let listed = events::list(state, target, &Viewer::public(), number)
         .await
         .unwrap()
+        .unwrap()
         .events;
     listed.into_iter().map(|(_, event)| event.kind).collect()
 }
@@ -346,14 +347,14 @@ async fn what_is_around_an_issue_comes_with_it() {
         parent: Some(parent),
         ..relations
     };
-    let _ = issue::edit_relations(&state, &target, child, under, Locale::En)
+    let _ = issue::edit_relations(&state, &target, &Viewer::public(), child, under, Locale::En)
         .await
         .unwrap();
     let blocked = RelationsEdit {
         blocked_by: &[blocker],
         ..relations
     };
-    let _ = issue::edit_relations(&state, &target, parent, blocked, Locale::En)
+    let _ = issue::edit_relations(&state, &target, &Viewer::public(), parent, blocked, Locale::En)
         .await
         .unwrap();
 

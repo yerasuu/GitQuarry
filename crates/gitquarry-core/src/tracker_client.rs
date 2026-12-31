@@ -85,9 +85,13 @@ async fn get_existing<T: DeserializeOwned>(tracker: &TrackerLink, url: Url) -> R
 /// [`get_existing`] for a listing, with how many records tracker left out.
 async fn get_listing<T: DeserializeOwned>(tracker: &TrackerLink, url: Url) -> Result<PartialListing<T>> {
     let (resp, url) = require(tracker, url).await?;
+    listing(resp, &url).await
+}
+
+async fn listing<T: DeserializeOwned>(resp: reqwest::Response, url: &Url) -> Result<PartialListing<T>> {
     let unreadable = unreadable_in(resp.headers());
     Ok(PartialListing {
-        items: decode(resp, &url).await?,
+        items: decode(resp, url).await?,
         unreadable,
     })
 }
@@ -527,24 +531,24 @@ pub async fn list_issue_comments(
     uid: &Uid,
     viewer: &Viewer,
     number: u64,
-) -> Result<PartialListing<IssueCommentDto>> {
-    get_listing(
-        tracker,
-        endpoint(tracker, uid, viewer, &["issues", &number.to_string(), "comments"])?,
-    )
-    .await
+) -> Result<Option<PartialListing<IssueCommentDto>>> {
+    let url = endpoint(tracker, uid, viewer, &["issues", &number.to_string(), "comments"])?;
+    match fetch(tracker, url).await? {
+        Some((resp, url)) => listing(resp, &url).await.map(Some),
+        None => Ok(None),
+    }
 }
 
 /// Oldest first, capped by the tracker; [`IssueEventsDto::partial`] says
 /// older ones were left out and [`IssueEventsDto::unreadable`] how many
-/// damaged ones were.
+/// damaged ones were. `None` as in [`list_issue_comments`].
 pub async fn list_issue_events(
     tracker: &TrackerLink,
     uid: &Uid,
     viewer: &Viewer,
     number: u64,
-) -> Result<IssueEventsDto> {
-    get_existing(
+) -> Result<Option<IssueEventsDto>> {
+    get(
         tracker,
         endpoint(tracker, uid, viewer, &["issues", &number.to_string(), "events"])?,
     )

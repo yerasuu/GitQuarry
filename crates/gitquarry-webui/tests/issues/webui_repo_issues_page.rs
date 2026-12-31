@@ -10,6 +10,7 @@ use gitquarry_core::auth::entities::Permission;
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::{Session, TrackerFixture, tracker_fixture};
 use gitquarry_tracker::domain::issue;
+use gitquarry_wire::tracker::Viewer;
 use std::sync::Arc;
 
 async fn login(f: &TrackerFixture, name: &str, perm: Option<Permission>) -> (Router, Session) {
@@ -45,9 +46,17 @@ fn at(html: &str, needle: &str) -> usize {
 }
 
 async fn change(f: &TrackerFixture, number: u64, change: issue::IssueChange<'_>) {
-    let _ = issue::change(&f.tracker, &f.target, number, "alice", change, Locale::En)
-        .await
-        .unwrap();
+    let _ = issue::change(
+        &f.tracker,
+        &f.target,
+        &Viewer::public(),
+        number,
+        "alice",
+        change,
+        Locale::En,
+    )
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -141,9 +150,17 @@ async fn the_comments_filter_leaves_the_history_out_and_long_runs_fold() {
     for priority in ["high", "low", "high", "low"] {
         change(&f, number, issue::IssueChange::SetPriority(Some(priority))).await;
     }
-    issue::add_comment(&f.tracker, &f.target, number, "alice", "a remark", Locale::En)
-        .await
-        .unwrap();
+    issue::add_comment(
+        &f.tracker,
+        &f.target,
+        &Viewer::public(),
+        number,
+        "alice",
+        "a remark",
+        Locale::En,
+    )
+    .await
+    .unwrap();
     change(&f, number, issue::IssueChange::SetPriority(Some("high"))).await;
     let (app, alice) = login(&f, "alice", None).await;
 
@@ -218,9 +235,17 @@ async fn only_who_can_edit_sees_that_a_side_field_is_editable() {
 async fn the_comment_actions_are_icons_that_keep_their_names() {
     let f = tracker_fixture(&[]).await;
     let number = new_issue(&f).await;
-    issue::add_comment(&f.tracker, &f.target, number, "alice", "a remark", Locale::En)
-        .await
-        .unwrap();
+    issue::add_comment(
+        &f.tracker,
+        &f.target,
+        &Viewer::public(),
+        number,
+        "alice",
+        "a remark",
+        Locale::En,
+    )
+    .await
+    .unwrap();
     let (app, alice) = login(&f, "alice", None).await;
 
     let html = page(&app, &alice, number, "").await;

@@ -34,7 +34,7 @@ async fn hang(
         blocked_by: &[],
         estimate,
     };
-    edit_relations(state, target, child, edit, Locale::En).await
+    edit_relations(state, target, &Viewer::public(), child, edit, Locale::En).await
 }
 
 async fn set_kind(
@@ -43,7 +43,16 @@ async fn set_kind(
     number: u64,
     kind: Option<&str>,
 ) -> anyhow::Result<Cas> {
-    change(state, target, number, "alice", IssueChange::SetKind(kind), Locale::En).await
+    change(
+        state,
+        target,
+        &Viewer::public(),
+        number,
+        "alice",
+        IssueChange::SetKind(kind),
+        Locale::En,
+    )
+    .await
 }
 
 /// The whole-issue edit, which the API and the edit form send.
@@ -64,7 +73,7 @@ async fn edit_kind(
         milestone: None,
         fields: IssueFields { priority: None, kind },
     };
-    edit(state, target, number, request, Locale::En).await
+    edit(state, target, &Viewer::public(), number, request, Locale::En).await
 }
 
 fn refused(result: anyhow::Result<Cas>) -> String {
@@ -238,7 +247,7 @@ async fn edit_parent(
         milestone: None,
         fields: IssueFields { priority: None, kind },
     };
-    edit_with_parent(state, target, number, request, parent, Locale::En).await
+    edit_with_parent(state, target, &Viewer::public(), number, request, parent, Locale::En).await
 }
 
 #[tokio::test]
@@ -284,7 +293,7 @@ async fn an_edit_sets_kind_and_parent_together_and_leaves_the_rest() {
         blocked_by: &[],
         estimate: Some(5),
     };
-    let _ = edit_relations(&state, &target, moved, relations, Locale::En)
+    let _ = edit_relations(&state, &target, &Viewer::public(), moved, relations, Locale::En)
         .await
         .unwrap();
 

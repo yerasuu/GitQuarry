@@ -32,8 +32,8 @@ mod workflow;
 
 pub use change::{IssueChange, change};
 pub use comments::{
-    CommentEdit, Commenter, add_comment, add_comment_as, delete_comment, edit_comment, list_comments_unfiltered,
-    list_readable_comments,
+    CommentEdit, CommentRef, Commenter, add_comment, add_comment_as, delete_comment, edit_comment,
+    list_comments_unfiltered, list_readable_comments,
 };
 pub use mentions::{MergeRequestMentions, merge_request_mentions};
 pub use merge_links::{
@@ -45,6 +45,7 @@ pub use relations::{
     ChildAround, ChildDetail, IssueRef, IssueRefs, IssueRelations, RelatedEdit, RelatedIssues, RelationsEdit,
     edit_related, edit_relations, related, relations,
 };
+pub(super) use workflow::transition_unfiltered;
 pub use workflow::{close, close_referenced_by_merge_request, reopen, transition};
 
 /// Duplicated from `gitquarry_core::validate::validate_issue_title` — a
@@ -298,19 +299,6 @@ pub async fn get_many(
     issues::get_readable_issues(state.backend.as_ref(), &state.cipher, &target.uid, viewer, numbers).await
 }
 
-/// Whether `number` is an issue `viewer` may not see, for what is stored apart
-/// from it: its comments and its events. Not so for a number with no issue nor
-/// for an issue that can't be parsed, whose thread is read as it always was.
-async fn is_hidden(state: &TrackerState, target: &TrackerTarget, viewer: &Viewer, number: u64) -> Result<bool> {
-    // What hides nothing from them needs no read.
-    if viewer.sees_confidential() {
-        return Ok(false);
-    }
-    let found =
-        issues::get_readable_issues_unfiltered(state.backend.as_ref(), &state.cipher, &target.uid, &[number]).await?;
-    Ok(found.issues.iter().any(|issue| !issue.visible_to(viewer)))
-}
-
 /// The repo's workflow as core holds it, in display order, never empty.
 /// Open/closed is derived from it on every read, so anything that reports a
 /// status needs this alongside the issues.
@@ -451,11 +439,12 @@ pub struct IssueEdit<'a> {
 pub async fn edit(
     state: &TrackerState,
     target: &TrackerTarget,
+    viewer: &Viewer,
     number: u64,
     edit: IssueEdit<'_>,
     locale: Locale,
 ) -> Result<Cas> {
-    edit_with_parent(state, target, number, edit, None, locale).await
+    edit_with_parent(state, target, viewer, number, edit, None, locale).await
 }
 
 /// One combined edit: title, body, labels, assignees, milestone, priority
@@ -480,11 +469,13 @@ pub async fn edit(
 ///
 /// # Errors
 ///
-/// [`DomainError::Conflict`] when `edit.expected_version` is set and is not
-/// the issue's current version.
+/// [`DomainError::NotFound`] if `number` doesn't exist or `viewer` may not see
+/// it, and [`DomainError::Conflict`] when `edit.expected_version` is set and is
+/// not the issue's current version.
 pub async fn edit_with_parent(
     state: &TrackerState,
     target: &TrackerTarget,
+    viewer: &Viewer,
     number: u64,
     edit: IssueEdit<'_>,
     parent: Option<ParentChange>,
@@ -513,8 +504,7 @@ pub async fn edit_with_parent(
         None => None,
     };
 
-    let (issue, etag) =
-        issues::get_issue_unfiltered(state.backend.as_ref(), &state.cipher, &target.uid, number).await?;
+    let (issue, etag) = issues::get_issue(state.backend.as_ref(), &state.cipher, &target.uid, viewer, number).await?;
     let Some(mut issue) = issue else {
         bail!(DomainError::NotFound(i18n::issue_not_found(locale, number)));
     };

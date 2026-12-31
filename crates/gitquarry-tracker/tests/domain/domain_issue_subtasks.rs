@@ -40,6 +40,7 @@ async fn reparent(
     change(
         state,
         target,
+        &Viewer::public(),
         number,
         "alice",
         IssueChange::SetParent(parent),
@@ -130,7 +131,9 @@ async fn an_existing_issue_is_hung_moved_and_taken_off_keeping_its_other_relatio
         blocked_by: &[],
         estimate: Some(3),
     };
-    let _ = edit_relations(&state, &target, child, edit, Locale::En).await.unwrap();
+    let _ = edit_relations(&state, &target, &Viewer::public(), child, edit, Locale::En)
+        .await
+        .unwrap();
 
     assert_eq!(reparent(&state, &target, child, Some(first)).await.unwrap(), Cas::Ok);
     assert_eq!(children(&state, &target, first).await, [child]);
@@ -144,6 +147,7 @@ async fn an_existing_issue_is_hung_moved_and_taken_off_keeping_its_other_relatio
     assert_eq!((stored.blocks, stored.estimate), (vec![second], Some(3)));
     let moves: Vec<_> = events::list(&state, &target, &Viewer::public(), child)
         .await
+        .unwrap()
         .unwrap()
         .events
         .into_iter()
@@ -238,7 +242,9 @@ async fn the_children_come_with_their_own_progress_and_whether_they_are_blocked(
         ..bare(8, None)
     };
     put(&state, &target, &one_sided).await;
-    let _ = close(&state, &target, 5, "alice", Locale::En).await.unwrap();
+    let _ = close(&state, &target, &Viewer::public(), 5, "alice", Locale::En)
+        .await
+        .unwrap();
 
     let open = [
         (2, Some(5), Some((true, 1, 2))),
@@ -250,7 +256,9 @@ async fn the_children_come_with_their_own_progress_and_whether_they_are_blocked(
     assert_eq!(rows(&state, &target).await, open, "by index");
 
     for blocker in [7, 8] {
-        let _ = close(&state, &target, blocker, "alice", Locale::En).await.unwrap();
+        let _ = close(&state, &target, &Viewer::public(), blocker, "alice", Locale::En)
+            .await
+            .unwrap();
     }
     let blocked: Vec<_> = rows(&state, &target)
         .await

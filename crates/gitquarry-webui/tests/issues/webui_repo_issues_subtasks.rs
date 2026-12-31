@@ -7,6 +7,7 @@ use gitquarry_i18n::Locale;
 use gitquarry_test_support::{Session, TrackerFixture, tracker_fixture, user};
 use gitquarry_tracker::domain::issue::{self, IssueChange, IssueFields, NewIssue};
 use gitquarry_tracker::storage::issues::IssueMeta;
+use gitquarry_wire::tracker::Viewer;
 use std::sync::Arc;
 
 async fn file(f: &TrackerFixture, title: &str, author: &str, kind: Option<&str>, parent: Option<u64>) -> u64 {
@@ -25,13 +26,21 @@ async fn file(f: &TrackerFixture, title: &str, author: &str, kind: Option<&str>,
 }
 
 async fn change(f: &TrackerFixture, number: u64, change: IssueChange<'_>) {
-    let _ = issue::change(&f.tracker, &f.target, number, "alice", change, Locale::En)
-        .await
-        .unwrap();
+    let _ = issue::change(
+        &f.tracker,
+        &f.target,
+        &Viewer::public(),
+        number,
+        "alice",
+        change,
+        Locale::En,
+    )
+    .await
+    .unwrap();
 }
 
 async fn close(f: &TrackerFixture, number: u64) {
-    let _ = issue::close(&f.tracker, &f.target, number, "alice", Locale::En)
+    let _ = issue::close(&f.tracker, &f.target, &Viewer::public(), number, "alice", Locale::En)
         .await
         .unwrap();
 }

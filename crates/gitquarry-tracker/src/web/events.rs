@@ -17,7 +17,7 @@ pub(super) async fn handler_issue_events(
         Err(resp) => return *resp,
     };
     match issue::events::list(&state, &target, &viewer, number).await {
-        Ok(listed) => Json(IssueEventsDto {
+        Ok(Some(listed)) => Json(IssueEventsDto {
             events: listed
                 .events
                 .into_iter()
@@ -27,6 +27,7 @@ pub(super) async fn handler_issue_events(
             unreadable: listed.unreadable,
         })
         .into_response(),
+        Ok(None) => json_error(StatusCode::NOT_FOUND, "no such issue"),
         Err(e) => error_response(e),
     }
 }

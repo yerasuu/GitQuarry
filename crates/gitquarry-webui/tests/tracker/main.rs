@@ -1,5 +1,6 @@
 //! Board, milestones and the tracker module's edges.
 
+mod webui_confidential_issues;
 mod webui_damaged_records;
 mod webui_fork_tracker_data;
 mod webui_form_labels;

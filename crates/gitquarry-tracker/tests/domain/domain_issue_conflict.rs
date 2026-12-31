@@ -83,6 +83,7 @@ async fn an_issue_edit_against_a_stale_version_is_refused_and_writes_nothing() {
     let first = issue::edit(
         &state,
         &target,
+        &Viewer::public(),
         created.number,
         issue_edit("Theirs", Some(&seen)),
         Locale::En,
@@ -94,6 +95,7 @@ async fn an_issue_edit_against_a_stale_version_is_refused_and_writes_nothing() {
     let err = issue::edit(
         &state,
         &target,
+        &Viewer::public(),
         created.number,
         issue_edit("Mine", Some(&seen)),
         Locale::En,
@@ -122,6 +124,7 @@ async fn an_issue_edit_against_the_current_version_lands_and_moves_it() {
     let cas = issue::edit(
         &state,
         &target,
+        &Viewer::public(),
         created.number,
         issue_edit("Fixed", before.as_deref()),
         Locale::En,
@@ -143,13 +146,27 @@ async fn an_issue_edit_without_a_version_still_writes_over_a_newer_one() {
     let (state, _fake) = test_state(dir.path()).await;
     let target = test_target();
     let created = issue::create(&state, &target, "Bug", "b", "alice").await.unwrap();
-    let _ = issue::edit(&state, &target, created.number, issue_edit("Theirs", None), Locale::En)
-        .await
-        .unwrap();
+    let _ = issue::edit(
+        &state,
+        &target,
+        &Viewer::public(),
+        created.number,
+        issue_edit("Theirs", None),
+        Locale::En,
+    )
+    .await
+    .unwrap();
 
-    let cas = issue::edit(&state, &target, created.number, issue_edit("Mine", None), Locale::En)
-        .await
-        .unwrap();
+    let cas = issue::edit(
+        &state,
+        &target,
+        &Viewer::public(),
+        created.number,
+        issue_edit("Mine", None),
+        Locale::En,
+    )
+    .await
+    .unwrap();
     assert_eq!(cas, Cas::Ok);
 }
 
@@ -159,11 +176,20 @@ async fn a_comment_edit_against_a_stale_version_is_refused() {
     let (state, _fake) = test_state(dir.path()).await;
     let target = test_target();
     let created = issue::create(&state, &target, "Bug", "b", "alice").await.unwrap();
-    issue::add_comment(&state, &target, created.number, "alice", "first", Locale::En)
-        .await
-        .unwrap();
+    issue::add_comment(
+        &state,
+        &target,
+        &Viewer::public(),
+        created.number,
+        "alice",
+        "first",
+        Locale::En,
+    )
+    .await
+    .unwrap();
     let (id, _, seen) = issue::list_readable_comments(&state, &target, &Viewer::public(), created.number)
         .await
+        .unwrap()
         .unwrap()
         .items
         .remove(0);
@@ -176,8 +202,11 @@ async fn a_comment_edit_against_a_stale_version_is_refused() {
     let first = issue::edit_comment(
         &state,
         &target,
-        created.number,
-        &id,
+        &Viewer::public(),
+        issue::CommentRef {
+            issue: created.number,
+            id: &id,
+        },
         "alice",
         edit("second"),
         Locale::En,
@@ -185,9 +214,20 @@ async fn a_comment_edit_against_a_stale_version_is_refused() {
     .await
     .unwrap();
     assert_eq!(first, Cas::Ok);
-    let err = issue::edit_comment(&state, &target, created.number, &id, "alice", edit("third"), Locale::En)
-        .await
-        .unwrap_err();
+    let err = issue::edit_comment(
+        &state,
+        &target,
+        &Viewer::public(),
+        issue::CommentRef {
+            issue: created.number,
+            id: &id,
+        },
+        "alice",
+        edit("third"),
+        Locale::En,
+    )
+    .await
+    .unwrap_err();
     assert!(is_conflict(&err), "{err:#}");
     let comments = issue::list_comments_unfiltered(&state, &target, created.number)
         .await
@@ -239,7 +279,7 @@ async fn a_milestone_version_survives_its_issue_counts_moving() {
         milestone: Some(created.number),
         ..issue_edit("Bug", None)
     };
-    let _ = issue::edit(&state, &target, bug.number, assign, Locale::En)
+    let _ = issue::edit(&state, &target, &Viewer::public(), bug.number, assign, Locale::En)
         .await
         .unwrap();
     assert_eq!(
@@ -299,14 +339,24 @@ async fn the_routes_hand_out_versions_and_answer_a_stale_edit_with_a_typed_409()
         .version
         .unwrap();
 
-    let _ = issue::edit(&state, &target, n, issue_edit("Theirs", None), Locale::En)
-        .await
-        .unwrap();
+    let _ = issue::edit(
+        &state,
+        &target,
+        &Viewer::public(),
+        n,
+        issue_edit("Theirs", None),
+        Locale::En,
+    )
+    .await
+    .unwrap();
     let _ = issue::edit_comment(
         &state,
         &target,
-        n,
-        &comment.id,
+        &Viewer::public(),
+        issue::CommentRef {
+            issue: n,
+            id: &comment.id,
+        },
         "alice",
         issue::CommentEdit {
             body: "theirs",

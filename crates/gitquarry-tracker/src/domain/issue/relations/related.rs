@@ -127,7 +127,8 @@ fn check_named(number: u64, edit: &RelatedEdit<'_>, locale: Locale) -> Result<()
 ///
 /// # Errors
 ///
-/// [`DomainError::NotFound`] if `number` doesn't exist;
+/// [`DomainError::NotFound`] if `number` doesn't exist or `viewer` may not see
+/// it;
 /// [`DomainError::Invalid`] for an issue to add that doesn't, one named twice,
 /// `number` itself, or a link that would leave either issue with more than
 /// [`MAX_RELATED`]; [`DomainError::Forbidden`] as [`RelatedEdit::is_moderator`]
@@ -142,7 +143,7 @@ pub async fn edit_related(
 ) -> Result<RelatedIssues> {
     check_named(number, &edit, locale)?;
     let backend = state.backend.as_ref();
-    let (issue, _etag) = issues::get_issue_unfiltered(backend, &state.cipher, &target.uid, number).await?;
+    let (issue, _etag) = issues::get_issue(backend, &state.cipher, &target.uid, viewer, number).await?;
     let Some(issue) = issue else {
         bail!(DomainError::NotFound(i18n::issue_not_found(locale, number)));
     };

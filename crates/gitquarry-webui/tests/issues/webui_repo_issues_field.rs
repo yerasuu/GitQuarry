@@ -9,6 +9,7 @@ use gitquarry_core::auth::entities::Permission;
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::{Session, TrackerFixture, tracker_fixture};
 use gitquarry_tracker::domain::issue;
+use gitquarry_wire::tracker::Viewer;
 use std::sync::Arc;
 
 async fn session_for(f: &TrackerFixture, name: &str, perm: Option<Permission>) -> (axum::Router, Session) {
@@ -224,6 +225,7 @@ async fn the_sidebar_shows_colored_labels_and_offers_pickers_only_to_who_can_man
     let _ = issue::change(
         &f.tracker,
         &f.target,
+        &Viewer::public(),
         number,
         "alice",
         issue::IssueChange::AddLabel("bug"),

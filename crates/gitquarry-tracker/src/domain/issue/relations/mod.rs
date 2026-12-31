@@ -9,7 +9,7 @@ use crate::storage::issues::{self, IssueMeta};
 use anyhow::{Result, bail};
 use gitquarry_i18n::Locale;
 use gitquarry_wire::time::now_stamp;
-use gitquarry_wire::tracker::{MAX_ISSUE_ESTIMATE, MAX_ISSUE_PARENT_DEPTH};
+use gitquarry_wire::tracker::{MAX_ISSUE_ESTIMATE, MAX_ISSUE_PARENT_DEPTH, Viewer};
 use gitquarry_wire::without_contents;
 use s3db::Cas;
 use std::collections::hash_map::Entry;
@@ -435,7 +435,8 @@ async fn around_by_index(
     }))
 }
 
-/// Sets `number`'s parent, dependencies and estimate. Every number named
+/// Sets `number`'s parent, dependencies and estimate, if `viewer` may see it: it
+/// is [`DomainError::NotFound`] otherwise, as a missing one is. Every number named
 /// must be an issue of `target` (the only collection consulted, so another
 /// repo's issue can't be named), other than `number` itself, at most once
 /// across both dependency lists, and a parent must not close a loop. A parent
@@ -475,6 +476,7 @@ async fn around_by_index(
 pub async fn edit_relations(
     state: &TrackerState,
     target: &TrackerTarget,
+    viewer: &Viewer,
     number: u64,
     edit: RelationsEdit<'_>,
     locale: Locale,
@@ -492,8 +494,7 @@ pub async fn edit_relations(
     check_list(number, edit.blocks, &mut named, locale)?;
     check_list(number, edit.blocked_by, &mut named, locale)?;
 
-    let (issue, etag) =
-        issues::get_issue_unfiltered(state.backend.as_ref(), &state.cipher, &target.uid, number).await?;
+    let (issue, etag) = issues::get_issue(state.backend.as_ref(), &state.cipher, &target.uid, viewer, number).await?;
     let Some(mut issue) = issue else {
         bail!(DomainError::NotFound(i18n::issue_not_found(locale, number)));
     };

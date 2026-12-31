@@ -10,6 +10,7 @@ use gitquarry_core::storage::entities::Visibility;
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::{Session, TrackerFixture, tracker_fixture};
 use gitquarry_tracker::domain::milestone;
+use gitquarry_wire::tracker::Viewer;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -65,6 +66,7 @@ async fn issue_edit_form_marks_the_current_milestone_selected() {
     let _ = gitquarry_tracker::domain::issue::edit(
         &f.tracker,
         &f.target,
+        &Viewer::public(),
         issue.number,
         gitquarry_tracker::domain::issue::IssueEdit {
             actor: "alice",
@@ -328,6 +330,7 @@ async fn the_milestones_page_shows_counts_derived_from_the_issues() {
     let _ = gitquarry_tracker::domain::issue::edit(
         &f.tracker,
         &f.target,
+        &Viewer::public(),
         issue.number,
         gitquarry_tracker::domain::issue::IssueEdit {
             actor: "alice",
@@ -387,6 +390,7 @@ async fn issue_edit_form_still_offers_the_closed_milestone_the_issue_holds() {
     let _ = gitquarry_tracker::domain::issue::edit(
         &f.tracker,
         &f.target,
+        &Viewer::public(),
         issue.number,
         gitquarry_tracker::domain::issue::IssueEdit {
             actor: "alice",
@@ -464,9 +468,16 @@ async fn two_milestones_with_an_issue_each(f: &TrackerFixture) {
             milestone: Some(milestone.number),
             fields: Default::default(),
         };
-        let _ = gitquarry_tracker::domain::issue::edit(&f.tracker, &f.target, issue.number, edit, Locale::En)
-            .await
-            .unwrap();
+        let _ = gitquarry_tracker::domain::issue::edit(
+            &f.tracker,
+            &f.target,
+            &Viewer::public(),
+            issue.number,
+            edit,
+            Locale::En,
+        )
+        .await
+        .unwrap();
     }
 }
 

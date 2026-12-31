@@ -10,6 +10,7 @@ use gitquarry_core::auth::entities::Permission;
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::{Page, Session, TrackerFixture, tracker_fixture};
 use gitquarry_tracker::domain::issue;
+use gitquarry_wire::tracker::Viewer;
 use std::sync::Arc;
 
 const BODY: &str = "- [ ] first\n- [x] second\n- [ ] third\n";
@@ -131,9 +132,16 @@ async fn a_toggle_against_a_stale_version_is_refused() {
         fields: Default::default(),
         expected_version: None,
     };
-    let _ = issue::edit(&f.tracker, &f.target, created.number, edit, Locale::En)
-        .await
-        .unwrap();
+    let _ = issue::edit(
+        &f.tracker,
+        &f.target,
+        &Viewer::public(),
+        created.number,
+        edit,
+        Locale::En,
+    )
+    .await
+    .unwrap();
 
     let page = toggle(&app, &alice, created.number, 0, &version).await;
     assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
@@ -177,9 +185,17 @@ async fn markers_in_code_are_neither_counted_nor_toggled() {
 async fn comment_tasks_are_read_only_and_the_list_shows_the_count() {
     let f = tracker_fixture(&[]).await;
     let created = issue::create(&f.tracker, &f.target, "Plan", BODY, "bob").await.unwrap();
-    issue::add_comment(&f.tracker, &f.target, created.number, "bob", "- [ ] c", Locale::En)
-        .await
-        .unwrap();
+    issue::add_comment(
+        &f.tracker,
+        &f.target,
+        &Viewer::public(),
+        created.number,
+        "bob",
+        "- [ ] c",
+        Locale::En,
+    )
+    .await
+    .unwrap();
     let (app, alice, _) = sessions(&f).await;
 
     let html = issue_page(&app, &alice, created.number).await;

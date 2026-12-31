@@ -6,6 +6,7 @@
 use axum::http::StatusCode;
 use gitquarry_test_support::{Page, Session, TrackerFixture, tracker_fixture};
 use gitquarry_tracker::storage::issues::{IssueMeta, put_issue};
+use gitquarry_wire::tracker::Viewer;
 use std::sync::Arc;
 
 /// Stored straight to tracker storage: the list shows what issues hold, so
@@ -243,6 +244,7 @@ async fn status_tabs_count_issues_and_rows_carry_colored_label_pills() {
     let _ = gitquarry_tracker::domain::issue::change(
         &f.tracker,
         &f.target,
+        &Viewer::public(),
         1,
         "alice",
         gitquarry_tracker::domain::issue::IssueChange::AddLabel("bug"),
@@ -250,9 +252,16 @@ async fn status_tabs_count_issues_and_rows_carry_colored_label_pills() {
     )
     .await
     .unwrap();
-    let _ = gitquarry_tracker::domain::issue::close(&f.tracker, &f.target, 3, "tester", gitquarry_i18n::Locale::En)
-        .await
-        .unwrap();
+    let _ = gitquarry_tracker::domain::issue::close(
+        &f.tracker,
+        &f.target,
+        &Viewer::public(),
+        3,
+        "tester",
+        gitquarry_i18n::Locale::En,
+    )
+    .await
+    .unwrap();
 
     let app = gitquarry_webui::webui::router(std::sync::Arc::clone(&f.ctx));
     let page = gitquarry_test_support::Session::get_as(&app, "/team/proj?view=issues", None).await;

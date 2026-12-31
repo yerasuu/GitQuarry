@@ -312,7 +312,7 @@ async fn indexed_answers_match_the_scan_on_a_generated_repo() {
         };
         // A generated pair can overfill or contradict an earlier one; the
         // refusals are the edit's business, not the index's.
-        let _ = issue::edit_relations(&state, &target, number, edit, Locale::En).await;
+        let _ = issue::edit_relations(&state, &target, &Viewer::public(), number, edit, Locale::En).await;
     }
     // Some bodies rewritten, so mentions are dropped as well as added.
     for number in (1..=SIZE).step_by(7) {
@@ -327,7 +327,9 @@ async fn indexed_answers_match_the_scan_on_a_generated_repo() {
             milestone: None,
             fields: issue::IssueFields::default(),
         };
-        let _ = issue::edit(&state, &target, number, edit, Locale::En).await.unwrap();
+        let _ = issue::edit(&state, &target, &Viewer::public(), number, edit, Locale::En)
+            .await
+            .unwrap();
     }
     assert!(index_state(&state, &target).await.trusted());
 

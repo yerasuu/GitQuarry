@@ -13,6 +13,7 @@ use gitquarry_test_support::{Page, Session, TrackerFixture, blank_board, git, tr
 use gitquarry_tracker::domain::{board, issue, milestone};
 use gitquarry_tracker::storage::board::CardRef;
 use gitquarry_tracker::storage::issues;
+use gitquarry_wire::tracker::Viewer;
 use s3db::{Collection, Singleton};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -59,9 +60,17 @@ async fn file(f: &TrackerFixture, title: &str, body: &str) -> u64 {
 async fn an_issue_page_warns_of_a_damaged_comment() {
     let f = tracker_fixture(&[]).await;
     let number = file(&f, "Bug", "b").await;
-    issue::add_comment(&f.tracker, &f.target, number, "alice", "only one", Locale::En)
-        .await
-        .unwrap();
+    issue::add_comment(
+        &f.tracker,
+        &f.target,
+        &Viewer::public(),
+        number,
+        "alice",
+        "only one",
+        Locale::En,
+    )
+    .await
+    .unwrap();
     let comments = records(&f, &format!("issues/{number}/comments"));
     let name = comments.list_names(f.ctx.backend().as_ref()).await.unwrap().remove(0);
     let query = format!("view=issue&number={number}");
@@ -175,7 +184,7 @@ async fn a_link_to_a_damaged_issue_keeps_its_row_until_it_is_the_one_removed() {
         blocked_by: &[two, three],
         estimate: None,
     };
-    let _ = issue::edit_relations(&f.tracker, &f.target, one, edit, Locale::En)
+    let _ = issue::edit_relations(&f.tracker, &f.target, &Viewer::public(), one, edit, Locale::En)
         .await
         .unwrap();
     rewrite(

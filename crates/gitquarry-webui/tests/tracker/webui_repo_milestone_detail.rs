@@ -9,6 +9,7 @@ use gitquarry_core::auth::entities::Permission;
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::{Session, TrackerFixture, tracker_fixture};
 use gitquarry_tracker::domain::{issue, milestone};
+use gitquarry_wire::tracker::Viewer;
 use std::sync::Arc;
 
 async fn get(f: &TrackerFixture, query: &str) -> (StatusCode, String) {
@@ -24,6 +25,7 @@ async fn put_on_milestone(f: &TrackerFixture, title: &str, number: u64, close: b
     let _ = issue::edit(
         &f.tracker,
         &f.target,
+        &Viewer::public(),
         created.number,
         issue::IssueEdit {
             actor: "alice",
@@ -40,9 +42,16 @@ async fn put_on_milestone(f: &TrackerFixture, title: &str, number: u64, close: b
     .await
     .unwrap();
     if close {
-        let _ = issue::close(&f.tracker, &f.target, created.number, "tester", Locale::En)
-            .await
-            .unwrap();
+        let _ = issue::close(
+            &f.tracker,
+            &f.target,
+            &Viewer::public(),
+            created.number,
+            "tester",
+            Locale::En,
+        )
+        .await
+        .unwrap();
     }
     created.number
 }

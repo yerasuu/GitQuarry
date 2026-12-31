@@ -3,6 +3,7 @@ use crate::common;
 use common::{test_state, test_target};
 use gitquarry_tracker::domain::issue::*;
 use gitquarry_tracker::storage::issues::{self, IssueStatus};
+use gitquarry_wire::tracker::Viewer;
 use s3db::Cas;
 
 #[tokio::test]
@@ -37,9 +38,16 @@ async fn list_filters_by_status() {
 
     let first = create(&state, &target, "Open one", "b", "alice").await.unwrap();
     create(&state, &target, "Also open", "b", "alice").await.unwrap();
-    let _ = close(&state, &target, first.number, "tester", gitquarry_i18n::Locale::En)
-        .await
-        .unwrap();
+    let _ = close(
+        &state,
+        &target,
+        &Viewer::public(),
+        first.number,
+        "tester",
+        gitquarry_i18n::Locale::En,
+    )
+    .await
+    .unwrap();
 
     let open = list_unfiltered(&state, &target, Some(IssueStatus::Open)).await.unwrap();
     let closed = list_unfiltered(&state, &target, Some(IssueStatus::Closed))
@@ -57,9 +65,16 @@ async fn close_then_reopen_roundtrips_status() {
     let target = test_target();
     let issue = create(&state, &target, "Bug", "b", "alice").await.unwrap();
 
-    let _ = close(&state, &target, issue.number, "tester", gitquarry_i18n::Locale::En)
-        .await
-        .unwrap();
+    let _ = close(
+        &state,
+        &target,
+        &Viewer::public(),
+        issue.number,
+        "tester",
+        gitquarry_i18n::Locale::En,
+    )
+    .await
+    .unwrap();
     assert_eq!(
         get_unfiltered(&state, &target, issue.number)
             .await
@@ -69,9 +84,16 @@ async fn close_then_reopen_roundtrips_status() {
         IssueStatus::Closed
     );
 
-    let _ = reopen(&state, &target, issue.number, "alice", gitquarry_i18n::Locale::En)
-        .await
-        .unwrap();
+    let _ = reopen(
+        &state,
+        &target,
+        &Viewer::public(),
+        issue.number,
+        "alice",
+        gitquarry_i18n::Locale::En,
+    )
+    .await
+    .unwrap();
     assert_eq!(
         get_unfiltered(&state, &target, issue.number)
             .await
@@ -89,13 +111,27 @@ async fn closing_an_already_closed_issue_fails() {
     let target = test_target();
     let issue = create(&state, &target, "Bug", "b", "alice").await.unwrap();
 
-    let _ = close(&state, &target, issue.number, "tester", gitquarry_i18n::Locale::En)
-        .await
-        .unwrap();
+    let _ = close(
+        &state,
+        &target,
+        &Viewer::public(),
+        issue.number,
+        "tester",
+        gitquarry_i18n::Locale::En,
+    )
+    .await
+    .unwrap();
     assert!(
-        close(&state, &target, issue.number, "tester", gitquarry_i18n::Locale::En)
-            .await
-            .is_err()
+        close(
+            &state,
+            &target,
+            &Viewer::public(),
+            issue.number,
+            "tester",
+            gitquarry_i18n::Locale::En
+        )
+        .await
+        .is_err()
     );
 }
 
@@ -105,9 +141,17 @@ async fn add_comment_fails_for_a_nonexistent_issue() {
     let (state, _fake) = test_state(dir.path()).await;
     let target = test_target();
     assert!(
-        add_comment(&state, &target, 99, "alice", "hi", gitquarry_i18n::Locale::En)
-            .await
-            .is_err()
+        add_comment(
+            &state,
+            &target,
+            &Viewer::public(),
+            99,
+            "alice",
+            "hi",
+            gitquarry_i18n::Locale::En
+        )
+        .await
+        .is_err()
     );
 }
 
@@ -121,6 +165,7 @@ async fn add_comment_then_list_roundtrips_chronologically() {
     add_comment(
         &state,
         &target,
+        &Viewer::public(),
         issue.number,
         "alice",
         "first",
@@ -131,6 +176,7 @@ async fn add_comment_then_list_roundtrips_chronologically() {
     add_comment(
         &state,
         &target,
+        &Viewer::public(),
         issue.number,
         "bob",
         "second",
@@ -156,6 +202,7 @@ async fn edit_rejects_an_unknown_label() {
     let result = edit(
         &state,
         &target,
+        &Viewer::public(),
         issue.number,
         IssueEdit {
             actor: "alice",
@@ -183,6 +230,7 @@ async fn edit_rejects_an_unknown_assignee() {
     let result = edit(
         &state,
         &target,
+        &Viewer::public(),
         issue.number,
         IssueEdit {
             actor: "alice",
@@ -213,6 +261,7 @@ async fn edit_rejects_an_assignee_that_smuggles_a_second_query_parameter() {
     let result = edit(
         &state,
         &target,
+        &Viewer::public(),
         issue.number,
         IssueEdit {
             actor: "alice",
@@ -242,6 +291,7 @@ async fn edit_updates_title_body_labels_and_assignees() {
     let cas = edit(
         &state,
         &target,
+        &Viewer::public(),
         issue.number,
         IssueEdit {
             actor: "alice",
@@ -276,6 +326,7 @@ async fn edit_rejects_an_unknown_milestone() {
     let result = edit(
         &state,
         &target,
+        &Viewer::public(),
         issue.number,
         IssueEdit {
             actor: "alice",
@@ -306,6 +357,7 @@ async fn edit_assigns_and_clears_a_milestone() {
     let _ = edit(
         &state,
         &target,
+        &Viewer::public(),
         issue.number,
         IssueEdit {
             actor: "alice",
@@ -333,6 +385,7 @@ async fn edit_assigns_and_clears_a_milestone() {
     let _ = edit(
         &state,
         &target,
+        &Viewer::public(),
         issue.number,
         IssueEdit {
             actor: "alice",
@@ -385,6 +438,7 @@ async fn milestone_counts_track_assignment_status_and_reassignment() {
     let _ = edit(
         &state,
         &target,
+        &Viewer::public(),
         issue.number,
         IssueEdit {
             actor: "alice",
@@ -403,15 +457,29 @@ async fn milestone_counts_track_assignment_status_and_reassignment() {
     let m1_after = get_milestone(&state, &target, m1.number).await;
     assert_eq!((m1_after.open_issues, m1_after.closed_issues), (1, 0));
 
-    let _ = close(&state, &target, issue.number, "tester", gitquarry_i18n::Locale::En)
-        .await
-        .unwrap();
+    let _ = close(
+        &state,
+        &target,
+        &Viewer::public(),
+        issue.number,
+        "tester",
+        gitquarry_i18n::Locale::En,
+    )
+    .await
+    .unwrap();
     let m1_after = get_milestone(&state, &target, m1.number).await;
     assert_eq!((m1_after.open_issues, m1_after.closed_issues), (0, 1));
 
-    let _ = reopen(&state, &target, issue.number, "alice", gitquarry_i18n::Locale::En)
-        .await
-        .unwrap();
+    let _ = reopen(
+        &state,
+        &target,
+        &Viewer::public(),
+        issue.number,
+        "alice",
+        gitquarry_i18n::Locale::En,
+    )
+    .await
+    .unwrap();
     let m1_after = get_milestone(&state, &target, m1.number).await;
     assert_eq!((m1_after.open_issues, m1_after.closed_issues), (1, 0));
 
@@ -420,6 +488,7 @@ async fn milestone_counts_track_assignment_status_and_reassignment() {
     let _ = edit(
         &state,
         &target,
+        &Viewer::public(),
         issue.number,
         IssueEdit {
             actor: "alice",
@@ -444,6 +513,7 @@ async fn milestone_counts_track_assignment_status_and_reassignment() {
     let _ = edit(
         &state,
         &target,
+        &Viewer::public(),
         issue.number,
         IssueEdit {
             actor: "alice",
@@ -472,6 +542,7 @@ async fn edit_comment_updates_the_body_but_rejects_a_non_author() {
     add_comment(
         &state,
         &target,
+        &Viewer::public(),
         issue.number,
         "alice",
         "first",
@@ -485,8 +556,11 @@ async fn edit_comment_updates_the_body_but_rejects_a_non_author() {
         edit_comment(
             &state,
             &target,
-            issue.number,
-            comment_id,
+            &Viewer::public(),
+            CommentRef {
+                issue: issue.number,
+                id: comment_id
+            },
             "bob",
             CommentEdit {
                 body: "hijacked",
@@ -503,8 +577,11 @@ async fn edit_comment_updates_the_body_but_rejects_a_non_author() {
         edit_comment(
             &state,
             &target,
-            issue.number,
-            comment_id,
+            &Viewer::public(),
+            CommentRef {
+                issue: issue.number,
+                id: comment_id
+            },
             "alice",
             CommentEdit {
                 body: "edited",
@@ -530,6 +607,7 @@ async fn delete_comment_removes_it_but_rejects_a_non_author() {
     add_comment(
         &state,
         &target,
+        &Viewer::public(),
         issue.number,
         "alice",
         "first",
@@ -543,8 +621,11 @@ async fn delete_comment_removes_it_but_rejects_a_non_author() {
         delete_comment(
             &state,
             &target,
-            issue.number,
-            comment_id,
+            &Viewer::public(),
+            CommentRef {
+                issue: issue.number,
+                id: comment_id
+            },
             "bob",
             false,
             gitquarry_i18n::Locale::En,
@@ -556,8 +637,11 @@ async fn delete_comment_removes_it_but_rejects_a_non_author() {
     delete_comment(
         &state,
         &target,
-        issue.number,
-        comment_id,
+        &Viewer::public(),
+        CommentRef {
+            issue: issue.number,
+            id: comment_id,
+        },
         "alice",
         false,
         gitquarry_i18n::Locale::En,
@@ -731,6 +815,7 @@ async fn delete_comment_allows_a_moderator_to_remove_someone_elses() {
     add_comment(
         &state,
         &target,
+        &Viewer::public(),
         issue.number,
         "alice",
         "first",
@@ -744,8 +829,11 @@ async fn delete_comment_allows_a_moderator_to_remove_someone_elses() {
     delete_comment(
         &state,
         &target,
-        issue.number,
-        comment_id,
+        &Viewer::public(),
+        CommentRef {
+            issue: issue.number,
+            id: comment_id,
+        },
         "bob",
         true,
         gitquarry_i18n::Locale::En,
@@ -773,11 +861,19 @@ async fn a_body_or_comment_past_64_kib_is_rejected() {
 
     let locale = gitquarry_i18n::Locale::En;
     assert!(
-        add_comment(&state, &target, issue.number, "alice", &too_long, locale)
-            .await
-            .is_err()
+        add_comment(
+            &state,
+            &target,
+            &Viewer::public(),
+            issue.number,
+            "alice",
+            &too_long,
+            locale
+        )
+        .await
+        .is_err()
     );
-    add_comment(&state, &target, issue.number, "alice", &fits, locale)
+    add_comment(&state, &target, &Viewer::public(), issue.number, "alice", &fits, locale)
         .await
         .unwrap();
     let (comment_id, _) = list_comments_unfiltered(&state, &target, issue.number)
@@ -788,8 +884,11 @@ async fn a_body_or_comment_past_64_kib_is_rejected() {
         edit_comment(
             &state,
             &target,
-            issue.number,
-            &comment_id,
+            &Viewer::public(),
+            CommentRef {
+                issue: issue.number,
+                id: &comment_id
+            },
             "alice",
             CommentEdit {
                 body: &too_long,
@@ -813,14 +912,28 @@ async fn a_body_or_comment_past_64_kib_is_rejected() {
         fields: Default::default(),
     };
     assert!(
-        edit(&state, &target, issue.number, edit_body(&too_long), locale)
-            .await
-            .is_err()
+        edit(
+            &state,
+            &target,
+            &Viewer::public(),
+            issue.number,
+            edit_body(&too_long),
+            locale
+        )
+        .await
+        .is_err()
     );
     assert_eq!(
-        edit(&state, &target, issue.number, edit_body(&fits), locale)
-            .await
-            .unwrap(),
+        edit(
+            &state,
+            &target,
+            &Viewer::public(),
+            issue.number,
+            edit_body(&fits),
+            locale
+        )
+        .await
+        .unwrap(),
         Cas::Ok
     );
 }
@@ -844,6 +957,7 @@ async fn edit_caps_the_number_of_labels_and_assignees() {
             edit(
                 state,
                 target,
+                &Viewer::public(),
                 issue.number,
                 IssueEdit {
                     actor: "alice",
@@ -896,13 +1010,25 @@ async fn crossing_the_terminal_boundary_pushes_closed_or_reopened_and_staying_pu
     let en = gitquarry_i18n::Locale::En;
     let n = issue.number;
 
-    let _ = transition(&state, &target, n, "doing", "alice", en).await.unwrap();
+    let _ = transition(&state, &target, &Viewer::public(), n, "doing", "alice", en)
+        .await
+        .unwrap();
     assert_eq!(fake.events.lock().unwrap().len(), 1, "only the IssueOpened from create");
-    let _ = transition(&state, &target, n, "done", "alice", en).await.unwrap();
-    let _ = transition(&state, &target, n, "wontfix", "alice", en).await.unwrap();
-    let _ = transition(&state, &target, n, "doing", "alice", en).await.unwrap();
-    let _ = close(&state, &target, n, "tester", en).await.unwrap();
-    let _ = reopen(&state, &target, n, "alice", en).await.unwrap();
+    let _ = transition(&state, &target, &Viewer::public(), n, "done", "alice", en)
+        .await
+        .unwrap();
+    let _ = transition(&state, &target, &Viewer::public(), n, "wontfix", "alice", en)
+        .await
+        .unwrap();
+    let _ = transition(&state, &target, &Viewer::public(), n, "doing", "alice", en)
+        .await
+        .unwrap();
+    let _ = close(&state, &target, &Viewer::public(), n, "tester", en)
+        .await
+        .unwrap();
+    let _ = reopen(&state, &target, &Viewer::public(), n, "alice", en)
+        .await
+        .unwrap();
 
     assert_eq!(
         *fake.events.lock().unwrap(),
@@ -946,6 +1072,7 @@ async fn edit_refuses_a_closed_milestone_and_leaves_the_issue_alone() {
     let err = edit(
         &state,
         &target,
+        &Viewer::public(),
         issue.number,
         edit_with_milestone("Renamed", Some(milestone.number)),
         locale,
@@ -974,6 +1101,7 @@ async fn an_issue_keeps_its_closed_milestone_through_an_edit_that_does_not_move_
     let _ = edit(
         &state,
         &target,
+        &Viewer::public(),
         issue.number,
         edit_with_milestone("Bug", Some(milestone.number)),
         locale,
@@ -987,6 +1115,7 @@ async fn an_issue_keeps_its_closed_milestone_through_an_edit_that_does_not_move_
     let _ = edit(
         &state,
         &target,
+        &Viewer::public(),
         issue.number,
         edit_with_milestone("Renamed", Some(milestone.number)),
         locale,
@@ -1003,6 +1132,7 @@ async fn an_issue_keeps_its_closed_milestone_through_an_edit_that_does_not_move_
     let _ = edit(
         &state,
         &target,
+        &Viewer::public(),
         issue.number,
         edit_with_milestone("Renamed", None),
         locale,
@@ -1025,10 +1155,12 @@ async fn edit_keeps_a_stored_assignee_who_lost_the_grant() {
     let (state, fake) = test_state(dir.path()).await;
     let target = test_target();
     let issue = create(&state, &target, "Bug", "b", "alice").await.unwrap();
+    let anyone = Viewer::public();
     let save = |title, assignees_csv| {
         edit(
             &state,
             &target,
+            &anyone,
             issue.number,
             IssueEdit {
                 actor: "alice",
@@ -1074,6 +1206,7 @@ async fn a_comment_the_bucket_keeps_is_not_reported_deleted() {
     add_comment(
         &state,
         &target,
+        &Viewer::public(),
         issue.number,
         "alice",
         "first",
@@ -1086,8 +1219,11 @@ async fn a_comment_the_bucket_keeps_is_not_reported_deleted() {
     let deleted = delete_comment(
         &state,
         &target,
-        issue.number,
-        comment_id,
+        &Viewer::public(),
+        CommentRef {
+            issue: issue.number,
+            id: comment_id,
+        },
         "alice",
         false,
         gitquarry_i18n::Locale::En,

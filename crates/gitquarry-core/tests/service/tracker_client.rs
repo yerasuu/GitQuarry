@@ -370,6 +370,24 @@ async fn an_unusable_base_url_fails_before_any_request() {
 }
 
 #[tokio::test]
+async fn a_404_on_an_issues_thread_is_an_issue_that_is_not_there() {
+    let (tracker, _) = tracker_answering(StatusCode::NOT_FOUND, "").await;
+    let (t, u, viewer) = (&tracker, uid(), Viewer::public());
+    assert!(
+        tracker_client::list_issue_comments(t, &u, &viewer, 1)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        tracker_client::list_issue_events(t, &u, &viewer, 1)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
 async fn a_404_on_any_other_listing_is_an_error_too() {
     let (tracker, _) = tracker_answering(StatusCode::NOT_FOUND, "").await;
     let (t, u) = (&tracker, uid());
@@ -391,18 +409,6 @@ async fn a_404_on_any_other_listing_is_an_error_too() {
         (
             "mentions",
             tracker_client::merge_request_mentions(t, &u, &Viewer::public(), 1)
-                .await
-                .err(),
-        ),
-        (
-            "comments",
-            tracker_client::list_issue_comments(t, &u, &Viewer::public(), 1)
-                .await
-                .err(),
-        ),
-        (
-            "events",
-            tracker_client::list_issue_events(t, &u, &Viewer::public(), 1)
                 .await
                 .err(),
         ),

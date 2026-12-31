@@ -243,7 +243,7 @@ async fn relations_are_not_edited_from_an_index_that_leaves_an_issue_out() {
         estimate: None,
     };
     assert!(
-        issue::edit_relations(&state, &target, 1, edit, Locale::En)
+        issue::edit_relations(&state, &target, &Viewer::public(), 1, edit, Locale::En)
             .await
             .is_err()
     );
@@ -368,9 +368,16 @@ async fn a_link_to_a_damaged_issue_can_be_removed_and_nothing_else_is_written_ar
             around(&state, &target, 1).await;
             wait_until_trusted(&state, &target).await;
         }
-        let _ = issue::edit_relations(&state, &target, 1, relations_of_one(None, &[2, 3]), Locale::En)
-            .await
-            .unwrap();
+        let _ = issue::edit_relations(
+            &state,
+            &target,
+            &Viewer::public(),
+            1,
+            relations_of_one(None, &[2, 3]),
+            Locale::En,
+        )
+        .await
+        .unwrap();
         damage(&state, &target, 2).await;
         let record = |state: &Arc<TrackerState>| {
             let (backend, cipher) = (Arc::clone(&state.backend), Arc::clone(&state.cipher));
@@ -407,7 +414,7 @@ async fn a_damaged_parent_can_be_removed_but_not_set() {
     damage(&state, &target, 2).await;
 
     let edit = relations_of_one(None, &[]);
-    let _ = issue::edit_relations(&state, &target, 1, edit, Locale::En)
+    let _ = issue::edit_relations(&state, &target, &Viewer::public(), 1, edit, Locale::En)
         .await
         .unwrap();
     assert_eq!(stored(&state, &target, 1).await.parent, None);
@@ -415,6 +422,7 @@ async fn a_damaged_parent_can_be_removed_but_not_set() {
         let refused = issue::change(
             &state,
             &target,
+            &Viewer::public(),
             number,
             "alice",
             issue::IssueChange::SetParent(Some(2)),

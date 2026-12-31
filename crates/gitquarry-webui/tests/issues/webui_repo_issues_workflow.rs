@@ -5,6 +5,7 @@
 use axum::http::StatusCode;
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::{Session, TrackerFixture, tracker_fixture};
+use gitquarry_wire::tracker::Viewer;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -155,9 +156,17 @@ async fn the_issues_list_shows_each_issue_under_its_state_name() {
     let f = tracker_fixture(&[]).await;
     customize(&f).await;
     let number = issue(&f).await;
-    let _ = gitquarry_tracker::domain::issue::transition(&f.tracker, &f.target, number, "doing", "alice", Locale::En)
-        .await
-        .unwrap();
+    let _ = gitquarry_tracker::domain::issue::transition(
+        &f.tracker,
+        &f.target,
+        &Viewer::public(),
+        number,
+        "doing",
+        "alice",
+        Locale::En,
+    )
+    .await
+    .unwrap();
     let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
     let page = Session::get_as(&app, "/team/proj?view=issues&status=open", None).await;
     assert_eq!(page.status, StatusCode::OK);

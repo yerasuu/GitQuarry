@@ -34,7 +34,7 @@ async fn seeded(root: &std::path::Path) -> (Arc<TrackerState>, TrackerTarget) {
             .await
             .unwrap();
     }
-    issue::add_comment(&state, &target, 1, "alice", "hi", Locale::En)
+    issue::add_comment(&state, &target, &Viewer::public(), 1, "alice", "hi", Locale::En)
         .await
         .unwrap();
     (state, target)

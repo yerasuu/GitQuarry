@@ -7,6 +7,7 @@ use common::{test_state, test_target};
 use gitquarry_i18n::Locale;
 use gitquarry_tracker::domain::DomainError;
 use gitquarry_tracker::domain::{issue, milestone};
+use gitquarry_wire::tracker::Viewer;
 use issue::IssueChange;
 use s3db::Cas;
 
@@ -32,6 +33,7 @@ async fn labels_are_added_once_and_removed_leaving_the_rest() {
         let cas = issue::change(
             &state,
             &target,
+            &Viewer::public(),
             number,
             "alice",
             IssueChange::AddLabel("bug"),
@@ -43,6 +45,7 @@ async fn labels_are_added_once_and_removed_leaving_the_rest() {
     let _ = issue::change(
         &state,
         &target,
+        &Viewer::public(),
         number,
         "alice",
         IssueChange::AddLabel("docs"),
@@ -53,6 +56,7 @@ async fn labels_are_added_once_and_removed_leaving_the_rest() {
     let _ = issue::change(
         &state,
         &target,
+        &Viewer::public(),
         number,
         "alice",
         IssueChange::RemoveLabel("bug"),
@@ -63,6 +67,7 @@ async fn labels_are_added_once_and_removed_leaving_the_rest() {
     let _ = issue::change(
         &state,
         &target,
+        &Viewer::public(),
         number,
         "alice",
         IssueChange::RemoveLabel("gone"),
@@ -78,6 +83,7 @@ async fn labels_are_added_once_and_removed_leaving_the_rest() {
     let e = issue::change(
         &state,
         &target,
+        &Viewer::public(),
         number,
         "alice",
         IssueChange::AddLabel("nope"),
@@ -110,6 +116,7 @@ async fn the_assignee_is_replaced_or_cleared_and_must_exist() {
         let _ = issue::change(
             &state,
             &target,
+            &Viewer::public(),
             number,
             "alice",
             IssueChange::SetAssignee(assignee),
@@ -123,6 +130,7 @@ async fn the_assignee_is_replaced_or_cleared_and_must_exist() {
     let e = issue::change(
         &state,
         &target,
+        &Viewer::public(),
         number,
         "alice",
         IssueChange::SetAssignee(Some("mallory")),
@@ -154,6 +162,7 @@ async fn the_milestone_moves_its_counts_and_a_closed_one_is_refused() {
     let _ = issue::change(
         &state,
         &target,
+        &Viewer::public(),
         number,
         "alice",
         IssueChange::SetMilestone(Some(first)),
@@ -164,6 +173,7 @@ async fn the_milestone_moves_its_counts_and_a_closed_one_is_refused() {
     let _ = issue::change(
         &state,
         &target,
+        &Viewer::public(),
         number,
         "alice",
         IssueChange::SetMilestone(Some(second)),
@@ -179,6 +189,7 @@ async fn the_milestone_moves_its_counts_and_a_closed_one_is_refused() {
     let e = issue::change(
         &state,
         &target,
+        &Viewer::public(),
         number,
         "alice",
         IssueChange::SetMilestone(Some(first)),
@@ -190,6 +201,7 @@ async fn the_milestone_moves_its_counts_and_a_closed_one_is_refused() {
     let e = issue::change(
         &state,
         &target,
+        &Viewer::public(),
         number,
         "alice",
         IssueChange::SetMilestone(Some(99)),
@@ -202,6 +214,7 @@ async fn the_milestone_moves_its_counts_and_a_closed_one_is_refused() {
     let _ = issue::change(
         &state,
         &target,
+        &Viewer::public(),
         number,
         "alice",
         IssueChange::SetMilestone(None),
@@ -221,6 +234,7 @@ async fn a_missing_issue_is_not_found() {
     let e = issue::change(
         &state,
         &test_target(),
+        &Viewer::public(),
         7,
         "alice",
         IssueChange::SetAssignee(None),
@@ -247,6 +261,7 @@ async fn the_label_set_is_replaced_whole_keeping_a_label_the_repo_dropped() {
     let _ = issue::change(
         &state,
         &target,
+        &Viewer::public(),
         number,
         "alice",
         IssueChange::AddLabel("bug"),
@@ -260,6 +275,7 @@ async fn the_label_set_is_replaced_whole_keeping_a_label_the_repo_dropped() {
     let cas = issue::change(
         &state,
         &target,
+        &Viewer::public(),
         number,
         "alice",
         IssueChange::SetLabels(&wanted),
@@ -274,6 +290,7 @@ async fn the_label_set_is_replaced_whole_keeping_a_label_the_repo_dropped() {
     let e = issue::change(
         &state,
         &target,
+        &Viewer::public(),
         number,
         "alice",
         IssueChange::SetLabels(&unknown),
@@ -285,6 +302,7 @@ async fn the_label_set_is_replaced_whole_keeping_a_label_the_repo_dropped() {
     let _ = issue::change(
         &state,
         &target,
+        &Viewer::public(),
         number,
         "alice",
         IssueChange::SetLabels(&[]),
@@ -317,7 +335,7 @@ async fn priority_kind_estimate_and_assignees_change_one_at_a_time() {
         IssueChange::SetEstimate(Some(5)),
         IssueChange::SetAssignees(&both),
     ] {
-        let cas = issue::change(&state, &target, number, "alice", change, Locale::En).await;
+        let cas = issue::change(&state, &target, &Viewer::public(), number, "alice", change, Locale::En).await;
         assert_eq!(cas.unwrap(), Cas::Ok);
     }
     let stored = issue::get_unfiltered(&state, &target, number).await.unwrap().unwrap();
@@ -332,7 +350,7 @@ async fn priority_kind_estimate_and_assignees_change_one_at_a_time() {
         IssueChange::SetEstimate(Some(1_000_000)),
         IssueChange::SetAssignees(&["ghost".to_string()]),
     ] {
-        let e = issue::change(&state, &target, number, "alice", refused, Locale::En)
+        let e = issue::change(&state, &target, &Viewer::public(), number, "alice", refused, Locale::En)
             .await
             .unwrap_err();
         assert!(matches!(refusal(&e), DomainError::Invalid(_)), "{e:#}");
@@ -344,7 +362,7 @@ async fn priority_kind_estimate_and_assignees_change_one_at_a_time() {
         IssueChange::SetEstimate(None),
         IssueChange::SetAssignees(&[]),
     ] {
-        let _ = issue::change(&state, &target, number, "alice", cleared, Locale::En)
+        let _ = issue::change(&state, &target, &Viewer::public(), number, "alice", cleared, Locale::En)
             .await
             .unwrap();
     }
@@ -364,7 +382,8 @@ async fn assigning_keeps_stored_assignees_who_lost_the_grant() {
         .await
         .unwrap()
         .number;
-    let apply = |change| issue::change(&state, &target, number, "alice", change, Locale::En);
+    let anyone = Viewer::public();
+    let apply = |change| issue::change(&state, &target, &anyone, number, "alice", change, Locale::En);
     fake.users
         .lock()
         .unwrap()

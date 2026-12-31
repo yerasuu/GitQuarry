@@ -46,6 +46,7 @@ async fn event_kinds(state: &TrackerState, target: &TrackerTarget, number: u64) 
     let listed = events::list(state, target, &Viewer::public(), number)
         .await
         .unwrap()
+        .unwrap()
         .events;
     listed.into_iter().map(|(_id, event)| event.kind).collect()
 }
@@ -57,9 +58,16 @@ async fn below_developer_neither_locks_nor_pins() {
     let target = test_target();
     let number = new_issue(&state, &target).await;
     for which in [IssueFlag::Locked, IssueFlag::Pinned] {
-        let err = issue::set_flag(&state, &target, number, flag(which, true, false), Locale::En)
-            .await
-            .unwrap_err();
+        let err = issue::set_flag(
+            &state,
+            &target,
+            &Viewer::public(),
+            number,
+            flag(which, true, false),
+            Locale::En,
+        )
+        .await
+        .unwrap_err();
         assert!(matches!(refusal(&err), DomainError::Forbidden(_)), "{err:#}");
     }
     let stored = issue::get_unfiltered(&state, &target, number).await.unwrap().unwrap();
@@ -81,9 +89,16 @@ async fn lock_and_pin_round_trip_and_record_one_event_each() {
         (IssueFlag::Locked, false),
         (IssueFlag::Pinned, false),
     ] {
-        let cas = issue::set_flag(&state, &target, number, flag(which, enabled, true), Locale::En)
-            .await
-            .unwrap();
+        let cas = issue::set_flag(
+            &state,
+            &target,
+            &Viewer::public(),
+            number,
+            flag(which, enabled, true),
+            Locale::En,
+        )
+        .await
+        .unwrap();
         assert_eq!(cas, Cas::Ok);
     }
     let stored = issue::get_unfiltered(&state, &target, number).await.unwrap().unwrap();
@@ -100,6 +115,7 @@ async fn lock_and_pin_round_trip_and_record_one_event_each() {
     let listed = events::list(&state, &target, &Viewer::public(), number)
         .await
         .unwrap()
+        .unwrap()
         .events;
     assert!(listed.iter().all(|(_, e)| e.actor.as_deref() == Some("dev")));
 }
@@ -114,7 +130,7 @@ async fn a_stale_version_is_a_conflict() {
         expected_version: Some("stale"),
         ..flag(IssueFlag::Locked, true, true)
     };
-    let err = issue::set_flag(&state, &target, number, change, Locale::En)
+    let err = issue::set_flag(&state, &target, &Viewer::public(), number, change, Locale::En)
         .await
         .unwrap_err();
     assert!(matches!(refusal(&err), DomainError::Conflict(_)), "{err:#}");
@@ -127,6 +143,7 @@ async fn a_missing_issue_is_not_found() {
     let err = issue::set_flag(
         &state,
         &test_target(),
+        &Viewer::public(),
         99,
         flag(IssueFlag::Pinned, true, true),
         Locale::En,
@@ -148,18 +165,32 @@ async fn a_pin_past_the_cap_is_refused_naming_the_pinned_ones() {
         let number = new_issue(&state, &target).await;
         pinned.push(number);
     }
-    let _ = issue::close(&state, &target, pinned[0], "dev", Locale::En)
+    let _ = issue::close(&state, &target, &Viewer::public(), pinned[0], "dev", Locale::En)
         .await
         .unwrap();
     for &number in &pinned {
-        let _ = issue::set_flag(&state, &target, number, flag(IssueFlag::Pinned, true, true), Locale::En)
-            .await
-            .unwrap();
+        let _ = issue::set_flag(
+            &state,
+            &target,
+            &Viewer::public(),
+            number,
+            flag(IssueFlag::Pinned, true, true),
+            Locale::En,
+        )
+        .await
+        .unwrap();
     }
     let fourth = new_issue(&state, &target).await;
-    let err = issue::set_flag(&state, &target, fourth, flag(IssueFlag::Pinned, true, true), Locale::En)
-        .await
-        .unwrap_err();
+    let err = issue::set_flag(
+        &state,
+        &target,
+        &Viewer::public(),
+        fourth,
+        flag(IssueFlag::Pinned, true, true),
+        Locale::En,
+    )
+    .await
+    .unwrap_err();
     let DomainError::LimitReached(message) = refusal(&err) else {
         panic!("not a limit refusal: {err:#}");
     };
@@ -178,15 +209,23 @@ async fn a_pin_past_the_cap_is_refused_naming_the_pinned_ones() {
     let _ = issue::set_flag(
         &state,
         &target,
+        &Viewer::public(),
         pinned[1],
         flag(IssueFlag::Pinned, false, true),
         Locale::En,
     )
     .await
     .unwrap();
-    let _ = issue::set_flag(&state, &target, fourth, flag(IssueFlag::Pinned, true, true), Locale::En)
-        .await
-        .unwrap();
+    let _ = issue::set_flag(
+        &state,
+        &target,
+        &Viewer::public(),
+        fourth,
+        flag(IssueFlag::Pinned, true, true),
+        Locale::En,
+    )
+    .await
+    .unwrap();
     assert!(
         issue::get_unfiltered(&state, &target, fourth)
             .await
@@ -202,24 +241,55 @@ async fn a_locked_issue_refuses_a_reporters_comment_but_takes_a_developers() {
     let (state, _fake) = test_state(dir.path()).await;
     let target = test_target();
     let number = new_issue(&state, &target).await;
-    issue::add_comment(&state, &target, number, "reporter", "before the lock", Locale::En)
-        .await
-        .unwrap();
-    let _ = issue::set_flag(&state, &target, number, flag(IssueFlag::Locked, true, true), Locale::En)
-        .await
-        .unwrap();
+    issue::add_comment(
+        &state,
+        &target,
+        &Viewer::public(),
+        number,
+        "reporter",
+        "before the lock",
+        Locale::En,
+    )
+    .await
+    .unwrap();
+    let _ = issue::set_flag(
+        &state,
+        &target,
+        &Viewer::public(),
+        number,
+        flag(IssueFlag::Locked, true, true),
+        Locale::En,
+    )
+    .await
+    .unwrap();
 
-    let err = issue::add_comment(&state, &target, number, "reporter", "after", Locale::En)
-        .await
-        .unwrap_err();
+    let err = issue::add_comment(
+        &state,
+        &target,
+        &Viewer::public(),
+        number,
+        "reporter",
+        "after",
+        Locale::En,
+    )
+    .await
+    .unwrap_err();
     assert!(matches!(refusal(&err), DomainError::Forbidden(_)), "{err:#}");
     let developer = Commenter {
         username: "dev",
         is_moderator: true,
     };
-    issue::add_comment_as(&state, &target, number, developer, "still open to us", Locale::En)
-        .await
-        .unwrap();
+    issue::add_comment_as(
+        &state,
+        &target,
+        &Viewer::public(),
+        number,
+        developer,
+        "still open to us",
+        Locale::En,
+    )
+    .await
+    .unwrap();
 
     let comments = issue::list_comments_unfiltered(&state, &target, number).await.unwrap();
     let bodies: Vec<&str> = comments.iter().map(|(_, c)| c.body.as_str()).collect();
@@ -231,31 +301,64 @@ async fn a_locked_issue_refuses_a_reporters_comment_but_takes_a_developers() {
         expected_version: None,
         is_moderator,
     };
-    let err = issue::edit_comment(&state, &target, number, id, "reporter", edit(false), Locale::En)
-        .await
-        .unwrap_err();
+    let err = issue::edit_comment(
+        &state,
+        &target,
+        &Viewer::public(),
+        issue::CommentRef { issue: number, id },
+        "reporter",
+        edit(false),
+        Locale::En,
+    )
+    .await
+    .unwrap_err();
     assert!(matches!(refusal(&err), DomainError::Forbidden(_)), "{err:#}");
     // `is_moderator` lifts the lock, never the author-only bar.
-    let err = issue::edit_comment(&state, &target, number, id, "dev", edit(true), Locale::En)
-        .await
-        .unwrap_err();
+    let err = issue::edit_comment(
+        &state,
+        &target,
+        &Viewer::public(),
+        issue::CommentRef { issue: number, id },
+        "dev",
+        edit(true),
+        Locale::En,
+    )
+    .await
+    .unwrap_err();
     assert!(matches!(refusal(&err), DomainError::Forbidden(_)), "{err:#}");
 
     let _ = issue::set_flag(
         &state,
         &target,
+        &Viewer::public(),
         number,
         flag(IssueFlag::Locked, false, true),
         Locale::En,
     )
     .await
     .unwrap();
-    let _ = issue::edit_comment(&state, &target, number, id, "reporter", edit(false), Locale::En)
-        .await
-        .unwrap();
-    issue::add_comment(&state, &target, number, "reporter", "after the unlock", Locale::En)
-        .await
-        .unwrap();
+    let _ = issue::edit_comment(
+        &state,
+        &target,
+        &Viewer::public(),
+        issue::CommentRef { issue: number, id },
+        "reporter",
+        edit(false),
+        Locale::En,
+    )
+    .await
+    .unwrap();
+    issue::add_comment(
+        &state,
+        &target,
+        &Viewer::public(),
+        number,
+        "reporter",
+        "after the unlock",
+        Locale::En,
+    )
+    .await
+    .unwrap();
 }
 
 async fn post(state: &Arc<TrackerState>, uri: &str, body: &impl serde::Serialize) -> (StatusCode, Vec<u8>) {

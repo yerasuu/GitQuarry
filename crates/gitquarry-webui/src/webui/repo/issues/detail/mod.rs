@@ -61,23 +61,29 @@ pub async fn render_issue_detail(
         return Err(tracker_unavailable(locale));
     };
     let seen_by = tracker_client::viewer(ctx, headers, target).await?;
-    let Some(issue) = tracker_client::get_issue(tracker, &target.uid, &seen_by, number).await? else {
-        return Err(AppError::not_found(anyhow::anyhow!(
+    let missing = || {
+        AppError::not_found(anyhow::anyhow!(
             "{}",
             gitquarry_i18n::shared::tracker::issue_not_found(locale, number)
-        )));
+        ))
+    };
+    let Some(issue) = tracker_client::get_issue(tracker, &target.uid, &seen_by, number).await? else {
+        return Err(missing());
     };
     let relations = tracker_client::issue_relations(tracker, &target.uid, &seen_by, number)
         .await?
         .unwrap_or_default();
     let can_manage = can_manage(ctx, headers, repo_name, &issue.author).await?;
     let can_moderate_comments = can_moderate_comments(ctx, headers, repo_name).await?;
-    let listed = tracker_client::list_issue_comments(tracker, &target.uid, &seen_by, number).await?;
+    // It can become hidden between the two reads.
+    let listed = tracker_client::list_issue_comments(tracker, &target.uid, &seen_by, number)
+        .await?
+        .ok_or_else(missing)?;
     let (comments, unreadable_comments) = (listed.items, listed.unreadable);
     // History is secondary to the page: a tracker that cannot answer it
     // must not take the comments down with it.
     let events = match tracker_client::list_issue_events(tracker, &target.uid, &seen_by, number).await {
-        Ok(events) => Some(events),
+        Ok(events) => events,
         Err(err) => {
             tracing::warn!(target: "gitquarry_webui::webui::repo::issues", repo = %repo_name, issue = number,
                 error = %without_contents(&err), "could not load the issue events");

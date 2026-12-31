@@ -1,4 +1,4 @@
-use super::{IssueNumber, etag};
+use super::{IssueNumber, etag, no_such_issue};
 use crate::api::auth::ApiPrincipal;
 use crate::api::cursor::{self, PageRequest};
 use crate::api::error::{ApiError, ErrorCode};
@@ -155,14 +155,14 @@ pub(in crate::api) async fn timeline(
         })
         .transpose()?
         .unwrap_or(0);
-    // The tracker answers an empty thread for an issue that doesn't exist.
-    gate.existing(number).await?;
     let comments = tracker_client::list_issue_comments(gate.link, repo_uid, &gate.viewer, number)
         .await
-        .map_err(|e| tracker_error(&e))?;
+        .map_err(|e| tracker_error(&e))?
+        .ok_or_else(no_such_issue)?;
     let events = tracker_client::list_issue_events(gate.link, repo_uid, &gate.viewer, number)
         .await
-        .map_err(|e| tracker_error(&e))?;
+        .map_err(|e| tracker_error(&e))?
+        .ok_or_else(no_such_issue)?;
     let partial = events.partial;
     let unreadable = comments.unreadable + events.unreadable;
     let entries = merge(comments.items, events.events, gate.reads_merge_requests);

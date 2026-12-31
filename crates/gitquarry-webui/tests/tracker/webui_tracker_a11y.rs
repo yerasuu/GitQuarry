@@ -10,6 +10,7 @@ use gitquarry_i18n::Locale;
 use gitquarry_test_support::{Session, TrackerFixture, blank_board, tracker_fixture};
 use gitquarry_tracker::domain::{board, issue, milestone};
 use gitquarry_tracker::storage::board::CardRef;
+use gitquarry_wire::tracker::Viewer;
 use std::sync::Arc;
 
 async fn manager(f: &TrackerFixture) -> (axum::Router, Session) {
@@ -39,9 +40,17 @@ async fn the_issue_page_labels_its_forms_and_keeps_its_headings_in_order() {
     let created = issue::create(&f.tracker, &f.target, "Plan", "body", "alice")
         .await
         .unwrap();
-    issue::add_comment(&f.tracker, &f.target, created.number, "alice", "hello", Locale::En)
-        .await
-        .unwrap();
+    issue::add_comment(
+        &f.tracker,
+        &f.target,
+        &Viewer::public(),
+        created.number,
+        "alice",
+        "hello",
+        Locale::En,
+    )
+    .await
+    .unwrap();
     let (app, alice) = manager(&f).await;
 
     let html = body(&app, &alice, &format!("view=issue&number={}", created.number)).await;

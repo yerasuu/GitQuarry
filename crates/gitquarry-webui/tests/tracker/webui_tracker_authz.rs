@@ -174,7 +174,7 @@ async fn closing_an_issue_you_did_not_open_is_forbidden_below_developer() {
 async fn reopening_an_issue_you_did_not_open_is_forbidden_below_developer() {
     let f = tracker_fixture(&[]).await;
     issue::create(&f.tracker, &f.target, "Bug", "b", "alice").await.unwrap();
-    let _ = issue::close(&f.tracker, &f.target, 1, "tester", Locale::En)
+    let _ = issue::close(&f.tracker, &f.target, &Viewer::public(), 1, "tester", Locale::En)
         .await
         .unwrap();
     let (app, dave) = session_as(&f, "dave", None).await;
@@ -284,6 +284,7 @@ async fn the_author_below_developer_cannot_link_an_issue_someone_else_opened() {
     let events = issue::events::list(&f.tracker, &f.target, &Viewer::public(), 2)
         .await
         .unwrap()
+        .unwrap()
         .events;
     assert!(events.is_empty());
 }
@@ -299,6 +300,7 @@ async fn a_developer_links_an_issue_someone_else_opened_and_its_timeline_names_t
     assert_eq!(theirs.blocked_by, [1]);
     let events = issue::events::list(&f.tracker, &f.target, &Viewer::public(), 2)
         .await
+        .unwrap()
         .unwrap()
         .events;
     let actors: Vec<_> = events.iter().map(|(_id, event)| event.actor.as_deref()).collect();
@@ -330,7 +332,7 @@ async fn the_author_below_developer_cannot_remove_the_link_to_someone_elses_issu
 /// An issue by alice with one comment by alice; returns the comment id.
 async fn commented(f: &TrackerFixture) -> String {
     issue::create(&f.tracker, &f.target, "Bug", "b", "alice").await.unwrap();
-    issue::add_comment(&f.tracker, &f.target, 1, "alice", "mine", Locale::En)
+    issue::add_comment(&f.tracker, &f.target, &Viewer::public(), 1, "alice", "mine", Locale::En)
         .await
         .unwrap();
     issue::list_comments_unfiltered(&f.tracker, &f.target, 1)
@@ -412,9 +414,17 @@ async fn a_moderator_of_one_repo_cannot_delete_a_comment_of_another() {
     issue::create(&f.tracker, &other_target, "Their bug", "b", "alice")
         .await
         .unwrap();
-    issue::add_comment(&f.tracker, &other_target, 1, "alice", "theirs", Locale::En)
-        .await
-        .unwrap();
+    issue::add_comment(
+        &f.tracker,
+        &other_target,
+        &Viewer::public(),
+        1,
+        "alice",
+        "theirs",
+        Locale::En,
+    )
+    .await
+    .unwrap();
     let foreign_id = issue::list_comments_unfiltered(&f.tracker, &other_target, 1)
         .await
         .unwrap()

@@ -15,7 +15,7 @@ use crate::storage::milestones::{self, MilestoneStatus};
 use anyhow::{Result, bail};
 use gitquarry_i18n::Locale;
 use gitquarry_wire::time::now_stamp;
-use gitquarry_wire::tracker::{MAX_ISSUE_ASSIGNEES, MAX_ISSUE_ESTIMATE, MAX_ISSUE_LABELS};
+use gitquarry_wire::tracker::{MAX_ISSUE_ASSIGNEES, MAX_ISSUE_ESTIMATE, MAX_ISSUE_LABELS, Viewer};
 use s3db::Cas;
 
 #[derive(Debug, Clone, Copy)]
@@ -57,13 +57,15 @@ pub enum IssueChange<'a> {
 ///
 /// # Errors
 ///
-/// [`DomainError::NotFound`] for a missing issue, [`DomainError::Invalid`]
+/// [`DomainError::NotFound`] for an issue that is missing or that
+/// `viewer` may not see, [`DomainError::Invalid`]
 /// for an unknown label, user or milestone, a closed milestone, a full label
 /// list or a kind or parent that doesn't fit the hierarchy, or a failed core or
 /// storage call. `Ok(Cas::Conflict)` means the issue changed under the write and nothing was written.
 pub async fn change(
     state: &TrackerState,
     target: &TrackerTarget,
+    viewer: &Viewer,
     number: u64,
     actor: &str,
     change: IssueChange<'_>,
@@ -114,8 +116,7 @@ pub async fn change(
         | IssueChange::SetParent(_) => None,
     };
 
-    let (issue, etag) =
-        issues::get_issue_unfiltered(state.backend.as_ref(), &state.cipher, &target.uid, number).await?;
+    let (issue, etag) = issues::get_issue(state.backend.as_ref(), &state.cipher, &target.uid, viewer, number).await?;
     let Some(mut issue) = issue else {
         bail!(DomainError::NotFound(i18n::issue_not_found(locale, number)));
     };

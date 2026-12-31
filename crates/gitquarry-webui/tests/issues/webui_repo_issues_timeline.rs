@@ -17,6 +17,7 @@ use gitquarry_test_support::{Session, Work, serve_core_tracker_api, spawn_tracke
 use gitquarry_tracker::domain::issue;
 use gitquarry_tracker::state::{TrackerState, TrackerTarget};
 use gitquarry_tracker::storage::issue_events::{self, IssueEvent, IssueEventKind};
+use gitquarry_wire::tracker::Viewer;
 use std::sync::Arc;
 
 async fn page(ctx: &Arc<AppContext>, number: u64) -> String {
@@ -107,9 +108,17 @@ async fn proxied(reply: EventsReply) -> (Arc<AppContext>, u64, tempfile::TempDir
         .await
         .unwrap()
         .number;
-    issue::add_comment(&state, &target, number, "bob", "a comment", Locale::En)
-        .await
-        .unwrap();
+    issue::add_comment(
+        &state,
+        &target,
+        &Viewer::public(),
+        number,
+        "bob",
+        "a comment",
+        Locale::En,
+    )
+    .await
+    .unwrap();
     (ctx, number, dir)
 }
 
@@ -120,16 +129,32 @@ async fn events_and_comments_interleave_in_order() {
         .await
         .unwrap()
         .number;
-    issue::add_comment(&f.tracker, &f.target, n, "bob", "first comment", Locale::En)
+    issue::add_comment(
+        &f.tracker,
+        &f.target,
+        &Viewer::public(),
+        n,
+        "bob",
+        "first comment",
+        Locale::En,
+    )
+    .await
+    .unwrap();
+    let _ = issue::close(&f.tracker, &f.target, &Viewer::public(), n, "carol", Locale::En)
         .await
         .unwrap();
-    let _ = issue::close(&f.tracker, &f.target, n, "carol", Locale::En)
-        .await
-        .unwrap();
-    issue::add_comment(&f.tracker, &f.target, n, "bob", "second comment", Locale::En)
-        .await
-        .unwrap();
-    let _ = issue::reopen(&f.tracker, &f.target, n, "dave", Locale::En)
+    issue::add_comment(
+        &f.tracker,
+        &f.target,
+        &Viewer::public(),
+        n,
+        "bob",
+        "second comment",
+        Locale::En,
+    )
+    .await
+    .unwrap();
+    let _ = issue::reopen(&f.tracker, &f.target, &Viewer::public(), n, "dave", Locale::En)
         .await
         .unwrap();
 
@@ -289,7 +314,7 @@ async fn a_thread_of_wide_tables_cannot_grow_the_page_without_bound() {
     comments.extend([bomb.as_str(); 12]);
     comments.push("the **last** comment\n<b>");
     for body in comments {
-        issue::add_comment(&f.tracker, &f.target, n, "bob", body, Locale::En)
+        issue::add_comment(&f.tracker, &f.target, &Viewer::public(), n, "bob", body, Locale::En)
             .await
             .unwrap();
     }

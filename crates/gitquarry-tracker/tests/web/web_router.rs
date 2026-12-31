@@ -11,7 +11,7 @@ use common::{test_state, test_target};
 use gitquarry_i18n::Locale;
 use gitquarry_tracker::domain::issue;
 use gitquarry_tracker::state::{TrackerState, TrackerTarget};
-use gitquarry_tracker::storage::issue_events::IssueEventKind;
+use gitquarry_tracker::storage::issue_events::{IssueEventKind, list_issue_events};
 use gitquarry_tracker::storage::issues::IssueStatus;
 use gitquarry_wire::tracker::Viewer;
 use http_body_util::BodyExt;
@@ -104,9 +104,17 @@ async fn editing_a_comment_that_is_not_yours_is_a_403() {
     let (state, _fake) = test_state(dir.path()).await;
     let target = test_target();
     let created = issue::create(&state, &target, "Bug", "b", "alice").await.unwrap();
-    issue::add_comment(&state, &target, created.number, "alice", "mine", Locale::En)
-        .await
-        .unwrap();
+    issue::add_comment(
+        &state,
+        &target,
+        &Viewer::public(),
+        created.number,
+        "alice",
+        "mine",
+        Locale::En,
+    )
+    .await
+    .unwrap();
     let (comment_id, _) = issue::list_comments_unfiltered(&state, &target, created.number)
         .await
         .unwrap()
@@ -291,6 +299,7 @@ async fn a_merge_records_who_merged_it_on_the_closing_event() {
     let listed = issue::events::list(&state, &target, &Viewer::public(), 1)
         .await
         .unwrap()
+        .unwrap()
         .events;
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].1.actor.as_deref(), Some("bob"));
@@ -406,7 +415,8 @@ async fn reference(state: &Arc<TrackerState>, uid: &str, mr_number: u64, actor: 
 
 /// Actor and merge request of every event on `number`; any other kind fails.
 async fn references(state: &TrackerState, target: &TrackerTarget, number: u64) -> Vec<(String, u64)> {
-    let listed = issue::events::list(state, target, &Viewer::public(), number)
+    // From storage, where one left on a number with no issue would show.
+    let listed = list_issue_events(&state.backend, &state.cipher, &target.uid, number)
         .await
         .unwrap()
         .events;

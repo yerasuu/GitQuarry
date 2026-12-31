@@ -6,6 +6,7 @@ use gitquarry_tracker::domain::issue::{self, IssueEdit};
 use gitquarry_tracker::domain::milestone;
 use gitquarry_tracker::state::{TrackerState, TrackerTarget};
 use gitquarry_tracker::storage::milestones;
+use gitquarry_wire::tracker::Viewer;
 use std::sync::Arc;
 
 async fn issue_in(state: &TrackerState, target: &TrackerTarget, milestone: u64) -> u64 {
@@ -13,6 +14,7 @@ async fn issue_in(state: &TrackerState, target: &TrackerTarget, milestone: u64) 
     let _ = issue::edit(
         state,
         target,
+        &Viewer::public(),
         created.number,
         IssueEdit {
             actor: "alice",
@@ -91,7 +93,7 @@ async fn recount_heals_counters_that_drifted() {
     let created = milestone::create(&state, &target, "v1.0", "", "", "").await.unwrap();
     issue_in(&state, &target, created.number).await;
     let second = issue_in(&state, &target, created.number).await;
-    let _ = issue::close(&state, &target, second, "tester", Locale::En)
+    let _ = issue::close(&state, &target, &Viewer::public(), second, "tester", Locale::En)
         .await
         .unwrap();
     assert_eq!(counts(&state, &target, created.number).await, (1, 1));

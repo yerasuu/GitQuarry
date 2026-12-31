@@ -13,6 +13,7 @@ use gitquarry_tracker::state::{TrackerState, TrackerTarget};
 use gitquarry_tracker::storage::REPOS_PREFIX;
 use gitquarry_tracker::storage::board::{BoardCard, CardRef};
 use gitquarry_tracker::storage::issues::IssueStatus;
+use gitquarry_wire::tracker::Viewer;
 use s3db::{Cas, Collection};
 
 const WORKFLOW: &[(&str, bool)] = &[("todo", false), ("doing", false), ("done", true)];
@@ -203,7 +204,9 @@ async fn moving_an_issue_card_into_a_bound_column_transitions_the_issue() {
         milestone: Some(m),
         fields: Default::default(),
     };
-    let _ = issue::edit(&state, &target, number, edit, Locale::En).await.unwrap();
+    let _ = issue::edit(&state, &target, &Viewer::public(), number, edit, Locale::En)
+        .await
+        .unwrap();
     assert_eq!(state_of(&state, &target, number).await, "todo");
 
     assert_eq!(
@@ -251,7 +254,7 @@ async fn an_issue_already_in_the_bound_state_just_moves() {
     set_workflow(&fake, WORKFLOW);
     let target = test_target();
     let number = bound_board(&state, &target).await;
-    let _ = issue::transition(&state, &target, number, "doing", "alice", Locale::En)
+    let _ = issue::transition(&state, &target, &Viewer::public(), number, "doing", "alice", Locale::En)
         .await
         .unwrap();
 
@@ -527,7 +530,7 @@ async fn adding_an_issue_already_in_the_bound_state_reports_no_transition() {
         .await
         .unwrap()
         .number;
-    let _ = issue::transition(&state, &target, other, "doing", "alice", Locale::En)
+    let _ = issue::transition(&state, &target, &Viewer::public(), other, "doing", "alice", Locale::En)
         .await
         .unwrap();
 

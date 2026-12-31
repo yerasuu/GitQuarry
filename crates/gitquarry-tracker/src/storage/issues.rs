@@ -414,6 +414,13 @@ pub struct FoundIssues {
     pub unreadable: BTreeSet<u64>,
 }
 
+impl FoundIssues {
+    /// Nothing was there, damaged or not.
+    pub fn is_empty(&self) -> bool {
+        self.issues.is_empty() && self.unreadable.is_empty()
+    }
+}
+
 /// Leaves out of `unreadable` a name that isn't a number: no page or link can
 /// lead to such a record.
 fn found(entries: Entries<IssueMeta>) -> FoundIssues {

@@ -11,6 +11,7 @@ use gitquarry_test_support::{Session, TrackerFixture, blank_board, git, tracker_
 use gitquarry_tracker::domain::issue::IssueChange;
 use gitquarry_tracker::domain::{board, issue};
 use gitquarry_tracker::storage::board::CardRef;
+use gitquarry_wire::tracker::Viewer;
 use std::sync::Arc;
 
 /// One column: issue #1 "Fix Crash" assigned to `dev`, issue #2 "Write docs"
@@ -36,7 +37,7 @@ async fn mixed_board(f: &TrackerFixture) -> (axum::Router, Session) {
         .await
         .unwrap();
     let assign = IssueChange::SetAssignee(Some("dev"));
-    let _ = issue::change(&f.tracker, &f.target, 1, "alice", assign, Locale::En)
+    let _ = issue::change(&f.tracker, &f.target, &Viewer::public(), 1, "alice", assign, Locale::En)
         .await
         .unwrap();
     let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));

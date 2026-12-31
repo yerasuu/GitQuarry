@@ -34,7 +34,7 @@ async fn link(
         blocked_by: &[],
         estimate: None,
     };
-    issue::edit_relations(state, target, number, edit, Locale::En).await
+    issue::edit_relations(state, target, &Viewer::public(), number, edit, Locale::En).await
 }
 
 async fn stored(state: &TrackerState, target: &TrackerTarget, number: u64) -> IssueMeta {
@@ -44,6 +44,7 @@ async fn stored(state: &TrackerState, target: &TrackerTarget, number: u64) -> Is
 async fn timeline(state: &TrackerState, target: &TrackerTarget, number: u64) -> Vec<(Option<String>, IssueEventKind)> {
     let listed = events::list(state, target, &Viewer::public(), number)
         .await
+        .unwrap()
         .unwrap()
         .events;
     listed
@@ -68,7 +69,7 @@ async fn lock(state: &TrackerState, target: &TrackerTarget, number: u64) {
         enabled: true,
         expected_version: None,
     };
-    let _ = issue::set_flag(state, target, number, change, Locale::En)
+    let _ = issue::set_flag(state, target, &Viewer::public(), number, change, Locale::En)
         .await
         .unwrap();
 }
