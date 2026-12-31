@@ -20,7 +20,9 @@ A token holds permissions, each on one resource at one level (`contents:read`, `
 `issues:write`, `repo:create`, ...), and names the repos it reaches, or whole namespaces of them, each \
 with a ceiling. On a repo a request acts with the lower of that ceiling and the token owner's own \
 permission, and each operation says the permission it needs of the token and of its owner. A repo the token can't read \
-answers `not_found`, never `forbidden`, so a token can't probe which repos exist. `GET /_api/v1/whoami` \
+answers `not_found`, never `forbidden`, so a token can't probe which repos exist. Nor can it probe confidential \
+issues: one it isn't shown answers as a number never filed. Being shown them takes `confidential_issues` besides \
+`issues`, at the level of the operation, and a developer's permission and ceiling for those the owner takes no part in. `GET /_api/v1/whoami` \
 says what the token holds, and lists its repos and what it may do on each.
 
 `profile` and `tokens` are about the owner's own account and tokens, `groups:read` about the groups they are in, and \

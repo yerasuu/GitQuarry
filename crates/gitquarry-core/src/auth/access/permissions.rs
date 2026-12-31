@@ -272,7 +272,8 @@ pub(crate) async fn permission_by_config(
 /// nothing for being one. Goes by the uid and not by the repo's name, which may
 /// have passed to another repo since the page resolved it.
 ///
-/// Never for a token, which also needs a permission of its own.
+/// Never as it is for a token, which also needs a permission of its own and is
+/// held to its ceiling on the repo.
 ///
 /// # Errors
 ///

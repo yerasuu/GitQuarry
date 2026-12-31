@@ -1212,7 +1212,7 @@ async fn issues_are_related_and_unrelated_by_a_developer() {
     assert_eq!(missing.status, StatusCode::NOT_FOUND, "{}", missing.body);
 }
 
-/// A token has no permission of its own to see what is confidential, so not
+/// A token without the permission to see what is confidential: not
 /// even its owner's uid goes along: tracker would show it what it shows them.
 #[tokio::test]
 async fn a_token_asks_the_tracker_only_for_what_is_public() {

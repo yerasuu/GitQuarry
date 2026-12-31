@@ -39,6 +39,8 @@ includes `read`:
     merge:write                                merge
     releases:read, releases:write              download; publish and delete
     issues:read, issues:write                  issues, board and milestones
+    confidential_issues:read,                  with issues: the confidential ones too;
+      confidential_issues:write                  change them
     fork:write                                 fork
     settings:write                             description, visibility, archived
     rules:write                                default branch, protections, reviewers, topics
@@ -90,9 +92,10 @@ Where it holds them is still to be said:
   release   publish releases
 
 A token lives 90 days unless told otherwise, or 30 with settings:write,
-repo:create, groups:write or an admin_* one, and never longer than `[api]`
-allows: max_token_lifetime_days (365), max_sensitive_token_lifetime_days (90)
-with the first three, and max_admin_token_lifetime_days (30) with admin_*.
+repo:create, groups:write, confidential_issues or an admin_* one, and never
+longer than `[api]` allows: max_token_lifetime_days (365),
+max_sensitive_token_lifetime_days (90) with the first four, and
+max_admin_token_lifetime_days (30) with admin_*.
 --no-expiry needs the first set to 0, and none of those permissions.
 
 An account has at most 100 tokens: `create` is refused until one is revoked. An

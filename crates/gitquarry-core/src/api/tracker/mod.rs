@@ -21,6 +21,9 @@
 //! answer would say whether it exists. What people wrote in a title, body, comment or note is
 //! answered as written.
 //!
+//! A confidential issue is left out by the tracker for whoever may not see it,
+//! which for a token [`token_viewer`] decides.
+//!
 //! What tracker answers is mapped by [`tracker_error`]: its refusals keep
 //! their meaning (`invalid_parameter`, `not_found`, `forbidden`,
 //! `edit_conflict`), and everything else about the call, tracker's own
@@ -55,7 +58,9 @@ use super::merges;
 use super::repos::{RepoUid, Target, repo};
 use super::resource::{self, Operation};
 use crate::app::{AppContext, TrackerLink};
+use crate::auth::access;
 use crate::auth::entities::Permission;
+use crate::auth::token_permissions::{Level, Subject};
 use crate::storage::uid::Uid;
 use crate::tracker_client::{self, TrackerRefusal};
 use axum::Json;
@@ -141,12 +146,41 @@ pub(in crate::api) async fn link_for<'a>(
     ctx.tracker.as_ref().ok_or_else(unavailable)
 }
 
-/// Whom the tracker answers for when a token asks: never its owner, or a token
-/// would read the confidential issues that they take part in without anybody
-/// having granted it any. Until a token can be granted them (#1481) it sees what
-/// is public.
-pub(in crate::api) fn token_viewer() -> Viewer {
-    Viewer::public()
+/// Whom the tracker answers for when a token asks to do `op` on the repo `uid`.
+///
+/// Without both `issues` and `confidential_issues` at the level of `op` it is
+/// nobody, the token's owner neither: it would otherwise read the confidential
+/// issues they take part in without anybody having granted it any. So a token that
+/// only reads them finds none to write to. With both it is the owner, shown every
+/// one only while the token's ceiling on the repo is `Developer` too.
+///
+/// # Errors
+///
+/// `internal` on storage failures.
+pub(in crate::api) async fn token_viewer(
+    ctx: &AppContext,
+    principal: &ApiPrincipal,
+    uid: &Uid,
+    op: Operation,
+) -> Result<Viewer, ApiError> {
+    let level = match op {
+        Operation::Read => Level::Read,
+        Operation::Write | Operation::Admin => Level::Write,
+    };
+    if !principal.may(Subject::Issues, level) || !principal.may(Subject::ConfidentialIssues, level) {
+        return Ok(Viewer::public());
+    }
+    let (backend, user) = (ctx.backend(), principal.user());
+    let ceiling = access::token_ceiling(backend.as_ref(), &ctx.cipher, principal.token(), uid)
+        .await
+        .map_err(|e| ApiError::internal(&e))?;
+    match ceiling {
+        None => Ok(Viewer::public()),
+        Some(ceiling) if ceiling < Permission::Developer => Ok(Viewer::account(user.uid.clone(), false)),
+        Some(_) => access::session_viewer(backend.as_ref(), &ctx.cipher, user, uid)
+            .await
+            .map_err(|e| ApiError::internal(&e)),
+    }
 }
 
 /// A repo whose tracker the request may use, and how to reach it.
@@ -183,10 +217,11 @@ impl<'a> Gate<'a> {
         let (target, permission) = repo(ctx, principal, Area::Tracker, uid, op).await?;
         let link = ctx.tracker.as_ref().ok_or_else(unavailable)?;
         let reads_merge_requests = merges::may_read(ctx, principal, &target.resolved.uid).await?;
+        let viewer = token_viewer(ctx, principal, &target.resolved.uid, op).await?;
         Ok(Gate {
             link,
             target,
-            viewer: token_viewer(),
+            viewer,
             permission,
             reads_merge_requests,
         })
