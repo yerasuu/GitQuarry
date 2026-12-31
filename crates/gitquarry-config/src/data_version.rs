@@ -4,7 +4,7 @@
 //! open the same bucket and don't link core.
 
 use anyhow::{Context, Result};
-use s3db::{Backend, Cipher, Singleton};
+use s3db::{Backend, Cipher, Singleton, get_json_uncached};
 use serde::Deserialize;
 
 /// The data revision this release produces and the highest reader floor it
@@ -12,6 +12,13 @@ use serde::Deserialize;
 /// `gitquarry_core::migrations::MIGRATIONS`, never on its own, and add the
 /// release to the table in that module's docs.
 pub const CURRENT_DATA_VERSION: u32 = 5;
+
+/// The floor a bucket needs before it holds a confidential issue: 0.8.0 would
+/// show it to anyone and drop the mark when rewriting it. Core has
+/// to raise it (`gitquarry_core::migrations::raise_reader_floor`) before it asks
+/// `gitquarry-tracker` for one, which refuses to store it otherwise.
+pub const CONFIDENTIAL_READER_FLOOR: u32 = 5;
+const _: () = assert!(CONFIDENTIAL_READER_FLOOR <= CURRENT_DATA_VERSION);
 
 /// Deliberately not `.schema.json`, which is `s3db::migrate`'s own
 /// per-collection bookkeeping key — this is the bucket-wide counter, and two
@@ -89,4 +96,18 @@ pub async fn open_module_cipher(backend: &dyn Backend, passphrase: &str) -> Resu
         .context("reading the bucket's data version")?;
     ReaderFloorError::check(floor.min_reader)?;
     Ok(cipher)
+}
+
+/// The lowest data revision that can open `backend`, as the bucket has it now:
+/// another process may have raised it since it was last read. It never goes
+/// down, so one that is high enough stays so.
+///
+/// # Errors
+///
+/// The bucket failed, or its data version can't be decoded.
+pub async fn reader_floor(backend: &dyn Backend, cipher: &Cipher) -> Result<u32> {
+    let (floor, _etag) = get_json_uncached::<Floor>(backend, DATA_VERSION_KEY, cipher)
+        .await
+        .context("reading the bucket's data version")?;
+    Ok(floor.min_reader)
 }

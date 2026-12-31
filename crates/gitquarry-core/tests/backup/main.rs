@@ -1,6 +1,7 @@
 //! Backup, prune and restore.
 
 mod backup_concurrent_writes;
+mod backup_confidential_issues;
 mod backup_dest;
 mod backup_instance_credentials;
 mod backup_inventory;

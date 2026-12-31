@@ -64,9 +64,9 @@
 //! from a name that something else has taken at the source, which would come
 //! back once the name is free ([`super::replica_remains`]).
 
-use crate::auth::access;
 use crate::backup::authenticate;
 use crate::backup::deletion;
+use crate::backup::floored::Floored;
 use crate::backup::heads::{self, Broken, Copied, Destination};
 use crate::backup::inventory::{self, Class, Selection};
 use crate::backup::pager::{self, KeyPages};
@@ -386,8 +386,8 @@ async fn copy_object(
             return Err(floor_rose(at_source.min_reader));
         }
     }
-    if access::is_token_key(&work.key) {
-        return copy_token(src, cipher, dest, work, ceiling).await;
+    if let Some(record) = Floored::at(&work.key) {
+        return copy_floored(src, cipher, dest, work, record, ceiling).await;
     }
     // The small path reads the destination's copy too, which stays big when the
     // source's is a pack that got truncated.
@@ -404,24 +404,25 @@ fn floor_rose(floor: u32) -> anyhow::Error {
     )
 }
 
-/// An access token, whatever its size: the first one made or edited in the form
-/// that raises the source's floor may be stored after the run copied that floor.
-async fn copy_token(
+/// A `record` that may need a floor, whatever its size: the first one that raises
+/// the source's may be stored after the run copied that floor.
+async fn copy_floored(
     src: &dyn Backend,
     cipher: &Cipher,
     dest: &dyn Backend,
     work: &Work,
+    record: Floored,
     ceiling: u32,
 ) -> Result<Copied> {
     let (bytes, etag) = src.get(&work.key).await.context("reading the source object")?;
     if etag.is_none() {
         return Ok(Copied::Vanished);
     }
-    if access::is_sealed_in_new_form(cipher, &work.key, &bytes)? {
-        if migrations::TOKEN_READER_FLOOR > ceiling {
-            return Err(floor_rose(migrations::TOKEN_READER_FLOOR));
+    if let Some(floor) = record.needs(cipher, &work.key, &bytes)? {
+        if floor > ceiling {
+            return Err(floor_rose(floor));
         }
-        migrations::raise_reader_floor(dest, cipher, migrations::TOKEN_READER_FLOOR)
+        migrations::raise_reader_floor(dest, cipher, floor)
             .await
             .context("raising the replica's reader floor")?;
     }

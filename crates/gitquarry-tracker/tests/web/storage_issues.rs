@@ -36,6 +36,8 @@ fn sample(number: u64) -> IssueMeta {
         close_reason: None,
         locked: false,
         pinned: false,
+        confidential: false,
+        readers: Vec::new(),
     }
 }
 

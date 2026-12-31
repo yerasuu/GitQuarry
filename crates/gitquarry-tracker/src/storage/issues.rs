@@ -16,8 +16,9 @@
 use crate::storage::scan::{Entries, Undecodable, read_entries};
 use crate::storage::thread::{Thread, append_to_thread, list_thread};
 use crate::storage::{CREATE_ATTEMPTS, READ_CONCURRENCY, REPOS_PREFIX, highest_number};
-use anyhow::{Result, bail};
+use anyhow::{Result, bail, ensure};
 use futures::stream::{self, StreamExt, TryStreamExt};
+use gitquarry_config::CONFIDENTIAL_READER_FLOOR;
 use gitquarry_wire::tracker::{CLOSED_STATE_ID, OPEN_STATE_ID, Viewer, WorkflowState};
 use gitquarry_wire::{PartialListing, Uid};
 use s3db::Collection;
@@ -164,18 +165,24 @@ pub struct IssueMeta {
     /// as [`Self::locked`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pinned: bool,
+    /// Kept from everyone but `Developer` and above on the repo and
+    /// [`Self::readers`]. A tracker built before this field would show the
+    /// issue to anyone and drop the mark when rewriting it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub confidential: bool,
+    /// The accounts of [`Self::author`] and [`Self::assignees`] while
+    /// [`Self::confidential`], and what decides instead of those names: a name
+    /// passes to whoever takes it after its account is deleted. One of them
+    /// whose account can't be told is left out. Means nothing on a public issue.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub readers: Vec<Uid>,
 }
 
 impl IssueMeta {
     /// Whether an answer to `viewer` may say anything of the issue, that it
     /// exists included. Every other check of who sees an issue calls this one.
     pub fn visible_to(&self, viewer: &Viewer) -> bool {
-        self.is_public() || viewer.sees_confidential()
-    }
-
-    /// TODO: every issue is, until one can be marked confidential (#1481).
-    fn is_public(&self) -> bool {
-        true
+        !self.confidential || viewer.sees_confidential() || viewer.uid().is_some_and(|uid| self.readers.contains(uid))
     }
 
     /// The issue's workflow state id. An issue stored before workflow states
@@ -327,6 +334,12 @@ pub async fn get_issue_unfiltered(
 
 /// Compare-and-swap write, keyed by `issue.number` — same
 /// create-or-edit dual role as `pull_requests::put_pull_request`.
+///
+/// # Errors
+///
+/// The bucket failed, or `issue` is confidential and a release that would show
+/// it to anyone can still open the bucket. Nothing was written in the latter
+/// case.
 pub async fn put_issue(
     backend: &dyn Backend,
     cipher: &Cipher,
@@ -334,6 +347,14 @@ pub async fn put_issue(
     issue: &IssueMeta,
     expected_etag: Option<&str>,
 ) -> Result<Cas> {
+    if issue.confidential {
+        let floor = gitquarry_config::reader_floor(backend, cipher).await?;
+        ensure!(
+            floor >= CONFIDENTIAL_READER_FLOOR,
+            "refusing to store a confidential issue: the bucket's reader floor is {floor} and has to be \
+             {CONFIDENTIAL_READER_FLOOR} first"
+        );
+    }
     issues_collection(uid)
         .put(backend, cipher, &issue.number.to_string(), issue, expected_etag)
         .await

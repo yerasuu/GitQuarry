@@ -4,6 +4,7 @@
 mod common;
 #[path = "../counting/mod.rs"]
 mod counting;
+mod storage_confidential;
 mod storage_issues;
 mod storage_listing;
 mod storage_milestones;
