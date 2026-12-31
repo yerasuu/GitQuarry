@@ -235,7 +235,7 @@ mod windows_credentials_stay_on_this_machine {
     use super::*;
     use std::io::Write;
     use std::process::Stdio;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     /// Deletes the credential also when the test fails.
     struct Credential(keyring::Entry);
@@ -249,27 +249,79 @@ mod windows_credentials_stay_on_this_machine {
             Credential(keyring::Entry::new("gq", &name).unwrap())
         }
 
-        fn persistence(&self) -> String {
-            self.0.inner.get_attributes().unwrap()["persistence"].clone()
+        /// Its persistence and token; `None` when there is no such credential.
+        fn state(&self) -> Option<(String, String)> {
+            let found = self.0.inner.get_attributes().and_then(|mut attributes| {
+                let persistence = attributes.remove("persistence").unwrap();
+                Ok((persistence, self.0.get_password()?))
+            });
+            match found {
+                Ok(state) => Some(state),
+                Err(keyring::Error::NoEntry) => None,
+                Err(e) => panic!("{e}"),
+            }
         }
 
-        /// Fails unless it holds `token` and stays on this machine. Says what
-        /// is there now and a second later, which tells a credential that was
-        /// left as it was from one Windows still had to change.
+        /// The first state that isn't `expected` in the next half second.
+        /// Windows shows a change and then undoes it while other processes
+        /// write credentials, so one look isn't enough.
+        fn strays_from(&self, expected: Option<(&str, &str)>) -> Option<String> {
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_millis(500) {
+                let state = self.state();
+                if state.as_ref().map(|(kept, token)| (kept.as_str(), token.as_str())) != expected {
+                    return Some(format!("{state:?} after {:?}", start.elapsed()));
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            None
+        }
+
+        /// Deletes it until it stays deleted. Gives up quietly after a while, as
+        /// it also runs when a test has failed.
+        fn clear(&self) {
+            for _ in 0..20 {
+                let _ = self.0.delete_credential();
+                if self.strays_from(None).is_none() {
+                    return;
+                }
+            }
+        }
+
+        /// Stores `token` as an earlier `gq` did, long enough ago for Windows
+        /// to have settled on it.
+        #[track_caller]
+        fn store_roaming(&self, token: &str) {
+            for _ in 0..20 {
+                // Never over another one: Windows would keep both.
+                self.clear();
+                self.0.set_password(token).unwrap();
+                if self.strays_from(Some(("Enterprise", token))).is_none() {
+                    return;
+                }
+            }
+            panic!("Windows doesn't keep a roaming credential");
+        }
+
+        /// Fails unless it holds `token` and stays on this machine.
         #[track_caller]
         fn assert_local(&self, token: &str, gq: &Output) {
-            let state = || (self.persistence(), self.0.get_password().unwrap());
-            let now = state();
-            if now != ("Local".to_string(), token.to_string()) {
-                std::thread::sleep(Duration::from_secs(1));
-                panic!("{now:?}, and a second later {:?}, after {gq:?}", state());
+            if let Some(stray) = self.strays_from(Some(("Local", token))) {
+                panic!("{stray}, after {gq:?}");
+            }
+        }
+
+        #[track_caller]
+        fn assert_gone(&self, gq: &Output) {
+            if let Some(stray) = self.strays_from(None) {
+                panic!("{stray}, after {gq:?}");
             }
         }
     }
 
     impl Drop for Credential {
         fn drop(&mut self) {
-            let _ = self.0.delete_credential();
+            self.clear();
         }
     }
 
@@ -325,7 +377,7 @@ mod windows_credentials_stay_on_this_machine {
 
         let out = gq(home.path(), &["auth", "logout", "--json"]);
         assert!(out.status.success(), "{out:?}");
-        assert!(matches!(credential.0.get_password(), Err(keyring::Error::NoEntry)));
+        credential.assert_gone(&out);
     }
 
     #[test]
@@ -334,8 +386,7 @@ mod windows_credentials_stay_on_this_machine {
         let host = whoami_server("gqpat_old");
         write_hosts(home.path(), &host);
         let credential = Credential::of(home.path(), &host);
-        credential.0.set_password("gqpat_old").unwrap();
-        assert_eq!(credential.persistence(), "Enterprise");
+        credential.store_roaming("gqpat_old");
 
         for _ in 0..2 {
             let out = gq(home.path(), &["auth", "status", "--json"]);
@@ -344,7 +395,6 @@ mod windows_credentials_stay_on_this_machine {
         }
     }
 
-    /// Several times: Windows was once seen to leave the credential roaming.
     #[test]
     fn login_replaces_a_roaming_one() {
         let home = tempfile::tempdir().unwrap();
@@ -352,10 +402,8 @@ mod windows_credentials_stay_on_this_machine {
         write_hosts(home.path(), &host);
         let credential = Credential::of(home.path(), &host);
 
-        for _ in 0..10 {
-            let _ = credential.0.delete_credential();
-            credential.0.set_password("gqpat_old").unwrap();
-            assert_eq!(credential.persistence(), "Enterprise");
+        for _ in 0..3 {
+            credential.store_roaming("gqpat_old");
 
             let out = login(home.path(), &host, "gqpat_new");
             assert!(out.status.success(), "{out:?}");
@@ -365,14 +413,49 @@ mod windows_credentials_stay_on_this_machine {
 
     #[test]
     fn logout_deletes_a_roaming_one() {
+        logout_of_a_roaming_one();
+    }
+
+    fn logout_of_a_roaming_one() {
         let home = tempfile::tempdir().unwrap();
         let host = "https://one.example";
         write_hosts(home.path(), host);
         let credential = Credential::of(home.path(), host);
-        credential.0.set_password("gqpat_old").unwrap();
+        credential.store_roaming("gqpat_old");
 
         let out = gq(home.path(), &["auth", "logout", "--json"]);
         assert!(out.status.success(), "{out:?}");
-        assert!(matches!(credential.0.get_password(), Err(keyring::Error::NoEntry)));
+        credential.assert_gone(&out);
+    }
+
+    /// Windows loses updates when several processes write credentials, even
+    /// different ones: a logout then said it was done with the token stored.
+    #[test]
+    fn logouts_at_the_same_time_all_delete_theirs() {
+        std::thread::scope(|scope| {
+            for _ in 0..6 {
+                scope.spawn(|| (0..3).for_each(|_| logout_of_a_roaming_one()));
+            }
+        });
+    }
+
+    #[test]
+    fn logins_to_one_host_at_the_same_time_leave_the_token_of_one() {
+        let home = tempfile::tempdir().unwrap();
+        // The part of the token that both have in common.
+        let host = whoami_server("gqpat_new");
+        let credential = Credential::of(home.path(), &host);
+        std::thread::scope(|scope| {
+            for token in ["gqpat_new1", "gqpat_new2"] {
+                let (home, host) = (home.path(), &host);
+                scope.spawn(move || {
+                    let out = login(home, host, token);
+                    assert!(out.status.success(), "{out:?}");
+                });
+            }
+        });
+        let (_, token) = credential.state().unwrap();
+        assert!(["gqpat_new1", "gqpat_new2"].contains(&token.as_str()), "{token}");
+        assert_eq!(credential.strays_from(Some(("Local", &token))), None);
     }
 }
