@@ -20,7 +20,7 @@ async fn board(f: &TrackerFixture) -> String {
 async fn a_new_board_shows_the_starting_columns() {
     let f = tracker_fixture(&[]).await;
     let html = board(&f).await;
-    for name in ["To do", "In progress", "In review", "Done"] {
+    for name in ["To do", "In progress", "To review", "Done"] {
         assert!(html.contains(name), "{name}: {html}");
     }
     assert!(html.contains(r#"data-column-index="3""#), "{html}");

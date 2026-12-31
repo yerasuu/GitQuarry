@@ -796,7 +796,7 @@ audited as `milestone.create`, `milestone.edit`, `milestone.close` and
 
 The board is one answer, not pages: at most 16 columns and 200 cards, whose
 notes hold at most 240 KiB in all. A board never changed has four columns,
-"To do", "In progress", "In review" (bound to the workflow state `open`) and
+"To do", "In progress", "To review" (bound to the workflow state `open`) and
 "Done" (bound to `closed`). `{column}` is a column's `index` from the read. Every card write answers the board as it is after it, since that is
 where the new card's `id` is; an issue or merge request may be on the
 board once, a note any number of times. The board has no `ETag`: the

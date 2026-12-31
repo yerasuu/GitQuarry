@@ -371,7 +371,7 @@ pub(super) fn tracker_routes() -> Vec<Route> {
                     .doc(
                         "View the board",
                         "The columns in order, each with its cards in order; a board never changed has To do, In \
-                     progress, In review and Done. The board is bounded (16 columns, 200 cards), so it is one \
+                     progress, To review and Done. The board is bounded (16 columns, 200 cards), so it is one \
                      answer, not pages.",
                     )
                     .needs(read),

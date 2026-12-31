@@ -534,7 +534,7 @@ async fn the_columns_are_added_changed_moved_and_removed() {
     assert_ok(&w.patch(&bob, "board/columns/1", &json!({ "position": 99 })).await);
     assert_eq!(
         w.columns().await,
-        ["To do", "In progress", "In review", "Done", "Stuck"]
+        ["To do", "In progress", "To review", "Done", "Stuck"]
     );
 
     // The same again, or nothing at all, is no change.
@@ -546,7 +546,7 @@ async fn the_columns_are_added_changed_moved_and_removed() {
     assert_ok(&w.delete(&bob, "board/columns/0?dry_run=true").await);
     assert_eq!(w.columns().await.len(), 5);
     assert_ok(&w.delete(&bob, "board/columns/0").await);
-    assert_eq!(w.columns().await, ["In progress", "In review", "Done", "Stuck"]);
+    assert_eq!(w.columns().await, ["In progress", "To review", "Done", "Stuck"]);
     assert_trail(
         &w.trail().await,
         &[
@@ -792,7 +792,7 @@ async fn if_match_and_the_idempotency_key_hold_a_change_to_what_was_seen() {
     for _ in 0..2 {
         let page = call(&w.ctx, Method::DELETE, &column, &mia, &Value::Null, &headers).await;
         assert_ok(&page);
-        assert_eq!(w.columns().await, ["In progress", "In review", "Done"]);
+        assert_eq!(w.columns().await, ["In progress", "To review", "Done"]);
     }
     for (method, uri, body) in [
         (Method::DELETE, &column, Value::Null),
@@ -802,7 +802,7 @@ async fn if_match_and_the_idempotency_key_hold_a_change_to_what_was_seen() {
         let page = call(&w.ctx, method, uri, &mia, &body, &headers[..1]).await;
         assert_error(&page, StatusCode::PRECONDITION_FAILED, "precondition_failed", uri);
     }
-    assert_eq!(w.columns().await, ["In progress", "In review", "Done"]);
+    assert_eq!(w.columns().await, ["In progress", "To review", "Done"]);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -937,7 +937,7 @@ async fn a_change_to_the_columns_that_lands_first_wins() {
     let body = json!({ "name": "x" });
     let page = w.patch_losing(&token, &mia, "board/columns/0", &body, first).await;
     assert_error(&page, StatusCode::CONFLICT, "edit_conflict", "columns");
-    assert_eq!(w.columns().await, ["In progress", "In review", "Done"]);
+    assert_eq!(w.columns().await, ["In progress", "To review", "Done"]);
 }
 
 /// Somebody else's repo answers as one that never was, for the same reads.

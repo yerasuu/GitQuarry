@@ -85,7 +85,7 @@ fn starting_board() -> Board {
         columns: vec![
             column("To do", OPEN_STATE_ID),
             column("In progress", OPEN_STATE_ID),
-            column("In review", OPEN_STATE_ID),
+            column("To review", OPEN_STATE_ID),
             column("Done", CLOSED_STATE_ID),
         ],
         next_card_id: 0,
@@ -97,7 +97,7 @@ fn board_collection(uid: &Uid) -> Collection {
 }
 
 /// A repo whose board was never stored has four starting columns, "To do",
-/// "In progress", "In review" and "Done", and no etag: nothing is written
+/// "In progress", "To review" and "Done", and no etag: nothing is written
 /// until the first change. A stored board is returned as it is, even with no
 /// columns.
 ///

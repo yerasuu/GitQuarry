@@ -22,7 +22,7 @@ async fn a_new_board_has_four_bound_columns_and_is_not_stored() {
         [
             ("To do", Some("open")),
             ("In progress", Some("open")),
-            ("In review", Some("open")),
+            ("To review", Some("open")),
             ("Done", Some("closed")),
         ]
     );
@@ -43,7 +43,7 @@ async fn the_first_change_stores_the_starting_columns() {
     assert_eq!(add_column(&state, &target, "shipped").await.unwrap(), Cas::Ok);
     let (board, etag) = get(&state, &target).await.unwrap();
     let names: Vec<_> = board.columns.iter().map(|c| c.name.as_str()).collect();
-    assert_eq!(names, ["To do", "In progress", "In review", "Done", "shipped"]);
+    assert_eq!(names, ["To do", "In progress", "To review", "Done", "shipped"]);
     assert!(etag.is_some());
 }
 

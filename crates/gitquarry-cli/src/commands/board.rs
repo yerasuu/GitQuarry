@@ -96,7 +96,7 @@ Example:
     },
     /// Add a column after the last one (needs tracker_settings:write)
     #[command(
-        after_help = "Example:\n  gq board add-column -R team/api --name \"In review\" --state review --wip-limit 3"
+        after_help = "Example:\n  gq board add-column -R team/api --name \"To review\" --state review --wip-limit 3"
     )]
     AddColumn {
         #[command(flatten)]

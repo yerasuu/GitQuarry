@@ -447,7 +447,7 @@ async fn the_board_takes_cards_moves_them_and_lets_them_go() {
         .iter()
         .map(|column| column["name"].clone())
         .collect();
-    assert_eq!(names, ["To do", "In progress", "In review", "Done"]);
+    assert_eq!(names, ["To do", "In progress", "To review", "Done"]);
     fx.columns(&["Todo", "Doing"]).await;
     let issue = fx.file(&dave, "bug").await;
 

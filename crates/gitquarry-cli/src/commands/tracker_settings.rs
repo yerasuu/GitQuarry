@@ -51,7 +51,7 @@ An id is what the issues hold; a name is free to change. What some issue has isn
 
 Examples:
   gq tracker-settings edit -R team/api --label bug:#d73a4a --label docs:#0075ca
-  gq tracker-settings edit -R team/api --state \"open | Open\" --state \"review | In review\" --state \"closed | Closed | terminal\"
+  gq tracker-settings edit -R team/api --state \"open | Open\" --state \"review | To review\" --state \"closed | Closed | terminal\"
   gq tracker-settings edit -R team/api --kind \"epic | Epic | 1\" --kind \"task | Task | 2\" --dry-run
   gq tracker-settings edit -R team/api --priority \"\"")]
     Edit(EditArgs),
