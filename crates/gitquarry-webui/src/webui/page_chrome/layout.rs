@@ -95,6 +95,7 @@ pub(crate) const STYLE: &str = concat!(
     include_str!("../style/issue-sidebar.css"),
     include_str!("../style/issue-list.css"),
     include_str!("../style/board.css"),
+    include_str!("../style/task-dialog.css"),
     // `highlight.js`'s vendored theme — real selectors, not custom
     // properties, so unlike `light.css`/`dark.css` above each file governs
     // its own light/dark guarding internally (see `hljs-light.css`/

@@ -255,11 +255,25 @@ impl AppError {
     /// call of this; the client gets a fixed sentence. A 503 is
     /// only ever built by [`Self::service_unavailable`], never by that conversion.
     fn client_message(&self, locale: gitquarry_i18n::Locale) -> String {
-        if self.status.is_server_error() && self.status != StatusCode::SERVICE_UNAVAILABLE {
+        if self.hides_cause() {
             gitquarry_i18n::shared::internal_error(locale)
         } else {
             format!("error: {}", without_contents(&self.error))
         }
+    }
+
+    /// [`Self::client_message`] as a clause of a sentence of the caller's own:
+    /// the same text, held to the same rule, without the leading label.
+    pub(crate) fn client_reason(&self, locale: gitquarry_i18n::Locale) -> String {
+        if self.hides_cause() {
+            gitquarry_i18n::shared::internal_error(locale)
+        } else {
+            without_contents(&self.error).to_string()
+        }
+    }
+
+    fn hides_cause(&self) -> bool {
+        self.status.is_server_error() && self.status != StatusCode::SERVICE_UNAVAILABLE
     }
 }
 

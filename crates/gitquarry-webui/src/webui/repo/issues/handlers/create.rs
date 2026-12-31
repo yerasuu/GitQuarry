@@ -5,6 +5,7 @@ use super::relations::parse_issue_number;
 use super::{require_manage_permission, resolve_target, tracker_unavailable};
 use crate::auth::web::login;
 use crate::validate;
+use crate::webui::repo::board::{place_card, require_column};
 use crate::webui::repo::issues::{NewIssueDraft, NewIssuePage, open_milestones, render_new_issue_form};
 use crate::webui::{
     AppError, State_, effective_locale, flash, layout_for_viewer, repo_link, require_csrf, require_login,
@@ -12,13 +13,14 @@ use crate::webui::{
 };
 use axum::extract::State;
 use axum::http::HeaderMap;
-use axum::response::{Html, IntoResponse, Redirect, Response};
+use axum::response::{Html, IntoResponse, Json, Redirect, Response};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::auth::entities::User;
 use gitquarry_core::validate::normalize_newlines;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::issues as t;
-use gitquarry_wire::tracker::CreateIssueRequest;
+use gitquarry_wire::tracker::{CardRefDto, CreateIssueRequest};
+use gitquarry_wire::without_contents;
 
 /// Read by hand from the raw body: the label boxes send one `label` each,
 /// which axum's `Form` can't collect into a `Vec`.
@@ -40,6 +42,13 @@ struct NewIssueForm {
     parent: String,
     /// "Create and add another" was the button pressed.
     another: bool,
+    /// The board column to file into, and its name when the form was opened.
+    column: String,
+    column_name: String,
+    /// Sent by `task-dialog.js`, which takes the outcome as JSON.
+    dialog: bool,
+    /// "Open full editor": show the new-issue page holding this, file nothing.
+    editor: bool,
     csrf: String,
 }
 
@@ -61,6 +70,10 @@ impl NewIssueForm {
                 "estimate" => form.estimate = value,
                 "parent" => form.parent = value,
                 "another" => form.another = true,
+                "column" => form.column = value,
+                "column_name" => form.column_name = value,
+                "dialog" => form.dialog = true,
+                "editor" => form.editor = true,
                 "csrf" => form.csrf = value,
                 _ => {}
             }
@@ -80,7 +93,22 @@ impl NewIssueForm {
             milestone: self.milestone.trim().parse().ok(),
             estimate: &self.estimate,
             parent: &self.parent,
+            column: self
+                .column_index()
+                .ok()
+                .flatten()
+                .map(|index| (index, self.column_name.as_str())),
         }
+    }
+
+    fn column_index(&self) -> Result<Option<usize>, AppError> {
+        Some(self.column.as_str())
+            .filter(|raw| !raw.is_empty())
+            .map(|raw| {
+                raw.parse()
+                    .map_err(|_| AppError::bad_request(anyhow::anyhow!("invalid column {raw:?}")))
+            })
+            .transpose()
     }
 
     /// The request the form asks for, checked for shape only; the repo's own
@@ -130,7 +158,8 @@ impl NewIssueForm {
 
 /// Anyone who can see the repo may file an issue and, as its author, set any
 /// of its fields; filing it under a parent also needs the right to edit that
-/// one, as the subtask forms do.
+/// one, as the subtask forms do, and filing it into a board column the right to
+/// edit the board.
 pub(crate) async fn handler_create_post(
     State(ctx): State_,
     headers: HeaderMap,
@@ -147,26 +176,57 @@ pub(crate) async fn handler_create_post(
     let Some(tracker) = &ctx.tracker else {
         return Err(tracker_unavailable(locale));
     };
+    let viewer = Viewer {
+        ctx: &ctx,
+        headers: &headers,
+        resolved: &resolved,
+        name: &name,
+        locale,
+    };
 
-    let request = match form.request(&me.username, locale) {
-        Ok(request) => check_parent(&ctx, &me, &resolved, &name, request.parent, locale)
+    let column = match form.column_index() {
+        Ok(Some(index)) => require_column(&ctx, &resolved, &name, &me, index, Some(&form.column_name), locale)
             .await
-            .map(|()| request),
+            .map(|column| Some((index, column))),
+        other => other.map(|_| None),
+    };
+    if form.editor {
+        // A column that can no longer be filed into is dropped with its reason,
+        // so that the text still reaches the editor.
+        return match column {
+            Ok(_) => viewer.form_page(form.draft(), None).await,
+            Err(e) if e.is_bad_request() || e.is_not_found() => {
+                let draft = NewIssueDraft {
+                    column: None,
+                    ..form.draft()
+                };
+                viewer.form_page(draft, Some(&e.cause().to_string())).await
+            }
+            Err(e) => Err(e),
+        };
+    }
+
+    let checked = match column.and_then(|column| Ok((column, form.request(&me.username, locale)?))) {
+        Ok((column, request)) => check_parent(&ctx, &me, &resolved, &name, request.parent, locale)
+            .await
+            .map(|()| (column, request)),
         Err(e) => Err(e),
     };
-    let request = match request {
-        Ok(request) => request,
-        // What was typed stays on screen; a refusal to touch the parent doesn't.
+    let (column, request) = match checked {
+        Ok(checked) => checked,
+        // What was typed stays on screen; a refusal to touch the parent or the
+        // board doesn't.
         Err(e) if e.is_bad_request() || e.is_not_found() => {
-            let reason = e.cause().to_string();
-            return refused_page(&ctx, &headers, &resolved, &name, &form, &reason, locale).await;
+            return viewer.refused(&form, &e.cause().to_string()).await;
         }
         Err(e) => return Err(e),
     };
     let issue = match tracker_client::create_issue(tracker, &resolved.uid, &request).await {
         Ok(issue) => issue,
         Err(e) if !e.is::<tracker_client::TrackerRefusal>() => return Err(AppError::from(e)),
-        Err(e) => return refused_page(&ctx, &headers, &resolved, &name, &form, &e.to_string(), locale).await,
+        // The dialog shows one line, so only what tracker wrote for the reader.
+        Err(e) if form.dialog => return Err(tracker_client::app_error(e)),
+        Err(e) => return viewer.refused(&form, &e.to_string()).await,
     };
 
     gitquarry_core::storage::audit::record(
@@ -179,26 +239,51 @@ pub(crate) async fn handler_create_post(
     )
     .await;
 
-    if !form.another {
-        return Ok(Redirect::to(&repo_link(&name, "issue", "").number(issue.number).to_string()).into_response());
-    }
-    let mut next = format!("/{}?view=new_issue", url_encode(&name));
-    let kept = [
-        ("kind", request.kind.clone()),
-        ("parent", request.parent.map(|n| n.to_string())),
-        ("milestone", request.milestone.map(|n| n.to_string())),
-    ];
-    for (key, value) in kept {
-        if let Some(value) = value {
-            next.push_str(&format!("&{key}={}", url_encode(&value)));
+    // The task exists from here on: a card that can't be placed is reported
+    // beside the success, never as a failure that invites filing it again.
+    let mut warning = None;
+    if let Some((index, column_name)) = &column {
+        let card = CardRefDto::Issue(issue.number);
+        if let Err(e) = place_card(&ctx, &resolved, &name, &request.actor, *index, card, locale).await {
+            tracing::warn!(
+                target: "gitquarry_webui::repo::issues",
+                repo = %resolved.uid,
+                issue = issue.number,
+                error = %without_contents(e.cause()),
+                "a new task couldn't be placed on the board"
+            );
+            let reason = e.client_reason(locale);
+            warning = Some(t::task_not_placed(locale, issue.number, column_name, &reason));
         }
     }
-    Ok(flash::redirect(
-        &headers,
-        &next,
-        true,
-        &t::issue_created_notice(locale, issue.number),
-    ))
+    let notice = t::issue_created_notice(locale, issue.number);
+
+    if form.dialog {
+        return Ok(Json(serde_json::json!({ "message": notice, "warning": warning })).into_response());
+    }
+    let next = if form.another {
+        let mut next = format!("/{}?view=new_issue", url_encode(&name));
+        let kept = [
+            ("kind", request.kind.clone()),
+            ("parent", request.parent.map(|n| n.to_string())),
+            ("milestone", request.milestone.map(|n| n.to_string())),
+            ("column", column.as_ref().map(|(index, _)| index.to_string())),
+        ];
+        for (key, value) in kept {
+            if let Some(value) = value {
+                next.push_str(&format!("&{key}={}", url_encode(&value)));
+            }
+        }
+        next
+    } else if column.is_some() {
+        repo_link(&name, "board", "").to_string()
+    } else {
+        return Ok(Redirect::to(&repo_link(&name, "issue", "").number(issue.number).to_string()).into_response());
+    };
+    Ok(match warning {
+        Some(warning) => flash::redirect(&headers, &next, false, &warning),
+        None => flash::redirect(&headers, &next, true, &notice),
+    })
 }
 
 async fn check_parent(
@@ -215,29 +300,48 @@ async fn check_parent(
     }
 }
 
-/// The form again, holding what was sent, under the reason it was refused.
-async fn refused_page(
-    ctx: &AppContext,
-    headers: &HeaderMap,
-    resolved: &ResolvedRepo,
-    name: &str,
-    form: &NewIssueForm,
-    reason: &str,
+/// Who sent the form, and about which repo: what answering with a page takes.
+struct Viewer<'a> {
+    ctx: &'a AppContext,
+    headers: &'a HeaderMap,
+    resolved: &'a ResolvedRepo,
+    name: &'a str,
     locale: Locale,
-) -> Result<Response, AppError> {
-    let topnav = login::topnav(ctx, headers).await;
-    let (config, _etag) = resolved.remote.get_repo_config().await?;
-    let (milestones, unreadable_milestones) = open_milestones(ctx, resolved).await?;
-    let page = NewIssuePage {
-        repo_name: name,
-        templates: &Default::default(),
-        draft: form.draft(),
-        config: &config,
-        milestones: &milestones,
-        unreadable_milestones,
-        logged_in: true,
-        error: Some(reason),
-    };
-    let body = render_new_issue_form(&page, headers, locale).into_string();
-    Ok(Html(layout_for_viewer(ctx, headers, "new issue", "", &body, &topnav, locale).await).into_response())
+}
+
+impl Viewer<'_> {
+    /// The reason the form was refused: as an error for the dialog, which still
+    /// holds what was typed, and otherwise above the form filled in again.
+    async fn refused(&self, form: &NewIssueForm, reason: &str) -> Result<Response, AppError> {
+        if form.dialog {
+            return Err(AppError::bad_request(anyhow::anyhow!("{reason}")));
+        }
+        self.form_page(form.draft(), Some(reason)).await
+    }
+
+    /// The new-issue page holding `draft`, under `error` if there is one.
+    async fn form_page(&self, draft: NewIssueDraft<'_>, error: Option<&str>) -> Result<Response, AppError> {
+        let Viewer {
+            ctx,
+            headers,
+            resolved,
+            name,
+            locale,
+        } = *self;
+        let topnav = login::topnav(ctx, headers).await;
+        let (config, _etag) = resolved.remote.get_repo_config().await?;
+        let (milestones, unreadable_milestones) = open_milestones(ctx, resolved).await?;
+        let page = NewIssuePage {
+            repo_name: name,
+            templates: &Default::default(),
+            draft,
+            config: &config,
+            milestones: &milestones,
+            unreadable_milestones,
+            logged_in: true,
+            error,
+        };
+        let body = render_new_issue_form(&page, headers, locale).into_string();
+        Ok(Html(layout_for_viewer(ctx, headers, "new issue", "", &body, &topnav, locale).await).into_response())
+    }
 }

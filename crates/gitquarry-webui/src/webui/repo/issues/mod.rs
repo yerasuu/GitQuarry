@@ -23,6 +23,7 @@ use gitquarry_wire::tracker::{IssueStatus, IssueSummary};
 use subtasks::open_children;
 
 mod detail;
+mod dialog;
 mod fields;
 mod linked_merges;
 mod list;
@@ -36,6 +37,7 @@ mod when;
 
 pub(in crate::webui::repo) use detail::render_mentioned_in;
 pub use detail::{IssueView, render_issue_detail};
+pub(in crate::webui::repo) use dialog::TaskDialog;
 pub use list::{IssueListQuery, render_issues_list};
 pub(in crate::webui::repo) use new::default_kind_under;
 pub use new::{NewIssueDraft, NewIssuePage, open_milestones, render_new_issue_form};

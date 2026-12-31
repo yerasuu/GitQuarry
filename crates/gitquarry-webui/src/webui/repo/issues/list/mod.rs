@@ -1,6 +1,7 @@
 //! The `issues` view: status tabs, the filter toolbar, pinned issues and the
 //! filtered, sorted table with its bulk-action form.
 
+use super::TaskDialog;
 use super::fields::{FieldChoices, IssueField};
 use super::{can_moderate_comments, tracker_unavailable};
 use crate::webui::PreEscaped;
@@ -12,7 +13,7 @@ use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::issues as t;
 use gitquarry_i18n::web::repo::milestones as milestones_t;
-use gitquarry_wire::tracker::IssueStatus;
+use gitquarry_wire::tracker::{IssueStatus, MilestoneStatus};
 use maud::{Html, html};
 pub use query::IssueListQuery;
 use query::{IssueSort, MilestoneFilter, NONE, PAGE_SIZE};
@@ -130,7 +131,20 @@ pub async fn render_issues_list(
         locale,
     };
 
-    Ok(html! {
+    let open: Vec<_> = milestones
+        .iter()
+        .filter(|m| m.status == MilestoneStatus::Open)
+        .cloned()
+        .collect();
+    let dialog = logged_in.then_some(TaskDialog {
+        repo_name,
+        config: &config,
+        milestones: &open,
+        unreadable_milestones,
+        csrf_html: &csrf_html,
+    });
+
+    let listing = html! {
         (status_tabs(repo_name, query, counts, locale))
         (unreadable_notice(view.unreadable, t::unreadable_issues_warning, locale))
         (unreadable_notice(unreadable_milestones, milestones_t::unreadable_milestones_warning, locale))
@@ -188,7 +202,13 @@ pub async fn render_issues_list(
                 }
             }
         }
+    };
+    Ok(html! {
+        div class="task-refresh" data-task-refresh="" { (listing) }
         (super::shortcuts::help_panel(repo_name, super::shortcuts::Shortcuts { new: logged_in, search: true, ..Default::default() }, locale))
+        @if let Some(dialog) = &dialog {
+            (dialog.render(false, locale))
+        }
     }
     .into_string())
 }

@@ -56,7 +56,12 @@
 .board-menu-form .field { margin: 0; }
 .board-menu-form input, .board-menu-form select { width: 100%; min-width: 0; box-sizing: border-box; }
 
-.board-add { margin-top: 0.4rem; }
+.board-add-task { display: block; margin-top: 0.4rem; padding: var(--pad-y-sm) var(--pad-x-sm); border-radius: var(--radius-sm);
+                  color: var(--fg2); }
+.board-add-task:hover { background: var(--board-card); color: var(--fg); text-decoration: none; }
+.board-add { margin-top: 0.4rem; font-size: var(--fs-sm); }
+/* The dialog links to this form; until then it would only crowd the column. */
+.has-task-dialog .board-add:not([open]) { display: none; }
 .board-add > summary { padding: var(--pad-y-sm) var(--pad-x-sm); border-radius: var(--radius-sm); cursor: pointer; color: var(--fg2); }
 .board-add > summary:hover { background: var(--board-card); color: var(--fg); }
 /* Adding a column is rare: a small button beside the heading, its form floating
@@ -90,4 +95,5 @@
   #content .board-toolbar input[type="search"], #content .board-toolbar select { width: 100%; max-width: 100%; box-sizing: border-box; min-height: 40px; }
   .board-chip { display: flex; align-items: center; justify-content: center; min-height: 40px; }
   .board-toolbar-spacer { display: none; }
+  .board-add-task, .board-add > summary { display: flex; align-items: center; min-height: 40px; }
 }

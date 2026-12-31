@@ -15,6 +15,7 @@
 
 use crate::auth::web::login;
 use crate::webui::repo::components::unreadable_notice;
+use crate::webui::repo::issues::TaskDialog;
 use crate::webui::{AppError, csrf_field, tracker_client, url_encode};
 use axum::http::HeaderMap;
 use card::{BoardPage, CardData, MrCard};
@@ -27,7 +28,7 @@ use gitquarry_core::storage::entities::RepoConfig;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::board as t;
 use gitquarry_wire::tracker::BoardStateDto;
-use gitquarry_wire::tracker::{CardRefDto, IssueSummary, WorkflowState};
+use gitquarry_wire::tracker::{CardRefDto, IssueSummary, MilestoneStatus, WorkflowState};
 use gitquarry_wire::without_contents;
 use maud::html;
 use std::collections::{BTreeSet, HashMap};
@@ -168,6 +169,18 @@ pub async fn render_board(
         locale,
     };
     let can_drag = page.can_drag;
+    let open_milestones: Vec<_> = milestones
+        .iter()
+        .filter(|m| m.status == MilestoneStatus::Open)
+        .cloned()
+        .collect();
+    let dialog = can_manage.then_some(TaskDialog {
+        repo_name,
+        config: &config,
+        milestones: &open_milestones,
+        unreadable_milestones,
+        csrf_html: &page.csrf_html,
+    });
     let assignees: BTreeSet<&str> = board
         .columns
         .iter()
@@ -197,11 +210,14 @@ pub async fn render_board(
             div class="empty-state" { div class="empty-state-title" { (t::no_columns_hint(locale)) } }
         }
         (filter.bar(&format!("/{}", url_encode(repo_name)), &label_names, &milestones, &assignees, locale))
-        div class="board-columns full-bleed" data-move-url=[can_drag.then_some("/_board/move_card")]
+        div class="board-columns full-bleed" data-task-refresh="" data-move-url=[can_drag.then_some("/_board/move_card")]
             data-repo=[can_drag.then_some(repo_name)] {
             @for (index, column) in board.columns.iter().enumerate() {
                 (render_column(&page, index, column, &filter))
             }
+        }
+        @if let Some(dialog) = &dialog {
+            (dialog.render(true, locale))
         }
         @if can_drag {
             script src=(crate::webui::board_js_url()) defer {}
@@ -214,6 +230,9 @@ mod card;
 mod column;
 mod filter;
 mod handlers;
+mod place;
+
+pub(in crate::webui::repo) use place::{place_card, require_column};
 
 pub(crate) use handlers::{
     handler_add_card_post, handler_add_column_post, handler_column_settings_post, handler_move_card_down_post,

@@ -412,6 +412,23 @@ async fn render_tracker_view(_view: &str, _args: RepoViewArgs<'_>) -> Option<Res
     None
 }
 
+/// The `column` the new-issue page was asked to file into, and its name; only
+/// for whoever may place cards there.
+#[cfg(feature = "tracker")]
+async fn new_task_column(a: &RepoViewArgs<'_>, raw: &str) -> Result<(usize, String), AppError> {
+    let index = raw
+        .parse()
+        .map_err(|_| AppError::bad_request(anyhow::anyhow!("invalid column {raw:?}")))?;
+    let Some(me) = login::current_user(a.ctx, a.headers).await else {
+        return Err(AppError::forbidden(anyhow::anyhow!(
+            "{}",
+            gitquarry_i18n::shared::repo::write_permission_required(a.locale)
+        )));
+    };
+    let name = super::board::require_column(a.ctx, a.resolved, a.name, &me, index, None, a.locale).await?;
+    Ok((index, name))
+}
+
 #[cfg(feature = "tracker")]
 async fn render_tracker_view_inner(view: &str, a: RepoViewArgs<'_>) -> Result<String, AppError> {
     match view {
@@ -446,6 +463,10 @@ async fn render_tracker_view_inner(view: &str, a: RepoViewArgs<'_>) -> Result<St
                 kind = default_kind_under(&config, parent.kind.as_deref());
             }
             let parent = parent.map(|n| n.to_string()).unwrap_or_default();
+            let column = match param("column") {
+                None => None,
+                Some(raw) => Some(new_task_column(&a, raw).await?),
+            };
             let page = NewIssuePage {
                 repo_name: a.name,
                 templates: &super::issues::templates::NewIssueTemplates {
@@ -457,6 +478,7 @@ async fn render_tracker_view_inner(view: &str, a: RepoViewArgs<'_>) -> Result<St
                     kind: kind.as_deref(),
                     parent: &parent,
                     milestone: param("milestone").and_then(|raw| raw.parse().ok()),
+                    column: column.as_ref().map(|(index, name)| (*index, name.as_str())),
                     ..NewIssueDraft::default()
                 },
                 config: &config,

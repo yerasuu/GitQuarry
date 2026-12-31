@@ -69,6 +69,40 @@ msg!(closed_status() { Locale::Es => "cerrada", Locale::En => "closed" });
 msg!(all_status_filter() { Locale::Es => "todas", Locale::En => "all" });
 
 msg!(new_issue_heading() { Locale::Es => "nueva tarea", Locale::En => "new task" });
+msg!(new_task_in(column: &str) {
+    Locale::Es => "nueva tarea en {column}",
+    Locale::En => "new task in {column}",
+});
+msg!(task_full_editor() { Locale::Es => "abrir el editor completo", Locale::En => "open full editor" });
+msg!(task_create_another() { Locale::Es => "crear otra", Locale::En => "create another" });
+msg!(task_add_existing() {
+    Locale::Es => "añadir una tarea existente o una nota",
+    Locale::En => "add an existing task or a note",
+});
+msg!(task_discard_confirm() {
+    Locale::Es => "¿Descartar lo que has escrito?",
+    Locale::En => "Discard what you typed?",
+});
+msg!(task_request_failed() {
+    Locale::Es => "no se ha podido crear la tarea",
+    Locale::En => "the task couldn't be created",
+});
+msg!(task_unconfirmed() {
+    Locale::Es => "no ha llegado respuesta: comprueba la lista antes de reintentar, por si la tarea ya se creó",
+    Locale::En => "no answer arrived: check the list before retrying, the task may already exist",
+});
+msg!(task_signed_out() {
+    Locale::Es => "la sesión ha caducado: inicia sesión en otra pestaña y recarga esta",
+    Locale::En => "your session has expired: sign in in another tab and reload this one",
+});
+msg!(task_page_stale() {
+    Locale::Es => "no se ha podido actualizar la página: recárgala",
+    Locale::En => "the page couldn't be refreshed: reload it",
+});
+msg!(task_not_placed(number: u64, column: &str, reason: &str) {
+    Locale::Es => "se ha creado la tarea #{number}, pero no se ha podido colocar en {column}: {reason}",
+    Locale::En => "created task #{number}, but it couldn't be placed in {column}: {reason}",
+});
 msg!(issue_template_label() { Locale::Es => "plantilla:", Locale::En => "template:" });
 msg!(new_issue_button() { Locale::Es => "nueva tarea", Locale::En => "new task" });
 msg!(title_label() { Locale::Es => "título", Locale::En => "title" });

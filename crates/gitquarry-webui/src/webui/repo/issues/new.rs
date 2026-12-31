@@ -32,6 +32,9 @@ pub struct NewIssueDraft<'a> {
     pub estimate: &'a str,
     /// The parent's number as typed.
     pub parent: &'a str,
+    /// The board column the task is filed into: its index and the name it had
+    /// when the form was opened, which the submit is checked against.
+    pub column: Option<(usize, &'a str)>,
 }
 
 /// Everything [`render_new_issue_form`] draws from.
@@ -94,6 +97,7 @@ pub fn render_new_issue_form(page: &NewIssuePage<'_>, headers: &HeaderMap, local
         _ => draft.title,
     };
     let repo = url_encode(repo_name);
+    let cancel_view = if draft.column.is_some() { "board" } else { "issues" };
     // Picking a template must not lose where the form was opened from.
     let mut carried = String::new();
     if let Some(kind) = draft.kind {
@@ -105,12 +109,24 @@ pub fn render_new_issue_form(page: &NewIssuePage<'_>, headers: &HeaderMap, local
     if let Some(milestone) = draft.milestone {
         carried.push_str(&format!("&milestone={milestone}"));
     }
+    if let Some((column, _)) = draft.column {
+        carried.push_str(&format!("&column={column}"));
+    }
     html! {
         form method="post" action="/_issues" class="issue-layout issue-new" {
             (PreEscaped(csrf_field(headers)))
             input type="hidden" name="repo" value=(repo_name);
+            @if let Some((column, name)) = draft.column {
+                input type="hidden" name="column" value=(column);
+                input type="hidden" name="column_name" value=(name);
+            }
             header class="issue-head" {
-                h2 class="tracker-title" { (t::new_issue_heading(locale)) }
+                h2 class="tracker-title" {
+                    @match draft.column {
+                        Some((_, column)) => (t::new_task_in(locale, column)),
+                        None => (t::new_issue_heading(locale)),
+                    }
+                }
                 @if !templates.list.is_empty() {
                     p id="issue-template-select" {
                         (t::issue_template_label(locale))
@@ -142,7 +158,7 @@ pub fn render_new_issue_form(page: &NewIssuePage<'_>, headers: &HeaderMap, local
             p class="issue-new-buttons" {
                 button type="submit" { (icons::check()) " " (t::create_issue_button(locale)) }
                 " " button type="submit" class="secondary" name="another" value="1" { (icons::plus()) " " (t::create_another_button(locale)) }
-                " " a class="btn secondary" href=(format!("/{repo}?view=issues")) { (icons::cross()) " " (t::cancel_link(locale)) }
+                " " a class="btn secondary" href=(format!("/{repo}?view={cancel_view}")) { (icons::cross()) " " (t::cancel_link(locale)) }
             }
             (render_fields(page, &choices, locale))
         }
@@ -152,56 +168,68 @@ pub fn render_new_issue_form(page: &NewIssuePage<'_>, headers: &HeaderMap, local
 }
 
 fn render_fields(page: &NewIssuePage<'_>, choices: &FieldChoices<'_>, locale: Locale) -> Html {
-    let draft = page.draft;
-    let labels = &page.config.labels;
     html! {
         aside class="issue-sidebar" aria-label=(t::sidebar_label(locale)) {
-            (choices.select(IssueField::Kind, "issue", draft.kind, locale))
-            (choices.select(IssueField::Priority, "issue", draft.priority, locale))
+            (common_fields(page, choices, "issue", locale))
             div class="field" {
-                label for="issue-assignees" { (t::assignees_label(locale)) }
-                input type="text" id="issue-assignees" name="assignees" value=(draft.assignees) placeholder=(t::assignees_placeholder(locale))
-                    data-suggest-users="/_users/suggest" data-suggest-list="" data-repo=(page.repo_name);
-                @if page.logged_in {
-                    label class="issue-check" {
-                        input type="checkbox" name="assign_me" value="1" checked[draft.assign_me];
-                        " " (t::assign_me_label(locale))
-                    }
+                label for="issue-parent" { (t::parent_label(locale)) }
+                input type="text" id="issue-parent" name="parent" value=(page.draft.parent) placeholder=(t::relation_issue_placeholder(locale))
+                    data-suggest-issues="/_issues/suggest" data-repo=(page.repo_name);
+            }
+        }
+    }
+}
+
+/// Every side field but the parent, for the new-issue page and the task
+/// dialog; `scope` prefixes the control ids so both can share a document.
+pub(super) fn common_fields(page: &NewIssuePage<'_>, choices: &FieldChoices<'_>, scope: &str, locale: Locale) -> Html {
+    let draft = page.draft;
+    let labels = &page.config.labels;
+    let assignees = format!("{scope}-assignees");
+    let milestone = format!("{scope}-milestone");
+    let estimate = format!("{scope}-estimate");
+    html! {
+        (choices.select(IssueField::Kind, scope, draft.kind, locale))
+        (choices.select(IssueField::Priority, scope, draft.priority, locale))
+        div class="field" {
+            label for=(assignees) { (t::assignees_label(locale)) }
+            input type="text" id=(assignees) name="assignees" value=(draft.assignees) placeholder=(t::assignees_placeholder(locale))
+                data-suggest-users="/_users/suggest" data-suggest-list="" data-repo=(page.repo_name)
+                data-suggest-label=(t::composer_suggestions(locale));
+            @if page.logged_in {
+                label class="issue-check" {
+                    input type="checkbox" name="assign_me" value="1" checked[draft.assign_me];
+                    " " (t::assign_me_label(locale))
                 }
             }
-            @if !labels.is_empty() {
-                fieldset class="field" {
-                    legend { (t::labels_label(locale)) }
-                    ul class="picker-list" {
-                        @for label in labels {
-                            li {
-                                label class="issue-check" {
-                                    input type="checkbox" name="label" value=(label.name) checked[draft.labels.contains(&label.name)];
-                                    " " span class="label-swatch" data-label-swatch=(label.color) {} " " (label.name)
-                                }
+        }
+        @if !labels.is_empty() {
+            fieldset class="field" {
+                legend { (t::labels_label(locale)) }
+                ul class="picker-list" {
+                    @for label in labels {
+                        li {
+                            label class="issue-check" {
+                                input type="checkbox" name="label" value=(label.name) checked[draft.labels.contains(&label.name)];
+                                " " span class="label-swatch" data-label-swatch=(label.color) {} " " (label.name)
                             }
                         }
                     }
                 }
             }
-            div class="field" {
-                label for="issue-milestone" { (t::milestone_label(locale)) }
-                (render_milestone_select(Some("issue-milestone"), page.milestones, page.unreadable_milestones, draft.milestone, locale))
-                (unreadable_notice(
-                    page.unreadable_milestones,
-                    gitquarry_i18n::web::repo::milestones::unreadable_milestones_warning,
-                    locale,
-                ))
-            }
-            div class="field" {
-                label for="issue-estimate" { (t::estimate_label(locale)) }
-                input type="number" id="issue-estimate" name="estimate" min="0" max="1000" value=(draft.estimate) placeholder=(t::estimate_placeholder(locale));
-            }
-            div class="field" {
-                label for="issue-parent" { (t::parent_label(locale)) }
-                input type="text" id="issue-parent" name="parent" value=(draft.parent) placeholder=(t::relation_issue_placeholder(locale))
-                    data-suggest-issues="/_issues/suggest" data-repo=(page.repo_name);
-            }
+        }
+        div class="field" {
+            label for=(milestone) { (t::milestone_label(locale)) }
+            (render_milestone_select(Some(&milestone), page.milestones, page.unreadable_milestones, draft.milestone, locale))
+            (unreadable_notice(
+                page.unreadable_milestones,
+                gitquarry_i18n::web::repo::milestones::unreadable_milestones_warning,
+                locale,
+            ))
+        }
+        div class="field" {
+            label for=(estimate) { (t::estimate_label(locale)) }
+            input type="number" id=(estimate) name="estimate" min="0" max="1000" value=(draft.estimate) placeholder=(t::estimate_placeholder(locale));
         }
     }
 }

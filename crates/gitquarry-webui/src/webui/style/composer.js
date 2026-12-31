@@ -618,7 +618,7 @@
     const render = previewer(area, pane, csrf, label);
     suggestions(area, id, label);
     // Missing only if `app.js` did not load.
-    if (window.gqDrafts) drafts(area, form, root, label);
+    if (window.gqDrafts && !area.hasAttribute("data-no-draft")) drafts(area, form, root, label);
     // After `suggestions`, whose list takes Enter first while it is open.
     area.addEventListener("keydown", function (event) {
       if (event.defaultPrevented || event.isComposing) return;

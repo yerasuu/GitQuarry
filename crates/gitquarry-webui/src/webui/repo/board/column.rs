@@ -3,7 +3,7 @@
 use super::card::{BoardPage, Place, render_card};
 use super::filter::BoardFilter;
 use super::state_name;
-use crate::webui::PreEscaped;
+use crate::webui::{PreEscaped, url_encode};
 use gitquarry_i18n::web::repo::board as t;
 use gitquarry_wire::tracker::{BoardColumnDto, WorkflowState};
 use maud::{Html, html};
@@ -66,6 +66,7 @@ pub(super) fn render_column(
                 }
             }
             @if can_manage {
+                (add_task(page, column_index, column))
                 (add_card(page, column_index))
             }
         }
@@ -150,11 +151,24 @@ fn column_menu(
     }
 }
 
+/// `task-dialog.js` opens the dialog over this link; alone it leads to the
+/// new-issue page, which files into the column too.
+fn add_task(page: &BoardPage<'_>, column_index: usize, column: &BoardColumnDto) -> Html {
+    let locale = page.locale;
+    html! {
+        a class="board-add-task" data-task-new="" data-column=(column_index) data-column-name=(column.name)
+            data-task-heading=(gitquarry_i18n::web::repo::issues::new_task_in(locale, &column.name))
+            href=(format!("/{}?view=new_issue&column={column_index}", url_encode(page.repo_name))) {
+            "+ " (t::add_task_link(locale))
+        }
+    }
+}
+
 fn add_card(page: &BoardPage<'_>, column_index: usize) -> Html {
     let locale = page.locale;
     html! {
-        details class="board-add" {
-            summary { "+ " (t::add_card_summary(locale)) }
+        details class="board-add" data-column=(column_index) {
+            summary { (t::add_card_summary(locale)) }
             form method="post" action="/_board/add_card" class="board-menu-form" {
                 (column_fields(page, column_index))
                 div class="field" {

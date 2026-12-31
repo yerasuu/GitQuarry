@@ -15,8 +15,19 @@ use maud::{Html, html};
 /// The HTML parser drops a newline right after the start tag, so one is
 /// written ahead of `content` for it to drop instead of one of `content`'s.
 pub(crate) fn composer_textarea(id: &str, name: &str, repo_name: &str, content: &str) -> Html {
+    textarea(id, name, repo_name, content, false)
+}
+
+/// [`composer_textarea`], empty, for a form that asks before it discards what
+/// was typed and so keeps no draft of it.
+#[cfg(feature = "tracker")]
+pub(crate) fn composer_textarea_without_draft(id: &str, name: &str, repo_name: &str) -> Html {
+    textarea(id, name, repo_name, "", true)
+}
+
+fn textarea(id: &str, name: &str, repo_name: &str, content: &str, no_draft: bool) -> Html {
     html! {
-        textarea name=(name) id=(id) rows="4" cols="60" data-composer="" data-repo=(repo_name)
+        textarea name=(name) id=(id) rows="4" cols="60" data-composer="" data-no-draft[no_draft] data-repo=(repo_name)
             data-preview-url="/_markdown/preview" data-issues-suggest-url="/_issues/suggest"
             data-users-suggest-url="/_users/suggest" { "\n" (content) }
     }

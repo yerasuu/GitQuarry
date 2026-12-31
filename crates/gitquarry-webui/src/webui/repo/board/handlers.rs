@@ -3,6 +3,7 @@
 //! `/_issues`/`/_milestones` (`milestones::handlers`'s own doc comment
 //! explains why).
 
+use super::place::{check_ok, place_card, require_developer_permission};
 use crate::auth::web::login;
 use crate::webui::repo::{Purpose, writable_repo};
 use crate::webui::{
@@ -12,7 +13,7 @@ use axum::extract::{Form, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use gitquarry_core::app::AppContext;
-use gitquarry_core::auth::entities::{Permission, User};
+use gitquarry_core::auth::entities::User;
 use gitquarry_core::validate;
 use gitquarry_i18n::Locale;
 use gitquarry_wire::tracker::{CardRefDto, ReorderDirection};
@@ -38,37 +39,6 @@ async fn resolve_target(
     let name = validate::sanitize_path(repo).map_err(AppError::bad_request)?;
     let repo = writable_repo(ctx, headers, &name, Purpose::View, locale).await?;
     Ok((repo.resolved, name))
-}
-
-/// Same bar `milestones::handlers::require_developer_permission` gates
-/// with — a board is repo management, not owned by whoever created a card
-/// (see `super::can_manage`'s own doc comment).
-async fn require_developer_permission(
-    ctx: &AppContext,
-    me: &User,
-    repo_name: &str,
-    locale: Locale,
-) -> Result<(), AppError> {
-    let perm =
-        gitquarry_core::auth::access::effective_permission_for_user(ctx.backend().as_ref(), &ctx.cipher, me, repo_name)
-            .await?;
-    if perm < Some(Permission::Developer) {
-        return Err(AppError::forbidden(anyhow::anyhow!(
-            "{}",
-            gitquarry_i18n::shared::repo::write_permission_required(locale)
-        )));
-    }
-    Ok(())
-}
-
-fn check_ok(ok: bool, locale: Locale) -> Result<(), AppError> {
-    if !ok {
-        return Err(AppError::bad_request(anyhow::anyhow!(
-            "{}",
-            gitquarry_i18n::shared::cas_conflict(locale)
-        )));
-    }
-    Ok(())
 }
 
 #[derive(serde::Deserialize)]
@@ -335,9 +305,6 @@ pub(crate) async fn handler_add_card_post(
     let locale = effective_locale(&ctx, &headers).await;
     let (resolved, name) = resolve_target(&ctx, &headers, &form.repo, locale).await?;
     require_developer_permission(&ctx, &me, &name, locale).await?;
-    let Some(tracker) = &ctx.tracker else {
-        return Err(tracker_unavailable(locale));
-    };
 
     let card = match form.kind.as_str() {
         "issue" => {
@@ -361,31 +328,7 @@ pub(crate) async fn handler_add_card_post(
         _ => CardRefDto::Note(form.value.clone()),
     };
 
-    let added = tracker_client::add_board_card(tracker, &resolved.uid, form.column, &me.username, card)
-        .await
-        .map_err(tracker_client::app_error)?;
-    if let Some(transitioned) = added.transitioned {
-        gitquarry_core::storage::audit::record(
-            ctx.backend().as_ref(),
-            &ctx.cipher,
-            &me.username,
-            "issue.transition",
-            &format!("{name}#{}", transitioned.number),
-            Some(transitioned.state),
-        )
-        .await;
-    }
-    check_ok(added.ok, locale)?;
-
-    gitquarry_core::storage::audit::record(
-        ctx.backend().as_ref(),
-        &ctx.cipher,
-        &me.username,
-        "board.add_card",
-        &name,
-        None,
-    )
-    .await;
+    place_card(&ctx, &resolved, &name, &me.username, form.column, card, locale).await?;
     Ok(Redirect::to(&repo_link(&name, "board", "").to_string()).into_response())
 }
 

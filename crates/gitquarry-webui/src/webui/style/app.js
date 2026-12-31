@@ -683,33 +683,37 @@ if (window.hljs) {
 // The issue list's bulk form: the header box that ticks every row, and how
 // many are ticked. Both ship `hidden`, since neither does anything without
 // this.
-document.querySelectorAll("form[data-bulk]").forEach((form) => {
-  const rows = form.querySelectorAll('input[name="numbers"]');
-  const all = form.querySelector("[data-bulk-all]");
-  const count = form.querySelector("[data-bulk-count]");
-  const sync = () => {
-    const ticked = form.querySelectorAll('input[name="numbers"]:checked').length;
+// Global: `task-dialog.js` runs it again on a list it has swapped in.
+function enhanceBulk(root) {
+  root.querySelectorAll("form[data-bulk]").forEach((form) => {
+    const rows = form.querySelectorAll('input[name="numbers"]');
+    const all = form.querySelector("[data-bulk-all]");
+    const count = form.querySelector("[data-bulk-count]");
+    const sync = () => {
+      const ticked = form.querySelectorAll('input[name="numbers"]:checked').length;
+      if (all) {
+        all.checked = ticked > 0 && ticked === rows.length;
+        all.indeterminate = ticked > 0 && ticked < rows.length;
+      }
+      if (count) count.textContent = count.dataset.bulkCount.replace("{n}", ticked);
+    };
     if (all) {
-      all.checked = ticked > 0 && ticked === rows.length;
-      all.indeterminate = ticked > 0 && ticked < rows.length;
-    }
-    if (count) count.textContent = count.dataset.bulkCount.replace("{n}", ticked);
-  };
-  if (all) {
-    all.hidden = rows.length === 0;
-    all.addEventListener("change", () => {
-      rows.forEach((row) => {
-        row.checked = all.checked;
+      all.hidden = rows.length === 0;
+      all.addEventListener("change", () => {
+        rows.forEach((row) => {
+          row.checked = all.checked;
+        });
       });
-    });
-  }
-  if (count) count.hidden = false;
-  // Runs after the box's own listener above, so it counts the new state.
-  form.addEventListener("change", sync);
-  // A page restored by "back" keeps its ticks but not this text.
-  window.addEventListener("pageshow", sync);
-  sync();
-});
+    }
+    if (count) count.hidden = false;
+    // Runs after the box's own listener above, so it counts the new state.
+    form.addEventListener("change", sync);
+    // A page restored by "back" keeps its ticks but not this text.
+    window.addEventListener("pageshow", sync);
+    sync();
+  });
+}
+enhanceBulk(document);
 
 // The flash banner's close control is a span (styler's markup contract), so
 // Enter/Space must be mapped to the click styler's delegate listens for.

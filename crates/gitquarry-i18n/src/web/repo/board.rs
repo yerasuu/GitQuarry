@@ -12,7 +12,15 @@ msg!(move_column_up_title() { Locale::Es => "mover la columna a la izquierda", L
 msg!(move_column_down_title() { Locale::Es => "mover la columna a la derecha", Locale::En => "move column right" });
 msg!(remove_column_button() { Locale::Es => "borrar columna", Locale::En => "delete column" });
 
-msg!(add_card_summary() { Locale::Es => "crear tarjeta", Locale::En => "create card" });
+msg!(add_task_link() { Locale::Es => "crear tarea", Locale::En => "create task" });
+msg!(add_card_summary() {
+    Locale::Es => "añadir una tarea existente o una nota",
+    Locale::En => "add an existing task or a note",
+});
+msg!(column_changed() {
+    Locale::Es => "el tablero ha cambiado: vuelve a abrir la columna desde él",
+    Locale::En => "the board has changed: open the column from it again",
+});
 msg!(card_kind_label() { Locale::Es => "tipo", Locale::En => "kind" });
 msg!(card_kind_note() { Locale::Es => "nota", Locale::En => "note" });
 msg!(card_kind_issue() { Locale::Es => "tarea", Locale::En => "task" });

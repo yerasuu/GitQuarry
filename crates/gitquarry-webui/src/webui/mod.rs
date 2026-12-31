@@ -160,7 +160,7 @@ pub(crate) use assets::{
     app_js_url, hljs_js_url, hljs_line_numbers_js_url, passkey_js_url, pat_js_url, style_css_url, styler_js_url,
 };
 #[cfg(feature = "tracker")]
-pub(crate) use assets::{board_js_url, composer_js_url, issue_js_url};
+pub(crate) use assets::{board_js_url, composer_js_url, issue_js_url, task_dialog_js_url};
 use assets::{handler_favicon_svg, handler_style_css};
 pub(crate) use cookies::{get_cookie, set_cookie};
 pub(crate) use csrf::{csrf_field, csrf_token, require_csrf, require_csrf_for};

@@ -158,7 +158,7 @@
     list.className = "composer-suggest field-suggest";
     list.id = "field-suggest-" + (comboCount += 1);
     list.setAttribute("role", "listbox");
-    list.setAttribute("aria-label", (help && help.dataset.suggestLabel) || "");
+    list.setAttribute("aria-label", input.dataset.suggestLabel || (help && help.dataset.suggestLabel) || "");
     list.hidden = true;
     input.after(list);
     input.setAttribute("autocomplete", "off");
@@ -341,6 +341,12 @@
   function activate(name) {
     let node = document.querySelector('[data-shortcut="' + name + '"]');
     if (!node) return false;
+    // Where the page has the task dialog, "new" opens it.
+    const opensDialog = name === "new" && document.querySelector("a[data-task-new]");
+    if (opensDialog && document.documentElement.classList.contains("has-task-dialog")) {
+      opensDialog.click();
+      return true;
+    }
     if (node.tagName === "A") {
       window.location.assign(node.href);
       return true;
@@ -377,6 +383,9 @@
 
   document.addEventListener("keydown", function (event) {
     if (event.defaultPrevented || event.isComposing) return;
+    // Nothing behind an open dialog is reachable, and following a link would
+    // lose what was typed in it.
+    if (document.querySelector("dialog[open]")) return;
     if (event.key === "Escape") {
       if (!help.hidden) closeHelp();
       else if (closePicker(event.target)) event.preventDefault();

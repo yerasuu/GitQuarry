@@ -182,7 +182,7 @@ async fn the_filter_keeps_only_matching_issue_cards() {
         &f.tracker,
         &f.target,
         0,
-        CardRef::Note("a note".into()),
+        CardRef::Note("lone memo".into()),
         "alice",
         Locale::En,
     )
@@ -200,11 +200,11 @@ async fn the_filter_keeps_only_matching_issue_cards() {
     .unwrap();
 
     let all = dev.get(&app, "/team/proj?view=board").await.body;
-    assert!(all.contains("mine") && all.contains("theirs") && all.contains("a note"));
+    assert!(all.contains("mine") && all.contains("theirs") && all.contains("lone memo"));
 
     let filtered = dev.get(&app, "/team/proj?view=board&assignee=dev").await.body;
     assert!(filtered.contains("mine"), "{filtered}");
-    assert!(!filtered.contains("theirs") && !filtered.contains("a note"));
+    assert!(!filtered.contains("theirs") && !filtered.contains("lone memo"));
     assert!(!filtered.contains("data-move-url"), "dragging is off while filtered");
     assert!(
         filtered.contains(r#"data-card-total="3""#),

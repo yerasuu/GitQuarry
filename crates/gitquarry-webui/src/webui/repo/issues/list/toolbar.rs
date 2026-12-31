@@ -116,7 +116,7 @@ impl Toolbar<'_> {
                     a id="quick-created-by-me" class=(if created { "btn active" } else { "btn secondary" })
                         aria-pressed=(created) href=(created_link) { (t::quick_created_by_me(locale)) }
                 }
-                a class="btn issue-new-link" href=(format!("/{}?view=new_issue", url_encode(repo_name))) { (t::new_issue_button(locale)) }
+                a class="btn issue-new-link" data-task-new="" href=(format!("/{}?view=new_issue", url_encode(repo_name))) { (t::new_issue_button(locale)) }
             }
         }
     }

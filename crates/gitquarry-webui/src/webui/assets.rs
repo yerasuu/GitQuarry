@@ -212,6 +212,22 @@ pub(crate) fn issue_js_url() -> &'static str {
     &URL
 }
 
+/// `GET /_assets/task-dialog.js` — the "new task" dialog of the board and the
+/// issue list.
+async fn handler_task_dialog_js(headers: axum::http::HeaderMap) -> Response {
+    static ETAG: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| asset_etag(TASK_DIALOG_JS));
+    static_asset_response(&headers, "text/javascript; charset=utf-8", TASK_DIALOG_JS, &ETAG, true)
+}
+const TASK_DIALOG_JS: &str = include_str!("style/task-dialog.js");
+
+/// The `<script src>` for [`handler_task_dialog_js`] — see [`versioned_asset_url`].
+#[cfg(feature = "tracker")]
+pub(crate) fn task_dialog_js_url() -> &'static str {
+    static URL: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| versioned_asset_url("/_assets/task-dialog.js", TASK_DIALOG_JS));
+    &URL
+}
+
 /// `GET /_assets/passkey.js` — the WebAuthn ceremonies (see that file's own
 /// comment). Its own file rather than part of `app.js` because only the
 /// pages with a passkey control load it.
@@ -304,6 +320,7 @@ pub fn asset_routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
         .route("/_assets/board.js", get(handler_board_js))
         .route("/_assets/composer.js", get(handler_composer_js))
         .route("/_assets/issue.js", get(handler_issue_js))
+        .route("/_assets/task-dialog.js", get(handler_task_dialog_js))
         .route("/_assets/hljs.js", get(handler_hljs_js))
         .route("/_assets/hljs-line-numbers.js", get(handler_hljs_line_numbers_js))
 }
