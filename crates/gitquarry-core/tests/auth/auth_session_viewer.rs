@@ -2,11 +2,13 @@
 
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access::{get_user, session_viewer};
+use gitquarry_core::auth::domain::user;
 use gitquarry_core::auth::entities::Permission;
 use gitquarry_core::domain::repo;
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_i18n::Locale;
+use gitquarry_tracker::storage::issues::IssueMeta;
 use gitquarry_wire::tracker::Viewer;
 
 async fn viewer_of(ctx: &AppContext, username: &str, repo: &Uid) -> (Uid, Viewer) {
@@ -62,4 +64,33 @@ async fn nobody_sees_more_than_what_is_public_in_a_repo_that_is_gone() {
     gitquarry_test_support::user(&ctx, "alice", false).await;
     let (_, viewer) = viewer_of(&ctx, "alice", &Uid::new()).await;
     assert_eq!(viewer, Viewer::public());
+}
+
+#[tokio::test]
+async fn whoever_signs_up_with_the_name_of_a_deleted_author_does_not_see_their_confidential_issue() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+    for name in ["owner", "alice"] {
+        gitquarry_test_support::user(&ctx, name, false).await;
+    }
+    let proj = repo::create(&ctx, "owner/proj", None, None, None, Visibility::Public)
+        .await
+        .unwrap()
+        .unwrap();
+    let (first, viewer) = viewer_of(&ctx, "alice", &proj.uid).await;
+    let issue = IssueMeta {
+        number: 1,
+        author: "alice".to_string(),
+        confidential: true,
+        readers: vec![first.clone()],
+        ..IssueMeta::default()
+    };
+    assert!(issue.visible_to(&viewer));
+
+    user::delete(&ctx, "alice").await.unwrap();
+    gitquarry_test_support::user(&ctx, "alice", false).await;
+
+    let (second, viewer) = viewer_of(&ctx, "alice", &proj.uid).await;
+    assert_ne!(second, first);
+    assert!(!issue.visible_to(&viewer));
 }

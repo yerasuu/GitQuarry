@@ -164,18 +164,24 @@ pub struct IssueMeta {
     /// as [`Self::locked`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pinned: bool,
+    /// Kept from everyone but `Developer` and above on the repo and
+    /// [`Self::readers`]. A tracker built before this field would show the
+    /// issue to anyone and drop the mark when rewriting it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub confidential: bool,
+    /// The accounts of [`Self::author`] and [`Self::assignees`] while
+    /// [`Self::confidential`], and what decides instead of those names: a name
+    /// passes to whoever takes it after its account is deleted. One of them
+    /// whose account can't be told is left out. Means nothing on a public issue.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub readers: Vec<Uid>,
 }
 
 impl IssueMeta {
     /// Whether an answer to `viewer` may say anything of the issue, that it
     /// exists included. Every other check of who sees an issue calls this one.
     pub fn visible_to(&self, viewer: &Viewer) -> bool {
-        self.is_public() || viewer.sees_confidential()
-    }
-
-    /// TODO: every issue is, until one can be marked confidential (#1481).
-    fn is_public(&self) -> bool {
-        true
+        !self.confidential || viewer.sees_confidential() || viewer.uid().is_some_and(|uid| self.readers.contains(uid))
     }
 
     /// The issue's workflow state id. An issue stored before workflow states
