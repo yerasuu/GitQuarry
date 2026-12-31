@@ -512,7 +512,7 @@ pub(in crate::api) async fn update(
                 ..Default::default()
             };
             if mode == Mode::Apply {
-                let guard = principal.settings_guard(ctx, Area::Repo, &resolved.uid);
+                let guard = principal.settings_guard(ctx, Area::Repo, &resolved.uid, Permission::Maintainer);
                 let store = domain::repo::set_conf_over(ctx, &resolved, current, config_etag.as_deref(), patch);
                 match ctx
                     .while_allowed(Some(&guard), store)

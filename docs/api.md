@@ -991,10 +991,15 @@ is one segment, so `release/1.2` is sent as `release%2F1.2`.
 - They need the `rules:write` permission, which no older scope includes, and
   maintainer from the token and its owner both, also to read them. A token confined
   to paths in the repo is refused (`forbidden`): the rules are for all of it.
-- **`rules:write` can take a protection or a required reviewer off**, as a maintainer
-  can on the web. A token that also has `contents:write` or `merge:write` can then
-  write where the rule stood in its way, so give both only to something you trust
-  with the repo.
+- **Taking a protection off needs owner** on the repo, from the token's ceiling and its
+  owner's role both: a `protected_branches` or `protected_tags` that leaves out a name
+  protected now, also one the repo no longer has, is `forbidden` otherwise, and nothing
+  in the request is written. Being an instance admin doesn't count. A maintainer can
+  still add names, and take protections off on the web.
+- **`rules:write` can take a required signature or a required reviewer off**, as a
+  maintainer can on the web, and with an owner ceiling a protection too. A token that
+  also has `contents:write` or `merge:write` can then write where the rule stood in its
+  way, so give both only to something you trust with the repo.
 - A list takes the place of the whole one: send the names to keep too. A name that is
   added and isn't a branch or a tag of the repo, or an account that can't read it, is
   `invalid_parameter`, and nothing is written. One that was already there may stay.

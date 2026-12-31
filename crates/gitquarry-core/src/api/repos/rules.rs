@@ -7,6 +7,9 @@
 //! since nobody below sees those pages. A token confined to paths gets nothing:
 //! every rule is about the whole repo.
 //!
+//! Taking a protection off takes `Owner` from both, as writing to what it protects
+//! does: a token kept below that could otherwise take it off first and write then.
+//!
 //! What those pages ask to confirm an identity for is not here, nor the mirrors,
 //! nor deleting or moving the repo.
 
@@ -169,12 +172,25 @@ impl Gate {
                     format!("`{}`: {}", refused.field, refused.message),
                 )
             })?;
+        let needed = if unprotects(current, &config) {
+            Permission::Owner
+        } else {
+            Permission::Maintainer
+        };
+        if self.permission < needed {
+            return Err(ApiError::new(
+                ErrorCode::Forbidden,
+                "only an owner of the repo, by a token whose ceiling on it is owner, takes the protection off a \
+                 branch or a tag",
+            )
+            .with_hint("name every branch and tag that is protected now in the list you send"));
+        }
         if mode == Mode::DryRun {
             return Ok(Json(self.rules(headers, config)).into_response());
         }
         if config != *current {
             let uid = &self.target.resolved.uid;
-            let guard = self.principal.settings_guard(ctx, Area::Rules, uid);
+            let guard = self.principal.settings_guard(ctx, Area::Rules, uid, needed);
             let store = async {
                 let (backend, etag) = (ctx.backend(), self.target.config_etag.as_deref());
                 settings::put_repo_config(backend.as_ref(), uid.as_str(), &config, etag, &ctx.cipher).await
@@ -217,6 +233,13 @@ impl Gate {
         let body = DefaultBranchBody { default_branch: branch };
         Ok(Json(self.resource(headers, "", body)).into_response())
     }
+}
+
+/// Whether `after` leaves open a branch or a tag that `before` protects, one the repo
+/// no longer has included: whoever creates it again would find it open.
+fn unprotects(before: &RepoConfig, after: &RepoConfig) -> bool {
+    !before.protected_branches.is_subset(&after.protected_branches)
+        || !before.protected_tags.is_subset(&after.protected_tags)
 }
 
 fn not_a_branch() -> ApiError {
@@ -293,7 +316,8 @@ pub(in crate::api) async fn view(
 }
 
 /// `PATCH /_api/v1/repos/{uid}/rules`: the fields given, all in one write, the
-/// rest left as they are. Like the settings pages, on an archived repo too. A
+/// rest left as they are. Like the settings pages, on an archived repo too. Unlike
+/// them, a list that leaves a protected branch or tag out takes an owner. A
 /// change that lands in between is `edit_conflict`, never overwritten, and
 /// whether the request may is asked again as it is stored.
 pub(in crate::api) async fn update(
