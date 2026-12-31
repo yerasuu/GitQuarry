@@ -75,8 +75,10 @@ pub struct IssueSummary {
     #[serde(default)]
     pub milestone: Option<u64>,
     /// As stored on this issue alone: `blocks`/`blocked_by` may lack the
-    /// half of a pair whose mirror write never landed. What a page displays
-    /// is [`IssueRelationsDto`], which reads both sides.
+    /// half of a pair whose mirror write never landed, or that only a
+    /// confidential issue stores. What a page displays
+    /// is [`IssueRelationsDto`], which reads both sides. None names an issue
+    /// that the viewer may not see.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -113,7 +115,7 @@ pub struct IssueSummary {
     /// Listed first on the issue list while open; at most three per repo.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pinned: bool,
-    /// Opaque token naming the stored state this summary was read from; an
+    /// Opaque token of what this summary says of the issue to its viewer; an
     /// edit form sends it back as [`EditIssueRequest::expected_version`].
     /// Only the single-issue read fills it, and an older tracker never does.
     #[serde(default, skip_serializing_if = "Option::is_none")]

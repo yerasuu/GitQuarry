@@ -11,7 +11,7 @@ use crate::state::{TrackerState, TrackerTarget};
 use crate::storage::issues::{self, IssueMeta};
 use anyhow::{Result, bail};
 use gitquarry_i18n::Locale;
-use gitquarry_wire::tracker::{IssueChoice, kind_nests_under};
+use gitquarry_wire::tracker::{IssueChoice, Viewer, kind_nests_under};
 
 /// An issue's number and kind, the latter possibly not stored yet.
 type Placed<'a> = (u64, Option<&'a str>);
@@ -54,16 +54,17 @@ pub(super) async fn check_new_parent(
     check(&kinds, child, (parent.number, parent.kind.as_deref()), locale)
 }
 
-/// Refuses `kind` for `issue` when its level doesn't fit under `parent`, the
-/// one the issue ends up with, or over one of its children. A relative that
+/// Refuses `kind` for `issue` when its level doesn't fit under `parent`, both
+/// what the issue ends up with, or over one of its children. A relative that
 /// can't be parsed is passed over rather than failing the edit: its kind is
-/// unknown, and nothing is written to it.
+/// unknown, and nothing is written to it. So is one that `viewer` may not see,
+/// which a refusal would tell of.
 pub(super) async fn check_new_kind(
     state: &TrackerState,
     target: &TrackerTarget,
+    viewer: &Viewer,
     issue: &IssueMeta,
-    parent: Option<u64>,
-    kind: &str,
+    (parent, kind): (Option<u64>, &str),
     kinds: &[IssueChoice],
     locale: Locale,
 ) -> Result<()> {
@@ -72,7 +73,7 @@ pub(super) async fn check_new_kind(
     }
     let own = (issue.number, Some(kind));
     let read = |numbers: Vec<u64>| async move {
-        issues::get_readable_issues_unfiltered(state.backend.as_ref(), &state.cipher, &target.uid, &numbers).await
+        issues::get_readable_issues(state.backend.as_ref(), &state.cipher, &target.uid, viewer, &numbers).await
     };
     if let Some(parent) = parent
         && let Some(parent) = read(vec![parent]).await?.issues.first()
@@ -89,7 +90,7 @@ pub(super) async fn check_new_kind(
     };
     let misplaced = children
         .iter()
-        .filter(|child| child.parent == Some(issue.number))
+        .filter(|child| child.parent == Some(issue.number) && child.visible_to(viewer))
         .filter(|child| !kind_nests_under(kinds, child.kind.as_deref(), Some(kind)))
         // The dry run of the API names the lowest one too.
         .min_by_key(|child| child.number);

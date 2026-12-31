@@ -2,7 +2,7 @@
 //! answer carries only what the web UI's issue list or the API's shows.
 
 use super::dto::issue_summary;
-use super::listing::IssueListings;
+use super::listing::{IssueListings, Listing};
 use super::*;
 use crate::storage::issues::IssueMeta;
 use axum::Extension;
@@ -35,20 +35,15 @@ pub(super) async fn handler_issue_view(
     match listings.issues(&state, &target).await {
         Ok(listing) => Json(IssueViewPage {
             unreadable: listing.unreadable_to(&viewer),
-            ..cut(listing.visible_to(&viewer), &states, &request)
+            ..cut(&listing, &viewer, &states, &request)
         })
         .into_response(),
         Err(e) => error_response(e),
     }
 }
 
-/// `all` newest first and only what the viewer may see, as
-/// [`super::listing::Listing::visible_to`] gives it.
-fn cut<'a>(
-    all: impl Iterator<Item = &'a IssueMeta> + Clone,
-    states: &[WorkflowState],
-    request: &IssueViewRequest,
-) -> IssueViewPage {
+fn cut(listing: &Listing, viewer: &Viewer, states: &[WorkflowState], request: &IssueViewRequest) -> IssueViewPage {
+    let all = listing.visible_to(viewer);
     let pinned = all
         .clone()
         .filter(|issue| issue.pinned && issue.status(states) == IssueStatus::Open)
@@ -96,7 +91,7 @@ fn cut<'a>(
         .into_iter()
         .skip(request.offset.unwrap_or((page - 1) * size))
         .take(size)
-        .map(|(issue, _)| issue_summary(issue.clone(), states))
+        .map(|(issue, _)| issue_summary(listing.told(viewer, issue), states))
         .collect();
     IssueViewPage {
         open,

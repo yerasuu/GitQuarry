@@ -3,7 +3,7 @@
 //! the caller applies to [`super::edit`]. The bar is checked here, on the
 //! permission the caller resolved, so no route can skip it.
 
-use crate::domain::{DomainError, check_version};
+use crate::domain::DomainError;
 use crate::i18n;
 use crate::state::{TrackerState, TrackerTarget};
 use crate::storage::issue_events::IssueEventKind;
@@ -72,7 +72,7 @@ pub async fn set_flag(
     let Some(mut issue) = issue else {
         bail!(DomainError::NotFound(i18n::issue_not_found(locale, number)));
     };
-    check_version(change.expected_version, etag.as_deref(), locale)?;
+    super::check_issue_version(state, target, viewer, &issue, change.expected_version, locale).await?;
     let current = match change.flag {
         IssueFlag::Locked => &mut issue.locked,
         IssueFlag::Pinned => &mut issue.pinned,

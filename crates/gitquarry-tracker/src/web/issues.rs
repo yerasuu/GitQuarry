@@ -89,7 +89,7 @@ pub(super) async fn handler_issue_list(
                 .visible_to(&viewer)
                 .filter(|issue| wanted(issue))
                 .take(limit)
-                .map(|issue| summary(issue.clone()))
+                .map(|issue| summary(listing.told(&viewer, issue)))
                 .collect();
             (issues, listing.unreadable_to(&viewer))
         }),
@@ -147,7 +147,7 @@ pub(super) async fn handler_issue_get(
     };
     match issue::get_versioned(&state, &target, &viewer, number).await {
         Ok(Some((issue, version))) => Json(IssueSummary {
-            version,
+            version: Some(version),
             ..issue_summary(issue, &states)
         })
         .into_response(),
@@ -163,6 +163,10 @@ pub(super) async fn handler_issue_create(
 ) -> Response {
     let target = match target_from(&params) {
         Ok(t) => t,
+        Err(resp) => return *resp,
+    };
+    let viewer = match viewer_from(&params) {
+        Ok(viewer) => viewer,
         Err(resp) => return *resp,
     };
     let actor = match actor_from(&req.actor) {
@@ -187,7 +191,7 @@ pub(super) async fn handler_issue_create(
         milestone: req.milestone,
         estimate: req.estimate,
     };
-    match issue::create_issue(&state, &target, new, API_LOCALE).await {
+    match issue::create_issue(&state, &target, &viewer, new, API_LOCALE).await {
         Ok(issue) => Json(issue_summary(issue, &states)).into_response(),
         Err(e) => error_response(e),
     }

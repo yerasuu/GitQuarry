@@ -9,7 +9,7 @@ use axum::http::{Method, Request, StatusCode, header};
 use gitquarry_config::CONFIDENTIAL_READER_FLOOR;
 use gitquarry_core::api;
 use gitquarry_core::api::limits::ApiLimits;
-use gitquarry_core::app::AppContext;
+use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::auth::domain::pat::{self, Lifetime};
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission};
 use gitquarry_core::auth::token_permissions::{CATALOGUE, Level, Subject};
@@ -19,9 +19,11 @@ use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::{
-    Page, account, send, serve_core_tracker_api, spawn_tracker, stored_by_names, stored_holding,
+    Page, Work, account, git, send, serve_core_tracker_api, spawn_tracker, stored_by_names, stored_holding,
 };
-use gitquarry_tracker::storage::issues::{get_issue_unfiltered, list_issue_comments, put_issue};
+use gitquarry_tracker::storage::issue_events::{IssueEvent, IssueEventKind, add_issue_event};
+use gitquarry_tracker::storage::issue_links::{self, IssueLink, MergeLink};
+use gitquarry_tracker::storage::issues::{IssueMeta, get_issue_unfiltered, list_issue_comments, put_issue};
 use s3db::Cas;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -39,6 +41,7 @@ const MISSING: u64 = 9;
 struct Fixture {
     _dir: tempfile::TempDir,
     ctx: Arc<AppContext>,
+    resolved: ResolvedRepo,
     repo: Uid,
     bearer: String,
     comment: String,
@@ -61,11 +64,11 @@ async fn fixture() -> Fixture {
     });
     serve_core_tracker_api(Arc::clone(&ctx), port).await;
     let alice = account(&ctx, "alice", None).await;
-    let repo = gitquarry_core::domain::repo::create(&ctx, "alice/proj", None, None, None, Visibility::Private)
+    let resolved = gitquarry_core::domain::repo::create(&ctx, "alice/proj", None, None, None, Visibility::Private)
         .await
         .unwrap()
-        .unwrap()
-        .uid;
+        .unwrap();
+    let repo = resolved.uid.clone();
     for (name, permission) in [
         ("bob", Permission::Reporter),
         ("carol", Permission::Reporter),
@@ -87,6 +90,7 @@ async fn fixture() -> Fixture {
     let mut fx = Fixture {
         _dir: dir,
         ctx,
+        resolved,
         repo,
         bearer: format!("Bearer {secret}"),
         comment: String::new(),
@@ -148,18 +152,93 @@ impl Fixture {
     }
 
     async fn hide(&self) {
-        let backend = self.ctx.backend();
-        raise_reader_floor(backend.as_ref(), &self.ctx.cipher, CONFIDENTIAL_READER_FLOOR)
+        raise_reader_floor(self.ctx.backend().as_ref(), &self.ctx.cipher, CONFIDENTIAL_READER_FLOOR)
             .await
             .unwrap();
-        let (issue, etag) = get_issue_unfiltered(backend.as_ref(), &self.ctx.cipher, &self.repo, HIDDEN)
+        let reader = uid_of(&self.ctx, "bob").await;
+        self.store(HIDDEN, |issue| {
+            issue.confidential = true;
+            issue.readers = vec![reader];
+        })
+        .await;
+    }
+
+    async fn store(&self, number: u64, change: impl FnOnce(&mut IssueMeta)) {
+        let backend = self.ctx.backend();
+        let (issue, etag) = get_issue_unfiltered(backend.as_ref(), &self.ctx.cipher, &self.repo, number)
             .await
             .unwrap();
         let mut issue = issue.unwrap();
-        issue.confidential = true;
-        issue.readers = vec![uid_of(&self.ctx, "bob").await];
+        change(&mut issue);
         let put = put_issue(backend.as_ref(), &self.ctx.cipher, &self.repo, &issue, etag.as_deref()).await;
         assert_eq!(put.unwrap(), Cas::Ok);
+    }
+
+    /// Merge request !1, which closes #3.
+    async fn open_merge(&self) {
+        let work = Work::new().await;
+        work.commit(&[("a.txt", "one\n")], "base").await;
+        git(work.path(), &["checkout", "-q", "-b", "topic"]).await;
+        work.commit(&[("a.txt", "two\n")], "topic").await;
+        work.push(&self.resolved, "refs/heads/main").await;
+        let new = json!({
+            "source_branch": "topic", "target_branch": "main", "title": "Work", "description": "closes #3",
+        });
+        let page = self.post("/merges", new).await;
+        assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+    }
+
+    /// Links #1 and !1 to [`HIDDEN`] in every way, on both sides, as a tracker
+    /// that didn't know of confidential issues left it.
+    async fn link_to_it(&self) {
+        let (backend, cipher) = (self.ctx.backend(), &self.ctx.cipher);
+        let (actor, created_at) = ("alice".to_string(), "2026-01-01T00:00:00Z".to_string());
+        self.store(1, |issue| {
+            issue.parent = Some(HIDDEN);
+            issue.blocks = vec![HIDDEN];
+        })
+        .await;
+        self.store(HIDDEN, |issue| {
+            issue.blocked_by = vec![1];
+            issue.body = "see #1 and !1".to_string();
+        })
+        .await;
+        let link = IssueLink {
+            actor: actor.clone(),
+            created_at: created_at.clone(),
+        };
+        assert!(
+            issue_links::add_related(backend.as_ref(), cipher, &self.repo, 1, HIDDEN, &link)
+                .await
+                .unwrap()
+        );
+        let link = MergeLink {
+            actor: actor.clone(),
+            created_at: created_at.clone(),
+            closes: true,
+        };
+        assert!(
+            issue_links::set_merge_link(backend.as_ref(), cipher, &self.repo, (1, HIDDEN), &link)
+                .await
+                .unwrap()
+        );
+        for kind in [
+            IssueEventKind::ParentChanged {
+                from: None,
+                to: Some(HIDDEN),
+            },
+            IssueEventKind::BlocksAdded { issue: HIDDEN },
+            IssueEventKind::RelatedAdded { issue: HIDDEN },
+        ] {
+            let event = IssueEvent {
+                actor: Some(actor.clone()),
+                created_at: created_at.clone(),
+                kind,
+            };
+            add_issue_event(backend.as_ref(), cipher, &self.repo, 1, &event)
+                .await
+                .unwrap();
+        }
     }
 
     /// `path` is under the repo, `/issues…`.
@@ -451,4 +530,106 @@ async fn whoami_says_the_token_has_the_permission() {
         json!({ "issues": "read", "confidential_issues": "read" })
     );
     assert_eq!(token["class"], "sensitive");
+}
+
+/// Bodies, statuses and headers, so the `ETag` too.
+#[tokio::test]
+async fn linking_it_changes_nothing_that_a_token_reads_of_the_others() {
+    let fx = fixture().await;
+    fx.open_merge().await;
+    let read = async || {
+        let mut answers = Vec::new();
+        for path in [
+            "/issues/1",
+            "/issues/1/timeline",
+            "/issues/1/comments",
+            "/issues/1/related",
+            "/issues/1/merges",
+            "/merges/1",
+            "/merges/1/issues",
+        ] {
+            let page = fx.get(path).await;
+            assert_eq!(page.status, StatusCode::OK, "{path}: {}", page.body);
+            answers.push((path, headers(&page), page.body));
+        }
+        answers
+    };
+    let before = read().await;
+    fx.link_to_it().await;
+    assert_eq!(read().await, before);
+}
+
+#[tokio::test]
+async fn naming_it_in_an_edit_is_naming_a_number_that_was_never_filed() {
+    let fx = fixture().await;
+    fx.open_merge().await;
+    let add = r#"{"add":[{"number":N}]}"#;
+    let batch = r##"{"operations":[
+        {"op":"create","title":"x","parent":N},
+        {"op":"edit","number":1,"parent":N},
+        {"op":"edit","number":3,"parent":N}
+    ]}"##;
+    for linked in [false, true] {
+        if linked {
+            fx.link_to_it().await;
+        }
+        for (method, path, body) in [
+            (Method::POST, "/issues", r#"{"title":"x","parent":N}"#),
+            (Method::PATCH, "/issues/1", r#"{"parent":N}"#),
+            (Method::PATCH, "/issues/3", r#"{"parent":N}"#),
+            (Method::POST, "/issues/1/related", r#"{"add":[N]}"#),
+            (Method::POST, "/issues/3/related", r#"{"add":[N]}"#),
+            (Method::POST, "/merges/1/issues", add),
+        ] {
+            for dry_run in ["?dry_run=true", ""] {
+                let page = fx
+                    .hidden_as_missing(method.clone(), &format!("{path}{dry_run}"), Some(body))
+                    .await;
+                assert_eq!(page.status, StatusCode::BAD_REQUEST, "{path}{dry_run}: {}", page.body);
+            }
+        }
+        for path in ["/issues/1/related", "/merges/1/issues"] {
+            for dry_run in ["?dry_run=true", ""] {
+                let page = fx
+                    .hidden_as_missing(Method::POST, &format!("{path}{dry_run}"), Some(r#"{"remove":[N]}"#))
+                    .await;
+                assert_eq!(page.status, StatusCode::OK, "{path}{dry_run}: {}", page.body);
+            }
+        }
+        for path in ["/issues/batch?dry_run=true", "/issues/batch"] {
+            let page = fx.hidden_as_missing(Method::POST, path, Some(batch)).await;
+            for result in json(&page)["results"].as_array().unwrap() {
+                assert_eq!(result["status"], 400, "{path}: {}", page.body);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_edit_keeps_the_links_it_does_not_show() {
+    let fx = fixture().await;
+    fx.open_merge().await;
+    fx.link_to_it().await;
+    for body in [
+        json!({ "title": "renamed", "parent": null }),
+        json!({ "labels": [], "body": "y" }),
+    ] {
+        let page = fx.call(Method::PATCH, "/issues/1", Some(&body)).await;
+        assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+        assert_eq!(json(&page)["parent"], Value::Null, "{}", page.body);
+    }
+    let page = fx
+        .post("/issues/1/related", json!({ "add": [3], "remove": [HIDDEN] }))
+        .await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+
+    let (backend, cipher) = (fx.ctx.backend(), &fx.ctx.cipher);
+    let (issue, _) = get_issue_unfiltered(backend.as_ref(), cipher, &fx.repo, 1)
+        .await
+        .unwrap();
+    let issue = issue.unwrap();
+    assert_eq!(issue.title, "renamed");
+    assert_eq!((issue.parent, issue.blocks), (Some(HIDDEN), vec![HIDDEN]));
+    let related = issue_links::list_related(backend.as_ref(), &fx.repo).await.unwrap();
+    assert!(related.contains(&(1, HIDDEN)), "{related:?}");
 }

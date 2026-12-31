@@ -1,6 +1,7 @@
 //! The issue's event thread: what an edit changed, worked out from the
 //! issue before and after the write, and appended once the write landed.
 
+use super::seen::Seen;
 use crate::state::{TrackerState, TrackerTarget};
 use crate::storage::issue_events::{self, IssueEvent, IssueEventKind, IssueEvents};
 use crate::storage::issues::{self, IssueMeta};
@@ -80,6 +81,37 @@ pub fn diff(before: &IssueMeta, after: &IssueMeta) -> Vec<IssueEventKind> {
         events.push(IssueEventKind::BlockedByRemoved { issue });
     }
     events
+}
+
+/// Settles an edit that takes `before` to `after`, the links of either to the
+/// issues in `secret` (the confidential ones, and the damaged ones that may be)
+/// having to leave no trace on a public issue: gives the events to record, and
+/// stamps `after` unless such links are all that changed.
+pub(super) fn settle(before: &IssueMeta, after: &mut IssueMeta, secret: &BTreeSet<u64>) -> Vec<IssueEventKind> {
+    let events = diff(before, after);
+    if secret.is_empty() {
+        after.updated_at = now_stamp();
+        return events;
+    }
+    let told = |issue: &IssueMeta| {
+        let mut issue = issue.clone();
+        issue.retain_links(|number| !secret.contains(&number));
+        issue
+    };
+    if before == after || told(before) != told(after) {
+        after.updated_at = now_stamp();
+    }
+    if after.confidential {
+        return events;
+    }
+    // One that takes the issue from a secret parent to another one still names
+    // both, and `list` leaves out what its reader may not see.
+    let secret = |number| secret.contains(&number);
+    let tells = |event: &IssueEventKind| match event {
+        IssueEventKind::ParentChanged { from, to } => from.filter(|n| !secret(*n)) != to.filter(|n| !secret(*n)),
+        event => !event.issues().any(secret),
+    };
+    events.into_iter().filter(tells).collect()
 }
 
 /// Appends `kinds` to `number`'s thread, all stamped now and by `actor`,
@@ -167,17 +199,46 @@ async fn lacks_reference(state: &TrackerState, target: &TrackerTarget, number: u
 /// The newest [`issue_events::MAX_EVENTS_READ`] events on `number`, see
 /// [`issue_events::list_issue_events`]; `None` if it doesn't exist or `viewer`
 /// may not see it. Whoever sees every issue still gets those of one that can't
-/// be parsed.
+/// be parsed. What an event says of an issue that `viewer` may not see is left
+/// out, and it leaves its place to an older one.
 pub async fn list(
     state: &TrackerState,
     target: &TrackerTarget,
     viewer: &Viewer,
     number: u64,
 ) -> Result<Option<IssueEvents>> {
-    if super::get_many(state, target, viewer, &[number]).await?.is_empty() {
+    let (backend, uid) = (&state.backend, &target.uid);
+    let found = issues::get_readable_issues(backend.as_ref(), &state.cipher, uid, viewer, &[number]).await?;
+    if found.is_empty() {
         return Ok(None);
     }
-    issue_events::list_issue_events(&state.backend, &state.cipher, &target.uid, number)
-        .await
-        .map(Some)
+    let mut seen = Seen::new(state, target, viewer).with(found.issues);
+    let mut most = issue_events::MAX_EVENTS_READ;
+    loop {
+        let mut listed = issue_events::list_newest_issue_events(backend, &state.cipher, uid, number, most).await?;
+        if viewer.sees_confidential() {
+            return Ok(Some(listed));
+        }
+        seen.read(listed.events.iter().flat_map(|(_, event)| event.kind.issues()))
+            .await?;
+        listed.events = listed
+            .events
+            .into_iter()
+            .filter_map(|(id, event)| {
+                let kind = event.kind.without(|number| seen.get(number).is_none())?;
+                Some((id, IssueEvent { kind, ..event }))
+            })
+            .collect();
+        let told = listed.events.len() + listed.unreadable;
+        if listed.partial && told < issue_events::MAX_EVENTS_READ {
+            most = most.saturating_mul(2);
+            continue;
+        }
+        let excess = told
+            .saturating_sub(issue_events::MAX_EVENTS_READ)
+            .min(listed.events.len());
+        listed.events.drain(..excess);
+        listed.partial |= excess > 0;
+        return Ok(Some(listed));
+    }
 }

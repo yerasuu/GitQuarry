@@ -50,7 +50,7 @@ pub enum CloseReason {
     Unknown,
 }
 
-#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IssueMeta {
     #[serde(default)]
     pub number: u64,
@@ -113,7 +113,8 @@ pub struct IssueMeta {
     /// Issues this one blocks. Mirrors the other side's
     /// [`Self::blocked_by`]; the pair can disagree after a crash between the
     /// two writes (`domain::issue::edit_relations`), so readers take the
-    /// union of both sides rather than trusting either alone.
+    /// union of both sides rather than trusting either alone. A pair with a
+    /// confidential issue is only added to that one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocks: Vec<u64>,
     /// Issues blocking this one; see [`Self::blocks`].
@@ -183,6 +184,18 @@ impl IssueMeta {
     /// exists included. Every other check of who sees an issue calls this one.
     pub fn visible_to(&self, viewer: &Viewer) -> bool {
         !self.confidential || viewer.sees_confidential() || viewer.uid().is_some_and(|uid| self.readers.contains(uid))
+    }
+
+    /// The issues it names as its parent or in a dependency.
+    pub fn linked(&self) -> impl Iterator<Item = u64> {
+        self.parent.iter().chain(&self.blocks).chain(&self.blocked_by).copied()
+    }
+
+    /// Takes away the parent and the dependencies that `keep` refuses.
+    pub fn retain_links(&mut self, keep: impl Fn(u64) -> bool) {
+        self.parent = self.parent.filter(|parent| keep(*parent));
+        self.blocks.retain(|number| keep(*number));
+        self.blocked_by.retain(|number| keep(*number));
     }
 
     /// The issue's workflow state id. An issue stored before workflow states
@@ -419,6 +432,15 @@ impl FoundIssues {
     pub fn is_empty(&self) -> bool {
         self.issues.is_empty() && self.unreadable.is_empty()
     }
+
+    /// Leaves out what an answer to `viewer` may not tell of: the issues they
+    /// may not see and, unless they see every one, which can't be parsed.
+    pub fn keep_visible_to(&mut self, viewer: &Viewer) {
+        self.issues.retain(|issue| issue.visible_to(viewer));
+        if !viewer.sees_confidential() {
+            self.unreadable.clear();
+        }
+    }
 }
 
 /// Leaves out of `unreadable` a name that isn't a number: no page or link can
@@ -535,10 +557,7 @@ pub async fn get_readable_issues(
     numbers: &[u64],
 ) -> Result<FoundIssues> {
     let mut found = get_readable_issues_unfiltered(backend, cipher, uid, numbers).await?;
-    found.issues.retain(|issue| issue.visible_to(viewer));
-    if !viewer.sees_confidential() {
-        found.unreadable.clear();
-    }
+    found.keep_visible_to(viewer);
     Ok(found)
 }
 

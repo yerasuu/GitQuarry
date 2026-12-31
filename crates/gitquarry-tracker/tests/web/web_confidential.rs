@@ -5,7 +5,7 @@ use crate::common;
 
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
-use common::{test_state, test_target};
+use common::{FakeCore, test_state, test_target};
 use gitquarry_config::{CONFIDENTIAL_READER_FLOOR, DATA_VERSION};
 use gitquarry_i18n::Locale;
 use gitquarry_tracker::domain::issue::{self, FlagChange, IssueChange, IssueFlag, events};
@@ -20,13 +20,13 @@ use std::sync::Arc;
 use tower::ServiceExt;
 
 const CANARY: &str = "zanahoria";
-const HIDDEN: u64 = 2;
-const STAMP: &str = "2026-01-01T00:00:00Z";
+pub(crate) const HIDDEN: u64 = 2;
+pub(crate) const STAMP: &str = "2026-01-01T00:00:00Z";
 
-struct Answer {
-    status: StatusCode,
+pub(crate) struct Answer {
+    pub(crate) status: StatusCode,
     headers: HeaderMap,
-    body: String,
+    pub(crate) body: String,
 }
 
 impl Answer {
@@ -53,29 +53,30 @@ impl Answer {
         (self.status, headers, body)
     }
 
-    fn json(&self) -> Value {
+    pub(crate) fn json(&self) -> Value {
         serde_json::from_str(&self.body).unwrap_or_else(|e| panic!("{e}: {}", self.body))
     }
 }
 
-struct Repos {
+pub(crate) struct Repos {
     _dir: tempfile::TempDir,
-    state: Arc<TrackerState>,
+    pub(crate) fake: FakeCore,
+    pub(crate) state: Arc<TrackerState>,
     /// Issues 1 and 3 only.
-    without: TrackerTarget,
+    pub(crate) without: TrackerTarget,
     /// The same, and a confidential [`HIDDEN`] with a thread.
-    with: TrackerTarget,
+    pub(crate) with: TrackerTarget,
     /// The hidden one's comment.
     comment: String,
-    reader: Viewer,
+    pub(crate) reader: Viewer,
 }
 
-async fn put(state: &TrackerState, target: &TrackerTarget, issue: &IssueMeta) {
+pub(crate) async fn put(state: &TrackerState, target: &TrackerTarget, issue: &IssueMeta) {
     let put = put_issue(state.backend.as_ref(), &state.cipher, &target.uid, issue, None).await;
     assert_eq!(put.unwrap(), Cas::Ok);
 }
 
-fn public_issue(number: u64) -> IssueMeta {
+pub(crate) fn public_issue(number: u64) -> IssueMeta {
     IssueMeta {
         number,
         title: format!("Issue {number}"),
@@ -87,13 +88,13 @@ fn public_issue(number: u64) -> IssueMeta {
     }
 }
 
-fn developer() -> Viewer {
+pub(crate) fn developer() -> Viewer {
     Viewer::account(Uid::new(), true)
 }
 
-async fn repos() -> Repos {
+pub(crate) async fn repos() -> Repos {
     let dir = tempfile::tempdir().unwrap();
-    let (state, _fake) = test_state(dir.path()).await;
+    let (state, fake) = test_state(dir.path()).await;
     let floor = json!({ "version": CONFIDENTIAL_READER_FLOOR, "min_reader": CONFIDENTIAL_READER_FLOOR });
     let recorded = DATA_VERSION
         .put(state.backend.as_ref(), &state.cipher, &floor, None)
@@ -152,6 +153,7 @@ async fn repos() -> Repos {
     assert!(!events.events.is_empty());
     Repos {
         _dir: dir,
+        fake,
         state,
         without,
         with,
@@ -162,7 +164,7 @@ async fn repos() -> Repos {
 
 /// `route` is under `/_internal/` and may have a query; `viewer` is left out of
 /// it when `None`.
-async fn call(
+pub(crate) async fn call(
     state: &Arc<TrackerState>,
     target: &TrackerTarget,
     route: &str,
@@ -200,7 +202,7 @@ async fn call(
     }
 }
 
-fn view(request: Value) -> String {
+pub(crate) fn view(request: Value) -> String {
     let mut whole = serde_json::to_value(gitquarry_wire::tracker::IssueViewRequest::default()).unwrap();
     whole
         .as_object_mut()

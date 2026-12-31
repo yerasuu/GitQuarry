@@ -78,7 +78,6 @@ async fn an_issue_edit_against_a_stale_version_is_refused_and_writes_nothing() {
         .await
         .unwrap()
         .unwrap();
-    let seen = seen.expect("the local backend hands out etags");
 
     let first = issue::edit(
         &state,
@@ -126,7 +125,7 @@ async fn an_issue_edit_against_the_current_version_lands_and_moves_it() {
         &target,
         &Viewer::public(),
         created.number,
-        issue_edit("Fixed", before.as_deref()),
+        issue_edit("Fixed", Some(&before)),
         Locale::En,
     )
     .await

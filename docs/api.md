@@ -717,8 +717,9 @@ curl -fsS -H "Authorization: Bearer $GQ_TOKEN" -H 'Content-Type: application/jso
   https://git.example.com/_api/v1/repos/$UID/issues
 ```
 
-An issue's `ETag` is the tracker's own version of it, and `If-Match` on its
-`PATCH` is handed to the tracker, which refuses a stale one in the same
+An issue's `ETag` is the tracker's own version of it: it changes with whatever
+the answer says of the issue, and with nothing that the caller may not see.
+`If-Match` on its `PATCH` is handed to the tracker, which refuses a stale one in the same
 write that would apply it: **a stale `If-Match` is `edit_conflict` (409)
 here, not `precondition_failed`** (412 is only for a tag this server never
 issued). Without `If-Match` the edit still holds to the version the request
@@ -1195,6 +1196,11 @@ milestones too, since one of them may be the one meant. A record that can't be
 decrypted, or a bucket that can't be read, fails the whole list instead. A
 damaged issue may be a confidential one, so only whoever sees every issue is
 told of it: any other token gets 0 for issues and `not_found` for its number.
+
+A link to a confidential issue (parent, dependency, related, merge request) is
+left out of every answer to whoever may not see it, timeline included, and naming
+one to link it is naming a number that no issue has. An edit keeps the links it
+leaves out; only setting another parent replaces a parent that wasn't shown.
 
 `gq` maps the status to its exit code (see below): 401 and 403 to 3, 404 to 4,
 409 and 412 to 5, 429 to 6, 5xx to 8, any other 4xx to 1.

@@ -17,6 +17,7 @@ use gitquarry_wire::tracker::{
     IssueFieldIdsInUse, MAX_ISSUE_ASSIGNEES, MAX_ISSUE_ESTIMATE, MAX_ISSUE_LABELS, ParentChange, Viewer, WorkflowState,
 };
 use s3db::Cas;
+use seen::Seen;
 use std::collections::BTreeSet;
 
 mod change;
@@ -28,6 +29,7 @@ mod mentions;
 mod merge_links;
 mod moderation;
 mod relations;
+mod seen;
 mod workflow;
 
 pub use change::{IssueChange, change};
@@ -99,6 +101,7 @@ pub struct IssueFields<'a> {
 async fn validate_fields(
     state: &TrackerState,
     target: &TrackerTarget,
+    viewer: &Viewer,
     fields: IssueFields<'_>,
     issue: Option<(&IssueMeta, Option<u64>)>,
     locale: Locale,
@@ -118,7 +121,7 @@ async fn validate_fields(
                 bail!(DomainError::Invalid(i18n::unknown_kind(locale, id)));
             }
             if let Some((issue, parent)) = issue {
-                levels::check_new_kind(state, target, issue, parent, id, &choices.kinds, locale).await?;
+                levels::check_new_kind(state, target, viewer, issue, (parent, id), &choices.kinds, locale).await?;
             }
         }
     }
@@ -157,7 +160,8 @@ pub async fn create_with_fields(
         fields,
         ..NewIssue::default()
     };
-    create_issue(state, target, new, locale).await
+    // It names no other issue, so there is nothing that whoever files it might not see.
+    create_issue(state, target, &Viewer::public(), new, locale).await
 }
 
 #[derive(Default)]
@@ -182,19 +186,21 @@ pub struct NewIssue<'a> {
 /// # Errors
 ///
 /// An invalid title or body, a priority or kind id outside the repo's
-/// effective sets, a parent that doesn't exist or that the levels don't allow,
+/// effective sets, a parent that doesn't exist, that `viewer` may not see
+/// (told as if it didn't) or that the levels don't allow,
 /// an unknown label, account or milestone, a closed milestone, too many labels
 /// or assignees, an estimate out of range (nothing is written then), or a
 /// failed core or storage call.
 pub async fn create_issue(
     state: &TrackerState,
     target: &TrackerTarget,
+    viewer: &Viewer,
     new: NewIssue<'_>,
     locale: Locale,
 ) -> Result<IssueMeta> {
     let title = validate_issue_title(new.title)?;
     validate_body(new.body)?;
-    let (priority, kind) = validate_fields(state, target, new.fields, None, locale).await?;
+    let (priority, kind) = validate_fields(state, target, viewer, new.fields, None, locale).await?;
     if new.estimate.is_some_and(|points| points > MAX_ISSUE_ESTIMATE) {
         bail!(DomainError::Invalid(i18n::estimate_out_of_range(
             locale,
@@ -235,7 +241,7 @@ pub async fn create_issue(
         ..IssueMeta::default()
     };
     if let Some(parent) = new.parent {
-        relations::check_reparent(state, target, &issue, parent, locale).await?;
+        relations::check_reparent(state, target, viewer, &issue, parent, locale).await?;
     }
     issue.set_state(initial);
     // An issue that names no other one needs no entry: a reader takes a
@@ -271,32 +277,69 @@ pub async fn get_unfiltered(state: &TrackerState, target: &TrackerTarget, number
     Ok(issue)
 }
 
-/// The issue as `viewer` may see it, plus its version: an opaque token that
-/// changes on every write, what [`IssueEdit::expected_version`] is checked
-/// against. It is the storage etag, since `updated_at` only has one-second
-/// resolution and two edits within the same second would share it. `None` from
-/// a backend that hands out no etag.
+/// The issue as `viewer` may see it, its links to the issues they may not see
+/// left out, plus its version: an opaque token of all it says to them, what
+/// [`IssueEdit::expected_version`] is checked against. Not `updated_at`, which
+/// two edits within the same second would share.
 pub async fn get_versioned(
     state: &TrackerState,
     target: &TrackerTarget,
     viewer: &Viewer,
     number: u64,
-) -> Result<Option<(IssueMeta, Option<String>)>> {
-    let (issue, etag) = issues::get_issue(state.backend.as_ref(), &state.cipher, &target.uid, viewer, number).await?;
-    Ok(issue.map(|issue| (issue, etag)))
+) -> Result<Option<(IssueMeta, String)>> {
+    let (issue, _etag) = issues::get_issue(state.backend.as_ref(), &state.cipher, &target.uid, viewer, number).await?;
+    match issue {
+        Some(issue) => versioned(state, target, viewer, issue).await.map(Some),
+        None => Ok(None),
+    }
+}
+
+/// `issue`, as stored, turned into what [`get_versioned`] gives.
+async fn versioned(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    viewer: &Viewer,
+    issue: IssueMeta,
+) -> Result<(IssueMeta, String)> {
+    let mut issue = [issue];
+    Seen::new(state, target, viewer).clear_links(&mut issue).await?;
+    let [issue] = issue;
+    let version = seen::version(&issue)?;
+    Ok((issue, version))
+}
+
+/// Refuses an edit of `issue`, as stored, that `viewer` made against another
+/// version than the one [`get_versioned`] gives them now.
+async fn check_issue_version(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    viewer: &Viewer,
+    issue: &IssueMeta,
+    expected: Option<&str>,
+    locale: Locale,
+) -> Result<()> {
+    if expected.is_none() {
+        return Ok(());
+    }
+    let (_issue, version) = versioned(state, target, viewer, issue.clone()).await?;
+    check_version(expected, Some(&version), locale)
 }
 
 /// The issues among `numbers` that exist and `viewer` may see, in the order
 /// asked for, each read on its own rather than by scanning the repo. For
 /// showing them: one that can't be parsed is only named, see
-/// [`issues::get_readable_issues`].
+/// [`issues::get_readable_issues`], and none names an issue that `viewer` may
+/// not see.
 pub async fn get_many(
     state: &TrackerState,
     target: &TrackerTarget,
     viewer: &Viewer,
     numbers: &[u64],
 ) -> Result<FoundIssues> {
-    issues::get_readable_issues(state.backend.as_ref(), &state.cipher, &target.uid, viewer, numbers).await
+    let mut found =
+        issues::get_readable_issues(state.backend.as_ref(), &state.cipher, &target.uid, viewer, numbers).await?;
+    Seen::new(state, target, viewer).clear_links(&mut found.issues).await?;
+    Ok(found)
 }
 
 /// The repo's workflow as core holds it, in display order, never empty.
@@ -465,7 +508,8 @@ pub async fn edit(
 ///
 /// `parent` joins the same write; `None` keeps the stored one. A new parent is
 /// held to what [`edit_relations`] holds it to, with the kind this edit leaves
-/// the issue with.
+/// the issue with, and one that `viewer` may not see is kept when they clear it:
+/// as far as they know there is none.
 ///
 /// # Errors
 ///
@@ -508,7 +552,7 @@ pub async fn edit_with_parent(
     let Some(mut issue) = issue else {
         bail!(DomainError::NotFound(i18n::issue_not_found(locale, number)));
     };
-    check_version(edit.expected_version, etag.as_deref(), locale)?;
+    check_issue_version(state, target, viewer, &issue, edit.expected_version, locale).await?;
     let mut assignees = Vec::with_capacity(requested_assignees.len());
     for username in requested_assignees {
         if !issue.assignees.iter().any(|a| a == username)
@@ -526,12 +570,16 @@ pub async fn edit_with_parent(
     {
         bail!(DomainError::Invalid(i18n::milestone_closed(locale, milestone.number)));
     }
-    let parent = parent.map_or(issue.parent, ParentChange::parent);
-    let new_parent = match parent.filter(|_| parent != issue.parent) {
-        Some(parent) => Some(relations::check_new_parent(state, target, number, parent, locale).await?),
+    let change = match parent {
+        Some(asked) => relations::parent_change(state, target, viewer, &issue, asked.parent()).await?,
         None => None,
     };
-    let (priority, kind) = validate_fields(state, target, edit.fields, Some((&issue, parent)), locale).await?;
+    let parent = change.map_or(issue.parent, ParentChange::parent);
+    let new_parent = match change.and_then(ParentChange::parent) {
+        Some(parent) => Some(relations::check_new_parent(state, target, viewer, number, parent, locale).await?),
+        None => None,
+    };
+    let (priority, kind) = validate_fields(state, target, viewer, edit.fields, Some((&issue, parent)), locale).await?;
     let indexed_before = index::own_links(&issue);
     let old_milestone = issue.milestone;
     let was_open = if old_milestone == edit.milestone {
@@ -551,7 +599,8 @@ pub async fn edit_with_parent(
     if let Some(parent) = &new_parent {
         levels::check_new_parent(state, target, &issue, parent, locale).await?;
     }
-    issue.updated_at = now_stamp();
+    let secret = relations::secret_parents(state, target, &before, &issue).await?;
+    let events = events::settle(&before, &mut issue, &secret);
     let indexed = index::own_links(&issue) != indexed_before;
     let marker = if indexed {
         index::begin(state, target).await
@@ -571,7 +620,7 @@ pub async fn edit_with_parent(
     }
     let cas = cas?;
     if cas == Cas::Ok {
-        events::record(state, target, number, edit.actor, events::diff(&before, &issue)).await;
+        events::record(state, target, number, edit.actor, events).await;
     }
     // Only once the reassignment itself actually landed — a `Cas::Conflict`
     // means this edit never happened, so the milestone counts must stay

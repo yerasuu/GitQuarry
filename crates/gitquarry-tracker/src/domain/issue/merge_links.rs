@@ -6,7 +6,8 @@
 //! until when is core's to decide, since it holds the merge request and the
 //! repo's config.
 
-use super::relations::{IssueRef, with_around};
+use super::relations::{IssueRef, damaged_refusal, with_around};
+use super::seen::Seen;
 use super::workflow::closing_issue_numbers;
 use super::{events, workflow_states};
 use crate::domain::DomainError;
@@ -56,7 +57,8 @@ pub struct MergeRequestIssues {
     pub issues: Vec<MergeRequestIssue>,
     /// The text closes more than [`MAX_KEYWORDS_SHOWN`].
     pub partial: bool,
-    /// Issues missing from `issues` because they can't be parsed.
+    /// Issues missing from `issues` because they can't be parsed; zero for
+    /// whoever doesn't see every issue.
     pub unreadable: usize,
 }
 
@@ -117,7 +119,7 @@ async fn listed(
         .collect();
     let numbers: Vec<u64> = numbers.into_iter().collect();
     let found =
-        issues::get_readable_issues_unfiltered(state.backend.as_ref(), &state.cipher, &target.uid, &numbers).await?;
+        issues::get_readable_issues(state.backend.as_ref(), &state.cipher, &target.uid, viewer, &numbers).await?;
     let states = workflow_states(state, target).await?;
     let issues = with_around(state, target, viewer, &found.issues, &states).await?;
     Ok(MergeRequestIssues {
@@ -213,12 +215,17 @@ fn check_named(number: u64, edit: &MergeLinksEdit<'_>, locale: Locale) -> Result
 async fn choices_for_new(
     state: &TrackerState,
     target: &TrackerTarget,
+    viewer: &Viewer,
     new: &[LinkIssueDto],
     by_text: &BTreeSet<u64>,
     locale: Locale,
 ) -> Result<Vec<(u64, bool)>> {
     let numbers: Vec<u64> = new.iter().map(|link| link.number).collect();
-    let found = issues::get_issues_unfiltered(state.backend.as_ref(), &state.cipher, &target.uid, &numbers).await?;
+    let found =
+        issues::get_readable_issues(state.backend.as_ref(), &state.cipher, &target.uid, viewer, &numbers).await?;
+    if !found.unreadable.is_empty() {
+        bail!(damaged_refusal(&found.unreadable, locale));
+    }
     let kinds = if new.iter().any(|link| link.closes.is_none()) {
         state.core.issue_fields(target.uid.as_str()).await?.kinds
     } else {
@@ -226,7 +233,7 @@ async fn choices_for_new(
     };
     let mut chosen = Vec::with_capacity(new.len());
     for link in new {
-        let Some(issue) = found.iter().find(|issue| issue.number == link.number) else {
+        let Some(issue) = found.issues.iter().find(|issue| issue.number == link.number) else {
             bail!(DomainError::Invalid(i18n::relation_unknown_issue(locale, link.number)));
         };
         let closes = link
@@ -240,7 +247,8 @@ async fn choices_for_new(
 /// Links merge request `number` to the issues of `edit.add`, takes away its
 /// links to those of `edit.remove`, and answers those of its issues that
 /// `viewer` may see afterwards. A link already as asked for is left alone, so
-/// repeating an edit changes nothing.
+/// repeating an edit changes nothing. Its links to issues that they may not see
+/// are neither counted nor changed.
 ///
 /// The whole edit is checked before anything is written. Each link is then a
 /// write of its own: when one fails the ones before it stay, and repeating the
@@ -249,9 +257,9 @@ async fn choices_for_new(
 /// # Errors
 ///
 /// [`DomainError::NotFound`] if the repo has no merge request `number`;
-/// [`DomainError::Invalid`] for an issue to link that doesn't exist, one named
-/// twice, or a link that would leave either side with more than
-/// [`MAX_MERGE_LINKS`].
+/// [`DomainError::Invalid`] for an issue to link that doesn't exist, that
+/// `viewer` may not see or that can't be parsed, one named twice, or a link that
+/// would leave either side with more than [`MAX_MERGE_LINKS`].
 pub async fn edit_merge_request_issues(
     state: &TrackerState,
     target: &TrackerTarget,
@@ -267,10 +275,13 @@ pub async fn edit_merge_request_issues(
     };
     let by_text = text_closes(&mr.title, &mr.description);
     let mut links = links_of(state, target, number).await?;
+    let mut seen = Seen::new(state, target, viewer);
+    seen.read(links.keys().copied()).await?;
+    links.retain(|issue, _| !seen.leaves_out(*issue));
 
     let (known, new): (Vec<LinkIssueDto>, Vec<LinkIssueDto>) =
         edit.add.iter().partition(|link| links.contains_key(&link.number));
-    let mut changes = choices_for_new(state, target, &new, &by_text, locale).await?;
+    let mut changes = choices_for_new(state, target, viewer, &new, &by_text, locale).await?;
     let remove: Vec<u64> = edit
         .remove
         .iter()

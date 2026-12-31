@@ -10,6 +10,7 @@ use gitquarry_tracker::domain::issue::{self, FlagChange, IssueFlag, RelatedEdit,
 use gitquarry_tracker::state::{TrackerState, TrackerTarget};
 use gitquarry_tracker::storage::issue_events::IssueEventKind;
 use gitquarry_tracker::storage::issue_links::{self, IssueLink};
+use gitquarry_tracker::storage::issues::{IssueMeta, put_issue};
 use gitquarry_wire::tracker::Viewer;
 
 async fn opened_by(state: &TrackerState, target: &TrackerTarget, author: &str) -> u64 {
@@ -166,6 +167,12 @@ async fn neither_issue_of_a_link_goes_over_the_maximum() {
     let full = opened_by(&state, &target, "alice").await;
     let other = opened_by(&state, &target, "alice").await;
     for number in 1001..=1050 {
+        let issue = IssueMeta {
+            number,
+            ..IssueMeta::default()
+        };
+        let put = put_issue(state.backend.as_ref(), &state.cipher, &target.uid, &issue, None).await;
+        assert_eq!(put.unwrap(), s3db::Cas::Ok);
         let link = IssueLink::default();
         let added = issue_links::add_related(state.backend.as_ref(), &state.cipher, &target.uid, full, number, &link)
             .await
