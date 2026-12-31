@@ -19,8 +19,9 @@ fn number_param(params: &HashMap<String, String>, name: &str) -> Result<Option<u
 
 /// `?numbers=1,2,3` reads only those issues, each with one get, instead of
 /// every issue of the repo: what a board needs for its cards. Without it
-/// the answer may come from [`IssueListings`], and the issues it had to leave
-/// out are counted in [`gitquarry_wire::UNREADABLE_HEADER`].
+/// the answer may come from [`IssueListings`]. The issues left out for not
+/// parsing are counted in [`gitquarry_wire::UNREADABLE_HEADER`] for a viewer
+/// who sees every issue.
 ///
 /// `status`, `milestone=N` and `q` (a number's first digits or part of a
 /// title, ignoring case) narrow either, and `limit` keeps the first that
@@ -90,7 +91,7 @@ pub(super) async fn handler_issue_list(
                 .take(limit)
                 .map(|issue| summary(issue.clone()))
                 .collect();
-            (issues, listing.unreadable)
+            (issues, listing.unreadable_to(&viewer))
         }),
     };
     match listed {
@@ -202,6 +203,10 @@ pub(super) async fn handler_issue_edit(
         Ok(t) => t,
         Err(resp) => return *resp,
     };
+    let viewer = match viewer_from(&params) {
+        Ok(viewer) => viewer,
+        Err(resp) => return *resp,
+    };
     let actor = match actor_from(&req.actor) {
         Ok(actor) => actor,
         Err(resp) => return *resp,
@@ -223,7 +228,7 @@ pub(super) async fn handler_issue_edit(
         },
         expected_version,
     };
-    match issue::edit_with_parent(&state, &target, number, edit, req.parent, API_LOCALE).await {
+    match issue::edit_with_parent(&state, &target, &viewer, number, edit, req.parent, API_LOCALE).await {
         Ok(cas) => Json(cas == s3db::Cas::Ok).into_response(),
         Err(e) => error_response(e),
     }
@@ -237,6 +242,10 @@ pub(super) async fn handler_issue_change(
 ) -> Response {
     let target = match target_from(&params) {
         Ok(t) => t,
+        Err(resp) => return *resp,
+    };
+    let viewer = match viewer_from(&params) {
+        Ok(viewer) => viewer,
         Err(resp) => return *resp,
     };
     let actor = match actor_from(&req.actor) {
@@ -255,7 +264,7 @@ pub(super) async fn handler_issue_change(
         IssueFieldChange::SetEstimate(points) => issue::IssueChange::SetEstimate(*points),
         IssueFieldChange::SetParent(number) => issue::IssueChange::SetParent(*number),
     };
-    match issue::change(&state, &target, number, actor, change, API_LOCALE).await {
+    match issue::change(&state, &target, &viewer, number, actor, change, API_LOCALE).await {
         Ok(cas) => Json(cas == s3db::Cas::Ok).into_response(),
         Err(e) => error_response(e),
     }
@@ -394,6 +403,10 @@ pub(super) async fn handler_issue_edit_relations(
         Ok(t) => t,
         Err(resp) => return *resp,
     };
+    let viewer = match viewer_from(&params) {
+        Ok(viewer) => viewer,
+        Err(resp) => return *resp,
+    };
     let actor = match actor_from(&req.actor) {
         Ok(actor) => actor,
         Err(resp) => return *resp,
@@ -406,7 +419,7 @@ pub(super) async fn handler_issue_edit_relations(
         estimate: req.estimate,
         is_moderator: req.is_moderator,
     };
-    match issue::edit_relations(&state, &target, number, edit, API_LOCALE).await {
+    match issue::edit_relations(&state, &target, &viewer, number, edit, API_LOCALE).await {
         Ok(cas) => Json(cas == s3db::Cas::Ok).into_response(),
         Err(e) => error_response(e),
     }
@@ -480,11 +493,15 @@ pub(super) async fn handler_issue_close(
         Ok(t) => t,
         Err(resp) => return *resp,
     };
+    let viewer = match viewer_from(&params) {
+        Ok(viewer) => viewer,
+        Err(resp) => return *resp,
+    };
     let actor = match actor_from(&req.actor) {
         Ok(actor) => actor,
         Err(resp) => return *resp,
     };
-    match issue::close(&state, &target, number, actor, API_LOCALE).await {
+    match issue::close(&state, &target, &viewer, number, actor, API_LOCALE).await {
         Ok(cas) => Json(cas == s3db::Cas::Ok).into_response(),
         Err(e) => error_response(e),
     }
@@ -500,11 +517,15 @@ pub(super) async fn handler_issue_reopen(
         Ok(t) => t,
         Err(resp) => return *resp,
     };
+    let viewer = match viewer_from(&params) {
+        Ok(viewer) => viewer,
+        Err(resp) => return *resp,
+    };
     let actor = match actor_from(&req.actor) {
         Ok(actor) => actor,
         Err(resp) => return *resp,
     };
-    match issue::reopen(&state, &target, number, actor, API_LOCALE).await {
+    match issue::reopen(&state, &target, &viewer, number, actor, API_LOCALE).await {
         Ok(cas) => Json(cas == s3db::Cas::Ok).into_response(),
         Err(e) => error_response(e),
     }
@@ -520,11 +541,15 @@ pub(super) async fn handler_issue_transition(
         Ok(t) => t,
         Err(resp) => return *resp,
     };
+    let viewer = match viewer_from(&params) {
+        Ok(viewer) => viewer,
+        Err(resp) => return *resp,
+    };
     let actor = match actor_from(&req.actor) {
         Ok(actor) => actor,
         Err(resp) => return *resp,
     };
-    match issue::transition(&state, &target, number, &req.state, actor, API_LOCALE).await {
+    match issue::transition(&state, &target, &viewer, number, &req.state, actor, API_LOCALE).await {
         Ok(cas) => Json(cas == s3db::Cas::Ok).into_response(),
         Err(e) => error_response(e),
     }
@@ -538,6 +563,10 @@ pub(super) async fn handler_issue_flag(
 ) -> Response {
     let target = match target_from(&params) {
         Ok(t) => t,
+        Err(resp) => return *resp,
+    };
+    let viewer = match viewer_from(&params) {
+        Ok(viewer) => viewer,
         Err(resp) => return *resp,
     };
     let actor = match actor_from(&req.actor) {
@@ -558,7 +587,7 @@ pub(super) async fn handler_issue_flag(
         enabled: req.enabled,
         expected_version,
     };
-    match issue::set_flag(&state, &target, number, change, API_LOCALE).await {
+    match issue::set_flag(&state, &target, &viewer, number, change, API_LOCALE).await {
         Ok(cas) => Json(cas == s3db::Cas::Ok).into_response(),
         Err(e) => error_response(e),
     }

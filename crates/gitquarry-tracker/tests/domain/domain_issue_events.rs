@@ -98,10 +98,13 @@ async fn edit_and_change_record_what_they_changed_and_a_no_op_records_nothing() 
         fields: Default::default(),
         expected_version: None,
     };
-    let _ = issue::edit(&state, &target, number, edit, Locale::En).await.unwrap();
+    let _ = issue::edit(&state, &target, &Viewer::public(), number, edit, Locale::En)
+        .await
+        .unwrap();
     let _ = issue::change(
         &state,
         &target,
+        &Viewer::public(),
         number,
         "alice",
         IssueChange::AddLabel("bug"),
@@ -112,6 +115,7 @@ async fn edit_and_change_record_what_they_changed_and_a_no_op_records_nothing() 
     let _ = issue::change(
         &state,
         &target,
+        &Viewer::public(),
         number,
         "alice",
         IssueChange::SetEstimate(Some(5)),
@@ -124,7 +128,10 @@ async fn edit_and_change_record_what_they_changed_and_a_no_op_records_nothing() 
         events: listed,
         partial,
         ..
-    } = events::list(&state, &target, &Viewer::public(), number).await.unwrap();
+    } = events::list(&state, &target, &Viewer::public(), number)
+        .await
+        .unwrap()
+        .unwrap();
     assert!(!partial);
     assert!(
         listed
@@ -169,7 +176,7 @@ async fn a_relations_edit_records_each_link_it_changed_on_both_issues() {
         estimate: None,
         is_moderator: true,
     };
-    let _ = issue::edit_relations(&state, &target, edited, linked, Locale::En)
+    let _ = issue::edit_relations(&state, &target, &Viewer::public(), edited, linked, Locale::En)
         .await
         .unwrap();
     let unlinked = issue::RelationsEdit {
@@ -180,12 +187,13 @@ async fn a_relations_edit_records_each_link_it_changed_on_both_issues() {
         estimate: None,
         is_moderator: true,
     };
-    let _ = issue::edit_relations(&state, &target, edited, unlinked, Locale::En)
+    let _ = issue::edit_relations(&state, &target, &Viewer::public(), edited, unlinked, Locale::En)
         .await
         .unwrap();
 
     let listed = events::list(&state, &target, &Viewer::public(), edited)
         .await
+        .unwrap()
         .unwrap()
         .events;
     assert_eq!(
@@ -207,6 +215,7 @@ async fn a_relations_edit_records_each_link_it_changed_on_both_issues() {
     let mirrored = events::list(&state, &target, &Viewer::public(), blocked)
         .await
         .unwrap()
+        .unwrap()
         .events;
     assert_eq!(
         kinds(mirrored),
@@ -217,6 +226,7 @@ async fn a_relations_edit_records_each_link_it_changed_on_both_issues() {
     );
     let mirrored = events::list(&state, &target, &Viewer::public(), blocker)
         .await
+        .unwrap()
         .unwrap()
         .events;
     assert_eq!(kinds(mirrored), [IssueEventKind::BlocksAdded { issue: edited }]);
@@ -241,11 +251,12 @@ async fn a_refused_edit_records_nothing() {
         fields: Default::default(),
         expected_version: Some("stale"),
     };
-    issue::edit(&state, &target, number, edit, Locale::En)
+    issue::edit(&state, &target, &Viewer::public(), number, edit, Locale::En)
         .await
         .unwrap_err();
     let listed = events::list(&state, &target, &Viewer::public(), number)
         .await
+        .unwrap()
         .unwrap()
         .events;
     assert!(listed.is_empty());
@@ -256,6 +267,7 @@ async fn an_event_of_an_unknown_type_reads_as_unknown() {
     let dir = tempfile::tempdir().unwrap();
     let (state, _fake) = test_state(dir.path()).await;
     let target = test_target();
+    issue::create(&state, &target, "Bug", "b", "alice").await.unwrap();
     let raw = serde_json::json!({
         "actor": "alice",
         "created_at": "2026-01-01T00:00:00Z",
@@ -274,6 +286,7 @@ async fn an_event_of_an_unknown_type_reads_as_unknown() {
     let listed = events::list(&state, &target, &Viewer::public(), 1)
         .await
         .unwrap()
+        .unwrap()
         .events;
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].1.kind, IssueEventKind::Unknown);
@@ -285,6 +298,7 @@ async fn a_read_keeps_only_the_newest_events_and_says_so() {
     let dir = tempfile::tempdir().unwrap();
     let (state, _fake) = test_state(dir.path()).await;
     let target = test_target();
+    issue::create(&state, &target, "Bug", "b", "alice").await.unwrap();
     for n in 0..=MAX_EVENTS_READ as u32 {
         let event = IssueEvent {
             kind: IssueEventKind::EstimateChanged {
@@ -301,7 +315,10 @@ async fn a_read_keeps_only_the_newest_events_and_says_so() {
         events: listed,
         partial,
         ..
-    } = events::list(&state, &target, &Viewer::public(), 1).await.unwrap();
+    } = events::list(&state, &target, &Viewer::public(), 1)
+        .await
+        .unwrap()
+        .unwrap();
     assert!(partial);
     assert_eq!(listed.len(), MAX_EVENTS_READ);
     assert_eq!(
@@ -341,6 +358,7 @@ async fn the_events_route_answers_the_thread_and_refuses_a_bad_uid() {
     let _ = issue::change(
         &state,
         &target,
+        &Viewer::public(),
         number,
         "alice",
         IssueChange::SetEstimate(Some(2)),

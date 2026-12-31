@@ -10,6 +10,7 @@ use gitquarry_core::auth::entities::Permission;
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::{Page, Session, TrackerFixture, tracker_fixture};
 use gitquarry_tracker::domain::{issue, milestone};
+use gitquarry_wire::tracker::Viewer;
 use std::sync::Arc;
 
 async fn developer_session(f: &TrackerFixture) -> (axum::Router, Session) {
@@ -94,7 +95,7 @@ async fn someone_else_retitles(f: &TrackerFixture, number: u64, title: &str) {
         fields: Default::default(),
         expected_version: None,
     };
-    let _ = issue::edit(&f.tracker, &f.target, number, edit, Locale::En)
+    let _ = issue::edit(&f.tracker, &f.target, &Viewer::public(), number, edit, Locale::En)
         .await
         .unwrap();
 }
@@ -160,9 +161,17 @@ async fn an_issue_form_without_a_version_still_saves() {
 async fn a_comment_save_after_another_edit_of_it_goes_back_with_a_notice() {
     let f = tracker_fixture(&[]).await;
     let created = issue::create(&f.tracker, &f.target, "Bug", "b", "bob").await.unwrap();
-    issue::add_comment(&f.tracker, &f.target, created.number, "alice", "first", Locale::En)
-        .await
-        .unwrap();
+    issue::add_comment(
+        &f.tracker,
+        &f.target,
+        &Viewer::public(),
+        created.number,
+        "alice",
+        "first",
+        Locale::En,
+    )
+    .await
+    .unwrap();
     let (app, session) = developer_session(&f).await;
     let query = format!("view=issue&number={}", created.number);
     let rendered = page_versions(&app, &session, &query).await;
@@ -180,8 +189,11 @@ async fn a_comment_save_after_another_edit_of_it_goes_back_with_a_notice() {
     let _ = issue::edit_comment(
         &f.tracker,
         &f.target,
-        created.number,
-        &comment_id,
+        &Viewer::public(),
+        issue::CommentRef {
+            issue: created.number,
+            id: &comment_id,
+        },
         "alice",
         edit,
         Locale::En,

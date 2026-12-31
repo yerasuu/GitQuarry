@@ -30,8 +30,8 @@ pub(super) async fn handler_milestone_list(
         match listings.issues(&state, &target).await {
             // Counting without the issues left out would store a number that
             // is wrong over one that may be right.
-            Ok(listing) if listing.unreadable > 0 => {
-                tracing::warn!(target: "gitquarry_tracker::milestone", repo = %target.uid, unreadable = listing.unreadable, "some issues can't be read, showing the stored milestone counts");
+            Ok(listing) if listing.unreadable_unfiltered() > 0 => {
+                tracing::warn!(target: "gitquarry_tracker::milestone", repo = %target.uid, unreadable = listing.unreadable_unfiltered(), "some issues can't be read, showing the stored milestone counts");
             }
             Ok(listing) => {
                 milestone::reconcile(

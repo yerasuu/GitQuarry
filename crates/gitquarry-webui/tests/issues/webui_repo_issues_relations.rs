@@ -23,7 +23,7 @@ async fn issues(f: &TrackerFixture, titles: &[&str]) -> Vec<u64> {
 }
 
 async fn relate(f: &TrackerFixture, number: u64, edit: RelationsEdit<'_>) {
-    let _ = issue::edit_relations(&f.tracker, &f.target, number, edit, Locale::En)
+    let _ = issue::edit_relations(&f.tracker, &f.target, &Viewer::public(), number, edit, Locale::En)
         .await
         .unwrap();
 }
@@ -115,7 +115,7 @@ async fn the_blocked_banner_follows_the_blockers_state() {
     );
     assert!(html.contains(r#"<li class="relation relation-blocked-by">"#), "{html}");
 
-    let _ = issue::close(&f.tracker, &f.target, n[0], "tester", Locale::En)
+    let _ = issue::close(&f.tracker, &f.target, &Viewer::public(), n[0], "tester", Locale::En)
         .await
         .unwrap();
     let html = detail(&f, n[1]).await;
@@ -537,9 +537,17 @@ async fn a_stored_parent_the_levels_no_longer_allow_is_kept_and_warned_about() {
     set_kinds("task | Task\nbug | Bug").await;
     for number in [n[0], n[1]] {
         let task = issue::IssueChange::SetKind(Some("task"));
-        let _ = issue::change(&f.tracker, &f.target, number, "alice", task, Locale::En)
-            .await
-            .unwrap();
+        let _ = issue::change(
+            &f.tracker,
+            &f.target,
+            &Viewer::public(),
+            number,
+            "alice",
+            task,
+            Locale::En,
+        )
+        .await
+        .unwrap();
     }
     for number in [n[1], n[2]] {
         let edit = RelationsEdit {

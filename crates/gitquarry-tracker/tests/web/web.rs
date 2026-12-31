@@ -7,6 +7,7 @@ use common::{test_state, test_target};
 use gitquarry_i18n::Locale;
 use gitquarry_tracker::core_client::CoreClient;
 use gitquarry_wire::Uid;
+use gitquarry_wire::tracker::Viewer;
 use reqwest::StatusCode;
 use std::sync::Arc;
 
@@ -76,9 +77,17 @@ async fn a_domain_refusal_keeps_its_message_under_the_matching_status() {
     let issue = gitquarry_tracker::domain::issue::create(&state, &target, "Bug", "b", "alice")
         .await
         .unwrap();
-    gitquarry_tracker::domain::issue::add_comment(&state, &target, issue.number, "alice", "mine", Locale::En)
-        .await
-        .unwrap();
+    gitquarry_tracker::domain::issue::add_comment(
+        &state,
+        &target,
+        &Viewer::public(),
+        issue.number,
+        "alice",
+        "mine",
+        Locale::En,
+    )
+    .await
+    .unwrap();
     let (comment_id, _) = gitquarry_tracker::domain::issue::list_comments_unfiltered(&state, &target, issue.number)
         .await
         .unwrap()

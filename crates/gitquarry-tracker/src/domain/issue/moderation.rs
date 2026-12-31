@@ -11,6 +11,7 @@ use crate::storage::issues;
 use anyhow::{Result, bail};
 use gitquarry_i18n::Locale;
 use gitquarry_wire::time::now_stamp;
+use gitquarry_wire::tracker::Viewer;
 use s3db::Cas;
 
 /// The most issues of one repo that can be pinned at once, open or closed.
@@ -44,12 +45,14 @@ pub struct FlagChange<'a> {
 ///
 /// The pin cap is checked on a scan of the repo's issues before the write,
 /// so two pins racing each other can both pass it; the list still shows at
-/// most [`MAX_PINNED`].
+/// most [`MAX_PINNED`]. Pinned issues that `viewer` may not see don't count, as a
+/// refusal would tell of them.
 ///
 /// # Errors
 ///
 /// [`DomainError::Forbidden`] without `is_moderator`,
-/// [`DomainError::NotFound`] for a missing issue,
+/// [`DomainError::NotFound`] for an issue that is missing or that `viewer` may
+/// not see,
 /// [`DomainError::Conflict`] for a stale `expected_version`,
 /// [`DomainError::LimitReached`] for a pin past [`MAX_PINNED`].
 /// `Ok(Cas::Conflict)` means the issue changed under the write and nothing
@@ -57,6 +60,7 @@ pub struct FlagChange<'a> {
 pub async fn set_flag(
     state: &TrackerState,
     target: &TrackerTarget,
+    viewer: &Viewer,
     number: u64,
     change: FlagChange<'_>,
     locale: Locale,
@@ -64,8 +68,7 @@ pub async fn set_flag(
     if !change.is_moderator {
         bail!(DomainError::Forbidden(i18n::issue_moderation_forbidden(locale)));
     }
-    let (issue, etag) =
-        issues::get_issue_unfiltered(state.backend.as_ref(), &state.cipher, &target.uid, number).await?;
+    let (issue, etag) = issues::get_issue(state.backend.as_ref(), &state.cipher, &target.uid, viewer, number).await?;
     let Some(mut issue) = issue else {
         bail!(DomainError::NotFound(i18n::issue_not_found(locale, number)));
     };
@@ -82,7 +85,7 @@ pub async fn set_flag(
         let pinned: Vec<u64> = issues::list_issues_unfiltered(&state.backend, &state.cipher, &target.uid)
             .await?
             .into_iter()
-            .filter(|other| other.pinned && other.number != number)
+            .filter(|other| other.pinned && other.number != number && other.visible_to(viewer))
             .map(|other| other.number)
             .collect();
         if pinned.len() >= MAX_PINNED {

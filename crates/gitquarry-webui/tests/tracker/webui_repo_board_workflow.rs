@@ -10,6 +10,7 @@ use gitquarry_i18n::Locale;
 use gitquarry_test_support::{Session, TrackerFixture, blank_board, tracker_fixture};
 use gitquarry_tracker::domain::{board, issue};
 use gitquarry_tracker::storage::board::CardRef;
+use gitquarry_wire::tracker::Viewer;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -322,9 +323,17 @@ async fn a_card_whose_issue_moved_elsewhere_is_marked() {
     let (app, dev) = session_as(&f, "dev", Permission::Developer).await;
     assert!(!page(&app, &dev).await.contains("task is in:"));
 
-    let _ = issue::transition(&f.tracker, &f.target, number, "done", "alice", Locale::En)
-        .await
-        .unwrap();
+    let _ = issue::transition(
+        &f.tracker,
+        &f.target,
+        &Viewer::public(),
+        number,
+        "done",
+        "alice",
+        Locale::En,
+    )
+    .await
+    .unwrap();
     let html = page(&app, &dev).await;
     assert!(
         html.contains(r#"<span class="badge warn">task is in: Done</span>"#),
@@ -353,9 +362,17 @@ async fn a_card_whose_issue_moved_elsewhere_is_marked() {
 async fn a_card_in_an_unbound_column_is_never_marked() {
     let f = tracker_fixture(&[]).await;
     let number = board_with_an_issue(&f).await;
-    let _ = issue::transition(&f.tracker, &f.target, number, "done", "alice", Locale::En)
-        .await
-        .unwrap();
+    let _ = issue::transition(
+        &f.tracker,
+        &f.target,
+        &Viewer::public(),
+        number,
+        "done",
+        "alice",
+        Locale::En,
+    )
+    .await
+    .unwrap();
     let (app, dev) = session_as(&f, "dev", Permission::Developer).await;
     assert!(!page(&app, &dev).await.contains("task is in:"));
 }

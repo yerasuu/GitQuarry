@@ -1,6 +1,6 @@
 use super::{
     CommentBody, CommentId, IssueNumber, NoFields, Writer, answer, edit_conflict, expected_version, invalid,
-    no_such_comment,
+    no_such_comment, no_such_issue,
 };
 use crate::api::auth::ApiPrincipal;
 use crate::api::cursor::{self, Page, PageRequest, PartialPage};
@@ -45,11 +45,10 @@ pub(in crate::api) async fn list_comments(
         })
         .transpose()?
         .unwrap_or(0);
-    // The tracker answers an empty list for an issue that doesn't exist.
-    gate.existing(number).await?;
     let listed = tracker_client::list_issue_comments(gate.link, repo_uid, &gate.viewer, number)
         .await
-        .map_err(|e| tracker_error(&e))?;
+        .map_err(|e| tracker_error(&e))?
+        .ok_or_else(no_such_issue)?;
     let comments = listed.items;
     let total = comments.len();
     let end = skip.saturating_add(page.limit()).min(total);
@@ -91,7 +90,8 @@ fn comment_text(input: &CommentInput) -> Result<&str, ApiError> {
 async fn stored(gate: &Gate<'_>, number: u64, id: &str) -> Result<IssueCommentDto, ApiError> {
     let listed = tracker_client::list_issue_comments(gate.link, &gate.target.resolved.uid, &gate.viewer, number)
         .await
-        .map_err(|e| tracker_error(&e))?;
+        .map_err(|e| tracker_error(&e))?
+        .ok_or_else(no_such_issue)?;
     match listed.items.into_iter().find(|comment| comment.id == id) {
         Some(comment) => Ok(comment),
         None if listed.unreadable > 0 => Err(tracker_error(&anyhow::anyhow!(

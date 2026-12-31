@@ -1,6 +1,7 @@
 use crate::support::*;
 use axum::http::StatusCode;
 use gitquarry_core::auth::entities::Permission;
+use gitquarry_wire::tracker::Viewer;
 
 #[tokio::test]
 async fn issue_fields_form_shows_the_defaults_until_saved() {
@@ -225,6 +226,7 @@ async fn an_entry_an_issue_holds_cannot_be_removed_until_the_issue_drops_it() {
     let _ = issue::edit(
         &f.tracker,
         &f.target,
+        &Viewer::public(),
         created.number,
         IssueEdit {
             actor: "alice",

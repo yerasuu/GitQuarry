@@ -165,11 +165,19 @@ async fn lacks_reference(state: &TrackerState, target: &TrackerTarget, number: u
 }
 
 /// The newest [`issue_events::MAX_EVENTS_READ`] events on `number`, see
-/// [`issue_events::list_issue_events`]. A missing issue has no events, not an
-/// error, and neither has one that `viewer` may not see.
-pub async fn list(state: &TrackerState, target: &TrackerTarget, viewer: &Viewer, number: u64) -> Result<IssueEvents> {
-    if super::is_hidden(state, target, viewer, number).await? {
-        return Ok(IssueEvents::default());
+/// [`issue_events::list_issue_events`]; `None` if it doesn't exist or `viewer`
+/// may not see it. Whoever sees every issue still gets those of one that can't
+/// be parsed.
+pub async fn list(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    viewer: &Viewer,
+    number: u64,
+) -> Result<Option<IssueEvents>> {
+    if super::get_many(state, target, viewer, &[number]).await?.is_empty() {
+        return Ok(None);
     }
-    issue_events::list_issue_events(&state.backend, &state.cipher, &target.uid, number).await
+    issue_events::list_issue_events(&state.backend, &state.cipher, &target.uid, number)
+        .await
+        .map(Some)
 }

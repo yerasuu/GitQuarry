@@ -57,6 +57,7 @@ async fn timeline(state: &TrackerState, target: &TrackerTarget, number: u64) -> 
     let listed = events::list(state, target, &Viewer::public(), number)
         .await
         .unwrap()
+        .unwrap()
         .events;
     listed.into_iter().map(|(_, event)| (event.actor, event.kind)).collect()
 }
@@ -222,7 +223,7 @@ async fn below_developer_both_issues_must_be_ones_own_and_unlocked() {
         enabled: true,
         expected_version: None,
     };
-    let _ = issue::set_flag(&state, &target, also_mine, lock, Locale::En)
+    let _ = issue::set_flag(&state, &target, &Viewer::public(), also_mine, lock, Locale::En)
         .await
         .unwrap();
     let remove = [also_mine];

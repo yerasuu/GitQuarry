@@ -12,7 +12,7 @@ use crate::storage::issues::{self, CloseReason, IssueStatus};
 use anyhow::{Result, bail};
 use gitquarry_i18n::Locale;
 use gitquarry_wire::time::now_stamp;
-use gitquarry_wire::tracker::WorkflowState;
+use gitquarry_wire::tracker::{Viewer, WorkflowState};
 use s3db::Cas;
 
 /// The words that make merging a merge request close issue `N` when its title
@@ -62,7 +62,8 @@ pub(super) fn closing_issue_numbers(text: &str) -> Vec<u64> {
 
 /// Moves `number` to `to_state`, any state to any other (no transition
 /// graph in this version). `Err` if `to_state` isn't in the repo's workflow,
-/// `number` doesn't exist, or it is already in that state. Milestone
+/// `number` doesn't exist or `viewer` may not see it, or it is already in that
+/// state. Milestone
 /// counters move, and `IssueClosed` (entering a terminal state) or
 /// `IssueReopened` (leaving one) is pushed, only when the move crosses
 /// between a non-terminal and a terminal state. Every move is recorded on
@@ -71,6 +72,31 @@ pub(super) fn closing_issue_numbers(text: &str) -> Vec<u64> {
 pub async fn transition(
     state: &TrackerState,
     target: &TrackerTarget,
+    viewer: &Viewer,
+    number: u64,
+    to_state: &str,
+    actor: &str,
+    locale: Locale,
+) -> Result<Cas> {
+    transition_for(state, target, Some(viewer), number, to_state, actor, locale).await
+}
+
+/// [`transition`] whoever asks, for the board, whose cards don't know a viewer.
+pub(in crate::domain) async fn transition_unfiltered(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    number: u64,
+    to_state: &str,
+    actor: &str,
+    locale: Locale,
+) -> Result<Cas> {
+    transition_for(state, target, None, number, to_state, actor, locale).await
+}
+
+async fn transition_for(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    viewer: Option<&Viewer>,
     number: u64,
     to_state: &str,
     actor: &str,
@@ -83,6 +109,7 @@ pub async fn transition(
     move_to(&Move {
         state,
         target,
+        viewer,
         number,
         states: &states,
         to,
@@ -98,6 +125,8 @@ pub async fn transition(
 struct Move<'a> {
     state: &'a TrackerState,
     target: &'a TrackerTarget,
+    /// Whom the issue has to be there for; `None` moves it whoever asks.
+    viewer: Option<&'a Viewer>,
     number: u64,
     states: &'a [WorkflowState],
     to: &'a WorkflowState,
@@ -120,6 +149,7 @@ async fn move_to(move_: &Move<'_>) -> Result<Cas> {
     let Move {
         state,
         target,
+        viewer,
         number,
         states,
         to,
@@ -128,8 +158,11 @@ async fn move_to(move_: &Move<'_>) -> Result<Cas> {
         merge_request,
         locale,
     } = *move_;
-    let (issue, etag) =
-        issues::get_issue_unfiltered(state.backend.as_ref(), &state.cipher, &target.uid, number).await?;
+    let (backend, cipher, uid) = (state.backend.as_ref(), &state.cipher, &target.uid);
+    let (issue, etag) = match viewer {
+        Some(viewer) => issues::get_issue(backend, cipher, uid, viewer, number).await?,
+        None => issues::get_issue_unfiltered(backend, cipher, uid, number).await?,
+    };
     let Some(mut issue) = issue else {
         bail!(DomainError::NotFound(i18n::issue_not_found(locale, number)));
     };
@@ -206,16 +239,18 @@ async fn move_to(move_: &Move<'_>) -> Result<Cas> {
 pub async fn close(
     state: &TrackerState,
     target: &TrackerTarget,
+    viewer: &Viewer,
     number: u64,
     actor: &str,
     locale: Locale,
 ) -> Result<Cas> {
-    close_as(state, target, number, actor, None, locale).await
+    close_as(state, target, Some(viewer), number, actor, None, locale).await
 }
 
 async fn close_as(
     state: &TrackerState,
     target: &TrackerTarget,
+    viewer: Option<&Viewer>,
     number: u64,
     actor: &str,
     merge_request: Option<u64>,
@@ -226,6 +261,7 @@ async fn close_as(
     move_to(&Move {
         state,
         target,
+        viewer,
         number,
         states: &states,
         to,
@@ -242,6 +278,7 @@ async fn close_as(
 pub async fn reopen(
     state: &TrackerState,
     target: &TrackerTarget,
+    viewer: &Viewer,
     number: u64,
     actor: &str,
     locale: Locale,
@@ -251,6 +288,7 @@ pub async fn reopen(
     move_to(&Move {
         state,
         target,
+        viewer: Some(viewer),
         number,
         states: &states,
         to,
@@ -276,7 +314,8 @@ const CLOSE_MAX_RETRIES: u32 = 4;
 /// Best-effort per number, same tolerance the
 /// in-process version already had: a nonexistent or already-closed issue
 /// number is silently skipped, since the merge that triggered this already
-/// succeeded. What closed the issue is recorded as a
+/// succeeded. One that whoever merged may not see is closed all the same. What
+/// closed the issue is recorded as a
 /// [`IssueEventKind::ClosedByMergeRequest`] event and the close reason, not
 /// as a comment; `actor`, who merged it, is the event's actor.
 ///
@@ -297,7 +336,7 @@ pub async fn close_referenced_by_merge_request(
     // that fails so the issue doesn't sit open unnoticed.
     for issue_number in closed_by_merging(state, target, mr_number, title, description).await? {
         for attempt in 1..=CLOSE_MAX_RETRIES {
-            match close_as(state, target, issue_number, actor, Some(mr_number), locale).await {
+            match close_as(state, target, None, issue_number, actor, Some(mr_number), locale).await {
                 Ok(Cas::Ok) => break,
                 Err(err) if err.is::<DomainError>() => {
                     // Same tolerance the handler documents: a closed or

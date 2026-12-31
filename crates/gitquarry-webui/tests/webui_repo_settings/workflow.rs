@@ -1,4 +1,5 @@
 use crate::support::*;
+use gitquarry_wire::tracker::Viewer;
 
 #[tokio::test]
 async fn workflow_form_shows_the_default_pair_until_saved() {
@@ -137,9 +138,16 @@ async fn a_state_an_issue_is_in_cannot_be_deleted_until_the_issue_moves() {
     let page = save("todo | To do\nclosed | Closed | terminal").await;
     assert!(page.body.contains("state &quot;open&quot;"), "{}", page.body);
 
-    let _ = gitquarry_tracker::domain::issue::close(&f.tracker, &f.target, issue.number, "tester", Locale::En)
-        .await
-        .unwrap();
+    let _ = gitquarry_tracker::domain::issue::close(
+        &f.tracker,
+        &f.target,
+        &Viewer::public(),
+        issue.number,
+        "tester",
+        Locale::En,
+    )
+    .await
+    .unwrap();
     let page = save("todo | To do\nclosed | Closed | terminal").await;
     assert!(page.body.contains("task workflow updated."), "{}", page.body);
     let (config, _) = f.repo.remote.get_repo_config().await.unwrap();

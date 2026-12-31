@@ -8,7 +8,7 @@ use gitquarry_i18n::Locale;
 use gitquarry_tracker::domain::DomainError;
 use gitquarry_tracker::domain::issue::*;
 use gitquarry_tracker::state::{TrackerState, TrackerTarget};
-use gitquarry_wire::tracker::IssueChoice;
+use gitquarry_wire::tracker::{IssueChoice, Viewer};
 use s3db::Cas;
 
 fn fields<'a>(priority: Option<&'a str>, kind: Option<&'a str>) -> IssueFields<'a> {
@@ -31,7 +31,7 @@ async fn edit_fields(
         milestone: None,
         fields,
     };
-    edit(state, target, number, request, Locale::En).await
+    edit(state, target, &Viewer::public(), number, request, Locale::En).await
 }
 
 fn assert_invalid(result: anyhow::Result<impl std::fmt::Debug>, needle: &str) {

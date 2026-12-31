@@ -9,6 +9,7 @@ use gitquarry_core::auth::entities::Permission;
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::{Session, TrackerFixture, tracker_fixture};
 use gitquarry_tracker::domain::issue::{self, FlagChange, IssueFlag};
+use gitquarry_wire::tracker::Viewer;
 use std::sync::Arc;
 
 async fn session_as(f: &TrackerFixture, name: &str, perm: Permission) -> (axum::Router, Session) {
@@ -36,7 +37,7 @@ async fn set(f: &TrackerFixture, number: u64, flag: IssueFlag, enabled: bool) {
         enabled,
         expected_version: None,
     };
-    let _ = issue::set_flag(&f.tracker, &f.target, number, change, Locale::En)
+    let _ = issue::set_flag(&f.tracker, &f.target, &Viewer::public(), number, change, Locale::En)
         .await
         .unwrap();
 }
@@ -201,7 +202,7 @@ async fn the_list_heads_with_open_pinned_issues_only() {
     let plain = new_issue(&f, "not pinned").await;
     set(&f, open, IssueFlag::Pinned, true).await;
     set(&f, closed, IssueFlag::Pinned, true).await;
-    let _ = issue::close(&f.tracker, &f.target, closed, "dev", Locale::En)
+    let _ = issue::close(&f.tracker, &f.target, &Viewer::public(), closed, "dev", Locale::En)
         .await
         .unwrap();
 

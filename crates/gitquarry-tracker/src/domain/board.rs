@@ -441,7 +441,7 @@ async fn follow_bound_state(
     if current.state_id() == bound {
         return Ok((Cas::Ok, None));
     }
-    let cas = issue::transition(state, target, *number, bound, actor, locale).await?;
+    let cas = issue::transition_unfiltered(state, target, *number, bound, actor, locale).await?;
     let transition = (cas == Cas::Ok).then(|| IssueTransition {
         number: *number,
         state: bound.to_string(),

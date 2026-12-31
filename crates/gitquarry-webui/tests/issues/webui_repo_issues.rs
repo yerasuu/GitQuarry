@@ -7,6 +7,7 @@ use gitquarry_core::auth::domain::user;
 use gitquarry_core::auth::entities::Permission;
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::{Page, Session, TrackerFixture, tracker_fixture};
+use gitquarry_wire::tracker::Viewer;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -155,6 +156,7 @@ async fn issue_detail_shows_existing_comments() {
     gitquarry_tracker::domain::issue::add_comment(
         &f.tracker,
         &f.target,
+        &Viewer::public(),
         issue.number,
         "bob",
         "looking into it",
@@ -249,6 +251,7 @@ async fn issue_detail_shows_its_assigned_milestone() {
     let _ = gitquarry_tracker::domain::issue::edit(
         &f.tracker,
         &f.target,
+        &Viewer::public(),
         issue.number,
         gitquarry_tracker::domain::issue::IssueEdit {
             actor: "alice",
@@ -286,9 +289,17 @@ async fn commented_issue(f: &TrackerFixture) -> (axum::Router, Session, u64, Str
     let issue = gitquarry_tracker::domain::issue::create(&f.tracker, &f.target, "Bug", "b", "alice")
         .await
         .unwrap();
-    gitquarry_tracker::domain::issue::add_comment(&f.tracker, &f.target, issue.number, "alice", "mine", Locale::En)
-        .await
-        .unwrap();
+    gitquarry_tracker::domain::issue::add_comment(
+        &f.tracker,
+        &f.target,
+        &Viewer::public(),
+        issue.number,
+        "alice",
+        "mine",
+        Locale::En,
+    )
+    .await
+    .unwrap();
     let (comment_id, _) =
         gitquarry_tracker::domain::issue::list_comments_unfiltered(&f.tracker, &f.target, issue.number)
             .await
@@ -467,9 +478,17 @@ async fn file_issue(f: &TrackerFixture, title: &str) {
 }
 
 async fn comment(f: &TrackerFixture, number: u64, body: &str) {
-    gitquarry_tracker::domain::issue::add_comment(&f.tracker, &f.target, number, "alice", body, Locale::En)
-        .await
-        .unwrap();
+    gitquarry_tracker::domain::issue::add_comment(
+        &f.tracker,
+        &f.target,
+        &Viewer::public(),
+        number,
+        "alice",
+        body,
+        Locale::En,
+    )
+    .await
+    .unwrap();
 }
 
 /// The issue page, with how many calls it made to the tracker.
@@ -650,9 +669,17 @@ async fn issue_markdown_sits_in_a_block_container() {
     let issue = gitquarry_tracker::domain::issue::create(&f.tracker, &f.target, "Bug", body, "alice")
         .await
         .unwrap();
-    gitquarry_tracker::domain::issue::add_comment(&f.tracker, &f.target, issue.number, "alice", body, Locale::En)
-        .await
-        .unwrap();
+    gitquarry_tracker::domain::issue::add_comment(
+        &f.tracker,
+        &f.target,
+        &Viewer::public(),
+        issue.number,
+        "alice",
+        body,
+        Locale::En,
+    )
+    .await
+    .unwrap();
     let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
     let alice = Session::login(&app, "alice").await;
 

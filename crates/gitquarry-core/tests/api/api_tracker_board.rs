@@ -693,9 +693,10 @@ async fn damage(fx: &Fixture, kind: &str, number: u64) {
         .unwrap();
 }
 
-/// One damaged issue or milestone took the whole list down with it (#918).
+/// One damaged issue or milestone took the whole list down with it (#918). An
+/// issue may be confidential, which no token sees, so only its absence shows.
 #[tokio::test]
-async fn damaged_issues_and_milestones_are_counted_beside_the_rest() {
+async fn damaged_issues_and_milestones_do_not_take_the_rest_down() {
     let fx = fixture(true).await;
     let alice = fx.token("alice", &[ApiScope::TrackerWrite]).await;
     for title in ["one", "two", "three"] {
@@ -704,14 +705,13 @@ async fn damaged_issues_and_milestones_are_counted_beside_the_rest() {
     }
     damage(&fx, "issues", 2).await;
 
-    // The milestone is whole, so a filter naming one by title misses nothing
-    // but the issue.
     for path in ["/issues", "/issues?q=milestone:two"] {
         let page = fx.get(path, &alice).await;
         assert_eq!(page.status, StatusCode::OK, "{path}: {}", page.body);
-        assert_eq!(json(&page)["unreadable"], 1, "{path}: {}", page.body);
+        assert_eq!(json(&page)["unreadable"], 0, "{path}: {}", page.body);
     }
     assert_eq!(numbers(&fx.get("/issues", &alice).await), [3, 1]);
+    assert_eq!(fx.get("/issues/2", &alice).await.status, StatusCode::NOT_FOUND);
     assert_eq!(json(&fx.get("/milestones", &alice).await)["unreadable"], 0);
 
     damage(&fx, "milestones", 1).await;
@@ -724,7 +724,7 @@ async fn damaged_issues_and_milestones_are_counted_beside_the_rest() {
     let page = fx.get("/issues?q=milestone:one", &alice).await;
     assert_eq!(
         json(&page)["unreadable"],
-        2,
+        1,
         "milestone \"one\" may be the damaged one: {}",
         page.body
     );

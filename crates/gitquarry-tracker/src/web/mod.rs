@@ -100,8 +100,8 @@ fn target_from(params: &HashMap<String, String>) -> Result<TrackerTarget, Box<Re
 /// what is public. One that can't be read is refused rather than answered as
 /// public: core means more by it than this process understands.
 ///
-/// Whatever answers with issues takes the viewer, so a handler that skips this
-/// doesn't compile.
+/// Whatever answers with issues or changes one takes the viewer, so a handler
+/// that skips this doesn't compile.
 fn viewer_from(params: &HashMap<String, String>) -> Result<Viewer, Box<Response>> {
     params.get(VIEWER_PARAM).map_or_else(
         || Ok(Viewer::public()),

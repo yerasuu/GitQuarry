@@ -1,7 +1,7 @@
 //! Comments on an issue: add, list, edit (author-only) and delete
 //! (author-only, with a moderator override the caller resolves).
 
-use super::{get_unfiltered, validate_body};
+use super::{get_many, get_versioned, validate_body};
 use crate::domain::{DomainError, check_version};
 use crate::i18n;
 use crate::state::{TrackerState, TrackerTarget};
@@ -18,6 +18,7 @@ use s3db::Cas;
 pub async fn add_comment(
     state: &TrackerState,
     target: &TrackerTarget,
+    viewer: &Viewer,
     number: u64,
     author: &str,
     body: &str,
@@ -27,7 +28,7 @@ pub async fn add_comment(
         username: author,
         is_moderator: false,
     };
-    add_comment_as(state, target, number, commenter, body, locale).await
+    add_comment_as(state, target, viewer, number, commenter, body, locale).await
 }
 
 /// Who writes a comment, and whether a locked issue still takes it from them.
@@ -45,18 +46,19 @@ pub struct Commenter<'a> {
 /// # Errors
 ///
 /// [`DomainError::NotFound`] if `number` doesn't exist — a comment can't be
-/// left on an issue that was never created — and [`DomainError::Forbidden`]
-/// on a locked issue unless `commenter.is_moderator`.
+/// left on an issue that was never created — or `viewer` may not see it, and
+/// [`DomainError::Forbidden`] on a locked issue unless `commenter.is_moderator`.
 pub async fn add_comment_as(
     state: &TrackerState,
     target: &TrackerTarget,
+    viewer: &Viewer,
     number: u64,
     commenter: Commenter<'_>,
     body: &str,
     locale: Locale,
 ) -> Result<(String, IssueComment, Option<String>)> {
     validate_body(body)?;
-    let Some(issue) = get_unfiltered(state, target, number).await? else {
+    let Some((issue, _version)) = get_versioned(state, target, viewer, number).await? else {
         bail!(DomainError::NotFound(i18n::issue_not_found(locale, number)));
     };
     if issue.locked && !commenter.is_moderator {
@@ -90,8 +92,9 @@ pub async fn list_comments_unfiltered(
     issues::list_issue_comments(&state.backend, &state.cipher, &target.uid, number).await
 }
 
-/// [`list_comments_unfiltered`] to show them to `viewer`, none if they may not
-/// see the issue. Each comes with its version, what
+/// [`list_comments_unfiltered`] to show them to `viewer`; `None` if the issue
+/// doesn't exist or they may not see it. Whoever sees every issue still gets
+/// those of one that can't be parsed. Each comes with its version, what
 /// [`CommentEdit::expected_version`] is checked against: the storage etag,
 /// for the same reason as [`super::get_versioned`]. One that can't be parsed
 /// is only counted, see [`issues::list_readable_issue_comments`].
@@ -100,14 +103,21 @@ pub async fn list_readable_comments(
     target: &TrackerTarget,
     viewer: &Viewer,
     number: u64,
-) -> Result<PartialListing<(String, IssueComment, Option<String>)>> {
-    if super::is_hidden(state, target, viewer, number).await? {
-        return Ok(PartialListing {
-            items: Vec::new(),
-            unreadable: 0,
-        });
+) -> Result<Option<PartialListing<(String, IssueComment, Option<String>)>>> {
+    if get_many(state, target, viewer, &[number]).await?.is_empty() {
+        return Ok(None);
     }
-    issues::list_readable_issue_comments(&state.backend, &state.cipher, &target.uid, number).await
+    issues::list_readable_issue_comments(&state.backend, &state.cipher, &target.uid, number)
+        .await
+        .map(Some)
+}
+
+/// One comment of one issue.
+#[derive(Debug, Clone, Copy)]
+pub struct CommentRef<'a> {
+    pub issue: u64,
+    /// The storage key a listing pairs the comment with.
+    pub id: &'a str,
 }
 
 /// What [`edit_comment`] writes over a comment.
@@ -122,39 +132,42 @@ pub struct CommentEdit<'a> {
     pub is_moderator: bool,
 }
 
-/// `Err` if `comment_id` doesn't exist or `actor` isn't the comment's own
+/// `Err` if `at` doesn't exist or `actor` isn't the comment's own
 /// author — author-only, no `Developer`+ override.
 ///
 /// # Errors
 ///
-/// [`DomainError::Conflict`] when `edit.expected_version` is set and is not
-/// the comment's current version; [`DomainError::Forbidden`] on a locked
-/// issue unless `edit.is_moderator`.
+/// [`DomainError::NotFound`] if the issue doesn't exist or `viewer` may not see
+/// it, told before anything about the comment; [`DomainError::Conflict`] when
+/// `edit.expected_version` is set and is not the comment's current version;
+/// [`DomainError::Forbidden`] on a locked issue unless `edit.is_moderator`.
 pub async fn edit_comment(
     state: &TrackerState,
     target: &TrackerTarget,
-    number: u64,
-    comment_id: &str,
+    viewer: &Viewer,
+    at: CommentRef<'_>,
     actor: &str,
     edit: CommentEdit<'_>,
     locale: Locale,
 ) -> Result<Cas> {
     validate_body(edit.body)?;
+    let CommentRef { issue: number, id } = at;
+    let found = get_many(state, target, viewer, &[number]).await?;
+    if found.is_empty() {
+        bail!(DomainError::NotFound(i18n::issue_not_found(locale, number)));
+    }
     let (comment, etag) =
-        issues::get_issue_comment(state.backend.as_ref(), &state.cipher, &target.uid, number, comment_id).await?;
+        issues::get_issue_comment(state.backend.as_ref(), &state.cipher, &target.uid, number, id).await?;
     let Some(mut comment) = comment else {
         bail!(DomainError::NotFound(format!(
-            "comment {comment_id} not found on task #{number}"
+            "comment {id} not found on task #{number}"
         )));
     };
     if comment.author != actor {
         bail!(DomainError::Forbidden(i18n::not_comment_author(locale)));
     }
-    if !edit.is_moderator
-        && get_unfiltered(state, target, number)
-            .await?
-            .is_some_and(|issue| issue.locked)
-    {
+    // Whether a damaged one is locked can't be told.
+    if !edit.is_moderator && found.issues.first().is_none_or(|issue| issue.locked) {
         bail!(DomainError::Forbidden(i18n::issue_locked(locale)));
     }
     check_version(edit.expected_version, etag.as_deref(), locale)?;
@@ -164,7 +177,7 @@ pub async fn edit_comment(
         &state.cipher,
         &target.uid,
         number,
-        comment_id,
+        id,
         &comment,
         etag.as_deref(),
     )
@@ -173,28 +186,33 @@ pub async fn edit_comment(
 
 /// Same author-only bar as [`edit_comment`] — *unless* `is_moderator` (the
 /// caller's own permission check, resolved in `webui` before this is ever
-/// called). Deliberately delete-only: [`edit_comment`] stays strictly
+/// called) — and the same answer for an issue that `viewer` may not see.
+/// Deliberately delete-only: [`edit_comment`] stays strictly
 /// author-only, no override.
 pub async fn delete_comment(
     state: &TrackerState,
     target: &TrackerTarget,
-    number: u64,
-    comment_id: &str,
+    viewer: &Viewer,
+    at: CommentRef<'_>,
     actor: &str,
     is_moderator: bool,
     locale: Locale,
 ) -> Result<()> {
+    let CommentRef { issue: number, id } = at;
+    if get_many(state, target, viewer, &[number]).await?.is_empty() {
+        bail!(DomainError::NotFound(i18n::issue_not_found(locale, number)));
+    }
     let (comment, _etag) =
-        issues::get_issue_comment(state.backend.as_ref(), &state.cipher, &target.uid, number, comment_id).await?;
+        issues::get_issue_comment(state.backend.as_ref(), &state.cipher, &target.uid, number, id).await?;
     let Some(comment) = comment else {
         bail!(DomainError::NotFound(format!(
-            "comment {comment_id} not found on task #{number}"
+            "comment {id} not found on task #{number}"
         )));
     };
     if comment.author != actor && !is_moderator {
         bail!(DomainError::Forbidden(i18n::not_comment_author(locale)));
     }
-    issues::delete_issue_comment(state.backend.as_ref(), &state.cipher, &target.uid, number, comment_id)
+    issues::delete_issue_comment(state.backend.as_ref(), &state.cipher, &target.uid, number, id)
         .await
         .context("couldn't delete the comment, it is still there")
 }

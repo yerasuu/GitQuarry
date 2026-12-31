@@ -10,6 +10,7 @@ use gitquarry_test_support::{Session, TrackerFixture, blank_board, tracker_fixtu
 use gitquarry_tracker::domain::issue::IssueChange;
 use gitquarry_tracker::domain::{board, issue};
 use gitquarry_tracker::storage::board::CardRef;
+use gitquarry_wire::tracker::Viewer;
 use std::sync::Arc;
 
 async fn session_as(f: &TrackerFixture, name: &str, perm: Permission) -> (axum::Router, Session) {
@@ -191,6 +192,7 @@ async fn the_filter_keeps_only_matching_issue_cards() {
     let _ = issue::change(
         &f.tracker,
         &f.target,
+        &Viewer::public(),
         1,
         "alice",
         IssueChange::SetAssignee(Some("dev")),
