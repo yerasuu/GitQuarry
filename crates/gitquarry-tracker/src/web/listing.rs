@@ -45,8 +45,7 @@ type Slot = Arc<OnceCell<Loaded>>;
 /// answer is made from.
 pub(super) struct Listing {
     issues: Arc<Vec<IssueMeta>>,
-    /// Issues left out for not parsing, see [`issues::list_readable_issues_unfiltered`].
-    pub(super) unreadable: usize,
+    unreadable: usize,
     /// Read for this very call, not kept from an earlier one or shared with
     /// one already running.
     pub(super) fresh: bool,
@@ -57,6 +56,18 @@ impl Listing {
     /// comes after this, or the result tells of the ones left out.
     pub(super) fn visible_to<'a>(&'a self, viewer: &'a Viewer) -> impl Iterator<Item = &'a IssueMeta> + Clone {
         self.issues.iter().filter(|issue| issue.visible_to(viewer))
+    }
+
+    /// How many issues were left out for not parsing, as `viewer` may know it:
+    /// any of them may be confidential.
+    pub(super) fn unreadable_to(&self, viewer: &Viewer) -> usize {
+        if viewer.sees_confidential() { self.unreadable } else { 0 }
+    }
+
+    /// Issues left out for not parsing, whoever asks, see
+    /// [`issues::list_readable_issues_unfiltered`].
+    pub(super) fn unreadable_unfiltered(&self) -> usize {
+        self.unreadable
     }
 
     /// Every one, for what is counted and stored whoever asks.

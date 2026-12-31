@@ -526,11 +526,16 @@ async fn pages_show_the_other_issues_and_warn_of_a_damaged_one() {
     two_milestones_with_an_issue_each(&f).await;
     damage(&f, "issues", 2).await;
 
-    for (cookie, warning) in ISSUES_MISSING {
+    let (_, developer) = developer_session(&f).await;
+    for (locale, warning) in ISSUES_MISSING {
+        let cookie = format!("{}; {locale}", developer.cookie);
         for query in ["view=issues", "view=milestone&number=1"] {
-            let html = view(&f, query, Some(cookie)).await;
+            let html = view(&f, query, Some(&cookie)).await;
             assert!(html.contains("first bug") && !html.contains("second bug"), "{html}");
-            assert!(html.contains(warning), "{query} {cookie}: {html}");
+            assert!(html.contains(warning), "{query} {locale}: {html}");
+            // It may be confidential, so only who sees every issue is told.
+            let html = view(&f, query, Some(locale)).await;
+            assert!(html.contains("first bug") && !html.contains(warning), "{html}");
         }
     }
 }

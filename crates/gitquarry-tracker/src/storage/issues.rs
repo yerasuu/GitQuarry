@@ -13,7 +13,7 @@
 //! index and counters, and nothing of what they give may be answered without
 //! [`IssueMeta::visible_to`].
 
-use crate::storage::scan::{Entries, Undecodable, read_entries};
+use crate::storage::scan::{Entries, Undecodable, is_undecodable, read_entries};
 use crate::storage::thread::{Thread, append_to_thread, list_thread};
 use crate::storage::{CREATE_ATTEMPTS, READ_CONCURRENCY, REPOS_PREFIX, highest_number};
 use anyhow::{Result, bail, ensure};
@@ -308,7 +308,9 @@ pub async fn create_issue(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, iss
 }
 
 /// [`get_issue_unfiltered`] for an answer to `viewer`: one they may not see is
-/// `None`, as if it had never been filed.
+/// `None`, as if it had never been filed. So is one that can't be parsed, unless
+/// they see every issue: it may be confidential, and an error would tell that it
+/// is there.
 pub async fn get_issue(
     backend: &dyn Backend,
     cipher: &Cipher,
@@ -316,9 +318,11 @@ pub async fn get_issue(
     viewer: &Viewer,
     number: u64,
 ) -> Result<(Option<IssueMeta>, Option<String>)> {
-    match get_issue_unfiltered(backend, cipher, uid, number).await? {
-        (Some(issue), etag) if issue.visible_to(viewer) => Ok((Some(issue), etag)),
-        _ => Ok((None, None)),
+    match get_issue_unfiltered(backend, cipher, uid, number).await {
+        Ok((Some(issue), etag)) if issue.visible_to(viewer) => Ok((Some(issue), etag)),
+        Ok(_) => Ok((None, None)),
+        Err(e) if !viewer.sees_confidential() && is_undecodable(&e) => Ok((None, None)),
+        Err(e) => Err(e),
     }
 }
 
@@ -510,7 +514,8 @@ pub async fn get_readable_issues_unfiltered(
 }
 
 /// [`get_readable_issues_unfiltered`] for an answer to `viewer`: one they may
-/// not see is left out, as a number with no issue is.
+/// not see is left out, as a number with no issue is. One that can't be parsed
+/// is only named to whoever sees every issue, see [`get_issue`].
 ///
 /// # Errors
 ///
@@ -524,6 +529,9 @@ pub async fn get_readable_issues(
 ) -> Result<FoundIssues> {
     let mut found = get_readable_issues_unfiltered(backend, cipher, uid, numbers).await?;
     found.issues.retain(|issue| issue.visible_to(viewer));
+    if !viewer.sees_confidential() {
+        found.unreadable.clear();
+    }
     Ok(found)
 }
 

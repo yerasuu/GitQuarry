@@ -251,7 +251,13 @@ async fn the_board_shows_the_other_cards_beside_a_damaged_issue() {
     let (issues, name) = (records(&f, "issues"), damaged.to_string());
     rewrite(&f, &issues, &name, "status", json!("Archived")).await;
 
-    for (cookie, card, warning) in [
+    // It may be confidential, so only who sees every issue is told.
+    let html = view(&f, "view=board", None).await;
+    assert!(html.contains(">Whole</a>"), "{html}");
+    assert!(!html.contains("can't be read"), "{html}");
+
+    let developer = login_developer(&f).await;
+    for (locale, card, warning) in [
         (
             "locale=en",
             "#2 (can't be read)",
@@ -263,10 +269,10 @@ async fn the_board_shows_the_other_cards_beside_a_damaged_issue() {
             "falta una tarea en esta página: 1 no se puede leer",
         ),
     ] {
-        let html = view(&f, "view=board", Some(cookie)).await;
+        let html = view(&f, "view=board", Some(&format!("{}; {locale}", developer.cookie))).await;
         assert!(html.contains(">Whole</a>"), "{html}");
-        assert!(html.contains(card), "{cookie}: {html}");
-        assert!(html.contains(warning), "{cookie}: {html}");
+        assert!(html.contains(card), "{locale}: {html}");
+        assert!(html.contains(warning), "{locale}: {html}");
     }
 
     let backend = f.ctx.backend();

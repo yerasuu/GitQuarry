@@ -19,8 +19,9 @@ fn number_param(params: &HashMap<String, String>, name: &str) -> Result<Option<u
 
 /// `?numbers=1,2,3` reads only those issues, each with one get, instead of
 /// every issue of the repo: what a board needs for its cards. Without it
-/// the answer may come from [`IssueListings`], and the issues it had to leave
-/// out are counted in [`gitquarry_wire::UNREADABLE_HEADER`].
+/// the answer may come from [`IssueListings`]. The issues left out for not
+/// parsing are counted in [`gitquarry_wire::UNREADABLE_HEADER`] for a viewer
+/// who sees every issue.
 ///
 /// `status`, `milestone=N` and `q` (a number's first digits or part of a
 /// title, ignoring case) narrow either, and `limit` keeps the first that
@@ -90,7 +91,7 @@ pub(super) async fn handler_issue_list(
                 .take(limit)
                 .map(|issue| summary(issue.clone()))
                 .collect();
-            (issues, listing.unreadable)
+            (issues, listing.unreadable_to(&viewer))
         }),
     };
     match listed {

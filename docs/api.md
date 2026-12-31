@@ -1183,7 +1183,10 @@ can't be parsed. Above 0 the list is incomplete, on every page and whatever the
 filters, since nothing is known about what is missing; the server's log names
 each one. An issue list whose `q` names a milestone by title counts damaged
 milestones too, since one of them may be the one meant. A record that can't be
-decrypted, or a bucket that can't be read, fails the whole list instead.
+decrypted, or a bucket that can't be read, fails the whole list instead. A
+damaged issue may be a confidential one, so only whoever sees every issue is
+told of it: API tokens aren't yet, and get 0 for issues and `not_found` for its
+number.
 
 `gq` maps the status to its exit code (see below): 401 and 403 to 3, 404 to 4,
 409 and 412 to 5, 429 to 6, 5xx to 8, any other 4xx to 1.

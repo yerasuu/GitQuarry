@@ -34,7 +34,7 @@ pub(super) async fn handler_issue_view(
     };
     match listings.issues(&state, &target).await {
         Ok(listing) => Json(IssueViewPage {
-            unreadable: listing.unreadable,
+            unreadable: listing.unreadable_to(&viewer),
             ..cut(listing.visible_to(&viewer), &states, &request)
         })
         .into_response(),
