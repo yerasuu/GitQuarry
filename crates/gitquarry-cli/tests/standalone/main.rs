@@ -6,8 +6,9 @@ mod http;
 mod proxy;
 mod web_login;
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use tempfile::TempDir;
 
 /// `gq args` with its configuration under `home` and nothing of the
@@ -30,6 +31,35 @@ fn command(folders: &[(&str, &Path)], args: &[&str]) -> Command {
         command.env("SystemRoot", root);
     }
     command
+}
+
+/// A server that answers every request as `/whoami` would for `token`,
+/// and 401 when it is sent any other.
+fn whoami_server(token: &'static str) -> String {
+    http::serve(move |head| {
+        if head.contains(token) {
+            ("200 OK", r#"{"user":{"username":"alice"},"token":{}}"#.to_string())
+        } else {
+            ("401 Unauthorized", "{}".to_string())
+        }
+    })
+}
+
+/// Logs in with the token kept in the hosts file, or in Credential Manager on
+/// Windows, where the file may not hold it.
+fn login(home: &Path, host: &str, token: &str) -> Output {
+    let mut args = vec!["auth", "login", "--host", host, "--with-token", "--json"];
+    if cfg!(not(windows)) {
+        args.extend(["--token-store", "file"]);
+    }
+    let mut child = command(&[("XDG_CONFIG_HOME", &home.join("config"))], &args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(token.as_bytes()).unwrap();
+    child.wait_with_output().unwrap()
 }
 
 /// The one JSON document `out` holds on its standard output.
@@ -99,12 +129,85 @@ fn logout_rewrites_the_hosts_file_without_that_host_only() {
     let left = std::fs::read_to_string(&file).unwrap();
     assert!(!left.contains("gqpat_one"), "{left}");
     assert!(left.contains("gqpat_two"), "{left}");
-    let files = std::fs::read_dir(file.parent().unwrap()).unwrap().count();
-    assert_eq!(files, 1, "a temporary copy with tokens was left behind");
+    assert_eq!(temporary_copies(&file), 0, "a copy with tokens was left behind");
 
     let again = gq(home.path(), &logout);
     let answer: serde_json::Value = serde_json::from_slice(&again.stdout).unwrap();
     assert_eq!(answer["logged_out"], false);
+}
+
+fn temporary_copies(hosts_file: &Path) -> usize {
+    std::fs::read_dir(hosts_file.parent().unwrap())
+        .unwrap()
+        .filter(|entry| entry.as_ref().unwrap().path().extension().is_some_and(|e| e == "tmp"))
+        .count()
+}
+
+/// Each rewrites the whole file, so one that read it before another had
+/// written it would drop that one's login, or bring back the token it removed.
+#[test]
+fn logins_and_logouts_of_different_hosts_at_the_same_time_all_last() {
+    const EACH: usize = 6;
+    let old: Vec<String> = (0..EACH).map(|n| format!("https://old{n}.example")).collect();
+    let tables: String = old
+        .iter()
+        .map(|host| format!("[hosts.\"{host}\"]\ntoken = \"gqpat_old\"\n\n"))
+        .collect();
+    let (home, file) = hosts_file("config", &tables);
+    let new: Vec<String> = (0..EACH).map(|_| whoami_server("gqpat_new")).collect();
+    #[cfg(windows)]
+    let _credentials: Vec<_> = new
+        .iter()
+        .map(|host| windows_credentials_stay_on_this_machine::Credential::of(home.path(), host))
+        .collect();
+
+    std::thread::scope(|scope| {
+        let home = home.path();
+        for host in &new {
+            scope.spawn(move || {
+                let out = login(home, host, "gqpat_new");
+                assert!(out.status.success(), "{out:?}");
+            });
+        }
+        for host in &old {
+            scope.spawn(move || {
+                let out = gq(home, &["auth", "logout", "--host", host, "--json"]);
+                assert!(out.status.success(), "{out:?}");
+                assert_eq!(json(&out)["logged_out"], true);
+            });
+        }
+    });
+
+    let left = std::fs::read_to_string(&file).unwrap();
+    for host in &new {
+        assert!(
+            left.contains(&format!("[hosts.\"{host}\"]")),
+            "{host} is missing: {left}"
+        );
+    }
+    assert!(!left.contains("gqpat_old"), "{left}");
+    assert_eq!(temporary_copies(&file), 0);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for entry in std::fs::read_dir(file.parent().unwrap()).unwrap() {
+            let path = entry.unwrap().path();
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "{}", path.display());
+        }
+    }
+}
+
+#[test]
+fn a_logout_with_nothing_stored_creates_nothing() {
+    let home = tempfile::tempdir().unwrap();
+    let out = gq(
+        home.path(),
+        &["auth", "logout", "--host", "https://one.example", "--json"],
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(json(&out)["logged_out"], false);
+    assert!(!home.path().join("config").exists());
 }
 
 #[test]
@@ -245,17 +348,15 @@ mod windows_keeps_tokens_out_of_the_hosts_file {
 #[cfg(windows)]
 mod windows_credentials_stay_on_this_machine {
     use super::*;
-    use std::io::Write;
-    use std::process::Stdio;
     use std::time::{Duration, Instant};
 
     /// Deletes the credential also when the test fails.
-    struct Credential(keyring::Entry);
+    pub struct Credential(keyring::Entry);
 
     impl Credential {
         /// The one `gq` uses for `host` with its configuration under `home`,
         /// opened with the library's default persistence.
-        fn of(home: &Path, host: &str) -> Credential {
+        pub fn of(home: &Path, host: &str) -> Credential {
             let hosts_file = home.join("config").join("gq").join("hosts.toml");
             let name = format!("{host} ({})", hosts_file.display());
             Credential(keyring::Entry::new("gq", &name).unwrap())
@@ -335,33 +436,6 @@ mod windows_credentials_stay_on_this_machine {
         fn drop(&mut self) {
             self.clear();
         }
-    }
-
-    /// A server that answers every request as `/whoami` would for `token`,
-    /// and 401 when it is sent any other.
-    fn whoami_server(token: &'static str) -> String {
-        http::serve(move |head| {
-            if head.contains(token) {
-                ("200 OK", r#"{"user":{"username":"alice"},"token":{}}"#.to_string())
-            } else {
-                ("401 Unauthorized", "{}".to_string())
-            }
-        })
-    }
-
-    fn login(home: &Path, host: &str, token: &str) -> Output {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_gq"))
-            .args(["auth", "login", "--host", host, "--with-token", "--json"])
-            .env_clear()
-            .env("XDG_CONFIG_HOME", home.join("config"))
-            .envs(std::env::var_os("SystemRoot").map(|root| ("SystemRoot", root)))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child.stdin.take().unwrap().write_all(token.as_bytes()).unwrap();
-        child.wait_with_output().unwrap()
     }
 
     /// The hosts file a login that stored its token as `credential` left.
