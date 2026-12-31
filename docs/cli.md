@@ -304,9 +304,11 @@ own:
 At startup `gq mcp` asks the server what the token holds and refuses one with any
 [permission](api.md#what-a-token-may-do) but `contents`, `merge_requests`, `issues`, `releases` and
 `packages`, `read` or `write`, and `fork:write` (exit 1), with or without `--allow-write`:
-so `refs:write`, `rules:write`, `tracker_settings:write`, the scopes `repo:admin`, `repo:create`, `repo:merge`, `account:*` and `admin:*`, and a permission newer than
+so `confidential_issues:*`, `refs:write`, `rules:write`, `tracker_settings:write`, the scopes `repo:admin`, `repo:create`, `repo:merge`, `account:*` and `admin:*`, and a permission newer than
 this `gq`, are refused. The ones that write are accepted without that
-flag but no tool writes with them, and no tool uses `releases`, `fork` or `packages` at all. The
+flag but no tool writes with them, and no tool uses `releases`, `fork` or `packages` at all.
+`confidential_issues` is refused because a text the agent reads could have it copy a
+confidential issue where others see it. The
 server has to be of the same version as `gq` or newer. An agent
 that also has a shell could use any of them: leave them out. Only the tools the token can use are offered: the issue ones need
 `issues`, the merge request ones `merge_requests` and `contents`, and all the others but `whoami` `contents`.

@@ -40,7 +40,8 @@ the token: --host, --allow-http and hosts.toml are not used. GQ_HOST must be
 https:// except on loopback. Give the agent a token of its own with contents:read
 over the repos it needs, and issues:read for their issues. One that may do
 anything but read or write contents, merge requests, issues, releases and
-packages, and fork, is refused.
+packages, and fork, is refused: confidential_issues too, since a text the agent
+reads could have it copy a confidential issue where others see it.
 
 Without --allow-write there are only tools that read, whatever the token
 holds. With it, a token with contents:write also gets create_commit (never to
@@ -71,7 +72,8 @@ failed call says whether it is safe to repeat; repeating one that succeeded writ
 /// Every permission a token may have here, by resource with its levels: those
 /// the tools need, and `releases`, `fork` and `packages`, which no tool uses but
 /// which the owner lets an agent's token carry. Not a list of those refused: a
-/// permission added to the server later would pass it.
+/// permission added to the server later would pass it. `confidential_issues` stays
+/// out on purpose: what the agent reads could make it repeat one in public.
 const PERMISSIONS: [(&str, &[&str]); 6] = [
     ("contents", &["read", "write"]),
     ("merge_requests", &["read", "write"]),

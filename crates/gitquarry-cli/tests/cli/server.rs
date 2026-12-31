@@ -214,29 +214,35 @@ impl Server {
     /// [`Self::token_with`] `contents:write` over [`REPO`], that creates and
     /// deletes its branches and tags too.
     pub async fn refs_token(&self) -> String {
-        self.writer_with(Subject::Refs).await
+        self.writer_with(Subject::Refs, Level::Write).await
     }
 
     /// [`Self::token_with`] `contents:write` over [`REPO`], that changes its rules
     /// too.
     pub async fn rules_token(&self) -> String {
-        self.writer_with(Subject::Rules).await
+        self.writer_with(Subject::Rules, Level::Write).await
     }
 
     /// [`Self::token_with`] `contents:write` over [`REPO`], that changes its labels,
     /// states, priorities, kinds and board columns too.
     pub async fn tracker_settings_token(&self) -> String {
-        self.writer_with(Subject::TrackerSettings).await
+        self.writer_with(Subject::TrackerSettings, Level::Write).await
     }
 
-    async fn writer_with(&self, subject: Subject) -> String {
+    /// [`Self::token_with`] `contents:write` over [`REPO`], that is shown its
+    /// confidential issues too, at `level`.
+    pub async fn confidential_token(&self, level: Level) -> String {
+        self.writer_with(Subject::ConfidentialIssues, level).await
+    }
+
+    async fn writer_with(&self, subject: Subject, level: Level) -> String {
         let repo = self.ctx.resolve_repo(REPO).await.unwrap().unwrap().uid;
         let writer = ApiGrant {
             scopes: [ApiScope::RepoWrite].into(),
             ..ApiGrant::default()
         };
         let mut grant = writer.translated().into_owned();
-        grant.permissions.insert(subject, Level::Write);
+        grant.permissions.insert(subject, level);
         self.granted_over("alice", BTreeMap::from([(repo, Permission::Owner)]), grant)
             .await
     }
