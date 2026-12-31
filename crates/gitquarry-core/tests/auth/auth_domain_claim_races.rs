@@ -3,7 +3,7 @@
 
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
-use gitquarry_core::auth::domain::user;
+use gitquarry_core::auth::domain::{pat::RoleTokens, user};
 use gitquarry_core::auth::entities::{User, UserIndexes};
 use gitquarry_core::domain::repo;
 use gitquarry_core::storage::Cas;
@@ -177,7 +177,7 @@ async fn an_add_that_lost_to_another_edit_leaves_no_claim() {
     let lab = Lab::new(&["alice"]).await;
     let admins = Arc::clone(&lab.calm);
     let (busy, bucket) = lab.interrupted(Before::Put, ALICE, async move {
-        let edited = user::set_admin(&admins, "alice", true, &mut Vec::new(), Locale::En).await;
+        let edited = user::set_admin(&admins, "alice", true, &mut RoleTokens::default(), Locale::En).await;
         edited.unwrap();
     });
 

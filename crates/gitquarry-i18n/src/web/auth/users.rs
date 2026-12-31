@@ -139,16 +139,16 @@ msg!(set_password_confirm(username: &str) {
     Locale::En => "change '{username}''s password? the old one stops working immediately.",
 });
 msg!(make_admin_confirm(username: &str) {
-    Locale::Es => "¿dar a '{username}' acceso total de admin (ajustes/usuarios/repos privados)?",
-    Locale::En => "grant '{username}' full admin access (settings/users/private repos)?",
+    Locale::Es => "¿dar a '{username}' acceso total de admin (ajustes/usuarios/repos privados)? sus tokens antiguos con repo:admin dejan de crear repositorios y conservan lo demás.",
+    Locale::En => "grant '{username}' full admin access (settings/users/private repos)? their older repo:admin tokens stop creating repos and keep the rest.",
 });
 msg!(remove_admin_confirm(username: &str) {
     Locale::Es => "¿quitar el acceso de admin a '{username}'? sus tokens con algún permiso admin_*, o que crean repositorios en cualquier espacio de la instancia, se revocan enteros y no se pueden recuperar.",
     Locale::En => "remove admin access from '{username}'? their tokens with any admin_* permission, or that create repos in any namespace, are revoked whole, for good.",
 });
 msg!(admin_tokens_kept(username: &str) {
-    Locale::Es => "'{username}' no es admin, pero no se han podido revocar todos sus tokens con permisos admin_* o que crean repositorios en cualquier espacio de la instancia. Mientras tanto eso no les vale; repite el cambio para revocarlos.",
-    Locale::En => "'{username}' is not an admin, but not all of their tokens with admin_* permissions, or that create repos in any namespace, could be revoked. Neither works meanwhile; make the change again to revoke them.",
+    Locale::Es => "'{username}' no es admin, pero no se han podido revocar o limitar todos sus tokens con permisos admin_* o que crean repositorios en cualquier espacio de la instancia. Mientras tanto eso no les vale; repite el cambio para volver a intentarlo.",
+    Locale::En => "'{username}' is not an admin, but not all of their tokens with admin_* permissions, or that create repos in any namespace, could be revoked or limited. Neither works meanwhile; make the change again to retry.",
 });
 msg!(disable_totp_confirm(username: &str) {
     Locale::Es => "¿desactivar 2FA de '{username}'? su cuenta quedara protegida solo por la contraseña.",

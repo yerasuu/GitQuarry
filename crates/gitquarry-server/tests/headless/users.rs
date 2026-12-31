@@ -8,7 +8,7 @@ use gitquarry_core::auth::domain::pat::{self, Lifetime};
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, User};
 use gitquarry_core::storage::audit;
 use gitquarry_test_support::authenticator::{Authenticator, Key, UP, UV, live_code};
-use gitquarry_test_support::{GpgHome, PASSWORD, namespaces::owned_repo};
+use gitquarry_test_support::{GpgHome, PASSWORD, namespaces::owned_repo, stored_by_names};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// An initialised instance with the account `bob`.
@@ -343,4 +343,42 @@ async fn taking_the_admin_role_off_revokes_the_tokens_over_the_instance() {
     assert!(detail.contains(" by=operator"), "{detail}");
     let told = |on| ("user.toggle_admin".to_string(), Some(format!("is_admin={on}")));
     assert_eq!(audited(&instance).await, [told(true), told(false)]);
+}
+
+#[tokio::test]
+async fn giving_the_admin_role_takes_the_creation_of_repos_off_an_older_repo_admin_token() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = with_bob(dir.path()).await;
+    let ctx = instance.ctx().await;
+    let owner = bob(&instance).await.uid;
+    let repo = owned_repo(&ctx, "bob/app").await.uid;
+    let grant = ApiGrant {
+        scopes: BTreeSet::from([ApiScope::RepoAdmin]),
+        ..ApiGrant::default()
+    };
+    let repos = BTreeMap::from([(repo, Permission::Owner)]);
+    let made = pat::create_api(&ctx, &owner, "agent", repos, grant, Lifetime::Default).await;
+    let token = made.unwrap().unwrap().0.uid;
+    stored_by_names(ctx.backend().as_ref(), &ctx.cipher, &token, &[ApiScope::RepoAdmin]).await;
+
+    let out = instance.run(&["user", "admin", "set", "bob", "on"], "");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success() && said.contains("1 repo:admin token(s) no longer create repos"),
+        "{said}"
+    );
+
+    let ctx = instance.ctx().await;
+    let left = access::get_pat(ctx.backend().as_ref(), &ctx.cipher, token.as_str()).await;
+    assert!(left.unwrap().unwrap().api.unwrap().create_in.is_none());
+    let edited = audit::list_recent_for(&ctx.backend(), &ctx.cipher, token.as_str())
+        .await
+        .unwrap();
+    assert_eq!(edited.len(), 1, "{edited:?}");
+    let detail = edited[0].detail.as_deref().unwrap();
+    assert_eq!(edited[0].action, "pat.edit");
+    assert!(
+        detail.contains(" by=operator") && detail.contains("create_in: instance -> none"),
+        "{detail}"
+    );
 }

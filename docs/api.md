@@ -168,9 +168,9 @@ it creates.
 
 `repo:admin` alone still creates as it always did: in any namespace, and only while
 the token's owner is an instance admin. A token made for anybody else gets the rest
-of `repo:admin` without `repo:create`, and renewing or editing an older one takes it
-off ([Lifetime](#lifetime)). The owner of a group gets nothing new from
-a token with it. A token with both creates where `repo:create` lets it.
+of `repo:admin` without `repo:create`, and renewing or editing an older one, or
+making its owner an instance admin, takes it off ([Lifetime](#lifetime)). The
+owner of a group gets nothing new from a token with it. A token with both creates where `repo:create` lets it.
 
 On the web anybody signed in creates repos on `/_new`, in the same places as with
 `repo:create`, and an instance admin in any.
@@ -284,8 +284,14 @@ older `admin:read` or `admin:write`), or with `create_in` `"instance"` (which
 [`repo:admin`](#creating-repos) gives), is revoked whole, whatever else it could do,
 and each is in the audit log as `pat.revoke`. If one can't be revoked, neither
 works meanwhile, and `admin set NAME off` again retries. Those left are revoked
-before their owner is made an instance admin again, except the ones from
-`repo:admin`. Their other tokens stay.
+before their owner is made an instance admin again. Their other tokens stay.
+
+When somebody is made an instance admin, their older tokens with `create_in`
+`"instance"` from [`repo:admin`](#creating-repos) lose it, together with
+`repo:create`, and keep the rest: it did nothing until then, and would start to
+create repos in any namespace. Each is in the audit log as `pat.edit`. If one
+can't be changed, its owner isn't made an admin; make the change again to retry.
+To create repos in any namespace, make a new token afterwards.
 
 While its owner isn't an instance admin, a token with any `admin_*` permission,
 or with `create_in` `"instance"`, isn't renewed, by itself or by another token:

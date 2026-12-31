@@ -23,10 +23,10 @@ use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain;
-use gitquarry_core::auth::domain::pat::EditedBy;
+use gitquarry_core::auth::domain::pat::{EditedBy, RoleTokens};
 use gitquarry_core::auth::domain::token_revocations;
 use gitquarry_core::auth::domain::user::{AdminTokensKept, AlreadyClaimed, ArchivedCredentialsKept, AvatarImageKept};
-use gitquarry_core::auth::entities::{Permission, PersonalAccessToken, User};
+use gitquarry_core::auth::entities::{Permission, User};
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::settings;
 use gitquarry_core::storage::uid::Uid;
@@ -265,7 +265,7 @@ pub(crate) async fn handler_users_post(
     };
 
     let mut revocations = Vec::new();
-    let mut revoked = Vec::new();
+    let mut tokens = RoleTokens::default();
     let mut by = EditedBy::Session;
     let confirmed = if form.action == "delete_user" && is_account_of(&ctx, me.as_ref(), &form.username).await {
         Err(gitquarry_i18n::web::auth::users::cannot_delete_own_account(locale))
@@ -280,7 +280,7 @@ pub(crate) async fn handler_users_post(
             by = confirmed.by();
             let mut unwritten = false;
             let guard = admin_guard(&ctx, &headers).await?;
-            let apply = apply_users_action(&ctx, &form, locale, &mut unwritten, &mut revocations, &mut revoked);
+            let apply = apply_users_action(&ctx, &form, locale, &mut unwritten, &mut revocations, &mut tokens);
             let applied = ctx.while_allowed(guard.as_ref(), apply).await?;
             let unwritten = unwritten || matches!(applied, Ok(Ok(Cas::Conflict)));
             confirmed.give_back_if(&ctx, unwritten).await;
@@ -298,9 +298,7 @@ pub(crate) async fn handler_users_post(
         )
         .await;
     }
-    for token in &revoked {
-        domain::pat::record_revoked(&ctx, &actor, token, by).await;
-    }
+    tokens.record(&ctx, &actor, by).await;
     let action_result = match applied {
         Err(e) => {
             let Some(kept) = kept_after_change(&e, &form, locale) else {
@@ -499,15 +497,15 @@ async fn taken_refusal(
 /// which a name that is taken doesn't say: the account may have been created and
 /// removed again to find out. Adds to `revocations` what a user creation or deletion did to federation
 /// tokens, also when it fails, for the caller to audit: a rejected creation
-/// comes back as its message alone. So does it to `revoked` the access tokens that a
-/// change of the admin role revoked.
+/// comes back as its message alone. So does it to `tokens` the access tokens that a
+/// change of the admin role revoked or took something off.
 pub(crate) async fn apply_users_action(
     ctx: &gitquarry_core::app::AppContext,
     form: &UsersForm,
     locale: gitquarry_i18n::Locale,
     unwritten: &mut bool,
     revocations: &mut Vec<token_revocations::Entry>,
-    revoked: &mut Vec<PersonalAccessToken>,
+    tokens: &mut RoleTokens,
 ) -> Result<Result<Cas, String>, AppError> {
     Ok(match form.action.as_str() {
         "add_user" => {
@@ -573,7 +571,7 @@ pub(crate) async fn apply_users_action(
                 .map_err(|e| e.to_string())
         }
         "toggle_admin" => {
-            match domain::user::set_admin(ctx, &form.username, form.is_admin == "1", revoked, locale).await {
+            match domain::user::set_admin(ctx, &form.username, form.is_admin == "1", tokens, locale).await {
                 Ok(()) => Ok(Cas::Ok),
                 Err(e) if e.is::<AdminTokensKept>() => return Err(e.into()),
                 Err(e) => Err(e.to_string()),

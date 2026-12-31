@@ -455,8 +455,11 @@ impl ApiPrincipal {
     /// that is one no longer.
     async fn reread(&self, ctx: &AppContext) -> Result<Option<ApiPrincipal>> {
         let backend = ctx.backend();
-        let token = access::reread_pat(backend.as_ref(), &ctx.cipher, &self.token.uid, &self.token.token_hash).await?;
+        // The account first: its tokens lose the creation of repos in any namespace
+        // before it is made an instance admin, so a token read before the account
+        // could have the one and the account the other.
         let (user, _etag) = access::get_user(backend.as_ref(), &ctx.cipher, &self.user.username).await?;
+        let token = access::reread_pat(backend.as_ref(), &ctx.cipher, &self.token.uid, &self.token.token_hash).await?;
         Ok(token
             // Not whoever has taken the name since.
             .zip(user.filter(|user| user.uid == self.user.uid))

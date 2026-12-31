@@ -835,11 +835,11 @@ async fn lose(ctx: &AppContext, proj: &ResolvedRepo, token: &Uid, loss: Loss) {
 }
 
 impl World {
-    /// A `PATCH` to a server where `action` happens once every check a dry run
-    /// makes is done, right before the token is read again for the write.
+    /// A `PATCH` of `mia`'s to a server where `action` happens once every check a dry
+    /// run makes is done, right before her account is read again for the write, which
+    /// comes before her token is.
     async fn patch_losing(
         &self,
-        token: &Uid,
         bearer: &str,
         path: &str,
         body: &Value,
@@ -847,11 +847,11 @@ impl World {
     ) -> Page {
         // Its first use is written down, which reads it once more.
         self.get(bearer, path).await;
-        let key = format!(".conf/pat/{token}.json");
+        let key = ".conf/users/mia.json";
         let uri = format!("{}/{path}", self.proj.uid);
         let reads = Arc::new(AtomicUsize::new(0));
         let seen = Arc::clone(&reads);
-        let counting = Interrupted::new(self.ctx.backend(), Before::Get, key.clone(), async {}).when(move || {
+        let counting = Interrupted::new(self.ctx.backend(), Before::Get, key, async {}).when(move || {
             seen.fetch_add(1, Ordering::SeqCst);
             false
         });
@@ -892,7 +892,7 @@ async fn a_change_lands_only_if_it_still_may() {
             let (token, mia) = made(&w.ctx, "mia", &w.proj.uid, Permission::Owner, SETTINGS, &[]).await;
             let (elsewhere, proj, uid) = (Arc::clone(&w.ctx), Arc::clone(&w.proj), token.clone());
             let losing = async move { lose(&elsewhere, &proj, &uid, loss).await };
-            let page = w.patch_losing(&token, &mia, path, &body, losing).await;
+            let page = w.patch_losing(&mia, path, &body, losing).await;
 
             let is_list = path == "tracker/settings";
             let expected = match loss {
@@ -928,14 +928,14 @@ async fn a_change_lands_only_if_it_still_may() {
 #[tokio::test]
 async fn a_change_to_the_columns_that_lands_first_wins() {
     let w = world(true).await;
-    let (token, mia) = made(&w.ctx, "mia", &w.proj.uid, Permission::Owner, SETTINGS, &[]).await;
+    let (_, mia) = made(&w.ctx, "mia", &w.proj.uid, Permission::Owner, SETTINGS, &[]).await;
     let (elsewhere, uid) = (Arc::clone(&w.ctx), w.proj.uid.clone());
     let first = async move {
         let link = elsewhere.tracker.as_ref().unwrap();
         assert!(tracker_client::remove_board_column(link, &uid, 0).await.unwrap());
     };
     let body = json!({ "name": "x" });
-    let page = w.patch_losing(&token, &mia, "board/columns/0", &body, first).await;
+    let page = w.patch_losing(&mia, "board/columns/0", &body, first).await;
     assert_error(&page, StatusCode::CONFLICT, "edit_conflict", "columns");
     assert_eq!(w.columns().await, ["In progress", "To review", "Done"]);
 }

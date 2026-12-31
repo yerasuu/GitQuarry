@@ -9,7 +9,7 @@ use super::claims::mark_attempt;
 use super::pat;
 use crate::app::AppContext;
 use crate::auth::access;
-use crate::auth::entities::{Permission, PersonalAccessToken, SavedFilter, User, UserIndexes};
+use crate::auth::entities::{Permission, SavedFilter, User, UserIndexes};
 use crate::auth::federation_token::{self, ArchivedCopies};
 use crate::auth::username_lookups::Lookup;
 use crate::crypto::Cipher;
@@ -724,7 +724,7 @@ pub async fn set_storage_quota(
 
 /// Context of the error of [`set_admin`] that left tokens with permissions over the
 /// instance, or that create repos in any namespace, to somebody who isn't an instance
-/// admin. Neither does anything meanwhile.
+/// admin, nor becomes one with them. Neither does anything meanwhile.
 #[derive(Debug, Clone, Copy)]
 pub struct AdminTokensKept;
 
@@ -732,7 +732,8 @@ impl std::fmt::Display for AdminTokensKept {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(
             "the account is no instance admin, but some of its tokens with admin permissions, or that create repos in \
-             any namespace, couldn't be revoked: neither works meanwhile, and taking the role off again retries",
+             any namespace, couldn't be revoked or limited: neither works meanwhile, and making the change again \
+             retries",
         )
     }
 }
@@ -741,14 +742,14 @@ impl std::fmt::Display for AdminTokensKept {
 /// can be repeated.
 ///
 /// Whoever stops being one loses their tokens with permissions over the instance or
-/// that create repos in any namespace ([`pat::revoke_administering`]), whole, once
+/// that create repos in any namespace ([`pat::take_instance_reach`]), whole, once
 /// the role is gone and no other can be made. Those left by a failure, or by a request that was making one meanwhile, go
 /// before the account is an admin again, or it doesn't become one: otherwise they
-/// would work again, forgotten. Not so those that only `repo:admin` lets create
-/// anywhere, which somebody who never was an admin may have from an older release:
-/// saying again that the account is no admin revokes them. Adds them all to
-/// `revoked`, also when it fails: whoever asked has to audit them
-/// ([`pat::record_revoked`]).
+/// would work again, forgotten. Those that only `repo:admin` lets create anywhere,
+/// which somebody who never was an admin may have from an older release, stay
+/// without that, or it would start to work, unseen; saying again that the account is
+/// no admin revokes them. Adds them all to `changed`, also when it fails: whoever
+/// asked has to audit them ([`pat::RoleTokens::record`]).
 ///
 /// # Errors
 ///
@@ -758,7 +759,7 @@ pub async fn set_admin(
     ctx: &AppContext,
     username: &str,
     on: bool,
-    revoked: &mut Vec<PersonalAccessToken>,
+    changed: &mut pat::RoleTokens,
     locale: gitquarry_i18n::Locale,
 ) -> Result<()> {
     const MAX_ATTEMPTS: u32 = 5;
@@ -768,7 +769,7 @@ pub async fn set_admin(
         let mut user = user.with_context(|| gitquarry_i18n::shared::auth::user_not_found(locale, username))?;
         if user.is_admin != on {
             if on {
-                pat::revoke_administering(ctx, &user.uid, true, revoked)
+                pat::take_instance_reach(ctx, &user.uid, true, changed)
                     .await
                     .context(AdminTokensKept)?;
             }
@@ -779,7 +780,7 @@ pub async fn set_admin(
             }
         }
         if !on {
-            pat::revoke_administering(ctx, &user.uid, false, revoked)
+            pat::take_instance_reach(ctx, &user.uid, false, changed)
                 .await
                 .context(AdminTokensKept)?;
         }

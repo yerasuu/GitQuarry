@@ -24,6 +24,8 @@ pub use edit::{
 };
 use edit::{hold_to, lasts_longer};
 pub use expired::{EXPIRED_KEPT_DAYS, run_periodic_sweep, sweep_expired};
+pub use owner::RoleTokens;
+pub(in crate::auth) use owner::take_instance_reach;
 pub use places::{MAX_PLACES_PER_TOKEN, Selection, candidate_repos, place_name, place_named};
 pub use room::{MAX_TOKENS_PER_ACCOUNT, TooManyTokens};
 pub use trail::{record_created, record_edited, record_renewed, record_revoked};
@@ -996,43 +998,6 @@ pub async fn revoke(ctx: &AppContext, owner_uid: &Uid, uid: &str, caller_is_admi
     forget_revoked(ctx.backend().as_ref(), &ctx.cipher)
         .await
         .context(ArchivedTokenKept)
-}
-
-/// Revokes, whole, every token of `owner_uid` with a permission over the instance or
-/// that creates repos in any namespace, for when they aren't an instance admin: it
-/// would do all it says again the day they were made one. With `promoting`, for when
-/// they are about to be, all but those that `repo:admin` lets create anywhere. Adds
-/// each to `revoked` as it goes, also when it fails. Whoever asked has to audit them
-/// ([`record_revoked`]).
-///
-/// The archived copies of revoked tokens open nothing, so not purging them now is
-/// only logged: the next revocation retries it.
-///
-/// # Errors
-///
-/// One of them may still be stored. The rest are revoked all the same.
-pub(in crate::auth) async fn revoke_administering(
-    ctx: &AppContext,
-    owner_uid: &Uid,
-    promoting: bool,
-    revoked: &mut Vec<PersonalAccessToken>,
-) -> Result<()> {
-    let tokens = access::read_every_token_of(ctx.latest_backend().as_ref(), &ctx.cipher, owner_uid).await?;
-    let mut kept = None;
-    let before = revoked.len();
-    for token in tokens {
-        if !owner::reaches_instance(&token, promoting) {
-            continue;
-        }
-        match delete_confirmed(ctx, &token).await {
-            Ok(()) => revoked.push(token),
-            Err(e) => kept = Some(e.context(format!("token {}", token.uid))),
-        }
-    }
-    if revoked.len() > before {
-        try_forget_revoked(ctx).await;
-    }
-    kept.map_or(Ok(()), Err)
 }
 
 /// [`forget_revoked`] for whoever has nobody to tell that it failed: the copies

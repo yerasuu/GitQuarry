@@ -9,13 +9,15 @@ use gitquarry_core::api::idempotency;
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain;
-use gitquarry_core::auth::domain::pat::Lifetime;
+use gitquarry_core::auth::domain::pat::{Lifetime, RoleTokens};
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, User};
 use gitquarry_core::auth::token_permissions::{CreateIn, Level, Subject};
+use gitquarry_core::storage::Backend;
 use gitquarry_core::storage::entities::{RepoConfig, Visibility};
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_i18n::Locale;
-use gitquarry_test_support::{Page, account, send};
+use gitquarry_test_support::interrupted::{Before, Interrupted};
+use gitquarry_test_support::{Page, account, send, stored_by_names};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -1189,4 +1191,64 @@ async fn whoami_names_only_the_repos_the_owner_can_read() {
     assert_eq!(name(&secret).await, "bob/secret");
     grant(None).await;
     assert_eq!(name(&secret).await, Value::Null);
+}
+
+/// Whatever the request has read of the token and of the account by the time its
+/// owner is made an instance admin, it is one or the other: never the token as it
+/// was with the account as it is.
+#[tokio::test]
+async fn an_older_repo_admin_token_creates_nowhere_new_while_its_owner_is_made_an_admin() {
+    for of_account in [true, false] {
+        let mut moments = 0;
+        while promoted_before(of_account, moments).await {
+            moments += 1;
+        }
+        assert!(moments > 0, "never read, of the account: {of_account}");
+    }
+}
+
+/// Has alice's older token ask for a repo of bob's, and makes her an admin right
+/// before the read `skips` lets come to. Whether there was such a read.
+async fn promoted_before(of_account: bool, skips: usize) -> bool {
+    let dir = tempfile::tempdir().unwrap();
+    let elsewhere = Env::new(&dir.path().join("elsewhere"));
+    let alice = account(&elsewhere.ctx, "alice", None).await;
+    account(&elsewhere.ctx, "bob", None).await;
+    let bearer = elsewhere.token(&alice.uid, ADMIN, elsewhere.seed("alice").await).await;
+    let backend = elsewhere.ctx.backend();
+    let tokens = access::list_tokens_for_owner(backend.as_ref(), &elsewhere.ctx.cipher, &alice.uid).await;
+    let token = tokens.unwrap().remove(0).uid;
+    stored_by_names(backend.as_ref(), &elsewhere.ctx.cipher, &token, ADMIN).await;
+
+    let ctx = Arc::clone(&elsewhere.ctx);
+    let promoting = async move {
+        let set = domain::user::set_admin(&ctx, "alice", true, &mut RoleTokens::default(), Locale::En).await;
+        set.unwrap();
+    };
+    let key = if of_account {
+        ".conf/users/alice.json".to_string()
+    } else {
+        format!(".conf/pat/{token}.json")
+    };
+    let racing = Arc::new(Interrupted::new(backend, Before::Get, key, promoting).skipping(skips));
+    let server = Env {
+        ctx: Arc::new(AppContext {
+            backend: Arc::clone(&racing) as Arc<dyn Backend>,
+            cipher: Arc::clone(&elsewhere.ctx.cipher),
+            ..gitquarry_test_support::ctx(&dir.path().join("server"))
+        }),
+    };
+    let body = r#"{"namespace":"bob","name":"planted"}"#;
+    let page = server
+        .call(Method::POST, "/_api/v1/repos", &bearer, Some(body), None)
+        .await;
+
+    assert_eq!(
+        page.status,
+        StatusCode::FORBIDDEN,
+        "read {skips}, of the account: {of_account}: {}",
+        page.body
+    );
+    assert!(!elsewhere.exists("bob/planted").await);
+    racing.happened().await
 }

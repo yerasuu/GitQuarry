@@ -11,7 +11,7 @@ use super::{operator, public_key, secret_input};
 use anyhow::{Context, Result, bail, ensure};
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
-use gitquarry_core::auth::domain::pat::{self, EditedBy};
+use gitquarry_core::auth::domain::pat::{EditedBy, RoleTokens};
 use gitquarry_core::auth::domain::user::AdminTokensKept;
 use gitquarry_core::auth::domain::{passkey, user};
 use gitquarry_core::auth::entities::User;
@@ -77,7 +77,10 @@ tiers are guest, reporter, developer, maintainer and owner.
 
 'admin set NAME off' also revokes, whole, their access tokens with any admin_*
 permission and those that create repos in any namespace, as repo:admin does.
-If it can't revoke them all, run it again.
+'admin set NAME on' takes the creation of repos off their older repo:admin
+tokens, which would otherwise start making them in any namespace, and keeps
+the rest. If either can't do it for them all, the account is left without the
+role: run it again.
 
 'moderator' may manage the linked instances without being an admin.";
 
@@ -355,11 +358,9 @@ fn already(username: &str, what: &str, on: bool) -> Result<()> {
 /// `None` if there was nothing to change. Not said before trying: taking the role
 /// off somebody without it revokes the tokens an earlier try couldn't.
 async fn set_admin(ctx: &AppContext, account: &User, on: bool) -> Result<Option<Done>> {
-    let mut revoked = Vec::new();
-    let set = user::set_admin(ctx, &account.username, on, &mut revoked, Locale::En).await;
-    for token in &revoked {
-        pat::record_revoked(ctx, &operator::actor(), token, EditedBy::Operator).await;
-    }
+    let mut tokens = RoleTokens::default();
+    let set = user::set_admin(ctx, &account.username, on, &mut tokens, Locale::En).await;
+    tokens.record(ctx, &operator::actor(), EditedBy::Operator).await;
     let detail = format!("is_admin={on}");
     if let Err(e) = set {
         if account.is_admin && !on && e.is::<AdminTokensKept>() {
@@ -375,16 +376,18 @@ async fn set_admin(ctx: &AppContext, account: &User, on: bool) -> Result<Option<
         }
         return Err(e);
     }
-    if account.is_admin == on && revoked.is_empty() {
+    if account.is_admin == on && tokens.is_empty() {
         return Ok(None);
     }
-    let said = match revoked.len() {
-        0 => format!("admin: {}", shown_on_off(on)),
-        tokens => format!(
-            "admin: {}, {tokens} token(s) that reached the whole instance revoked",
-            shown_on_off(on)
-        ),
-    };
+    let mut said = format!("admin: {}", shown_on_off(on));
+    if !tokens.revoked.is_empty() {
+        let revoked = tokens.revoked.len();
+        said.push_str(&format!(", {revoked} token(s) that reached the whole instance revoked"));
+    }
+    if !tokens.narrowed.is_empty() {
+        let narrowed = tokens.narrowed.len();
+        said.push_str(&format!(", {narrowed} repo:admin token(s) no longer create repos"));
+    }
     Ok(Some(Done::new("user.toggle_admin", said).detail(detail)))
 }
 

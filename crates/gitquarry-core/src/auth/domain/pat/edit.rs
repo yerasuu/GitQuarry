@@ -626,6 +626,14 @@ async fn token_refusal(
     if widens && !covers_with_groups(ctx, caller, after).await? {
         return Ok(Some(TokenRefusal::Reach));
     }
+    // `caller` may have been read before its owner was made an instance admin, which
+    // took this off it, and `after` planned since.
+    if owner::creates_anywhere(after) && !owner::creates_anywhere(before) {
+        let stored = access::get_pat(ctx.latest_backend().as_ref(), &ctx.cipher, caller.uid.as_str()).await?;
+        if !stored.as_ref().is_some_and(owner::creates_anywhere) {
+            return Ok(Some(TokenRefusal::Reach));
+        }
+    }
     // One edit may take one thing and give another, so covering what is left
     // says nothing of what was there.
     if !covers_with_groups(ctx, caller, before).await? {

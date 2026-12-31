@@ -13,8 +13,9 @@ use gitquarry_core::crypto::CompressionStrategy;
 use gitquarry_core::storage::audit;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_test_support::interrupted::{Before, Interrupted};
+use gitquarry_test_support::namespaces::owned_repo;
 use gitquarry_test_support::undeletable::{Undeletable, refusing_deletes};
-use gitquarry_test_support::{PASSWORD, Session, avatar, avatar_owners, ctx, post_form, send};
+use gitquarry_test_support::{PASSWORD, Session, avatar, avatar_owners, ctx, post_form, send, stored_by_names};
 use s3db::Entity;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -810,11 +811,49 @@ async fn an_admin_token_the_bucket_keeps_is_told_and_keeps_its_owner_from_the_ro
     for is_admin in ["0", "1"] {
         let page = carol.post(&app, "/_users", &role("alice", is_admin)).await;
         assert_eq!(page.status, StatusCode::OK, "{}", page.body);
-        let told = page.body.contains("flash-err") && page.body.contains("could be revoked");
+        let told = page.body.contains("flash-err") && page.body.contains("could be revoked or limited");
         assert!(told, "{is_admin}: {}", page.body);
         assert!(!user(&ctx, "alice").await.is_admin, "{is_admin}");
     }
     let toggles = audited(&ctx, "user.toggle_admin").await;
     assert_eq!(toggles, [("alice".to_string(), "is_admin=false".to_string())]);
     assert!(audited(&ctx, "pat.revoke").await.is_empty());
+}
+
+#[tokio::test]
+async fn giving_the_admin_role_takes_the_creation_of_repos_off_an_older_repo_admin_token() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, app, carol) = setup(dir.path()).await;
+    let alice = user(&ctx, "alice").await.uid;
+    let repo = owned_repo(&ctx, "alice/app").await.uid;
+    let grant = ApiGrant {
+        scopes: BTreeSet::from([ApiScope::RepoAdmin]),
+        ..ApiGrant::default()
+    };
+    let repos = BTreeMap::from([(repo, Permission::Owner)]);
+    let made = pat::create_api(&ctx, &alice, "agent", repos, grant, Lifetime::Default).await;
+    let token = made.unwrap().unwrap().0.uid;
+    stored_by_names(ctx.backend().as_ref(), &ctx.cipher, &token, &[ApiScope::RepoAdmin]).await;
+
+    let page = users_page(&app, &carol, "/_users").await;
+    assert!(
+        page.contains("their older repo:admin tokens stop creating repos"),
+        "{page}"
+    );
+    let page = carol.post(&app, "/_users", &role("alice", "1")).await;
+    assert!(page.body.contains("flash-ok"), "{}", page.body);
+
+    assert!(user(&ctx, "alice").await.is_admin);
+    let left = access::get_pat(ctx.backend().as_ref(), &ctx.cipher, token.as_str()).await;
+    let grant = left.unwrap().unwrap().api.unwrap();
+    assert!(grant.create_in.is_none() && !grant.permissions.contains_key(&Subject::RepoCreate));
+    let edits = audited(&ctx, "pat.edit").await;
+    let [(target, detail)] = edits.as_slice() else {
+        panic!("{edits:?}");
+    };
+    assert_eq!(target, token.as_str());
+    assert!(
+        detail.contains(" by=password") && detail.contains("create_in: instance -> none"),
+        "{detail}"
+    );
 }
