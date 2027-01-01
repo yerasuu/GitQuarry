@@ -491,8 +491,8 @@ fn list_issues(issues: &[RestoredIssue]) {
                 "is or may be confidential now, and the backup's copy is damaged: not restored"
             }
             IssueOutcome::ThreadLeftOut => {
-                "public now, and the backup has its comments, history or questions but not the issue, which may have \
-                 been confidential: they weren't restored"
+                "public now, and the backup has its comments, history, questions or time but not the issue, which may \
+                 have been confidential: they weren't restored"
             }
         };
         warn!("  - issue {number} of repo {repo}: {outcome}");
