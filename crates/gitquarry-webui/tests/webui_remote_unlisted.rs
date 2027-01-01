@@ -8,24 +8,12 @@ use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use gitquarry_core::app::{AppContext, FederationLink};
 use gitquarry_core::peer_guard::PeerTransport;
-use gitquarry_test_support::{Page, Session, ctx, user};
-use std::net::SocketAddr;
+use gitquarry_test_support::{Page, Session, ctx, serve_fake_peer, user};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 const HIDDEN: &str = "acme/hidden";
 const MISSING: &str = "acme/absent";
-
-async fn serve(app: axum::Router) -> String {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
-            .await
-            .unwrap()
-    });
-    format!("http://{addr}")
-}
 
 /// The path and `Authorization` of every request a server received.
 type Calls = Arc<Mutex<Vec<(String, Option<String>)>>>;
@@ -41,7 +29,7 @@ async fn recording(answer: impl Fn(&Request) -> Response + Clone + Send + Sync +
         let response = answer(&request);
         async move { response }
     });
-    (serve(app).await, calls)
+    (serve_fake_peer(app).await, calls)
 }
 
 /// What a real peer answers: the merge requests of [`HIDDEN`] to the token

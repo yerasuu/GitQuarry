@@ -7,8 +7,7 @@ use futures::StreamExt;
 use gitquarry_core::app::{AppContext, FederationLink};
 use gitquarry_core::peer_guard::PeerTransport;
 use gitquarry_core::storage::entities::{RepoConfig, Visibility};
-use gitquarry_test_support::{Session, Work, ctx, user};
-use std::net::SocketAddr;
+use gitquarry_test_support::{Session, Work, ctx, serve_fake_peer, user};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -28,17 +27,6 @@ async fn counting_listener() -> (String, Arc<AtomicUsize>) {
         }
     });
     (addr, hits)
-}
-
-async fn serve(app: axum::Router) -> String {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
-            .await
-            .unwrap()
-    });
-    format!("http://{addr}")
 }
 
 /// Another instance serving a public `acme/demo` with one commit over git
@@ -66,7 +54,7 @@ async fn git_peer(root: &Path) -> String {
     let work = Work::new().await;
     work.commit(&[("README.md", "hello\n")], "init").await;
     work.push(&resolved, "refs/heads/main").await;
-    serve(gitquarry_webui::webui::router(peer)).await
+    serve_fake_peer(gitquarry_webui::webui::router(peer)).await
 }
 
 /// A federation process that knows one peer, `instance-b`, at these URLs,
@@ -79,7 +67,7 @@ async fn federation_knowing(web_base_url: String, git_base_url: String) -> Strin
     });
     let listing =
         serde_json::json!([{"peer_name": "instance-b", "repos": [{"name": "acme/demo", "description": null}]}]);
-    serve(
+    serve_fake_peer(
         axum::Router::new()
             .route(
                 "/_internal-out/peer/instance-b",
@@ -131,7 +119,7 @@ async fn the_pr_tab_does_not_follow_a_peer_redirect() {
     let git_base_url = git_peer(dir_b.path()).await;
     let (target, hits) = counting_listener().await;
     let location = format!("https://{target}/_api/pulls?repo=acme%2Fdemo");
-    let web_base_url = serve(axum::Router::new().fallback(move || {
+    let web_base_url = serve_fake_peer(axum::Router::new().fallback(move || {
         let location = location.clone();
         async move { (StatusCode::FOUND, [(axum::http::header::LOCATION, location)]) }
     }))
@@ -150,7 +138,7 @@ async fn the_pr_tab_does_not_follow_a_peer_redirect() {
 async fn pulls_peer() -> (String, Arc<Mutex<Vec<Option<String>>>>) {
     let calls = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::clone(&calls);
-    let url = serve(axum::Router::new().route(
+    let url = serve_fake_peer(axum::Router::new().route(
         "/_api/pulls",
         axum::routing::get(move |headers: axum::http::HeaderMap| {
             let seen = Arc::clone(&seen);
@@ -179,7 +167,7 @@ async fn federation_with_credential(web_base_url: String, git_base_url: String, 
     });
     let listing =
         serde_json::json!([{"peer_name": "instance-b", "repos": [{"name": "acme/demo", "description": null}]}]);
-    serve(
+    serve_fake_peer(
         axum::Router::new()
             .route(
                 "/_internal-out/peer/instance-b",
@@ -286,7 +274,7 @@ async fn a_refused_peer_address_is_not_echoed_to_the_visitor() {
 async fn the_pr_tab_warns_of_merge_requests_the_peer_could_not_read() {
     let dir_b = tempfile::tempdir().unwrap();
     let git_base_url = git_peer(dir_b.path()).await;
-    let web_base_url = serve(axum::Router::new().route(
+    let web_base_url = serve_fake_peer(axum::Router::new().route(
         "/_api/pulls",
         axum::routing::get(|| async {
             let listed = serde_json::json!([{ "number": 1, "title": "Readable" }]);
@@ -309,7 +297,7 @@ async fn the_pr_tab_warns_of_merge_requests_the_peer_could_not_read() {
 async fn a_pull_request_page_warns_of_what_the_peer_could_not_read() {
     let dir_b = tempfile::tempdir().unwrap();
     let git_base_url = git_peer(dir_b.path()).await;
-    let web_base_url = serve(axum::Router::new().route(
+    let web_base_url = serve_fake_peer(axum::Router::new().route(
         "/_api/pulls/detail",
         axum::routing::get(|| async { axum::Json(serde_json::json!({ "mr": { "number": 1 }, "unreadable": 2 })) }),
     ))
@@ -339,7 +327,7 @@ async fn pull_requests_page(answer: axum::routing::MethodRouter) -> gitquarry_te
 async fn peer_page(route: &str, answer: axum::routing::MethodRouter, view: &str) -> gitquarry_test_support::Page {
     let dir_b = tempfile::tempdir().unwrap();
     let git_base_url = git_peer(dir_b.path()).await;
-    let web_base_url = serve(axum::Router::new().route(route, answer)).await;
+    let web_base_url = serve_fake_peer(axum::Router::new().route(route, answer)).await;
     let federation = federation_knowing(web_base_url, git_base_url).await;
     let dir_a = tempfile::tempdir().unwrap();
     let (app, alice) = instance(dir_a.path(), federation, PeerTransport::AllowInsecure).await;

@@ -12,6 +12,7 @@ pub mod fake_gitea;
 pub mod fake_github;
 pub mod fake_gitlab;
 pub mod fake_idp;
+mod fake_peer;
 mod fake_proxy;
 pub mod fake_s3;
 mod git;
@@ -29,6 +30,7 @@ mod tracker;
 pub mod undeletable;
 mod web;
 
+pub use fake_peer::serve_fake_peer;
 pub use fake_proxy::FakeProxy;
 pub use git::{Work, git};
 pub use git_flood::{FLOOD_ERROR, Flood, ManyRefs, flooding_remote, many_refs_remote, work_remote};
