@@ -29,8 +29,8 @@ pub(super) struct Edit<'a> {
 /// Writes `after` over `edit.before` and records what changed.
 ///
 /// Marking an issue as confidential takes every trace of it off the public ones
-/// that the tracker can: it leaves its milestone's counters before the write,
-/// and its dependencies are stored in it alone after it. Taking the mark off
+/// that the tracker can: it leaves its milestone's counters before the write, which
+/// are counted again after it, and its dependencies are stored in it alone after it. Taking the mark off
 /// does the opposite, and moves what it stores of another confidential issue to
 /// that one before anybody can read it here.
 ///
@@ -87,7 +87,7 @@ pub(super) async fn write(
         None
     };
     if hides {
-        milestone::move_counts(state, target, from, None).await;
+        milestone::move_counts(state, target, number, from, None).await;
     }
     let cas = write_with_links(state, target, before, &after, etag, &moved, locale).await;
     if indexed {
@@ -97,17 +97,19 @@ pub(super) async fn write(
     // After an error the write may have landed, and a counter left one short
     // tells of nothing until the next recount.
     let cas = cas?;
+    if let Some((milestone, _open)) = from.filter(|_| hides) {
+        // Whoever counted the issues between the two writes has put this one back.
+        // And after a lost one it isn't just one more: the edit that won may be the
+        // same one, or have moved the issue.
+        if let Err(e) = milestone::recount(state, target, milestone).await {
+            tracing::warn!(target: "gitquarry_tracker::milestone", number = milestone,
+                error = %gitquarry_wire::without_contents(&e), "couldn't recount a milestone after marking an issue on it");
+        }
+    }
     if cas == Cas::Ok {
         events::record(state, target, number, actor, events).await;
         if !hides {
-            milestone::move_counts(state, target, from, to).await;
-        }
-    } else if let Some((milestone, _open)) = from.filter(|_| hides) {
-        // Not one more: the edit that won may be the same one, or have moved the
-        // issue.
-        if let Err(e) = milestone::recount(state, target, milestone).await {
-            tracing::warn!(target: "gitquarry_tracker::milestone", number = milestone,
-                error = %gitquarry_wire::without_contents(&e), "couldn't recount a milestone after a lost write");
+            milestone::move_counts(state, target, number, from, to).await;
         }
     }
     Ok(cas)

@@ -86,7 +86,8 @@ since it was written:
   without a transition of their issues; with no column left they go with it.
 - The totals stored with a milestone count public issues alone, whoever writes them. With `?reconcile` the answer adds
   the confidential ones its viewer may see, without storing them. Whatever changes whether an issue is confidential
-  has to move the stored totals with it.
+  has to move the stored totals with it, and whoever stores a total counted from a scan has to read the milestone
+  before the issues and write it on that etag: a mark counts again once it has landed, which makes an older count fail.
 - `IssueMeta.readers` holds the accounts of the author and the assignees of a confidential issue, as a name can pass to
   another account. Tracker resolves them through core when one is filed, marked or assigned (`domain/issue/write.rs`),
   and only for a viewer who sees every confidential issue. Tracker stores none while the bucket's reader floor admits a

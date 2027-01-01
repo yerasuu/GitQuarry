@@ -189,7 +189,7 @@ async fn mark(state: &TrackerState, target: &TrackerTarget, number: u64, confide
         milestone::counted_in(&before, &states),
         milestone::counted_in(&after, &states),
     );
-    milestone::move_counts(state, target, from, to).await;
+    milestone::move_counts(state, target, number, from, to).await;
 }
 
 #[tokio::test]
