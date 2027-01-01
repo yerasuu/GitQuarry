@@ -276,7 +276,9 @@ and the web UI) before it starts the new colour with its own modules.
 Same release, two processes: safe by construction.
 
 - Neither module keeps state outside the bucket that another process can
-  make wrong (for deletes, see the last point): each
+  make wrong (for deletes, see the last point), except the tracker's list of a
+  repo's issues, which can be up to 10 seconds behind the other process but
+  never shows an issue it has made confidential: each
   builds a plain backend, no write spool and no cache (`gitquarry-tracker/src/main.rs`
   and `gitquarry-artifacts/src/main.rs`, `gitquarry_config::open_bucket` then
   `get_or_create_cipher`), so nothing local is shared or locked.

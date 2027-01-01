@@ -20,7 +20,7 @@ async fn reconcile(
     listings: &IssueListings,
     milestones: &mut [MilestoneMeta],
 ) {
-    let listing = match listings.issues(state, target).await {
+    let listing = match listings.issues(state, target, viewer).await {
         Ok(listing) => listing,
         Err(e) => {
             tracing::warn!(target: "gitquarry_tracker::milestone", error = %without_contents(&e), "couldn't read the issues, showing the stored milestone counts");

@@ -84,7 +84,7 @@ pub(super) async fn handler_issue_list(
                 .collect::<Vec<_>>();
             (issues, found.unreadable.len())
         }),
-        None => listings.issues(&state, &target).await.map(|listing| {
+        None => listings.issues(&state, &target, &viewer).await.map(|listing| {
             let issues = listing
                 .visible_to(&viewer)
                 .filter(|issue| wanted(issue))

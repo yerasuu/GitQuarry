@@ -7,6 +7,7 @@ pub mod board;
 pub mod issue_events;
 pub mod issue_index;
 pub mod issue_links;
+pub mod issue_marks;
 pub mod issue_questions;
 pub mod issues;
 pub mod milestones;

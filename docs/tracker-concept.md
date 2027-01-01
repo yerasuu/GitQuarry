@@ -205,6 +205,9 @@ answers when it can vouch for the answer. Everything lives under
 - `state/`: `built-v1` once a full rebuild finished, and one
   `pending-<millis>-<random>` marker per write in flight. A reader lists this
   prefix once per view; its size doesn't follow the number of issues.
+- `marked/<N>`: not part of the index. Issue N may have been made confidential
+  after being public; it is never removed, and the index neither reads nor
+  rebuilds it (`storage/issue_marks.rs`).
 
 Writes: `create`, `edit` (only when the body's mentions change) and
 `edit_relations` put a pending marker, write the issue, then reconcile each

@@ -93,6 +93,11 @@ since it was written:
   release that would show it: it refuses an otherwise good request with the code `reader_floor`, and core raises the
   floor and repeats it (`tracker_client::admitting_confidential`). Marking moves the issue's dependencies into it, and no event of it is pushed
   to core while it is confidential.
+- A process keeps a repo's issues in memory for up to 10 seconds (`web/listing.rs`), and another one on the bucket may
+  mark an issue meanwhile. So whoever writes a confidential issue over a stored one first leaves an object named after
+  its number in `repos/<uid>/issue-index/marked/` (`storage/issue_marks.rs`), and a kept listing is only answered from
+  after listing those names and reading again the issues that are there and that it has as public, plus the
+  confidential ones the viewer reads for being its author or assignee. If any of them changed, it reads every issue again.
 - The merge push (core to tracker, `POST /_internal/tracker/merge-request-merged`, a
   `MergeRequestMergedNotification { repo_uid, mr_number, actor, title, description }`, `actor`
   being who merged) is sent only when core decided the merge closes issues (`closes_issues` in

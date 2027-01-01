@@ -32,7 +32,7 @@ pub(super) async fn handler_issue_view(
         Ok(states) => states,
         Err(e) => return error_response(e),
     };
-    match listings.issues(&state, &target).await {
+    match listings.issues(&state, &target, &viewer).await {
         Ok(listing) => Json(IssueViewPage {
             unreadable: listing.unreadable_to(&viewer),
             ..cut(&listing, &viewer, &states, &request)

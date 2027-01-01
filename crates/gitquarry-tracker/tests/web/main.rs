@@ -12,6 +12,7 @@ mod storage_questions;
 mod web;
 mod web_confidential;
 mod web_confidential_board;
+mod web_confidential_kept;
 mod web_confidential_links;
 mod web_confidential_marks;
 mod web_confidential_milestones;

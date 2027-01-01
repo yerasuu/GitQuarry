@@ -16,7 +16,7 @@
 use crate::storage::scan::{Entries, Undecodable, is_undecodable, read_entries};
 use crate::storage::thread::{Thread, append_to_thread, list_thread};
 use crate::storage::{
-    CREATE_ATTEMPTS, READ_CONCURRENCY, REPOS_PREFIX, highest_number, issue_questions, require_reader_floor,
+    CREATE_ATTEMPTS, READ_CONCURRENCY, REPOS_PREFIX, highest_number, issue_marks, issue_questions, require_reader_floor,
 };
 use anyhow::{Result, bail};
 use futures::stream::{self, StreamExt, TryStreamExt};
@@ -370,6 +370,10 @@ pub async fn put_issue(
 ) -> Result<Cas> {
     if issue.confidential {
         require_reader_floor(backend, cipher, CONFIDENTIAL_READER_FLOOR, "confidential issue").await?;
+        // A new issue was never read as public, so nobody keeps it as one.
+        if expected_etag.is_some() {
+            issue_marks::announce(backend, cipher, uid, issue.number).await?;
+        }
     }
     issues_collection(uid)
         .put(backend, cipher, &issue.number.to_string(), issue, expected_etag)
