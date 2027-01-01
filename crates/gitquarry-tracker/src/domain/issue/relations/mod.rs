@@ -17,10 +17,12 @@ use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap};
 
 mod damaged;
+mod moved;
 mod related;
 mod view;
 
 pub(super) use damaged::refusal as damaged_refusal;
+pub(super) use moved::{Moved, move_links, sync_moved};
 pub use related::{RelatedEdit, RelatedIssues, edit_related, related};
 pub use view::{ChildAround, ChildDetail, IssueRef, IssueRefs, IssueRelations, relations};
 pub(super) use view::{issue_ref, with_around};
@@ -201,6 +203,14 @@ enum Mirror {
 }
 
 impl Mirror {
+    /// The list of the edited issue that this one of the other mirrors.
+    fn other(self) -> Self {
+        match self {
+            Mirror::BlockedBy => Mirror::Blocks,
+            Mirror::Blocks => Mirror::BlockedBy,
+        }
+    }
+
     fn list(self, issue: &IssueMeta) -> &Vec<u64> {
         match self {
             Mirror::BlockedBy => &issue.blocked_by,
@@ -234,7 +244,7 @@ fn may_mirror_onto(other: &IssueMeta, actor: &str) -> bool {
 }
 
 /// One link that an edit leaves or takes away.
-struct Pair {
+pub(super) struct Pair {
     other: u64,
     mirror: Mirror,
     linked: bool,

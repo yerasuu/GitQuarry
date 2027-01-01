@@ -469,6 +469,14 @@ msg!(event_locked() { Locale::Es => "bloqueó la conversación", Locale::En => "
 msg!(event_unlocked() { Locale::Es => "desbloqueó la conversación", Locale::En => "unlocked the conversation" });
 msg!(event_pinned() { Locale::Es => "fijó la tarea", Locale::En => "pinned the task" });
 msg!(event_unpinned() { Locale::Es => "desfijó la tarea", Locale::En => "unpinned the task" });
+msg!(event_made_confidential() {
+    Locale::Es => "hizo confidencial la tarea",
+    Locale::En => "made the task confidential",
+});
+msg!(event_made_public() {
+    Locale::Es => "quitó la confidencialidad de la tarea",
+    Locale::En => "made the task no longer confidential",
+});
 msg!(event_changed() { Locale::Es => "cambió la tarea", Locale::En => "changed the task" });
 msg!(events_partial_hint() {
     Locale::Es => "(eventos más antiguos omitidos)",

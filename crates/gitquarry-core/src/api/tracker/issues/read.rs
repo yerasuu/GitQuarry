@@ -112,6 +112,7 @@ fn view_request(filter: Filter, milestones: &[MilestoneSummaryDto], skip: usize,
             )),
         }),
         author: q.author,
+        confidential: q.confidential,
         text: q.text,
         sort: match q.sort {
             Some(QuerySort::CreatedAsc) => IssueViewSort::Oldest,

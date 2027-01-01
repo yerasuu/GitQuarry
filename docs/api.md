@@ -628,8 +628,8 @@ request field can name another one.
 | Request | What it does |
 | --- | --- |
 | `GET /_api/v1/repos/{uid}/tracker` | Whether the tracker answers, and the token's `permission` and `can` (`read`, `write`) there (`issues:read`) |
-| `GET`, `POST /_api/v1/repos/{uid}/issues` | List issues (`?q=`, `?status=`), file one `{title, body, priority, kind, parent, labels, assignees, milestone, estimate}`, all but `title` optional and filed in one write (below) |
-| `GET`, `PATCH /_api/v1/repos/{uid}/issues/{number}` | One issue; edit its title, body, labels, assignees, milestone, priority, kind and parent (below) |
+| `GET`, `POST /_api/v1/repos/{uid}/issues` | List issues (`?q=`, `?status=`), file one `{title, body, priority, kind, parent, labels, assignees, milestone, estimate, confidential}`, all but `title` optional and filed in one write (below) |
+| `GET`, `PATCH /_api/v1/repos/{uid}/issues/{number}` | One issue; edit its title, body, labels, assignees, milestone, priority, kind and parent, and whether it is confidential (below) |
 | `GET /_api/v1/repos/{uid}/issues/kinds` | The repo's issue kinds, `{"kinds": [{id, name, level}]}` (`issues:read`) |
 | `POST /_api/v1/repos/{uid}/issues/{number}/{close,reopen}` | Close or reopen it |
 | `GET`, `POST /_api/v1/repos/{uid}/issues/{number}/comments` | List its comments, oldest first, with `unreadable` (see the lists below); comment `{body}` |
@@ -668,6 +668,23 @@ developer or more on the repo and the token's ceiling there is `developer` or mo
 otherwise those the owner opened or is assigned to. No scope includes it, so no token
 made before it exists has it, and [`gq mcp`](cli.md#mcp-server-gq-mcp) refuses a token that does.
 
+**`confidential`** says whether an issue is one of those. Only the repo's developers, its
+author and its assignees see it, so assigning it gives access and unassigning takes it
+away. `true` in the `POST` files it so; in the `PATCH`, `true` marks it and
+`false` takes the mark off, in the same write as the other fields. Either needs
+`confidential_issues:write`, and is `forbidden` without it. Three things to know before
+changing one:
+
+- Marking an issue doesn't call back what was public: whoever read it, a clone of its
+  text or a webhook already sent keep it.
+- An author or an assignee whose account is newer than the issue, or whose creation date isn't
+  known (an account created before 0.9.0), gets no access when it is marked, as somebody else may have
+  had that name. Unassigning and assigning them again gives it; an author, by
+  assigning them.
+- Taking the mark off shows the whole issue, its comments and its timeline included, former titles too.
+
+A confidential issue sends no [webhook](webhooks.md) for anything done to it.
+
 An issue's `locked` and `pinned` are read-only here, set by a developer
 from the web UI: while `locked`, only developers may comment or edit a
 comment, which every API write already needs; `pinned` puts it first on
@@ -703,7 +720,8 @@ closes on a merge into a branch that closes no issues (`target_branch_closes`,
 from the repo's settings); `will_close` is what merging now closes.
 
 `q` is the issue search syntax, at most 512 bytes and 16 terms:
-`is:open`/`is:closed`, `label:` (each one must match), `no:label`,
+`is:open`/`is:closed`, `is:confidential` (those the token sees; none, and no
+error, if it sees none), `label:` (each one must match), `no:label`,
 `assignee:` (`me` is the token's owner, `none` nobody), `milestone:` (a
 number, a title or `none`), `author:` (`me` too),
 `sort:created-desc`/`created-asc`/`updated-desc`, and free words matched in
@@ -754,7 +772,8 @@ either files nothing.
 A body field the endpoint doesn't document, `author` or `actor` among them,
 is `invalid_parameter`: the tracker records the token's owner as who filed,
 edited, closed or commented. Writes are audited as `issue.create`,
-`issue.edit`, `issue.close`, `issue.reopen`, `issue.comment`,
+`issue.edit`, `issue.make_confidential`, `issue.make_public` (both besides
+`issue.edit`), `issue.close`, `issue.reopen`, `issue.comment`,
 `issue.comment.edit` and `issue.comment.delete`, and take `dry_run` and
 `Idempotency-Key` as every write does. The answer to a comment's `POST` has the
 `id` and the `etag` its `PATCH` takes; both are `null` in a dry run. An issue `{number}` that is

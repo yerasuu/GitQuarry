@@ -64,9 +64,9 @@ since it was written:
   `GET /_internal/tracker/merge-request?uid=&number=` (`CoreClient::mr_summary`, answering
   `MergeRequestMeta`), not `/_internal/pull-requests?repo=&number=` / `pr_summary`, and a
   board card is `CardRef::MergeRequest`.
-- Core serves six routes to tracker, all in `tracker_api.rs`: `/_internal/repos/labels`,
+- Core serves seven routes to tracker, all in `tracker_api.rs`: `/_internal/repos/labels`,
   `/_internal/repos/workflow-states`, `/_internal/repos/issue-fields`,
-  `/_internal/users/exists`, `/_internal/tracker/merge-request` and
+  `/_internal/users/exists`, `/_internal/users/account`, `/_internal/tracker/merge-request` and
   `/_internal/tracker/event`. `internal_api.rs` holds none of them.
 - Every call `tracker_client` makes about a repo's issues, board or milestones also carries `?viewer=`, a
   `gitquarry_wire::tracker::Viewer` as JSON: the account the answer is for and whether it may see every
@@ -87,6 +87,12 @@ since it was written:
 - The totals stored with a milestone count public issues alone, whoever writes them. With `?reconcile` the answer adds
   the confidential ones its viewer may see, without storing them. Whatever changes whether an issue is confidential
   has to move the stored totals with it.
+- `IssueMeta.readers` holds the accounts of the author and the assignees of a confidential issue, as a name can pass to
+  another account. Tracker resolves them through core when one is filed, marked or assigned (`domain/issue/write.rs`),
+  and only for a viewer who sees every confidential issue. Tracker stores none while the bucket's reader floor admits a
+  release that would show it: it refuses an otherwise good request with the code `reader_floor`, and core raises the
+  floor and repeats it (`tracker_client::admitting_confidential`). Marking moves the issue's dependencies into it, and no event of it is pushed
+  to core while it is confidential.
 - A write of a question carries who makes it with their uid, apart from the `Viewer`, which names nobody for a token
   that may not see confidential issues. `GET /_internal/questions` gives pages of at most 100 and reads about a
   thousand questions for one: where a page ends is never decided by a question its viewer may not see. With `dry_run` a
@@ -186,6 +192,7 @@ crates/gitquarry-webui/src/webui/repo/{issues,board,milestones}/
 
 - `GET /_internal/repos/labels?uid=` → `RepoConfig.labels` (new; `RepoSummary` deliberately not extended with this — federation's public listing doesn't need it).
 - `GET /_internal/users/exists?username=&uid=` → `{ "exists": bool }` (with `uid`, true only for an account holding a grant on that repo, so an unknown account and one with no grant answer alike; `access::holds_repo_grant`).
+- `GET /_internal/users/account?username=` → `{ "account": { "uid", "created_at" } | null }`: the account that has the name now, for `IssueMeta.readers`. `created_at` is absent for an account from before `User.created_at`.
 - `GET /_internal/tracker/merge-request?uid=&number=` → new, uid-keyed and not visibility-filtered (an internal trusted caller); returns the merge request's metadata, input for both the auto-close text parse and the board MR-card existence check. (An earlier draft reused a `/_internal/pull-requests?repo=&number=` route; the tree has none.)
 - `POST /_internal/tracker/event`: tracker's own outbound event push, re-emitted onto core's `EventBus`.
 - Core's existing MR-merge code path (`domain/merge_request/mod.rs`) gains an `if let Some(tracker) = ctx.tracker` push to tracker's loopback, only when the merge closes issues.

@@ -13,6 +13,7 @@ mod web;
 mod web_confidential;
 mod web_confidential_board;
 mod web_confidential_links;
+mod web_confidential_marks;
 mod web_confidential_milestones;
 mod web_damaged_issues;
 mod web_issue_listing;

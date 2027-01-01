@@ -5,9 +5,10 @@
 //! writes it back under one CAS, so it never overwrites a concurrent edit
 //! of the issue's other fields with a stale copy.
 
-use super::relations::{check_reparent, parent_change, secret_parents};
-use super::{IssueFields, index, validate_fields, workflow_states};
-use crate::domain::{DomainError, milestone};
+use super::relations::{check_reparent, parent_change};
+use super::write::{Edit, write};
+use super::{IssueFields, validate_fields};
+use crate::domain::DomainError;
 use crate::i18n;
 use crate::state::{TrackerState, TrackerTarget};
 use crate::storage::issues;
@@ -48,6 +49,9 @@ pub enum IssueChange<'a> {
     /// same rules as in [`super::edit_relations`], and one that the viewer may
     /// not see is kept rather than cleared.
     SetParent(Option<u64>),
+    /// Marks the issue as confidential or takes the mark off, which only a
+    /// viewer who sees every confidential issue may do.
+    SetConfidential(bool),
 }
 
 /// Applies `change` to `number`. Nothing is written when the change is refused
@@ -60,8 +64,10 @@ pub enum IssueChange<'a> {
 /// [`DomainError::NotFound`] for an issue that is missing or that
 /// `viewer` may not see, [`DomainError::Invalid`]
 /// for an unknown label, user or milestone, a closed milestone, a full label
-/// list or a kind or parent that doesn't fit the hierarchy, or a failed core or
-/// storage call. `Ok(Cas::Conflict)` means the issue changed under the write and nothing was written.
+/// list or a kind or parent that doesn't fit the hierarchy,
+/// [`DomainError::Forbidden`] for a viewer who doesn't see every confidential
+/// issue and would mark this one, take its mark off or change who is assigned to
+/// it while it is marked, or a failed core or storage call. `Ok(Cas::Conflict)` means the issue changed under the write and nothing was written.
 pub async fn change(
     state: &TrackerState,
     target: &TrackerTarget,
@@ -113,7 +119,8 @@ pub async fn change(
         | IssueChange::SetPriority(_)
         | IssueChange::SetKind(_)
         | IssueChange::SetEstimate(_)
-        | IssueChange::SetParent(_) => None,
+        | IssueChange::SetParent(_)
+        | IssueChange::SetConfidential(_) => None,
     };
 
     let (issue, etag) = issues::get_issue(state.backend.as_ref(), &state.cipher, &target.uid, viewer, number).await?;
@@ -233,44 +240,20 @@ pub async fn change(
             }
             issue.parent = change.parent();
         }
+        IssueChange::SetConfidential(confidential) => {
+            if issue.confidential == confidential {
+                return Ok(Cas::Ok);
+            }
+            issue.confidential = confidential;
+        }
     }
-    let states = match change {
-        IssueChange::SetMilestone(_) => Some(workflow_states(state, target).await?),
-        _ => None,
+    let edit = Edit {
+        viewer,
+        actor,
+        before: &before,
+        etag: etag.as_deref(),
     };
-    let secret = secret_parents(state, target, &before, &issue).await?;
-    let events = super::events::settle(&before, &mut issue, &secret);
-    let indexed = issue.parent != before.parent;
-    let marker = if indexed {
-        index::begin(state, target).await
-    } else {
-        None
-    };
-    let cas = issues::put_issue(
-        state.backend.as_ref(),
-        &state.cipher,
-        &target.uid,
-        &issue,
-        etag.as_deref(),
-    )
-    .await;
-    if indexed {
-        index::finish(state, target, marker, &[number]).await;
-    }
-    let cas = cas?;
-    if cas == Cas::Ok {
-        super::events::record(state, target, number, actor, events).await;
-    }
-    if cas == Cas::Ok
-        && let Some(states) = &states
-    {
-        let (from, to) = (
-            milestone::counted_in(&before, states),
-            milestone::counted_in(&issue, states),
-        );
-        milestone::move_counts(state, target, from, to).await;
-    }
-    Ok(cas)
+    write(state, target, edit, issue, locale).await
 }
 
 pub(super) async fn require_assignable(

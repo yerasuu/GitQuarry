@@ -116,6 +116,7 @@ pub(in crate::api) struct IssueBody {
     locked: bool,
     /// Read-only here, as [`Self::locked`].
     pinned: bool,
+    confidential: bool,
 }
 
 impl IssueBody {
@@ -155,6 +156,7 @@ impl From<IssueSummary> for IssueBody {
             close_reason: issue.close_reason.map(CloseReason::from),
             locked: issue.locked,
             pinned: issue.pinned,
+            confidential: issue.confidential,
         }
     }
 }

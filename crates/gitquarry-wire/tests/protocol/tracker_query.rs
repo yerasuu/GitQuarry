@@ -61,6 +61,7 @@ fn round_trips_canonically() {
         "z a is:closed",
         "sort:created-asc label:x label:y",
         "label:\"é ü\" 日本語 \"quoted:colon\"",
+        "z is:confidential is:open label:x",
         "author:\"a b\" no:label no:milestone assignee:bob",
         "label:\"\\\"\" \"\\\\\"",
     ] {
@@ -70,6 +71,15 @@ fn round_trips_canonically() {
         parse("crash   sort:created-desc  is:open").to_string(),
         "is:open sort:created-desc crash"
     );
+}
+
+#[test]
+fn confidential_goes_with_either_state() {
+    assert!(!parse("is:open").confidential);
+    assert!(!parse("\"is:confidential\"").confidential);
+    let q = parse("is:confidential is:closed");
+    assert_eq!((q.confidential, q.state), (true, Some(StateFilter::Closed)));
+    assert_eq!(q.to_string(), "is:closed is:confidential");
 }
 
 #[test]
@@ -91,6 +101,10 @@ fn errors_carry_position() {
     assert_eq!(kind("label:\"\""), QueryErrorKind::EmptyValue);
     assert_eq!(kind("\"\""), QueryErrorKind::EmptyValue);
     assert_eq!(kind("is:open is:closed"), QueryErrorKind::DuplicateKey("is"));
+    assert_eq!(
+        kind("is:confidential is:confidential"),
+        QueryErrorKind::DuplicateKey("is:confidential")
+    );
     assert_eq!(kind("assignee:a assignee:b"), QueryErrorKind::DuplicateKey("assignee"));
     assert!(matches!(kind("no:label label:x"), QueryErrorKind::Conflict(_)));
     assert!(matches!(kind("no:assignee assignee:bob"), QueryErrorKind::Conflict(_)));

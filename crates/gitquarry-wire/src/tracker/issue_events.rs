@@ -126,6 +126,8 @@ pub enum IssueEventKindDto {
     Unlocked,
     Pinned,
     Unpinned,
+    MadeConfidential,
+    MadePublic,
     #[default]
     #[serde(other)]
     Unknown,

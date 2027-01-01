@@ -9,7 +9,7 @@ const ISSUES_QUERY: &[Param] = &[
     Param::optional(
         "q",
         Text,
-        "The issue search syntax, at most 512 bytes and 16 terms: `is:open|closed`, `label:` (each must match), \
+        "The issue search syntax, at most 512 bytes and 16 terms: `is:open|closed`, `is:confidential`, `label:` (each must match), \
          `no:label`, `assignee:` (`me` is the token's owner, `none` nobody), `milestone:` (number, title or \
          `none`), `author:` (`me` too), `sort:created-desc|created-asc|updated-desc`, and free words matched in \
          the title or body ignoring ASCII case. Quote a value with spaces: `label:\"good first\"`.",

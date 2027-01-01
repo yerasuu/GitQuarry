@@ -114,6 +114,8 @@ pub enum IssueEventKind {
     Unlocked,
     Pinned,
     Unpinned,
+    MadeConfidential,
+    MadePublic,
     /// Never written; what any unrecognised `type` reads as.
     #[default]
     #[serde(other)]
@@ -153,6 +155,8 @@ impl IssueEventKind {
             | Self::Unlocked
             | Self::Pinned
             | Self::Unpinned
+            | Self::MadeConfidential
+            | Self::MadePublic
             | Self::Unknown => (None, None),
         };
         one.into_iter().chain(other)

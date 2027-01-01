@@ -8,7 +8,7 @@
 //! on one client, and refusals come back typed.
 
 use crate::app::{AppContext, TrackerLink};
-use crate::migrations;
+use crate::migrations::{self, CONFIDENTIAL_READER_FLOOR};
 use anyhow::{Context, Result, anyhow};
 use gitquarry_wire::ipc::SignedRequestBuilderExt;
 use gitquarry_wire::tracker::*;
@@ -161,6 +161,30 @@ impl TrackerRefusal {
     pub fn is_limit_reached(&self) -> bool {
         self.code == Some(TrackerErrorCode::LimitReached)
     }
+}
+
+/// Sends a write that may make an issue confidential. If all that tracker has
+/// against it is the bucket's reader floor, raises the floor and sends it again.
+/// Raising it ends the way back to the releases that would show the issue to
+/// anyone, so a request refused for anything else leaves the floor as it was.
+///
+/// # Errors
+///
+/// As `send`, or the floor couldn't be raised.
+pub async fn admitting_confidential<T, F: Future<Output = Result<T>>>(
+    ctx: &AppContext,
+    send: impl Fn() -> F,
+) -> Result<T> {
+    let sent = send().await;
+    let needs_floor = |e: &anyhow::Error| {
+        e.downcast_ref::<TrackerRefusal>()
+            .is_some_and(|refusal| refusal.code == Some(TrackerErrorCode::ReaderFloor))
+    };
+    if !sent.as_ref().is_err_and(needs_floor) {
+        return sent;
+    }
+    migrations::raise_reader_floor(ctx.backend().as_ref(), &ctx.cipher, CONFIDENTIAL_READER_FLOOR).await?;
+    send().await
 }
 
 impl std::fmt::Display for TrackerRefusal {

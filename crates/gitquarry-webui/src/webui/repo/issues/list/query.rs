@@ -341,6 +341,7 @@ impl IssueListQuery {
             assignee,
             milestone,
             author: q.author.clone(),
+            confidential: q.confidential,
             priority: choice(&self.priority),
             kind: choice(&self.kind),
             text: q.text.clone(),

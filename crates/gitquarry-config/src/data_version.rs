@@ -14,9 +14,9 @@ use serde::Deserialize;
 pub const CURRENT_DATA_VERSION: u32 = 5;
 
 /// The floor a bucket needs before it holds a confidential issue: 0.8.0 would
-/// show it to anyone and drop the mark when rewriting it. Core has
-/// to raise it (`gitquarry_core::migrations::raise_reader_floor`) before it asks
-/// `gitquarry-tracker` for one, which refuses to store it otherwise.
+/// show it to anyone and drop the mark when rewriting it. `gitquarry-tracker`
+/// refuses to store one below it, and core then raises it
+/// (`gitquarry_core::migrations::raise_reader_floor`) and asks again.
 pub const CONFIDENTIAL_READER_FLOOR: u32 = 5;
 const _: () = assert!(CONFIDENTIAL_READER_FLOOR <= CURRENT_DATA_VERSION);
 

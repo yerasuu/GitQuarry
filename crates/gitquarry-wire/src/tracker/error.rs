@@ -21,6 +21,10 @@ pub enum TrackerErrorCode {
     /// `409`: the write would take the repo past a fixed cap (pinned
     /// issues), and nothing was written.
     LimitReached,
+    /// `409`: the request is good, but the bucket can still be opened by a
+    /// release that would show a confidential issue to anyone. Nothing was
+    /// written; core raises the reader floor and asks again.
+    ReaderFloor,
     /// A code from a newer tracker than this build knows, so a version skew
     /// between the two binaries doesn't turn a refusal into a parse error.
     #[serde(other)]

@@ -76,6 +76,13 @@ fn error_response(e: anyhow::Error) -> Response {
             };
             (StatusCode::CONFLICT, Json(body)).into_response()
         }
+        Some(DomainError::ReaderFloor(m)) => {
+            let body = TrackerErrorBody {
+                error: m.clone(),
+                code: Some(TrackerErrorCode::ReaderFloor),
+            };
+            (StatusCode::CONFLICT, Json(body)).into_response()
+        }
         None if e.is::<CoreUnavailable>() => {
             tracing::error!(target: "gitquarry_tracker::web", error = %without_contents(&e), "call to gitquarry-core failed");
             json_error(StatusCode::BAD_GATEWAY, "gitquarry-core request failed")

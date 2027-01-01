@@ -190,6 +190,7 @@ pub(super) async fn handler_issue_create(
         assignees: &req.assignees,
         milestone: req.milestone,
         estimate: req.estimate,
+        confidential: req.confidential,
     };
     match issue::create_issue(&state, &target, &viewer, new, API_LOCALE).await {
         Ok(issue) => Json(issue_summary(issue, &states)).into_response(),
@@ -232,7 +233,11 @@ pub(super) async fn handler_issue_edit(
         },
         expected_version,
     };
-    match issue::edit_with_parent(&state, &target, &viewer, number, edit, req.parent, API_LOCALE).await {
+    let more = issue::OptionalEdit {
+        parent: req.parent,
+        confidential: req.confidential,
+    };
+    match issue::edit_with(&state, &target, &viewer, number, edit, more, API_LOCALE).await {
         Ok(cas) => Json(cas == s3db::Cas::Ok).into_response(),
         Err(e) => error_response(e),
     }
@@ -267,6 +272,7 @@ pub(super) async fn handler_issue_change(
         IssueFieldChange::SetKind(id) => issue::IssueChange::SetKind(id.as_deref()),
         IssueFieldChange::SetEstimate(points) => issue::IssueChange::SetEstimate(*points),
         IssueFieldChange::SetParent(number) => issue::IssueChange::SetParent(*number),
+        IssueFieldChange::SetConfidential(confidential) => issue::IssueChange::SetConfidential(*confidential),
     };
     match issue::change(&state, &target, &viewer, number, actor, change, API_LOCALE).await {
         Ok(cas) => Json(cas == s3db::Cas::Ok).into_response(),

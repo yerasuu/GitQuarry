@@ -42,6 +42,7 @@ pub(super) fn tracker() -> Vec<(&'static str, Value)> {
         })),
         "locked": { "type": "boolean", "description": "Only developers of the repo may comment while set. Read-only: set from the web UI." },
         "pinned": { "type": "boolean", "description": "Listed first on the repo's issue list while open; at most 3 per repo. Read-only: set from the web UI." },
+        "confidential": { "type": "boolean", "description": "Only developers of the repo, its author and its assignees see it. Whoever doesn't gets `not_found`." },
     }));
     let choice = |what: &str| {
         json!({
@@ -73,6 +74,7 @@ pub(super) fn tracker() -> Vec<(&'static str, Value)> {
             "assignees": { "type": "array", "items": text(), "description": "Usernames of accounts with access to the repo; any other files nothing." },
             "milestone": { "type": ["integer", "null"], "minimum": 1, "description": "An open milestone of the repo; `null` for none." },
             "estimate": { "type": ["integer", "null"], "minimum": 0, "maximum": 1000, "description": "Story points; `null` for none." },
+            "confidential": { "type": "boolean", "default": false, "description": "`true` files it for the developers of the repo, its author and its assignees alone; the token needs `confidential_issues:write`." },
         }),
     );
     let update = input(
@@ -95,6 +97,7 @@ pub(super) fn tracker() -> Vec<(&'static str, Value)> {
                 "minimum": 1,
                 "description": "The issue of this repo to put it under; `null` takes it out. One that already sits under it, or whose kind's level isn't above its own, is refused.",
             },
+            "confidential": { "type": "boolean", "description": "`true` hides it from all but the developers of the repo, its author and its assignees; `false` shows it, its comments and its timeline to whoever reads the repo's issues. The token needs `confidential_issues:write`." },
         }),
     );
     let comment = input(
@@ -186,7 +189,7 @@ pub(super) fn tracker() -> Vec<(&'static str, Value)> {
                             "parent_changed", "blocks_added", "blocks_removed", "blocked_by_added",
                             "blocked_by_removed", "related_added", "related_removed", "merge_request_linked",
                             "merge_request_unlinked", "locked", "unlocked",
-                            "pinned", "unpinned", "unknown"
+                            "pinned", "unpinned", "made_confidential", "made_public", "unknown"
                         ],
                         "description": "Of an `event`; `unknown` is one a newer tracker records, and `referenced_by_merge_request`, `merge_request_linked` and `merge_request_unlinked` are left out for a token that can't read the repo's merge requests, which gets `closed_by_merge_request` without its `number`. The fields of the type follow: `from`/`to`, `label`, `user`, `state`, `number`, `closes`, `issue`.",
                     },
