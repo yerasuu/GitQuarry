@@ -21,6 +21,7 @@ mod preview;
 mod questions;
 mod read;
 mod related;
+mod time;
 mod timeline;
 mod write;
 
@@ -32,6 +33,7 @@ pub(in crate::api) use questions::{
 };
 pub(in crate::api) use read::{kinds, list, view};
 pub(in crate::api) use related::{edit_related, list_related};
+pub(in crate::api) use time::{delete_time, edit_time, list_time, log_time};
 pub(in crate::api) use timeline::timeline;
 pub(in crate::api) use write::{close, create, edit, reopen};
 
@@ -47,7 +49,9 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use gitquarry_wire::tracker::{CloseReasonDto, IssueCommentDto, IssueStatus, IssueSummary, version_without_thread};
+use gitquarry_wire::tracker::{
+    CloseReasonDto, IssueCommentDto, IssueStatus, IssueSummary, IssueTimeDto, version_without_thread,
+};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -111,6 +115,12 @@ pub(in crate::api) struct IssueBody {
     blocks: Vec<u64>,
     blocked_by: Vec<u64>,
     estimate: Option<u32>,
+    /// Minutes.
+    time_estimate: Option<u32>,
+    /// Minutes, by everybody; only when [`super::wants_time`], as the next.
+    time_spent: Option<u64>,
+    /// Whether an entry that can't be read is missing from `time_spent`.
+    time_partial: Option<bool>,
     priority: Option<String>,
     kind: Option<String>,
     closed_by: Option<String>,
@@ -153,6 +163,9 @@ impl From<IssueSummary> for IssueBody {
             blocks: issue.blocks,
             blocked_by: issue.blocked_by,
             estimate: issue.estimate,
+            time_estimate: issue.time_estimate,
+            time_spent: None,
+            time_partial: None,
             priority: issue.priority,
             kind: issue.kind,
             closed_by: issue.closed_by,
@@ -169,6 +182,15 @@ impl Gate<'_> {
     /// `issue` in the [`Resource`] envelope, as every endpoint here answers
     /// one issue.
     fn issue(&self, headers: &HeaderMap, issue: IssueSummary) -> Resource<IssueBody> {
+        self.issue_with_time(headers, issue, None)
+    }
+
+    fn issue_with_time(
+        &self,
+        headers: &HeaderMap,
+        issue: IssueSummary,
+        time: Option<&IssueTimeDto>,
+    ) -> Resource<IssueBody> {
         let id = (issue.number != 0).then(|| {
             let path = format!("/repos/{}/issues/{}", self.target.resolved.uid, issue.number);
             (Id::Number(issue.number), path)
@@ -182,6 +204,8 @@ impl Gate<'_> {
         if !self.reads_merge_requests {
             body.withhold_merge_request();
         }
+        body.time_spent = time.map(|time| time.spent);
+        body.time_partial = time.map(|time| time.unreadable > 0);
         Resource::new(headers, id, stamps, Some(self.permission), body)
     }
 

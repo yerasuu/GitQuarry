@@ -7,14 +7,15 @@ use crate::storage::issue_events::{self, IssueEvent, IssueEventKind, IssueEvents
 use crate::storage::issues::{self, IssueMeta};
 use anyhow::Result;
 use futures::StreamExt;
+use gitquarry_wire::authorship::{Account, Signature};
 use gitquarry_wire::time::now_stamp;
-use gitquarry_wire::tracker::Viewer;
+use gitquarry_wire::tracker::{TimeQuery, Viewer};
 use gitquarry_wire::without_contents;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 /// The events that turn `before` into `after`, for the fields an edit can
-/// change: title, labels, assignees, milestone, priority, kind, estimate,
-/// parent, dependencies and whether it is confidential. Labels, assignees and each dependency list give
+/// change: title, labels, assignees, milestone, priority, kind, estimate, time
+/// estimate, parent, dependencies and whether it is confidential. Labels, assignees and each dependency list give
 /// one event per entry added or removed, in the order `after` (added) or
 /// `before` (removed) holds them; reordering alone gives none. The body and
 /// the state are not compared: a state move records its own event.
@@ -60,6 +61,12 @@ pub fn diff(before: &IssueMeta, after: &IssueMeta) -> Vec<IssueEventKind> {
         events.push(IssueEventKind::EstimateChanged {
             from: before.estimate,
             to: after.estimate,
+        });
+    }
+    if before.time_estimate != after.time_estimate {
+        events.push(IssueEventKind::TimeEstimateChanged {
+            from: before.time_estimate,
+            to: after.time_estimate,
         });
     }
     if before.parent != after.parent {
@@ -203,16 +210,78 @@ async fn lacks_reference(state: &TrackerState, target: &TrackerTarget, number: u
     Ok(thread.events.iter().all(|(_, event)| event.kind != reference))
 }
 
-/// The newest [`issue_events::MAX_EVENTS_READ`] events on `number`, see
-/// [`issue_events::list_issue_events`]; `None` if it doesn't exist or `viewer`
-/// may not see it. Whoever sees every issue still gets those of one that can't
-/// be parsed. What an event says of an issue that `viewer` may not see is left
-/// out, and it leaves its place to an older one.
+/// [`list_read_by`] somebody who is only told the totals of the issue's time.
+///
+/// # Errors
+///
+/// As [`list_read_by`].
 pub async fn list(
     state: &TrackerState,
     target: &TrackerTarget,
     viewer: &Viewer,
     number: u64,
+) -> Result<Option<IssueEvents>> {
+    list_read_by(state, target, viewer, number, &TimeQuery::default()).await
+}
+
+/// Those of `events` that change the time estimate and that `reader` made, by their
+/// thread key. An event names its actor and not their uid, so one from before the
+/// account that has that name now is nobody's.
+async fn own_time_changes(
+    state: &TrackerState,
+    events: &[(String, IssueEvent)],
+    reader: &TimeQuery,
+) -> Result<BTreeSet<String>> {
+    let Some(uid) = reader.uid.as_ref().filter(|uid| !uid.is_empty()) else {
+        return Ok(BTreeSet::new());
+    };
+    let mut accounts = HashMap::new();
+    let mut own = BTreeSet::new();
+    for (id, event) in events {
+        let (IssueEventKind::TimeEstimateChanged { .. }, Some(actor)) = (&event.kind, event.actor.as_deref()) else {
+            continue;
+        };
+        if !accounts.contains_key(actor) {
+            accounts.insert(actor, state.core.account(actor).await?);
+        }
+        let Some(account) = accounts.get(actor).and_then(Option::as_ref) else {
+            continue;
+        };
+        let signature = Signature {
+            username: actor,
+            uid: None,
+            at: &event.created_at,
+        };
+        let account = Account {
+            username: actor,
+            uid: &account.uid,
+            created_at: account.created_at.as_deref(),
+        };
+        if account.uid == uid && signature.is_of(&account) {
+            own.insert(id.clone());
+        }
+    }
+    Ok(own)
+}
+
+/// The newest [`issue_events::MAX_EVENTS_READ`] events on `number`, see
+/// [`issue_events::list_issue_events`]; `None` if it doesn't exist or `viewer`
+/// may not see it. Whoever sees every issue still gets those of one that can't
+/// be parsed. What an event says of an issue that `viewer` may not see is left
+/// out, and it leaves its place to an older one. So is a change of the time estimate that
+/// `reader` may not read, which is held to the rule of the time logged
+/// ([`super::time`]): who made it and when is for moderators and for whoever did.
+///
+/// # Errors
+///
+/// A failed read of the thread, of an issue it names or, for a `reader` who isn't a
+/// moderator, of the accounts that changed the time estimate.
+pub async fn list_read_by(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    viewer: &Viewer,
+    number: u64,
+    reader: &TimeQuery,
 ) -> Result<Option<IssueEvents>> {
     let (backend, uid) = (&state.backend, &target.uid);
     let found = issues::get_readable_issues(backend.as_ref(), &state.cipher, uid, viewer, &[number]).await?;
@@ -223,16 +292,25 @@ pub async fn list(
     let mut most = issue_events::MAX_EVENTS_READ;
     loop {
         let mut listed = issue_events::list_newest_issue_events(backend, &state.cipher, uid, number, most).await?;
-        if viewer.sees_confidential() {
+        if viewer.sees_confidential() && reader.is_moderator {
             return Ok(Some(listed));
         }
+        let own = if reader.is_moderator {
+            BTreeSet::new()
+        } else {
+            own_time_changes(state, &listed.events, reader).await?
+        };
         seen.read(listed.events.iter().flat_map(|(_, event)| event.kind.issues()))
             .await?;
         listed.events = listed
             .events
             .into_iter()
+            .filter(|(id, event)| {
+                let of_time = matches!(event.kind, IssueEventKind::TimeEstimateChanged { .. });
+                !of_time || reader.is_moderator || own.contains(id)
+            })
             .filter_map(|(id, event)| {
-                let kind = event.kind.without(|number| seen.get(number).is_none())?;
+                let kind = event.kind.without(|number| seen.leaves_out(number))?;
                 Some((id, IssueEvent { kind, ..event }))
             })
             .collect();

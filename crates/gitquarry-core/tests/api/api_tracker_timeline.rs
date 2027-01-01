@@ -687,6 +687,7 @@ async fn the_openapi_document_names_every_kind_of_event() {
         PriorityChanged { from: None, to: None }
         KindChanged { from: None, to: None }
         EstimateChanged { from: None, to: None }
+        TimeEstimateChanged { from: None, to: None }
         Closed { state: text() }
         ClosedByMergeRequest { number: 1 }
         ReferencedByMergeRequest { number: 1 }

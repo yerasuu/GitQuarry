@@ -5,7 +5,9 @@ use super::{
 use crate::domain::issue_fields::MAX_ISSUE_CHOICES;
 use crate::domain::tracker_catalogues::{MAX_LABEL_NAME_LEN, MAX_LABELS};
 use crate::domain::workflow::MAX_WORKFLOW_STATES;
-use gitquarry_wire::tracker::MAX_QUESTION_BYTES;
+use gitquarry_wire::tracker::{
+    MAX_ISSUE_TIME_ESTIMATE, MAX_QUESTION_BYTES, MAX_TIME_ENTRY_MINUTES, MAX_TIME_NOTE_BYTES,
+};
 use serde_json::{Value, json};
 
 pub(super) fn tracker() -> Vec<(&'static str, Value)> {
@@ -26,7 +28,10 @@ pub(super) fn tracker() -> Vec<(&'static str, Value)> {
         "parent": number_or_null,
         "blocks": numbers,
         "blocked_by": numbers,
-        "estimate": { "type": ["integer", "null"], "minimum": 0 },
+        "estimate": { "type": ["integer", "null"], "minimum": 0, "description": "Story points." },
+        "time_estimate": { "type": ["integer", "null"], "minimum": 1, "description": "Minutes the work is expected to take." },
+        "time_spent": { "type": ["integer", "null"], "minimum": 0, "description": "Minutes logged by everybody. This and `time_partial` are `null` but in the view asked for `time`." },
+        "time_partial": { "type": ["boolean", "null"], "description": "Damaged entries are missing from `time_spent`." },
         "priority": text_or_null(),
         "kind": text_or_null(),
         "closed_by": { "type": ["string", "null"], "description": "Who closed it, or `!N` for a merge request; `null` while open and, when a merge request closed it, for a token that can't read the repo's merge requests." },
@@ -53,6 +58,13 @@ pub(super) fn tracker() -> Vec<(&'static str, Value)> {
         })
     };
     let day = |what: &str| json!({ "type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "description": what });
+    let time_fields = || {
+        json!({
+            "minutes": { "type": "integer", "minimum": 1, "maximum": MAX_TIME_ENTRY_MINUTES },
+            "day": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "description": "When it was spent, `YYYY-MM-DD`, not in the future: tomorrow in UTC at the latest." },
+            "note": { "type": "string", "maxLength": MAX_TIME_NOTE_BYTES, "description": "Only whoever reads the entry reads it." },
+        })
+    };
     let create = input(
         &["title"],
         json!({
@@ -97,6 +109,7 @@ pub(super) fn tracker() -> Vec<(&'static str, Value)> {
                 "minimum": 1,
                 "description": "The issue of this repo to put it under; `null` takes it out. One that already sits under it, or whose kind's level isn't above its own, is refused.",
             },
+            "time_estimate": { "type": ["integer", "null"], "minimum": 1, "maximum": MAX_ISSUE_TIME_ESTIMATE, "description": "Minutes the work is expected to take; `null` clears it." },
             "confidential": { "type": "boolean", "description": "`true` hides it from all but the developers of the repo, its author and its assignees; `false` shows it, its comments and its timeline to whoever reads the repo's issues, and takes the `ETag` of the issue in `If-Match` (`if_match` in a batch). The token needs `confidential_issues:write`." },
         }),
     );
@@ -184,14 +197,14 @@ pub(super) fn tracker() -> Vec<(&'static str, Value)> {
                         "type": "string",
                         "enum": [
                             "renamed", "labeled", "unlabeled", "assigned", "unassigned", "milestone_changed",
-                            "priority_changed", "kind_changed", "estimate_changed", "closed",
+                            "priority_changed", "kind_changed", "estimate_changed", "time_estimate_changed", "closed",
                             "closed_by_merge_request", "referenced_by_merge_request", "reopened", "state_changed",
                             "parent_changed", "blocks_added", "blocks_removed", "blocked_by_added",
                             "blocked_by_removed", "related_added", "related_removed", "merge_request_linked",
                             "merge_request_unlinked", "locked", "unlocked",
                             "pinned", "unpinned", "made_confidential", "made_public", "unknown"
                         ],
-                        "description": "Of an `event`; `unknown` is one a newer tracker records, and `referenced_by_merge_request`, `merge_request_linked` and `merge_request_unlinked` are left out for a token that can't read the repo's merge requests, which gets `closed_by_merge_request` without its `number`. The fields of the type follow: `from`/`to`, `label`, `user`, `state`, `number`, `closes`, `issue`.",
+                        "description": "Of an `event`; `unknown` is one a newer tracker records, and `referenced_by_merge_request`, `merge_request_linked` and `merge_request_unlinked` are left out for a token that can't read the repo's merge requests, which gets `closed_by_merge_request` without its `number`. `time_estimate_changed`, in minutes, is only for developers of the repo and for whoever made the change. The fields of the type follow: `from`/`to`, `label`, `user`, `state`, `number`, `closes`, `issue`.",
                     },
                 },
                 "additionalProperties": true,
@@ -259,6 +272,31 @@ pub(super) fn tracker() -> Vec<(&'static str, Value)> {
                 json!({ "to": { "type": "string", "description": "The username of the person asked from now on." } }),
             ),
         ),
+        (
+            "IssueTimeEntry",
+            object(json!({
+                "id": { "type": ["string", "null"], "description": "Unique within the issue; `null` only in the dry run of logging it." },
+                "issue": { "type": "integer", "minimum": 1 },
+                "user": { "type": "string", "description": "The username of who spent it and logged it, as it was then. The account decides whose it is: whoever takes the name later can't change it." },
+                "minutes": { "type": "integer", "minimum": 1 },
+                "day": { "type": "string", "description": "`YYYY-MM-DD`, by the calendar of whoever logged it." },
+                "note": text(),
+                "created_at": time(),
+                "edited_at": time_or_null(),
+            })),
+        ),
+        (
+            "IssueTimePage",
+            object(json!({
+                "time_spent": { "type": "integer", "minimum": 0, "description": "Minutes logged by everybody, whatever entries the token reads." },
+                "time_estimate": { "type": ["integer", "null"], "minimum": 1, "description": "The issue's, in minutes." },
+                "items": { "type": "array", "items": reference("IssueTimeEntry"), "description": "Those the token may read." },
+                "next_cursor": { "type": ["string", "null"], "description": "Pass back as `cursor` for the next page; `null` on the last." },
+                "unreadable": { "type": "integer", "minimum": 0, "description": "Damaged entries of the issue, missing from `time_spent` too." },
+            })),
+        ),
+        ("IssueTimeCreate", input(&["minutes", "day"], time_fields())),
+        ("IssueTimeUpdate", input(&[], time_fields())),
         (
             "IssueMergeRequests",
             object(json!({
@@ -346,6 +384,10 @@ pub(super) fn tracker() -> Vec<(&'static str, Value)> {
                 "status": { "type": "string", "enum": ["open", "closed"] },
                 "open_issues": { "type": "integer", "minimum": 0 },
                 "closed_issues": { "type": "integer", "minimum": 0 },
+                "time_spent": { "type": ["integer", "null"], "minimum": 0, "description": "Minutes logged on its issues, those the token may see. This and the next three are `null` but in the view asked for `time`." },
+                "time_estimate": { "type": ["integer", "null"], "minimum": 0, "description": "The sum of their time estimates, in minutes." },
+                "issues_without_time_estimate": { "type": ["integer", "null"], "minimum": 0, "description": "How many have none: what was spent on them is in `time_spent` with nothing in `time_estimate` to compare it with." },
+                "time_partial": { "type": ["boolean", "null"], "description": "Something damaged is missing from the sums, or may be." },
             })),
         ),
         ("MilestonePage", partial_page(reference("Milestone"))),

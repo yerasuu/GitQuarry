@@ -74,8 +74,7 @@ pub(crate) async fn fixture() -> Fixture {
         ("carol", Permission::Reporter),
         ("dave", Permission::Developer),
     ] {
-        account(&ctx, name, None).await;
-        grant_on(&ctx, &repo, name, permission).await;
+        join(&ctx, &repo, name, permission).await;
     }
     let grant = ApiGrant {
         scopes: [ApiScope::TrackerWrite, ApiScope::RepoWrite].into(),
@@ -106,6 +105,11 @@ pub(crate) async fn fixture() -> Fixture {
     fx
 }
 
+async fn join(ctx: &AppContext, repo: &Uid, name: &str, permission: Permission) {
+    account(ctx, name, None).await;
+    grant_on(ctx, repo, name, permission).await;
+}
+
 async fn grant_on(ctx: &AppContext, repo: &Uid, name: &str, permission: Permission) {
     let set = gitquarry_core::domain::repo::set_permission(ctx, repo, name, Some(permission), Locale::En).await;
     assert_eq!(set.unwrap(), Cas::Ok);
@@ -117,6 +121,11 @@ async fn uid_of(ctx: &AppContext, name: &str) -> Uid {
 }
 
 impl Fixture {
+    /// Creates the account `name` with `permission` on the repo.
+    pub(crate) async fn join(&self, name: &str, permission: Permission) {
+        join(&self.ctx, &self.repo, name, permission).await;
+    }
+
     /// A token of `name`'s with `levels`, up to `ceiling` on the repo, and its uid.
     pub(crate) async fn token(&self, name: &str, ceiling: Permission, levels: &[(Subject, Level)]) -> (Uid, String) {
         let grant = ApiGrant {

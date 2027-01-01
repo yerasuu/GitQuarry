@@ -7,7 +7,7 @@
 //! The tracker has no way to delete a milestone, so neither has the API.
 
 use super::issues::{NoFields, answer, edit_conflict, expected_version, invalid, present, segment};
-use super::{Gate, tracker_error};
+use super::{Gate, tracker_error, wants_time};
 use crate::api::auth::ApiPrincipal;
 use crate::api::cursor::{self, Page, PageRequest, PartialPage};
 use crate::api::error::{ApiError, ErrorCode};
@@ -64,6 +64,12 @@ pub(in crate::api) struct MilestoneBody {
     status: Status,
     open_issues: u32,
     closed_issues: u32,
+    /// Minutes, on the issues counted above; the four only when [`wants_time`].
+    time_spent: Option<u64>,
+    time_estimate: Option<u64>,
+    issues_without_time_estimate: Option<u32>,
+    /// Whether something that can't be read is missing from the sums, or may be.
+    time_partial: Option<bool>,
 }
 
 impl Gate<'_> {
@@ -88,6 +94,10 @@ impl Gate<'_> {
             status: milestone.status.into(),
             open_issues: milestone.open_issues,
             closed_issues: milestone.closed_issues,
+            time_spent: milestone.time.map(|time| time.spent),
+            time_estimate: milestone.time.map(|time| time.estimated),
+            issues_without_time_estimate: milestone.time.map(|time| time.without_estimate),
+            time_partial: milestone.time.map(|time| time.partial),
         };
         Resource::new(headers, id, stamps, Some(self.permission), body)
     }
@@ -241,14 +251,30 @@ pub(in crate::api) async fn view_milestone(
     uid: RepoUid,
     number: MilestoneNumber,
     headers: HeaderMap,
+    uri: Uri,
 ) -> Result<Response, ApiError> {
+    let with_time = wants_time(&uri)?;
     let gate = Gate::open(&ctx, &principal, uid, Operation::Read).await?;
-    current(&gate, &headers, number.get()?).await
+    let number = number.get()?;
+    if !with_time {
+        return current(&gate, &headers, number).await;
+    }
+    let found =
+        tracker_client::get_milestone_with_time(gate.link, &gate.target.resolved.uid, &gate.viewer, number).await;
+    let milestone = found.map_err(|e| tracker_error(&e))?.ok_or_else(no_such_milestone)?;
+    found_milestone(&gate, &headers, milestone)
 }
 
 /// Milestone `number` as stored now, as a read of it answers.
 async fn current(gate: &Gate<'_>, headers: &HeaderMap, number: u64) -> Result<Response, ApiError> {
-    let mut milestone = gate.existing_milestone(number).await?;
+    found_milestone(gate, headers, gate.existing_milestone(number).await?)
+}
+
+fn found_milestone(
+    gate: &Gate<'_>,
+    headers: &HeaderMap,
+    mut milestone: MilestoneSummaryDto,
+) -> Result<Response, ApiError> {
     let version = milestone.version.take();
     answer(StatusCode::OK, &gate.milestone(headers, milestone), version.as_deref())
 }

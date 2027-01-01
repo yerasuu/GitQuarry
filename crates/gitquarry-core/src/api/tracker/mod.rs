@@ -42,9 +42,10 @@ mod settings;
 pub(in crate::api) use board::{add_card, move_card, remove_card, view_board};
 pub(in crate::api) use columns::{add_column, edit_column, list_columns, remove_column};
 pub(in crate::api) use issues::{
-    MAX_OPERATIONS, Status, add_comment, answer_question, ask_question, batch, close, create, delete_comment, edit,
-    edit_comment, edit_related, kinds, list, list_comments, list_merges, list_questions, list_related,
-    list_repo_questions, reassign_question, reopen, timeline, view, withdraw_question,
+    MAX_OPERATIONS, Status, add_comment, answer_question, ask_question, batch, close, create, delete_comment,
+    delete_time, edit, edit_comment, edit_related, edit_time, kinds, list, list_comments, list_merges, list_questions,
+    list_related, list_repo_questions, list_time, log_time, reassign_question, reopen, timeline, view,
+    withdraw_question,
 };
 pub(in crate::api) use milestones::{
     close_milestone, create_milestone, edit_milestone, list_milestones, reopen_milestone, view_milestone,
@@ -66,7 +67,8 @@ use crate::storage::uid::Uid;
 use crate::tracker_client::{self, TrackerRefusal};
 use axum::Json;
 use axum::extract::State;
-use gitquarry_wire::tracker::{TrackerErrorCode, Viewer};
+use axum::http::Uri;
+use gitquarry_wire::tracker::{TimeQuery, TrackerErrorCode, Viewer};
 use reqwest::StatusCode;
 use serde::Serialize;
 use std::sync::Arc;
@@ -186,6 +188,33 @@ pub(in crate::api) async fn token_viewer(
     }
 }
 
+/// Whether the answer is asked for the time logged, by `?time=true`. It is left out by
+/// default, as adding it up takes reading every entry, and a damaged one or a failure
+/// there must not cost the read of an issue or a milestone that didn't ask.
+///
+/// # Errors
+///
+/// `invalid_parameter` for anything but a boolean.
+fn wants_time(uri: &Uri) -> Result<bool, ApiError> {
+    let mut wanted = false;
+    for (key, value) in form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes()) {
+        if key != "time" {
+            continue;
+        }
+        wanted = match value.as_ref() {
+            "true" | "1" => true,
+            "false" | "0" => false,
+            _ => {
+                return Err(ApiError::new(
+                    ErrorCode::InvalidParameter,
+                    "`time` must be `true` or `false`",
+                ));
+            }
+        };
+    }
+    Ok(wanted)
+}
+
 /// A repo whose tracker the request may use, and how to reach it.
 struct Gate<'a> {
     link: &'a TrackerLink,
@@ -219,10 +248,11 @@ impl<'a> Gate<'a> {
         Gate::open_at(ctx, principal, uid, op, op).await
     }
 
-    /// [`Self::open`] for asking, answering and withdrawing a question, and nothing
-    /// else: the token needs its permission to write, as for any change, but on the
-    /// repo it is enough to read it. Nothing here says that the token's owner may
-    /// do any of them: the tracker decides that, by the uid of the account.
+    /// [`Self::open`] for asking, answering and withdrawing a question, and for
+    /// logging time and changing what was logged, and nothing else: the token needs
+    /// its permission to write, as for any change, but on the repo it is enough to
+    /// read it. Nothing here says that the token's owner may do any of them: the
+    /// tracker decides that, by the uid of the account.
     ///
     /// # Errors
     ///
@@ -255,6 +285,41 @@ impl<'a> Gate<'a> {
             viewer,
             permission,
             reads_merge_requests,
+        })
+    }
+
+    /// Whether the tracker is told that who asks is a moderator, who reads and changes
+    /// some of what is somebody else's.
+    fn is_moderator(&self) -> bool {
+        self.permission >= Permission::Developer
+    }
+
+    /// Whom the detail of an issue's time is told to, by the account's uid:
+    /// [`Self::viewer`] names nobody for a token without the permission for
+    /// confidential issues. Not by [`Self::is_moderator`], which is never so for a
+    /// token that only reads: as in [`token_viewer`], what counts is the ceiling on the
+    /// repo and what the owner may do there.
+    ///
+    /// # Errors
+    ///
+    /// `internal` on storage failures.
+    async fn time_reader(&self, ctx: &AppContext, principal: &ApiPrincipal) -> Result<TimeQuery, ApiError> {
+        let (backend, user) = (ctx.backend(), principal.user());
+        let (backend, cipher, repo_uid) = (backend.as_ref(), &ctx.cipher, &self.target.resolved.uid);
+        let ceiling = access::token_ceiling(backend, cipher, principal.token(), repo_uid)
+            .await
+            .map_err(|e| ApiError::internal(&e))?;
+        let needed = Some(Permission::Developer);
+        let is_moderator = ceiling >= needed && {
+            let config = Some(&self.target.config);
+            access::permission_by_config(backend, cipher, user, &self.target.full_name, repo_uid, config)
+                .await
+                .map_err(|e| ApiError::internal(&e))?
+                >= needed
+        };
+        Ok(TimeQuery {
+            uid: Some(user.uid.clone()),
+            is_moderator,
         })
     }
 

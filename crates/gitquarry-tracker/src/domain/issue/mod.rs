@@ -16,8 +16,8 @@ use gitquarry_i18n::Locale;
 use gitquarry_wire::Uid;
 use gitquarry_wire::time::now_stamp;
 use gitquarry_wire::tracker::{
-    IssueFieldIdsInUse, MAX_ISSUE_ASSIGNEES, MAX_ISSUE_ESTIMATE, MAX_ISSUE_LABELS, ParentChange, Viewer, WorkflowState,
-    version_without_thread,
+    IssueFieldIdsInUse, MAX_ISSUE_ASSIGNEES, MAX_ISSUE_ESTIMATE, MAX_ISSUE_LABELS, ParentChange, TimeEstimateChange,
+    Viewer, WorkflowState, version_without_thread,
 };
 use s3db::Cas;
 use seen::Seen;
@@ -535,6 +535,7 @@ pub struct IssueEdit<'a> {
 #[derive(Default, Clone, Copy)]
 pub struct OptionalEdit {
     pub parent: Option<ParentChange>,
+    pub time_estimate: Option<TimeEstimateChange>,
     pub confidential: Option<bool>,
 }
 
@@ -583,7 +584,8 @@ pub async fn edit(
 /// doesn't see every confidential issue and would mark this one, take its mark
 /// off or change who is assigned to it while it is marked. Taking it off also takes
 /// the version, or it is [`DomainError::Invalid`], and is a conflict if anything was
-/// added to the thread since.
+/// added to the thread since. [`DomainError::Invalid`] and [`DomainError::ReaderFloor`]
+/// for a time estimate as in [`change`].
 pub async fn edit_with(
     state: &TrackerState,
     target: &TrackerTarget,
@@ -595,6 +597,9 @@ pub async fn edit_with(
 ) -> Result<Cas> {
     let title = validate_issue_title(edit.title)?;
     validate_body(edit.body)?;
+    if let Some(minutes) = more.time_estimate.and_then(TimeEstimateChange::minutes) {
+        change::check_time_estimate(minutes, locale)?;
+    }
 
     let requested_labels: Vec<&str> = edit
         .labels_csv
@@ -657,6 +662,9 @@ pub async fn edit_with(
     issue.priority = priority;
     issue.kind = kind;
     issue.parent = parent;
+    if let Some(estimate) = more.time_estimate {
+        issue.time_estimate = estimate.minutes();
+    }
     if let Some(confidential) = more.confidential {
         issue.confidential = confidential;
     }

@@ -190,6 +190,7 @@ fn path_parameter(path: &str, capture: &str) -> Value {
         "number" => parameter_ref("MergeRequestNumber"),
         "comment_id" => parameter_ref("IssueCommentId"),
         "question_id" => parameter_ref("IssueQuestionId"),
+        "time_id" => parameter_ref("IssueTimeId"),
         "column" => parameter_ref("BoardColumn"),
         "card_id" => parameter_ref("BoardCardId"),
         "tag" if path.contains("/tags/") => parameter_ref("TagName"),
@@ -415,6 +416,13 @@ fn components(schemas: Map<String, Value>) -> Value {
                 "in": "path",
                 "required": true,
                 "description": "The question's `id` as listing the questions answers it; anything else answers as a missing one.",
+                "schema": { "type": "string", "pattern": "^[0-9]{32}-[0-9a-f]{8}$" },
+            },
+            "IssueTimeId": {
+                "name": "time_id",
+                "in": "path",
+                "required": true,
+                "description": "The entry's `id` as listing the time of the issue answers it; anything else, and an entry the token may not read, answers as a missing one.",
                 "schema": { "type": "string", "pattern": "^[0-9]{32}-[0-9a-f]{8}$" },
             },
             "ReleaseTag": {

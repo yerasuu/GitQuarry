@@ -434,7 +434,8 @@ pub struct CloseIssueRequest {
 }
 
 /// Replaces every field it carries; `None` clears `milestone`, `priority`
-/// and `kind`. `parent` and `confidential` are left as stored when absent.
+/// and `kind`. `parent`, `time_estimate` and `confidential` are left as stored when
+/// absent.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EditIssueRequest {
     pub actor: String,
@@ -451,6 +452,10 @@ pub struct EditIssueRequest {
     /// field, or has no control for it, means.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<ParentChange>,
+    /// As [`IssueFieldChange::SetTimeEstimate`], in the same write as the rest;
+    /// `None` leaves it as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_estimate: Option<TimeEstimateChange>,
     /// As [`IssueFieldChange::SetConfidential`], in the same write as the rest;
     /// `None` leaves it as it is. `false` takes [`Self::expected_version`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -461,6 +466,25 @@ pub struct EditIssueRequest {
     /// a caller that predates versions gets.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_version: Option<String>,
+}
+
+/// What an edit does to an issue's time estimate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimeEstimateChange {
+    Clear,
+    /// Minutes, from 1 to [`super::MAX_ISSUE_TIME_ESTIMATE`].
+    Set(u32),
+}
+
+impl TimeEstimateChange {
+    /// The estimate the issue ends up with.
+    pub fn minutes(self) -> Option<u32> {
+        match self {
+            TimeEstimateChange::Clear => None,
+            TimeEstimateChange::Set(minutes) => Some(minutes),
+        }
+    }
 }
 
 /// What an edit does to an issue's parent.

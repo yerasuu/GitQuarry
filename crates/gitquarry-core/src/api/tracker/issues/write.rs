@@ -15,7 +15,8 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use gitquarry_i18n::Locale;
 use gitquarry_wire::tracker::{
-    CloseReasonDto, CreateIssueRequest, EditIssueRequest, IssueStatus, IssueSummary, MAX_ISSUE_ESTIMATE, ParentChange,
+    CloseReasonDto, CreateIssueRequest, EditIssueRequest, IssueStatus, IssueSummary, MAX_ISSUE_ESTIMATE,
+    MAX_ISSUE_TIME_ESTIMATE, ParentChange, TimeEstimateChange,
 };
 use serde::Deserialize;
 use std::sync::Arc;
@@ -52,6 +53,18 @@ fn parent(value: Option<u64>) -> Result<Option<u64>, ApiError> {
         return Err(ApiError::new(
             ErrorCode::InvalidParameter,
             "`parent` must be an issue's number, from 1",
+        )
+        .with_hint("`null` clears it"));
+    }
+    Ok(value)
+}
+
+/// Minutes, `None` for no estimate.
+fn time_estimate(value: Option<u32>) -> Result<Option<u32>, ApiError> {
+    if value.is_some_and(|minutes| !(1..=MAX_ISSUE_TIME_ESTIMATE).contains(&minutes)) {
+        return Err(ApiError::new(
+            ErrorCode::InvalidParameter,
+            format!("`time_estimate` must be from 1 to {MAX_ISSUE_TIME_ESTIMATE} minutes"),
         )
         .with_hint("`null` clears it"));
     }
@@ -285,6 +298,9 @@ pub(super) struct EditInput {
     /// `null` takes the issue out from under its parent.
     #[serde(default, deserialize_with = "present")]
     parent: Option<Option<u64>>,
+    /// In minutes; `null` clears it.
+    #[serde(default, deserialize_with = "present")]
+    time_estimate: Option<Option<u32>>,
     confidential: Option<bool>,
 }
 
@@ -362,6 +378,9 @@ pub(super) async fn edit_issue(
     if let Some(number) = input.parent {
         issue.parent = parent(number)?;
     }
+    if let Some(minutes) = input.time_estimate {
+        issue.time_estimate = time_estimate(minutes)?;
+    }
     let marks = input.confidential.filter(|wanted| *wanted != issue.confidential);
     if let Some(confidential) = marks {
         check_may_mark(gate)?;
@@ -389,6 +408,9 @@ pub(super) async fn edit_issue(
         parent: input
             .parent
             .map(|parent| parent.map_or(ParentChange::Clear, ParentChange::Set)),
+        time_estimate: input
+            .time_estimate
+            .map(|minutes| minutes.map_or(TimeEstimateChange::Clear, TimeEstimateChange::Set)),
         confidential: marks,
         expected_version: sent.or(read),
     };

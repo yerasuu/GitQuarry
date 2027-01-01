@@ -487,6 +487,15 @@ msg!(event_milestone_changed() { Locale::Es => "cambió el milestone:", Locale::
 msg!(event_priority_changed() { Locale::Es => "cambió la prioridad:", Locale::En => "changed the priority:" });
 msg!(event_kind_changed() { Locale::Es => "cambió el tipo:", Locale::En => "changed the kind:" });
 msg!(event_estimate_changed() { Locale::Es => "cambió la estimación:", Locale::En => "changed the estimate:" });
+msg!(event_time_estimate_changed() { Locale::Es => "cambió el tiempo estimado:", Locale::En => "changed the time estimate:" });
+/// The same in every language: `h` and `min` are symbols, not words.
+pub fn duration(minutes: u32) -> String {
+    match (minutes / 60, minutes % 60) {
+        (0, minutes) => format!("{minutes} min"),
+        (hours, 0) => format!("{hours} h"),
+        (hours, minutes) => format!("{hours} h {minutes} min"),
+    }
+}
 msg!(event_closed() { Locale::Es => "cerró la tarea como", Locale::En => "closed the task as" });
 msg!(event_closed_by_merge_request() {
     Locale::Es => "cerró la tarea con el merge request",

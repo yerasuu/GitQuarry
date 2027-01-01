@@ -15,12 +15,14 @@ use gitquarry_tracker::domain::issue::time::{
 use gitquarry_tracker::domain::issue::{self, FlagChange, IssueChange, IssueFlag};
 use gitquarry_tracker::domain::milestone::{today, tomorrow};
 use gitquarry_tracker::state::{TrackerState, TrackerTarget};
+use gitquarry_tracker::storage::issue_events::{IssueEvent, IssueEventKind, MAX_EVENTS_READ, add_issue_event};
 use gitquarry_tracker::storage::issue_questions::Person;
 use gitquarry_tracker::storage::issue_time::{self, TimeEntry};
 use gitquarry_tracker::storage::issues::{IssueMeta, get_issue_unfiltered, put_issue};
 use gitquarry_wire::Uid;
 use gitquarry_wire::tracker::{
-    MAX_ISSUE_TIME_ENTRIES, MAX_ISSUE_TIME_ESTIMATE, MAX_TIME_ENTRY_MINUTES, MAX_TIME_NOTE_BYTES, TimeQuery, Viewer,
+    MAX_ISSUE_TIME_ENTRIES, MAX_ISSUE_TIME_ESTIMATE, MAX_TIME_ENTRY_MINUTES, MAX_TIME_NOTE_BYTES, NamedAccount,
+    TimeQuery, Viewer,
 };
 use s3db::{Backend, Cas, Collection};
 use std::sync::Arc;
@@ -78,7 +80,7 @@ macro_rules! assert_refused {
 struct Lab {
     _dir: tempfile::TempDir,
     state: Arc<TrackerState>,
-    _fake: FakeCore,
+    fake: FakeCore,
     target: TrackerTarget,
 }
 
@@ -89,7 +91,7 @@ impl Lab {
         let lab = Lab {
             _dir: dir,
             state,
-            _fake: fake,
+            fake,
             target: test_target(),
         };
         lab.set_floor(TIME_READER_FLOOR).await;
@@ -640,4 +642,95 @@ async fn the_time_estimate_has_its_limits_and_leaves_the_points_alone() {
         assert_eq!((issue.time_estimate, issue.estimate), (minutes, Some(3)));
         assert_eq!(lab.read("stranger", 1).await.unwrap().estimate, minutes);
     }
+}
+
+/// The changes of the time estimate of issue 1 that `reader` is told of, who sees what
+/// `by` does of the rest, and how many events there are.
+async fn told(lab: &Lab, by: &str, reader: &TimeQuery) -> (Vec<(Option<u32>, Option<u32>)>, usize) {
+    let listed = issue::events::list_read_by(&lab.state, &lab.target, &viewer(by), 1, reader).await;
+    let events = listed.unwrap().unwrap().events;
+    let count = events.len();
+    let changes = events.into_iter().filter_map(|(_, event)| match event.kind {
+        IssueEventKind::TimeEstimateChanged { from, to } => Some((from, to)),
+        _ => None,
+    });
+    (changes.collect(), count)
+}
+
+/// An event is of an account by its name and its date, as it holds no uid.
+#[tokio::test]
+async fn who_changed_the_time_estimate_is_told_as_who_logged_time_is() {
+    let lab = Lab::new().await;
+    let account = |uid: Uid, created_at: &str| NamedAccount {
+        uid,
+        created_at: Some(created_at.to_string()),
+    };
+    for name in ["author", "assignee", "stranger"] {
+        let account = account(uid_of(name), "2020-01-01 00:00:00");
+        lab.fake.accounts.lock().unwrap().insert(name.to_string(), account);
+    }
+    for (by, minutes) in [
+        ("dev", Some(60)),
+        ("author", Some(90)),
+        ("dev", Some(90)),
+        ("dev", None),
+    ] {
+        let change = IssueChange::SetTimeEstimate(minutes);
+        let changed = issue::change(&lab.state, &lab.target, &viewer(by), 1, by, change, EN).await;
+        assert_eq!(changed.unwrap(), Cas::Ok);
+    }
+    let points = IssueChange::SetEstimate(Some(3));
+    let changed = issue::change(&lab.state, &lab.target, &viewer("dev"), 1, "dev", points, EN).await;
+    assert_eq!(changed.unwrap(), Cas::Ok);
+
+    let all = vec![(None, Some(60)), (Some(60), Some(90)), (Some(90), None)];
+    let own = vec![(Some(60), Some(90))];
+    assert_eq!(told(&lab, "dev", &reader("dev")).await, (all, 4));
+    assert_eq!(told(&lab, "author", &reader("author")).await, (own, 2));
+    let nobody = TimeQuery {
+        uid: Some(Uid::from(String::new())),
+        is_moderator: false,
+    };
+    for (by, reader) in [
+        ("assignee", reader("assignee")),
+        ("stranger", reader("stranger")),
+        ("stranger", TimeQuery::default()),
+        ("stranger", nobody),
+    ] {
+        assert_eq!(told(&lab, by, &reader).await, (Vec::new(), 1), "{by} {reader:?}");
+    }
+
+    // Their account is deleted, and somebody else takes the name.
+    let second = account(uid_of("second"), "2100-01-01 00:00:00");
+    lab.fake.accounts.lock().unwrap().insert("author".to_string(), second);
+    for name in ["author", "second"] {
+        assert_eq!(told(&lab, name, &reader(name)).await.0, Vec::new(), "{name}");
+    }
+}
+
+/// As many as anybody else gets, and nothing that says some were left out.
+#[tokio::test]
+async fn changes_of_the_time_estimate_left_out_give_their_place_to_older_events() {
+    let lab = Lab::new().await;
+    let (backend, cipher) = (lab.state.backend.as_ref(), &lab.state.cipher);
+    let add = async |kind: IssueEventKind| {
+        let event = IssueEvent {
+            actor: Some("dev".to_string()),
+            kind,
+            ..IssueEvent::default()
+        };
+        add_issue_event(backend, cipher, &lab.target.uid, 1, &event)
+            .await
+            .unwrap();
+    };
+    for _ in 0..3 {
+        add(IssueEventKind::Locked).await;
+    }
+    for minutes in 0..u32::try_from(MAX_EVENTS_READ).unwrap() {
+        let (from, to) = (None, Some(minutes));
+        add(IssueEventKind::TimeEstimateChanged { from, to }).await;
+    }
+    let listed = issue::events::list(&lab.state, &lab.target, &viewer("stranger"), 1).await;
+    let listed = listed.unwrap().unwrap();
+    assert_eq!((listed.events.len(), listed.partial), (3, false));
 }

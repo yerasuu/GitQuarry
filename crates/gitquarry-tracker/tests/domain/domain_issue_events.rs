@@ -36,6 +36,7 @@ fn diff_names_each_changed_field_and_ignores_reordering() {
         milestone: None,
         priority: Some("high".to_string()),
         estimate: Some(3),
+        time_estimate: Some(90),
         body: "two".to_string(),
         ..IssueMeta::default()
     };
@@ -66,6 +67,10 @@ fn diff_names_each_changed_field_and_ignores_reordering() {
             IssueEventKind::EstimateChanged {
                 from: None,
                 to: Some(3)
+            },
+            IssueEventKind::TimeEstimateChanged {
+                from: None,
+                to: Some(90)
             },
         ]
     );

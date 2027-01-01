@@ -27,7 +27,7 @@ fn written(issue: u64, result: Result<LoggedTime>) -> Response {
 
 /// A reader that can't be read is refused: ignoring it would answer less than was
 /// asked for as if there were no more.
-fn reader_from(params: &HashMap<String, String>) -> Result<TimeQuery, Box<Response>> {
+pub(super) fn reader_from(params: &HashMap<String, String>) -> Result<TimeQuery, Box<Response>> {
     let Some(raw) = params.get(TIME_PARAM) else {
         return Ok(TimeQuery::default());
     };

@@ -111,6 +111,7 @@ impl Fixture {
             .replace("{group_uid}", Uid::new().as_str())
             .replace("{token_uid}", Uid::new().as_str())
             .replace("{comment_id}", "00000000000000000000000000000001-0123abcd")
+            .replace("{time_id}", "00000000000000000000000000000001-0123abcd")
             .replace("{question_id}", "00000000000000000000000000000001-0123abcd")
             .replace("{namespace}", "alice")
             .replace("{format}", "npm")

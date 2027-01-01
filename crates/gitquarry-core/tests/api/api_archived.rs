@@ -68,6 +68,8 @@ fn refused(operation: &str) -> Option<Value> {
         "ask_issue_question" => json!({ "to": "alice", "body": "changed" }),
         "answer_issue_question" => json!({ "body": "changed" }),
         "reassign_issue_question" => json!({ "to": "alice" }),
+        "log_issue_time" => json!({ "minutes": 5, "day": "2026-12-30" }),
+        "update_issue_time" => json!({ "minutes": 5 }),
         "add_board_card" => json!({ "type": "note", "text": "changed" }),
         "move_board_card" => json!({ "column": 1 }),
         "add_board_column" | "update_board_column" => json!({ "name": "changed" }),
@@ -88,6 +90,7 @@ fn refused(operation: &str) -> Option<Value> {
         | "reopen_milestone"
         | "remove_board_card"
         | "remove_board_column"
+        | "delete_issue_time"
         | "withdraw_issue_question" => Value::Null,
         _ => return None,
     })
@@ -247,6 +250,7 @@ async fn an_archived_repo_refuses_every_write_but_to_its_settings() {
                 .replace("{comment_id}", &comment)
                 // Any id of the right shape: the refusal comes before it is looked up.
                 .replace("{question_id}", &comment)
+                .replace("{time_id}", &comment)
                 .replace("{card_id}", &card)
                 .replace("{column}", "0");
             // Whatever is left names a branch, a tag or a file.

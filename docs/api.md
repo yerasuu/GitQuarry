@@ -629,19 +629,21 @@ request field can name another one.
 | --- | --- |
 | `GET /_api/v1/repos/{uid}/tracker` | Whether the tracker answers, and the token's `permission` and `can` (`read`, `write`) there (`issues:read`) |
 | `GET`, `POST /_api/v1/repos/{uid}/issues` | List issues (`?q=`, `?status=`), file one `{title, body, priority, kind, parent, labels, assignees, milestone, estimate, confidential}`, all but `title` optional and filed in one write (below) |
-| `GET`, `PATCH /_api/v1/repos/{uid}/issues/{number}` | One issue; edit its title, body, labels, assignees, milestone, priority, kind and parent, and whether it is confidential (below) |
+| `GET`, `PATCH /_api/v1/repos/{uid}/issues/{number}` | One issue; edit its title, body, labels, assignees, milestone, priority, kind, parent and [time estimate](#time-on-an-issue), and whether it is confidential (below) |
 | `GET /_api/v1/repos/{uid}/issues/kinds` | The repo's issue kinds, `{"kinds": [{id, name, level}]}` (`issues:read`) |
 | `POST /_api/v1/repos/{uid}/issues/{number}/{close,reopen}` | Close or reopen it |
 | `GET`, `POST /_api/v1/repos/{uid}/issues/{number}/comments` | List its comments, oldest first, with `unreadable` (see the lists below); comment `{body}` |
 | `PATCH`, `DELETE /_api/v1/repos/{uid}/issues/{number}/comments/{comment_id}` | Edit your own comment `{body}`; delete yours, or anyone's |
 | `POST /_api/v1/repos/{uid}/issues/batch` | Up to 100 creates, edits, closes, reopens and comments in one request, a result each (below) |
-| `GET /_api/v1/repos/{uid}/issues/{number}/timeline` | Its comments and events merged, oldest first; each entry is `{kind: "comment"\|"event", id, created_at, actor}` plus `body`, `etag` or the event's `type` and fields (`unknown` for a type this server can't name; merge requests' as below); `partial` is `true` when the tracker left older events out, and `unreadable` counts the damaged comments and events left out (see the lists below) |
+| `GET /_api/v1/repos/{uid}/issues/{number}/timeline` | Its comments and events merged, oldest first; each entry is `{kind: "comment"\|"event", id, created_at, actor}` plus `body`, `etag` or the event's `type` and fields (`unknown` for a type this server can't name; merge requests' as below; `time_estimate_changed`, in minutes, only for a developer and for whoever made the change); `partial` is `true` when the tracker left older events out, and `unreadable` counts the damaged comments and events left out (see the lists below) |
 | `GET`, `POST /_api/v1/repos/{uid}/issues/{number}/related` | The issues related to it, `{items: [{number, title, status, kind}], unreadable}`, at most 50 and never paged; relate it to others and take such links away `{add, remove}` (numbers of the same repo, each once; one already so is left alone), answering the list afterwards |
 | `GET /_api/v1/repos/{uid}/issues/{number}/merges` | The merge requests linked to it, `{items: [{number, title, status, closes}], unreadable}`, newest first, at most 50 and never paged; needs `merge_requests:read` too |
 | `GET`, `POST /_api/v1/repos/{uid}/issues/{number}/questions` | The [questions](#questions-on-an-issue) on it, oldest first (`?state=`, `?to=me`); ask one person `{to, body}` |
 | `POST /_api/v1/repos/{uid}/issues/{number}/questions/{question_id}/answer` | Answer a question put to you `{body}`; a reporter may |
 | `POST /_api/v1/repos/{uid}/issues/{number}/questions/{question_id}/{withdraw,reassign}` | Withdraw an open question; pass it on to somebody else `{to}` |
 | `GET /_api/v1/repos/{uid}/questions` | The questions on every issue the token sees, newest first (`?state=`, `?to=me`) |
+| `GET`, `POST /_api/v1/repos/{uid}/issues/{number}/time` | The [time](#time-on-an-issue) logged on it: its totals and the entries the token may read; log your own `{minutes, day, note}`; an assignee who is a reporter may |
+| `PATCH`, `DELETE /_api/v1/repos/{uid}/issues/{number}/time/{time_id}` | Edit your own entry `{minutes, day, note}`; delete yours or, as a developer, anyone's |
 | `GET`, `POST /_api/v1/repos/{uid}/milestones` | List milestones (`?status=open\|closed\|all`, `open` when absent); open one `{title, description, due_date, start_date}` |
 | `GET`, `PATCH /_api/v1/repos/{uid}/milestones/{number}` | One milestone; edit its title, description and dates |
 | `POST /_api/v1/repos/{uid}/milestones/{number}/{close,reopen}` | Close or reopen it |
@@ -656,9 +658,10 @@ request field can name another one.
 Reading needs `issues:read` and reporter on the repo; every write needs
 `issues:write` and developer (the lower of the token's ceiling and its
 owner's permission), so a reporter who files issues in the web UI can't
-through the API. The exceptions are about [questions](#questions-on-an-issue): asking on an
-issue that the token's owner opened or is assigned to, answering what they were asked and
-withdrawing what they asked take `issues:write` and only reporter.
+through the API. The exceptions are about [questions](#questions-on-an-issue) and
+[time](#time-on-an-issue): asking on an issue that the token's owner opened or is assigned to,
+answering what they were asked, withdrawing what they asked, logging their own time on an issue
+they are assigned to, and editing and deleting it take `issues:write` and only reporter.
 Editing a comment is its author's alone, a developer's included (`forbidden`
 otherwise, as the tracker answers it); deleting one is its author's or any developer's, as the web UI lets moderators. The author
 is the account that wrote it, not whoever has its name now; see
@@ -929,6 +932,64 @@ Writes are audited as `issue.question.ask`, `issue.question.answer`,
 `issue.question.withdraw` and `issue.question.reassign`, with the question's id and
 the people named, never a text. They take `dry_run` and `Idempotency-Key` as every write does.
 The first question asked on an instance is one of the things after which
+[0.8.0 can't be started again](release-compat.md) on its bucket; a refused one or a dry run
+is not.
+
+### Time on an issue
+
+`time_estimate` is how long the work on an issue is expected to take, in whole
+minutes: 1 to 600,000 (ten thousand hours), or `null`. It is apart from `estimate`,
+which is story points and no unit of time. `PATCH` on the issue sets it, alone or with
+other fields and in the same write, and `null` clears it; so does an `edit` of a batch.
+`POST` files an issue without one. Whoever sees the issue sees its estimate. Who changed
+it, from what and when, is the `time_estimate_changed` of the timeline, and only for a
+token that may act as a developer there, by its owner's permission and its own ceiling,
+and for the one who made the change.
+
+Time is logged in entries, each one person's own:
+
+- **Logging** is for a developer and the issue's assignees, each for themselves; anybody
+  else, its author included, is `forbidden`. It takes `issues:write`, and for an assignee
+  reporter on the repo, and a token's ceiling of `reporter`, are enough. An entry is
+  `{minutes, day, note}`: 1 to 1440 minutes, the `YYYY-MM-DD` it was spent on, not in the
+  future (tomorrow in UTC is let through, as it may be today already where you are), and
+  an optional note of at most 500 bytes. `day` has no default, since the server can't tell
+  what day it is for you. An issue has at most 1000 entries, `limit_reached` past that.
+  A closed or a locked issue takes time.
+- **Editing** one is for whoever logged it and nobody else, a developer included
+  (`forbidden`), even if they are no longer assigned. **Deleting** it is for whoever
+  logged it and for a developer, and answers it as it was. Whose an entry is goes by the
+  account, so whoever takes the username of a deleted one gets none of its entries.
+- **Reading** takes `issues:read`. Whoever sees the issue gets `time_spent` and
+  `time_estimate`, the totals in minutes of everybody's time. `items` holds every entry
+  for a token that may act as a developer there, by its owner's permission and its own
+  ceiling, and only the token's owner's own for any other. Only the total tells that there
+  are others, not whose, and somebody else's entry is `not_found`, as one that was never
+  logged. Entries go in the order they were logged, in pages.
+
+An entry is `{id, issue, user, minutes, day, note, created_at, edited_at}`. `unreadable`
+counts the damaged ones of the issue, which `time_spent` lacks too. Logging time leaves
+nothing on the timeline, which would tell everybody who worked and when.
+
+`GET` of an issue with `?time=true` answers `time_spent` too, and that of a milestone the
+sums of its issues: `time_spent`, `time_estimate` and `issues_without_time_estimate`, how
+many have nothing for their time to be compared with. Only the issues the token may see
+count, confidential ones included if it may, and nothing tells that there are others.
+`time_partial` is `true` when something damaged is missing from a sum, or may be. Without
+the parameter, in lists and in what a write answers, all of them are `null`, as adding them
+up takes reading every entry; `time_estimate` of an issue is always there. The time logged
+doesn't change an `ETag`.
+
+The time of an issue is as visible as the issue. On a confidential one that the token
+doesn't see, each of these requests answers as for a number that was never filed, and to
+write there a token needs `confidential_issues:write` too. An archived repo takes none of
+these writes (`forbidden`), and still shows its time.
+
+Writes are audited as `issue.time.log`, `issue.time.edit` and `issue.time.delete`, with the
+entry's id and, for a deleted one, whose it was; never the minutes, the day or the note. They
+take `dry_run` and `Idempotency-Key` as every write does.
+
+The first time logged, or time estimate set, on an instance is one of the things after which
 [0.8.0 can't be started again](release-compat.md) on its bucket; a refused one or a dry run
 is not.
 
@@ -1228,7 +1289,7 @@ when `gitquarry-artifacts` does.
 |---|---|---|
 | `unauthenticated` | 401 | No bearer credential was sent. |
 | `invalid_token` | 401 | Malformed, unknown, revoked or expired token, or its owner is gone. |
-| `forbidden` | 403 | The token's permissions, ceiling, paths or owner's permission don't allow it, or the repo is archived and the request changes its code, releases, merge requests, issues, questions on them, milestones or board. |
+| `forbidden` | 403 | The token's permissions, ceiling, paths or owner's permission don't allow it, or the repo is archived and the request changes its code, releases, merge requests, issues, questions and time on them, milestones or board. |
 | `not_found` | 404 | No such endpoint, repo, revision, path, merge request, release, package, user, group or token for this token. |
 | `method_not_allowed` | 405 | The endpoint doesn't take that method. |
 | `invalid_cursor` | 400 | A `cursor` this server did not issue for this listing. |
@@ -1245,7 +1306,7 @@ when `gitquarry-artifacts` does.
 | `merge_blocked` | 409 | A gate refuses the merge for now. |
 | `merge_conflict` | 409 | The merge would conflict; nothing written. |
 | `token_scope_full` | 409 | Adding the repos passes the most repos one token may name. |
-| `limit_reached` | 409 | The issue already has the most of these it may have, such as open questions; nothing written. |
+| `limit_reached` | 409 | The issue already has the most of these it may have, such as open questions or time entries; nothing written. |
 | `rate_limited` | 429 | Over the rate limit, or a fork over the limit of copies at once; `Retry-After` says when to retry. |
 | `internal` | 500 | Server-side failure; details only in the server log. |
 | `artifacts_unreachable` | 502 | `/_packages/*` or `/_api/v1/packages` couldn't reach `gitquarry-artifacts`, or it failed. |
@@ -1297,7 +1358,7 @@ answer, the room shared between them. When that is fewer than its
 `.../reviews` lists them all; a page of long ones ends before `limit` and has a
 `next_cursor`. `approved_by` and `changes_requested_by` count every review.
 
-The lists of users, groups, merge requests, issues, milestones, the questions and comments of an issue, the comments of a merge request and a merge request's reviews also answer `unreadable`:
+The lists of users, groups, merge requests, issues, milestones, the questions, the time and the comments of an issue, the comments of a merge request and a merge request's reviews also answer `unreadable`:
 how many stored records are missing from the list because they are damaged and
 can't be parsed. Above 0 the list is incomplete, on every page and whatever the
 filters, since nothing is known about what is missing (a repo's list of questions

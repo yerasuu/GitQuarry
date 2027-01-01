@@ -67,6 +67,12 @@ pub enum IssueEventKindDto {
         from: Option<u32>,
         to: Option<u32>,
     },
+    /// In minutes. Only for whom [`super::TimeQuery`] lets read the time of whoever
+    /// changed it.
+    TimeEstimateChanged {
+        from: Option<u32>,
+        to: Option<u32>,
+    },
     /// Closed by hand into the terminal `state`.
     Closed {
         state: String,

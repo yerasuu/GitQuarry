@@ -10,6 +10,7 @@ use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use gitquarry_core::app::{AppContext, TrackerLink};
+use gitquarry_core::auth::entities::Permission;
 use gitquarry_core::domain::repo;
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_i18n::Locale;
@@ -219,6 +220,46 @@ async fn events_of_a_merge_request_link_to_it_as_a_merge_request() {
                 "{link}"
             );
         }
+    }
+}
+
+#[tokio::test]
+async fn only_a_developer_is_told_who_changed_the_time_estimate_and_in_their_language() {
+    let f = tracker_fixture(&[]).await;
+    let n = issue::create(&f.tracker, &f.target, "Bug", "b", "alice")
+        .await
+        .unwrap()
+        .number;
+    for (from, to) in [(None, Some(45)), (Some(45), Some(90)), (Some(90), None)] {
+        let kind = IssueEventKind::TimeEstimateChanged { from, to };
+        push_event(&f.tracker, &f.target, n, "carol", kind).await;
+    }
+    for (name, permission) in [("dev", Permission::Developer), ("reader", Permission::Reporter)] {
+        gitquarry_test_support::user(&f.ctx, name, false).await;
+        let set = repo::set_permission(&f.ctx, &f.repo.uid, name, Some(permission), Locale::En).await;
+        assert_eq!(set.unwrap(), gitquarry_core::storage::Cas::Ok);
+    }
+    let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
+    let uri = format!("/team/proj?view=issue&number={n}");
+    let dev = Session::login(&app, "dev").await;
+    for (locale, text, none) in [
+        ("en", "changed the time estimate:", "none"),
+        ("es", "cambió el tiempo estimado:", "ninguno"),
+    ] {
+        let cookie = format!("{}; locale={locale}", dev.cookie);
+        let html = Session::get_as(&app, &uri, Some(&cookie)).await.body;
+        for change in [
+            format!("{none} → 45 min"),
+            "45 min → 1 h 30 min".to_string(),
+            format!("1 h 30 min → {none}"),
+        ] {
+            assert!(html.contains(&format!("{text} {change}")), "{change}: {html}");
+        }
+    }
+
+    let reader = Session::login(&app, "reader").await;
+    for html in [page(&f.ctx, n).await, reader.get(&app, &uri).await.body] {
+        assert!(!html.contains("time estimate") && !html.contains("carol"), "{html}");
     }
 }
 

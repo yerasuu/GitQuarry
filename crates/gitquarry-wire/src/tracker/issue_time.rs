@@ -16,22 +16,24 @@ pub const MAX_ISSUE_TIME_ENTRIES: usize = 1000;
 /// Most minutes an issue may be expected to take: ten thousand hours.
 pub const MAX_ISSUE_TIME_ESTIMATE: u32 = 10_000 * 60;
 
-/// The query parameter that carries a [`TimeQuery`], as JSON.
+/// The query parameter that carries a [`TimeQuery`], as JSON, on a read of the time of
+/// an issue and on one of its events.
 pub const TIME_PARAM: &str = "time";
 
 /// The query parameter that, whatever its value, asks for
 /// [`super::MilestoneSummaryDto::time`].
 pub const MILESTONE_TIME_PARAM: &str = "time_totals";
 
-/// Who reads the time of an issue, as core resolved them. Apart from the
+/// Who reads the time of an issue, or the events that tell who worked out how long it
+/// takes, as core resolved them. Apart from the
 /// [`super::Viewer`], which names nobody for a token that may not see confidential
 /// issues. By default somebody who is only told the totals.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TimeQuery {
-    /// Whose own entries they are given.
+    /// Whose own entries, and own changes of the time estimate, they are given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uid: Option<Uid>,
-    /// `Developer` or above on the repo, who is given every entry.
+    /// `Developer` or above on the repo, who is given all of them.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_moderator: bool,
 }

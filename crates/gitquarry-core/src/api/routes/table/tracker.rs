@@ -1,6 +1,6 @@
 use super::{CURSOR, LIMIT, PAGE_QUERY};
 use crate::api::routes::Access::{Repo, Tracker};
-use crate::api::routes::Kind::{OneOf, Text};
+use crate::api::routes::Kind::{Flag, OneOf, Text};
 use crate::api::routes::{Answer, Body, Op, Param, Route};
 use crate::api::tracker;
 use crate::auth::entities::Permission::{Developer, Maintainer, Reporter};
@@ -28,6 +28,12 @@ const MILESTONES_QUERY: &[Param] = &[
     LIMIT,
     CURSOR,
 ];
+
+const TIME_QUERY: &[Param] = &[Param::optional(
+    "time",
+    Flag,
+    "Add up the time logged too; its fields are `null` otherwise.",
+)];
 
 const QUESTIONS_QUERY: &[Param] = &[
     Param::optional(
@@ -126,9 +132,11 @@ pub(super) fn tracker_routes() -> Vec<Route> {
                 Op::get("get_issue", tracker::view, Answer::json("Issue").etag())
                     .doc(
                         "View an issue",
-                        "Its `ETag` is the tracker's version of it, which `If-Match` on its `PATCH` takes back.",
+                        "Its `ETag` is the tracker's version of it, which `If-Match` on its `PATCH` takes back. \
+                         It doesn't cover the time logged.",
                     )
-                    .needs(read),
+                    .needs(read)
+                    .query(TIME_QUERY),
                 Op::patch("update_issue", tracker::edit, Answer::json("Issue").etag())
                     .doc(
                         "Edit an issue",
@@ -349,6 +357,58 @@ pub(super) fn tracker_routes() -> Vec<Route> {
             ],
         ),
         Route::new(
+            "/repos/{uid}/issues/{number}/time",
+            "issue.time",
+            vec![
+                Op::get("list_issue_time", tracker::list_time, Answer::json("IssueTimePage"))
+                    .doc(
+                        "The time of an issue",
+                        "Its totals, to whoever sees the issue, and who logged what, in the order it was logged: to a \
+                         developer every entry, and to anybody else only their own. Nothing but the total tells that there are others.",
+                    )
+                    .needs(read)
+                    .query(PAGE_QUERY),
+                Op::post(
+                    "log_issue_time",
+                    tracker::log_time,
+                    Answer::json("IssueTimeEntry").created(),
+                )
+                .doc(
+                    "Log time on an issue",
+                    "The token's owner's own, never somebody else's. A developer and the issue's assignees may, and \
+                     nobody else (`forbidden`); for an assignee reading the repo is enough, and so is a ceiling of \
+                     `reporter` there. A closed or locked issue takes it. An issue has at most 1000 entries \
+                     (`limit_reached`). An archived repo refuses it (`forbidden`).",
+                )
+                .needs(Tracker("issues:write", Reporter))
+                .body(Body::Json("IssueTimeCreate")),
+            ],
+        ),
+        Route::new(
+            "/repos/{uid}/issues/{number}/time/{time_id}",
+            "issue.time.entry",
+            vec![
+                Op::patch("update_issue_time", tracker::edit_time, Answer::json("IssueTimeEntry"))
+                    .doc(
+                        "Edit logged time",
+                        "The fields given, the rest left as stored. Only whoever logged it may, unassigned since or \
+                         not: a developer is `forbidden`, and to anybody else the entry is `not_found`. \
+                         `edit_conflict` if it changed meanwhile. Reading the repo is enough, and so is a ceiling of \
+                         `reporter` there. An archived repo refuses it (`forbidden`).",
+                    )
+                    .needs(Tracker("issues:write", Reporter))
+                    .body(Body::Json("IssueTimeUpdate")),
+                Op::delete("delete_issue_time", tracker::delete_time, Answer::json("IssueTimeEntry"))
+                    .doc(
+                        "Delete logged time",
+                        "Whoever logged it may, and a developer, whose it was going into the audit log; to anybody \
+                         else the entry is `not_found`. Answers it as it was. An archived repo refuses it \
+                         (`forbidden`).",
+                    )
+                    .needs(Tracker("issues:write", Reporter)),
+            ],
+        ),
+        Route::new(
             "/repos/{uid}/issues/{number}/merges",
             "issue.merges",
             vec![
@@ -438,9 +498,10 @@ pub(super) fn tracker_routes() -> Vec<Route> {
                 .doc(
                     "View a milestone",
                     "Its `ETag` is the tracker's version of it, which `If-Match` on its `PATCH` takes back. \
-                         It covers the title, description and dates only, not the issue counts.",
+                         It covers the title, description and dates only, not the issue counts nor the time.",
                 )
-                .needs(read),
+                .needs(read)
+                .query(TIME_QUERY),
                 Op::patch(
                     "update_milestone",
                     tracker::edit_milestone,
