@@ -249,3 +249,31 @@ async fn a_group_that_took_the_name_of_another_does_not_get_what_was_in_it() {
         assert_eq!(managed.unwrap(), runs, "{who}");
     }
 }
+
+/// Its owners reached them through it, and nobody else could tell that they may.
+#[tokio::test]
+async fn the_repos_of_a_deleted_subgroup_go_to_the_group_it_was_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+    let boss = account(&ctx, "boss", None).await;
+    let lead = account(&ctx, "lead", None).await;
+    let acme = group_of(&ctx, &boss.uid, "acme", None).await;
+    let team = group_of(&ctx, &lead.uid, "team", Some(&acme)).await;
+    let api = private_repo(&ctx, "acme/team/api", None).await;
+
+    group::delete(&ctx, "acme/team", Locale::En).await.unwrap();
+
+    assert_eq!(owner(&api).await, Some(OwnerRef::Group(acme.uid.clone())));
+    let backend = ctx.backend();
+    for (group, repos) in [(&acme, vec![api.uid.clone()]), (&team, Vec::new())] {
+        let of_group = OwnerRef::Group(group.uid.clone());
+        let listed = settings::list_owned_repo_uids(backend.as_ref(), &of_group).await;
+        assert_eq!(listed.unwrap(), repos);
+    }
+    assert_eq!(permission(&ctx, &boss, "acme/team/api").await, Some(Permission::Owner));
+    assert_eq!(permission(&ctx, &lead, "acme/team/api").await, None);
+
+    group_of(&ctx, &lead.uid, "team", Some(&acme)).await;
+    assert_eq!(permission(&ctx, &lead, "acme/team/api").await, None);
+    assert_eq!(permission(&ctx, &boss, "acme/team/api").await, Some(Permission::Owner));
+}
