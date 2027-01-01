@@ -99,10 +99,20 @@ impl Gate<'_> {
     /// `not_found` if the repo has no such milestone, and what
     /// [`tracker_error`] maps the call's failure to.
     async fn existing_milestone(&self, number: u64) -> Result<MilestoneSummaryDto, ApiError> {
-        tracker_client::get_milestone(self.link, &self.target.resolved.uid, &self.viewer, number)
-            .await
-            .map_err(|e| tracker_error(&e))?
-            .ok_or_else(no_such_milestone)
+        let uid = &self.target.resolved.uid;
+        let found = if self.counts_confidential() {
+            tracker_client::get_milestone_reconciled(self.link, uid, &self.viewer, number).await
+        } else {
+            tracker_client::get_milestone(self.link, uid, &self.viewer, number).await
+        };
+        found.map_err(|e| tracker_error(&e))?.ok_or_else(no_such_milestone)
+    }
+
+    /// Whether the answer may count issues that the stored counters leave out,
+    /// which takes reading every issue. For anybody else the stored ones are
+    /// right, and cost one read.
+    fn counts_confidential(&self) -> bool {
+        self.viewer.uid().is_some()
     }
 }
 
@@ -197,9 +207,12 @@ pub(in crate::api) async fn list_milestones(
         })
         .transpose()?
         .unwrap_or(0);
-    let listed = tracker_client::list_milestones(gate.link, repo_uid, &gate.viewer)
-        .await
-        .map_err(|e| tracker_error(&e))?;
+    let listed = if gate.counts_confidential() {
+        tracker_client::list_milestones_reconciled(gate.link, repo_uid, &gate.viewer).await
+    } else {
+        tracker_client::list_milestones(gate.link, repo_uid, &gate.viewer).await
+    };
+    let listed = listed.map_err(|e| tracker_error(&e))?;
     let mut milestones = listed.items;
     milestones.retain(|m| wanted.is_none_or(|status| m.status == status));
     let total = milestones.len();

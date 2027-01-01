@@ -48,7 +48,7 @@ async fn state_of(f: &TrackerFixture, number: u64) -> String {
 }
 
 async fn column_of(f: &TrackerFixture, card_id: u64) -> usize {
-    let (b, _etag) = board::get(&f.tracker, &f.target).await.unwrap();
+    let (b, _etag) = board::get(&f.tracker, &f.target, &Viewer::public()).await.unwrap();
     b.columns
         .iter()
         .position(|c| c.cards.iter().any(|card| card.id == card_id))
@@ -66,9 +66,17 @@ async fn board_with_an_issue(f: &TrackerFixture) -> u64 {
         .await
         .unwrap()
         .number;
-    board::add_card(&f.tracker, &f.target, 0, CardRef::Issue(number), "alice", Locale::En)
-        .await
-        .unwrap();
+    board::add_card(
+        &f.tracker,
+        &f.target,
+        &Viewer::public(),
+        0,
+        CardRef::Issue(number),
+        "alice",
+        Locale::En,
+    )
+    .await
+    .unwrap();
     number
 }
 
@@ -109,7 +117,7 @@ async fn a_developer_binds_a_column_from_its_settings_form() {
         &[("repo", "team/proj"), ("column", "1"), ("bound_state", "")],
     )
     .await;
-    let (b, _etag) = board::get(&f.tracker, &f.target).await.unwrap();
+    let (b, _etag) = board::get(&f.tracker, &f.target, &Viewer::public()).await.unwrap();
     assert_eq!(b.columns[1].bound_state, None);
 }
 
@@ -126,7 +134,7 @@ async fn binding_a_state_the_repo_does_not_have_is_a_400() {
         )
         .await;
     assert_eq!(resp.status, StatusCode::BAD_REQUEST, "{}", resp.body);
-    let (b, _etag) = board::get(&f.tracker, &f.target).await.unwrap();
+    let (b, _etag) = board::get(&f.tracker, &f.target, &Viewer::public()).await.unwrap();
     assert_eq!(b.columns[1].bound_state, None);
 }
 
@@ -317,7 +325,7 @@ async fn a_card_whose_issue_moved_elsewhere_is_marked() {
     let f = tracker_fixture(&[]).await;
     let number = board_with_an_issue(&f).await;
     bind(&f, 1, "doing").await;
-    board::move_card_to_column(&f.tracker, &f.target, 0, 1, "alice", Locale::En)
+    board::move_card_to_column(&f.tracker, &f.target, &Viewer::public(), 0, 1, "alice", Locale::En)
         .await
         .unwrap();
     let (app, dev) = session_as(&f, "dev", Permission::Developer).await;
@@ -404,6 +412,7 @@ async fn each_column_shows_its_card_count_and_wip_limit() {
     board::add_card(
         &f.tracker,
         &f.target,
+        &Viewer::public(),
         0,
         CardRef::Note("x".to_string()),
         "alice",
@@ -435,6 +444,7 @@ async fn a_column_over_its_wip_limit_is_flagged_and_still_takes_cards() {
     board::add_card(
         &f.tracker,
         &f.target,
+        &Viewer::public(),
         1,
         CardRef::Note("x".to_string()),
         "alice",
@@ -476,7 +486,7 @@ async fn the_settings_form_sets_and_clears_the_wip_limit_and_refuses_bad_ones() 
         }
     };
     let limit = || async {
-        let (b, _etag) = board::get(&f.tracker, &f.target).await.unwrap();
+        let (b, _etag) = board::get(&f.tracker, &f.target, &Viewer::public()).await.unwrap();
         b.columns[1].wip_limit
     };
 

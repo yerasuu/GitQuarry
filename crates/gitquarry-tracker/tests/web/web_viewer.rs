@@ -83,7 +83,7 @@ async fn a_read_that_names_no_viewer_answers_what_is_public() {
 async fn a_viewer_that_cannot_be_read_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let repo = seeded(dir.path()).await;
-    for route in READS.into_iter().filter(|route| route.starts_with("issues")) {
+    for route in READS {
         for viewer in [
             "",
             "dev1",

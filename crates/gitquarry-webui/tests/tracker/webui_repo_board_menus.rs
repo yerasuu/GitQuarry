@@ -7,6 +7,7 @@ use gitquarry_i18n::Locale;
 use gitquarry_test_support::{Session, TrackerFixture, blank_board, tracker_fixture};
 use gitquarry_tracker::domain::board;
 use gitquarry_tracker::storage::board::CardRef;
+use gitquarry_wire::tracker::Viewer;
 use std::sync::Arc;
 
 /// Column `A` holds one note, column `B` is empty.
@@ -15,7 +16,7 @@ async fn two_columns(f: &TrackerFixture) {
     let _ = board::add_column(&f.tracker, &f.target, "A").await.unwrap();
     let _ = board::add_column(&f.tracker, &f.target, "B").await.unwrap();
     let note = CardRef::Note("remember".into());
-    board::add_card(&f.tracker, &f.target, 0, note, "alice", Locale::En)
+    board::add_card(&f.tracker, &f.target, &Viewer::public(), 0, note, "alice", Locale::En)
         .await
         .unwrap();
 }

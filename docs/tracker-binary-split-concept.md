@@ -80,6 +80,13 @@ since it was written:
   the links it left out. A dependency between a public issue and a confidential one is stored in the confidential one
   alone, so that nothing on the public one changes; a parent lives in the child, which is then written with neither a
   new `updated_at` nor an event.
+- The board leaves out the card of an issue the viewer may not see, and every write works on what is left: the card's
+  id names no card, positions, the 200 cards and "is the column empty" count the visible ones, and the hidden ones
+  stay stored in their column. Removing a column that holds only hidden cards moves them to the nearest one left,
+  without a transition of their issues; with no column left they go with it.
+- The totals stored with a milestone count public issues alone, whoever writes them. With `?reconcile` the answer adds
+  the confidential ones its viewer may see, without storing them. Whatever changes whether an issue is confidential
+  has to move the stored totals with it.
 - The merge push (core to tracker, `POST /_internal/tracker/merge-request-merged`, a
   `MergeRequestMergedNotification { repo_uid, mr_number, actor, title, description }`, `actor`
   being who merged) is sent only when core decided the merge closes issues (`closes_issues` in

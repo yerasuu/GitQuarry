@@ -252,7 +252,7 @@ async fn the_board_shows_the_other_cards_beside_a_damaged_issue() {
     let _ = board::add_column(&f.tracker, &f.target, "Doing").await.unwrap();
     for number in [whole, damaged] {
         let card = CardRef::Issue(number);
-        board::add_card(&f.tracker, &f.target, 0, card, "alice", Locale::En)
+        board::add_card(&f.tracker, &f.target, &Viewer::public(), 0, card, "alice", Locale::En)
             .await
             .unwrap();
     }
@@ -309,9 +309,17 @@ async fn the_board_tells_a_damaged_merge_request_from_a_missing_one() {
     let mr = open_mr(&f).await;
     blank_board(&f.ctx, &f.target.uid).await;
     let _ = board::add_column(&f.tracker, &f.target, "Doing").await.unwrap();
-    board::add_card(&f.tracker, &f.target, 0, CardRef::MergeRequest(mr), "alice", Locale::En)
-        .await
-        .unwrap();
+    board::add_card(
+        &f.tracker,
+        &f.target,
+        &Viewer::public(),
+        0,
+        CardRef::MergeRequest(mr),
+        "alice",
+        Locale::En,
+    )
+    .await
+    .unwrap();
     let merges = records(&f, "merges");
     rewrite(&f, &merges, &mr.to_string(), "status", json!("Archived")).await;
 

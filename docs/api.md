@@ -823,6 +823,12 @@ audited too as `issue.transition`, besides `board.card.add`,
 `board.card.move` and `board.card.remove`. A `{column}` or `{card_id}` that
 names none is `not_found`.
 
+A confidential issue the token may not see is on neither. Its card is left out of
+the board, and to a write its `{card_id}` is one that names none and its number an
+issue that doesn't exist; the 200 cards, and the `position` a card is moved to,
+count only the cards the token sees. A milestone's totals count the confidential
+issues that the token sees, so two tokens can read different ones.
+
 Without `[tracker]`, or when `gitquarry-tracker` doesn't answer, every
 tracker endpoint is `tracker_unavailable` (503), after the token and the
 repo are checked. A refusal from the tracker keeps its meaning:
@@ -855,7 +861,8 @@ and kinds the repo's issues can have, the defaults where it has none of its own,
 - The columns are answered as a list of `{index, name, bound_state, wip_limit}`, after
   a write too. `bound_state` is the `id` of a state, or `null`; `wip_limit` is 1 to
   999, or `null`, and refuses no card. A column added is the last one; `position` moves
-  one, with its cards. One that has cards can't be removed.
+  one, with its cards. One that has cards the token sees can't be removed; the cards it
+  doesn't see move to the nearest column left, and their issues keep their state.
 - `ETag` and `If-Match` work as on the repo itself, but only a change of these makes a
   new `ETag`, not a push. A column is known by its `index` alone, so send the `ETag`
   you read it with. A change that lands meanwhile is `edit_conflict`.

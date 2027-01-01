@@ -31,23 +31,23 @@ use std::sync::Arc;
 
 const CANARY: &str = "zanahoria";
 /// Of the same length, so nothing but the number tells their answers apart.
-const HIDDEN: u64 = 2;
-const MISSING: u64 = 9;
+pub(crate) const HIDDEN: u64 = 2;
+pub(crate) const MISSING: u64 = 9;
 
 /// `alice`'s private `alice/proj` with issues 1 to 3, of which [`HIDDEN`] is
 /// confidential, has a comment and is read by `bob`, and a token of `alice`'s
 /// that may do everything one could up to 0.8.0 on a repo. `dave` is a developer,
 /// `bob` and `carol` are reporters.
-struct Fixture {
+pub(crate) struct Fixture {
     _dir: tempfile::TempDir,
-    ctx: Arc<AppContext>,
+    pub(crate) ctx: Arc<AppContext>,
     resolved: ResolvedRepo,
-    repo: Uid,
-    bearer: String,
+    pub(crate) repo: Uid,
+    pub(crate) bearer: String,
     comment: String,
 }
 
-async fn fixture() -> Fixture {
+pub(crate) async fn fixture() -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let section = ApiSection {
         requests_per_minute: 1200,
@@ -118,7 +118,7 @@ async fn uid_of(ctx: &AppContext, name: &str) -> Uid {
 
 impl Fixture {
     /// A token of `name`'s with `levels`, up to `ceiling` on the repo, and its uid.
-    async fn token(&self, name: &str, ceiling: Permission, levels: &[(Subject, Level)]) -> (Uid, String) {
+    pub(crate) async fn token(&self, name: &str, ceiling: Permission, levels: &[(Subject, Level)]) -> (Uid, String) {
         let grant = ApiGrant {
             permissions: levels.iter().copied().collect(),
             ..ApiGrant::default()
@@ -163,7 +163,7 @@ impl Fixture {
         .await;
     }
 
-    async fn store(&self, number: u64, change: impl FnOnce(&mut IssueMeta)) {
+    pub(crate) async fn store(&self, number: u64, change: impl FnOnce(&mut IssueMeta)) {
         let backend = self.ctx.backend();
         let (issue, etag) = get_issue_unfiltered(backend.as_ref(), &self.ctx.cipher, &self.repo, number)
             .await
@@ -246,7 +246,7 @@ impl Fixture {
         self.call_as(&self.bearer, method, path, body).await
     }
 
-    async fn call_as(&self, bearer: &str, method: Method, path: &str, body: Option<&Value>) -> Page {
+    pub(crate) async fn call_as(&self, bearer: &str, method: Method, path: &str, body: Option<&Value>) -> Page {
         let app = axum::Router::new()
             .merge(api::router(&self.ctx))
             .with_state(Arc::clone(&self.ctx));
@@ -274,7 +274,7 @@ impl Fixture {
 
     /// What `call` answers for [`HIDDEN`], once checked to be what it answers
     /// for [`MISSING`]. `N` stands for the number in `path` and `body`.
-    async fn hidden_as_missing(&self, method: Method, path: &str, body: Option<&str>) -> Page {
+    pub(crate) async fn hidden_as_missing(&self, method: Method, path: &str, body: Option<&str>) -> Page {
         let ask = async |number: u64| {
             let number = number.to_string();
             let body = body.map(|body| serde_json::from_str(&body.replace('N', &number)).unwrap());
@@ -308,7 +308,7 @@ fn headers(page: &Page) -> Vec<(String, String)> {
         .collect()
 }
 
-fn json(page: &Page) -> Value {
+pub(crate) fn json(page: &Page) -> Value {
     serde_json::from_str(&page.body).unwrap_or_else(|e| panic!("{e}: {}", page.body))
 }
 

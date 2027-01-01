@@ -9,6 +9,7 @@ use gitquarry_i18n::Locale;
 use gitquarry_test_support::{Session, TrackerFixture, blank_board, post_form, tracker_fixture};
 use gitquarry_tracker::domain::{board, issue};
 use gitquarry_tracker::storage::board::CardRef;
+use gitquarry_wire::tracker::Viewer;
 use std::sync::Arc;
 
 async fn session_as(f: &TrackerFixture, name: &str, perm: Permission) -> (axum::Router, Session) {
@@ -22,7 +23,7 @@ async fn session_as(f: &TrackerFixture, name: &str, perm: Permission) -> (axum::
 }
 
 async fn column_names(f: &TrackerFixture) -> Vec<String> {
-    let (b, _etag) = board::get(&f.tracker, &f.target).await.unwrap();
+    let (b, _etag) = board::get(&f.tracker, &f.target, &Viewer::public()).await.unwrap();
     b.columns.into_iter().map(|c| c.name).collect()
 }
 
@@ -41,9 +42,17 @@ async fn adding_a_card_already_on_the_board_is_refused_with_a_message() {
         .await
         .unwrap()
         .number;
-    board::add_card(&f.tracker, &f.target, 0, CardRef::Issue(number), "alice", Locale::En)
-        .await
-        .unwrap();
+    board::add_card(
+        &f.tracker,
+        &f.target,
+        &Viewer::public(),
+        0,
+        CardRef::Issue(number),
+        "alice",
+        Locale::En,
+    )
+    .await
+    .unwrap();
     let (app, dev) = session_as(&f, "dev", Permission::Developer).await;
 
     let value = number.to_string();
@@ -61,7 +70,7 @@ async fn adding_a_card_already_on_the_board_is_refused_with_a_message() {
         .await;
     assert_eq!(resp.status, StatusCode::BAD_REQUEST, "{}", resp.body);
     assert!(resp.body.contains("already on the board"), "{}", resp.body);
-    let (b, _etag) = board::get(&f.tracker, &f.target).await.unwrap();
+    let (b, _etag) = board::get(&f.tracker, &f.target, &Viewer::public()).await.unwrap();
     assert!(b.columns[1].cards.is_empty());
 }
 
@@ -115,7 +124,7 @@ async fn the_same_note_text_can_be_added_twice() {
             .await;
         assert!(resp.status.is_redirection(), "{}: {}", resp.status, resp.body);
     }
-    let (b, _etag) = board::get(&f.tracker, &f.target).await.unwrap();
+    let (b, _etag) = board::get(&f.tracker, &f.target, &Viewer::public()).await.unwrap();
     assert_eq!(b.columns[0].cards.len(), 2);
 }
 

@@ -139,9 +139,17 @@ async fn the_board_names_its_icon_buttons_and_labels_its_column_forms() {
     blank_board(&f.ctx, &f.target.uid).await;
     let _ = board::add_column(&f.tracker, &f.target, "todo").await.unwrap();
     let _ = board::add_column(&f.tracker, &f.target, "done").await.unwrap();
-    board::add_card(&f.tracker, &f.target, 0, CardRef::Note("n".into()), "alice", Locale::En)
-        .await
-        .unwrap();
+    board::add_card(
+        &f.tracker,
+        &f.target,
+        &Viewer::public(),
+        0,
+        CardRef::Note("n".into()),
+        "alice",
+        Locale::En,
+    )
+    .await
+    .unwrap();
     let (app, alice) = manager(&f).await;
 
     let html = body(&app, &alice, "view=board").await;

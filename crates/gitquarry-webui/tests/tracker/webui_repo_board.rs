@@ -6,6 +6,7 @@ use gitquarry_core::storage::entities::Visibility;
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::{Session, TrackerFixture, blank_board, tracker_fixture};
 use gitquarry_tracker::storage::board::CardRef;
+use gitquarry_wire::tracker::Viewer;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -50,6 +51,7 @@ async fn board_shows_columns_and_cards() {
     gitquarry_tracker::domain::board::add_card(
         &f.tracker,
         &f.target,
+        &Viewer::public(),
         0,
         CardRef::Issue(issue.number),
         "alice",
@@ -60,6 +62,7 @@ async fn board_shows_columns_and_cards() {
     gitquarry_tracker::domain::board::add_card(
         &f.tracker,
         &f.target,
+        &Viewer::public(),
         0,
         CardRef::Note("write docs".to_string()),
         "alice",
@@ -95,6 +98,7 @@ async fn tracker_calls_for_a_board_of(cards: usize) -> usize {
         gitquarry_tracker::domain::board::add_card(
             &f.tracker,
             &f.target,
+            &Viewer::public(),
             0,
             CardRef::Issue(issue.number),
             "alice",

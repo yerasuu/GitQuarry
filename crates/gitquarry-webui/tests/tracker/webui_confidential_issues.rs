@@ -22,15 +22,15 @@ use s3db::Cas;
 use std::sync::Arc;
 use std::time::Duration;
 
-const CANARY: &str = "zanahoria";
-const HIDDEN: u64 = 2;
+pub(crate) const CANARY: &str = "zanahoria";
+pub(crate) const HIDDEN: u64 = 2;
 /// Of the same length, so nothing but the number tells their answers apart.
 const MISSING: u64 = 9;
 const PASSED_BY: [(&str, Option<Permission>); 2] = [("mallory", None), ("bob", Some(Permission::Reporter))];
 
-struct Fixture {
-    f: TrackerFixture,
-    app: Router,
+pub(crate) struct Fixture {
+    pub(crate) f: TrackerFixture,
+    pub(crate) app: Router,
     /// Of the hidden issue, empty in a repo without it.
     comment: String,
 }
@@ -42,7 +42,7 @@ async fn put(f: &TrackerFixture, issue: &IssueMeta) {
 
 /// Issues 1 and 3 of `team/proj` and, if `hidden`, a confidential one that
 /// `ana` may see. `carol` is a developer, and [`PASSED_BY`] may not see it.
-async fn fixture(hidden: bool) -> Fixture {
+pub(crate) async fn fixture(hidden: bool) -> Fixture {
     let f = tracker_fixture(&[("a.txt", "a\n")]).await;
     for (name, permission) in PASSED_BY
         .into_iter()
@@ -99,7 +99,7 @@ async fn fixture(hidden: bool) -> Fixture {
 }
 
 /// `body` without what differs between two sessions or two instances.
-fn comparable(page: &Page, session: Option<&Session>, uid: &Uid) -> String {
+pub(crate) fn comparable(page: &Page, session: Option<&Session>, uid: &Uid) -> String {
     let body = page.body.replace(uid.as_str(), "UID");
     match session {
         Some(session) => body.replace(&session.csrf, "CSRF"),
