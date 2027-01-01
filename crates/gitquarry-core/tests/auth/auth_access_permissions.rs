@@ -40,6 +40,7 @@ fn user_with_repos(username: &str, repos: &[(&str, Permission)]) -> User {
         secondary_emails: Default::default(),
         saved_filters: Default::default(),
         created_at: None,
+        vouched_since: None,
     }
 }
 

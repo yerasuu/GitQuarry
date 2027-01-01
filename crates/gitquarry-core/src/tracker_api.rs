@@ -302,6 +302,7 @@ async fn handler_user_account(
             let account = user.map(|user| gitquarry_wire::tracker::NamedAccount {
                 uid: user.uid,
                 created_at: user.created_at,
+                vouched_since: user.vouched_since,
             });
             json_response(StatusCode::OK, &UserAccountResponse { account })
         }

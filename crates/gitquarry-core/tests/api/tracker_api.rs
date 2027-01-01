@@ -147,6 +147,24 @@ async fn an_account_is_given_by_its_name_with_the_date_it_was_created() {
         (earliest.as_str()..=&gitquarry_wire::time::now_stamp()).contains(&created_at),
         "{created_at}"
     );
+    assert!(json["account"].get("vouched_since").is_none(), "{json}");
+
+    // From before the date was recorded, with an operator's word instead.
+    let backend = server.ctx.backend();
+    let (stored, etag) = access::get_user(backend.as_ref(), &server.ctx.cipher, "alice")
+        .await
+        .unwrap();
+    let vouched = User {
+        created_at: None,
+        vouched_since: Some("2025-03-01T10:00:00Z".to_string()),
+        ..stored.unwrap()
+    };
+    let _ = access::put_user(backend.as_ref(), &server.ctx.cipher, &vouched, etag.as_deref())
+        .await
+        .unwrap();
+    let (_, json) = server.get("/users/account", &[("username", "alice")]).await;
+    assert_eq!(json["account"]["vouched_since"], "2025-03-01T10:00:00Z");
+    assert!(json["account"].get("created_at").is_none(), "{json}");
 
     let (status, json) = server.get("/users/account", &[("username", "bob")]).await;
     assert_eq!((status, &json["account"]), (StatusCode::OK, &serde_json::Value::Null));

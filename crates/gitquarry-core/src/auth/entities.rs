@@ -272,6 +272,12 @@ pub struct User {
     /// field, and for one that a release without it has written since.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_at: Option<String>,
+    /// Since when an operator answers for the name having been this account's,
+    /// set by [`crate::auth::domain::vouch`] on one without `created_at` and
+    /// apart from it, which is a fact and this a word that can be taken back.
+    /// A release without the field drops it when it writes the account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vouched_since: Option<String>,
 }
 
 impl User {
@@ -281,6 +287,7 @@ impl User {
             username: &self.username,
             uid: &self.uid,
             created_at: self.created_at.as_deref(),
+            vouched_since: self.vouched_since.as_deref(),
         }
     }
 }
@@ -317,6 +324,7 @@ impl std::fmt::Debug for User {
             avatar_object,
             saved_filters,
             created_at,
+            vouched_since,
         } = self;
         f.debug_struct("User")
             .field("uid", uid)
@@ -347,6 +355,7 @@ impl std::fmt::Debug for User {
             .field("avatar_object", avatar_object)
             .field("saved_filters", saved_filters)
             .field("created_at", created_at)
+            .field("vouched_since", vouched_since)
             .finish()
     }
 }
