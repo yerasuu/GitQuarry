@@ -14,7 +14,7 @@ use gitquarry_artifacts::storage::quota;
 use gitquarry_artifacts::web::router;
 use gitquarry_test_support::fake_s3::FakeS3;
 use gitquarry_wire::artifacts::{
-    CALLER_HEADER, CALLER_TOKEN_HEADER, NAMESPACE_HEADER, NPM_REGISTRY_URL_HEADER, NamespaceOwner,
+    CALLER_HEADER, CALLER_TOKEN_HEADER, CALLER_UID_HEADER, NAMESPACE_HEADER, NPM_REGISTRY_URL_HEADER, NamespaceOwner,
     NamespacePermissionRequest, OWNER_HEADER, PackageRemovalReport, PermissionLevel,
 };
 use gitquarry_wire::ipc::{AcceptedTokens, INTERNAL_TOKEN_HEADER};
@@ -124,6 +124,7 @@ impl Env {
         if let Some(user) = user {
             request = request
                 .header(CALLER_HEADER, user)
+                .header(CALLER_UID_HEADER, "c".repeat(32))
                 .header(CALLER_TOKEN_HEADER, format!("token-of-{user}"));
         }
         let request = request.body(Body::from(body)).unwrap();
@@ -245,6 +246,7 @@ async fn a_token_that_can_not_be_read_is_refused_and_not_left_out() {
             .header(WIRE_VERSION_HEADER, WIRE_PROTOCOL_VERSION)
             .header(OWNER_HEADER, acme().to_string())
             .header(CALLER_HEADER, "dev")
+            .header(CALLER_UID_HEADER, "c".repeat(32))
             .header(CALLER_TOKEN_HEADER, token)
             .body(Body::empty())
             .unwrap();

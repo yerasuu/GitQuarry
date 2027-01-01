@@ -9,7 +9,8 @@ use gitquarry_artifacts::state::ArtifactsState;
 use gitquarry_artifacts::storage::reclaim::Removals;
 use gitquarry_artifacts::web::router;
 use gitquarry_wire::artifacts::{
-    CALLER_HEADER, NAMESPACE_HEADER, NamespaceOwner, NamespacePermissionRequest, OWNER_HEADER, PermissionLevel,
+    CALLER_HEADER, CALLER_UID_HEADER, NAMESPACE_HEADER, NamespaceOwner, NamespacePermissionRequest, OWNER_HEADER,
+    PermissionLevel,
 };
 use gitquarry_wire::ipc::{AcceptedTokens, INTERNAL_TOKEN_HEADER};
 use gitquarry_wire::{WIRE_PROTOCOL_VERSION, WIRE_VERSION_HEADER};
@@ -57,6 +58,11 @@ fn namespace_name(owner: &str) -> &'static str {
         o if o == acme_sub_ns() => "acme%2Fsub",
         _ => "other",
     }
+}
+
+/// The account the tests send `user` as.
+fn uid_of(user: &str) -> String {
+    sha256_hex(user.as_bytes())[..32].to_string()
 }
 
 fn rank(level: PermissionLevel) -> u8 {
@@ -142,7 +148,9 @@ fn forwarded(method: Method, uri: &str, user: Option<&str>, owner: &str) -> axum
         .header(OWNER_HEADER, owner)
         .header(NAMESPACE_HEADER, namespace_name(owner));
     match user {
-        Some(user) => builder.header(CALLER_HEADER, user),
+        Some(user) => builder
+            .header(CALLER_HEADER, user)
+            .header(CALLER_UID_HEADER, uid_of(user)),
         None => builder,
     }
 }
@@ -314,6 +322,49 @@ async fn a_publish_is_refused_when_its_caller_loses_the_namespace_while_its_blob
         !keys.iter().any(|key| key.contains("1.0.0")),
         "published all the same: {keys:?}"
     );
+}
+
+/// By the name alone core would decide for whoever has taken it since, so each
+/// question, the ones after a publish's body included, is about the account.
+#[tokio::test]
+async fn core_is_always_asked_about_the_account_and_not_only_its_name() {
+    let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = Arc::clone(&asked);
+    let core = core_answering(post(move |body: axum::Json<serde_json::Value>| async move {
+        seen.lock().unwrap().push(body.0["user_uid"].clone());
+        axum::Json(serde_json::json!({ "ok": true }))
+    }))
+    .await;
+    let env = env_with(LIMITS, core).await;
+    let delete = "/_internal/packages/raw/tool/versions/1.0.0";
+
+    let published = put_raw(&env, TOOL, "alice", &alice_ns(), b"tool bytes").await;
+    assert_eq!(published.status, StatusCode::CREATED);
+    assert_eq!(asked.lock().unwrap().len(), 3);
+    for (method, uri) in [(Method::GET, TOOL), (Method::DELETE, delete)] {
+        let answer = get_as(&env, method, uri, Some("alice"), &alice_ns()).await;
+        assert_eq!(answer.status, StatusCode::OK, "{uri}");
+    }
+
+    let asked = asked.lock().unwrap();
+    assert_eq!(asked.len(), 5);
+    assert!(asked.iter().all(|uid| uid == uid_of("alice").as_str()), "{asked:?}");
+}
+
+#[tokio::test]
+async fn a_caller_without_a_usable_account_uid_is_a_400() {
+    let env = env().await;
+    for uid in [None, Some(&b""[..]), Some(b"../x"), Some(b"\xff")] {
+        for method in [Method::GET, Method::PUT] {
+            let mut request = forwarded(method, TOOL, None, &alice_ns()).header(CALLER_HEADER, "alice");
+            if let Some(uid) = uid {
+                request = request.header(CALLER_UID_HEADER, uid);
+            }
+            let answer = send(&env, request.body(Body::from("x")).unwrap()).await;
+            assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{uid:?}");
+            assert_eq!(answer.code(), "invalid_parameter");
+        }
+    }
 }
 
 #[tokio::test]
@@ -555,6 +606,7 @@ async fn bad_names_are_400_before_any_key_is_formed() {
         .header(INTERNAL_TOKEN_HEADER, TOKEN)
         .header(WIRE_VERSION_HEADER, WIRE_PROTOCOL_VERSION)
         .header(CALLER_HEADER, "alice")
+        .header(CALLER_UID_HEADER, uid_of("alice"))
         .body(Body::from("x"))
         .unwrap();
     assert_eq!(send(&env, no_owner).await.status, StatusCode::BAD_REQUEST);

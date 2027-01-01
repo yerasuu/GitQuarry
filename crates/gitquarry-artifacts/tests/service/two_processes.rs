@@ -5,7 +5,7 @@
 use axum::http::StatusCode;
 use axum::routing::post;
 use gitquarry_test_support::module_process::{ModuleProcess, TOKEN};
-use gitquarry_wire::artifacts::{CALLER_HEADER, NAMESPACE_HEADER, OWNER_HEADER};
+use gitquarry_wire::artifacts::{CALLER_HEADER, CALLER_UID_HEADER, NAMESPACE_HEADER, OWNER_HEADER};
 use gitquarry_wire::ipc::INTERNAL_TOKEN_HEADER;
 use gitquarry_wire::{WIRE_PROTOCOL_VERSION, WIRE_VERSION_HEADER};
 use reqwest::Method;
@@ -53,6 +53,7 @@ impl Module {
             .header(WIRE_VERSION_HEADER, WIRE_PROTOCOL_VERSION)
             .header(OWNER_HEADER, format!("user:{}", "a".repeat(32)))
             .header(CALLER_HEADER, "alice")
+            .header(CALLER_UID_HEADER, "a".repeat(32))
             .header(NAMESPACE_HEADER, "alice")
             .body(body)
             .send()

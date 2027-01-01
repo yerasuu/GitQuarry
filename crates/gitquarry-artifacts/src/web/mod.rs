@@ -17,6 +17,10 @@
 //!   are trusted only on a request that came from core.
 //! - [`gitquarry_wire::artifacts::CALLER_HEADER`]: the username core
 //!   authenticated, or no header for an anonymous client.
+//! - [`gitquarry_wire::artifacts::CALLER_UID_HEADER`]: the uid of that account,
+//!   which goes back to core with every question about the caller, since the
+//!   name may be another account's by then. A caller without a well-formed one
+//!   is a 400.
 //! - [`gitquarry_wire::artifacts::CALLER_TOKEN_HEADER`]: the uid of the API
 //!   token they used, which goes back to core with every question about the
 //!   caller and with the audit trail; no header for a session. A malformed one

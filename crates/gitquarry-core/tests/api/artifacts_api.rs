@@ -66,9 +66,20 @@ impl Server {
         (status, resp.json().await.ok())
     }
 
-    /// `ok` of a 200 answer; any other status fails the test.
+    /// `ok` of a 200 answer about the account `username` names now; any other status
+    /// fails the test.
     async fn decide(&self, username: &str, kind: &str, uid: &str, require: &str) -> bool {
-        let body = json!({ "username": username, "owner": { "kind": kind, "uid": uid }, "require": require });
+        let (user, _) = access::get_user(self.ctx.backend().as_ref(), &self.ctx.cipher, username)
+            .await
+            .unwrap();
+        let account = user.map_or_else(Uid::new, |user| user.uid);
+        self.decide_for((username, &account), kind, uid, require).await
+    }
+
+    /// [`Self::decide`] for the account `who.1`, whoever the name `who.0` is now.
+    async fn decide_for(&self, who: (&str, &Uid), kind: &str, uid: &str, require: &str) -> bool {
+        let owner = json!({ "kind": kind, "uid": uid });
+        let body = json!({ "username": who.0, "user_uid": who.1, "owner": owner, "require": require });
         let (status, json) = self.ask(&body).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         json.unwrap()["ok"].as_bool().unwrap()
@@ -165,8 +176,10 @@ async fn a_request_by_a_token_is_held_to_what_that_token_holds_now() {
         made.unwrap().unwrap().0.uid
     };
     let holds = async |username: &str, token: &Uid, group: &Group, require: &str| {
+        let account = if username == "alice" { &alice.uid } else { &bob.uid };
         let owner = json!({ "kind": "group", "uid": group.uid });
-        let body = json!({ "username": username, "token": token, "owner": owner, "require": require });
+        let body =
+            json!({ "username": username, "user_uid": account, "token": token, "owner": owner, "require": require });
         let (status, answer) = server.ask(&body).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         answer.unwrap()["ok"].as_bool().unwrap()
@@ -235,10 +248,57 @@ async fn a_request_by_a_token_is_held_to_what_that_token_holds_now() {
     server
         .corrupt(&PersonalAccessToken::COLLECTION.key(bobs.as_str()).unwrap())
         .await;
-    let mut body = json!({ "username": "bob", "token": bobs, "owner": { "kind": "group", "uid": team.uid }, "require": "developer" });
+    let mut body = json!({ "username": "bob", "user_uid": bob.uid, "token": bobs, "owner": { "kind": "group", "uid": team.uid }, "require": "developer" });
     assert_eq!(server.ask(&body).await.0, StatusCode::INTERNAL_SERVER_ERROR);
     for malformed in [json!(""), json!("../x"), json!(7)] {
         body["token"] = malformed;
+        assert_eq!(server.ask(&body).await.0, StatusCode::BAD_REQUEST, "{body}");
+    }
+}
+
+/// A session has no token to tell its account by, and the name may be another's by
+/// the time artifacts asks for the last time.
+#[tokio::test]
+async fn an_account_that_took_the_name_is_not_the_one_that_asked() {
+    let server = Server::start().await;
+    let ctx = &server.ctx;
+    let alice = gitquarry_test_support::account(ctx, "alice", None).await;
+    let before = gitquarry_test_support::account(ctx, "bob", None).await;
+    let team = group_of(ctx, &alice.uid, "team", None).await;
+    let levels = ["guest", "reporter", "developer", "maintainer"];
+    set_role(ctx, &team, "bob", Some("maintainer")).await;
+    for level in levels {
+        let allowed = server.decide_for(("bob", &before.uid), "group", team.uid.as_str(), level);
+        assert!(allowed.await, "{level}");
+    }
+
+    gitquarry_core::auth::domain::user::delete(ctx, "bob").await.unwrap();
+    let after = gitquarry_test_support::account(ctx, "bob", None).await;
+    assert_ne!(before.uid, after.uid);
+    set_role(ctx, &team, "bob", Some("maintainer")).await;
+
+    for level in levels {
+        let team = team.uid.as_str();
+        assert!(
+            server.decide_for(("bob", &after.uid), "group", team, level).await,
+            "{level}"
+        );
+        assert!(
+            !server.decide_for(("bob", &before.uid), "group", team, level).await,
+            "{level}"
+        );
+    }
+}
+
+/// A name alone is no identity: nothing may be decided by it.
+#[tokio::test]
+async fn a_question_without_the_account_s_uid_is_a_400() {
+    let server = Server::start().await;
+    let alice = gitquarry_test_support::account(&server.ctx, "alice", None).await;
+    let mut body = json!({ "username": "alice", "owner": { "kind": "user", "uid": alice.uid }, "require": "guest" });
+    assert_eq!(server.ask(&body).await.0, StatusCode::BAD_REQUEST);
+    for unusable in [json!(null), json!(""), json!("../x"), json!(7)] {
+        body["user_uid"] = unusable;
         assert_eq!(server.ask(&body).await.0, StatusCode::BAD_REQUEST, "{body}");
     }
 }
@@ -273,13 +333,13 @@ async fn malformed_requests_are_a_400() {
     let server = Server::start().await;
     let uid = "0".repeat(32);
     let bad = [
-        json!({ "username": "", "owner": { "kind": "user", "uid": uid }, "require": "guest" }),
-        json!({ "username": "a/b", "owner": { "kind": "user", "uid": uid }, "require": "guest" }),
-        json!({ "username": "alice", "owner": { "kind": "user", "uid": "" }, "require": "guest" }),
-        json!({ "username": "alice", "owner": { "kind": "group", "uid": "../x" }, "require": "guest" }),
-        json!({ "username": "alice", "owner": { "kind": "repo", "uid": uid }, "require": "guest" }),
-        json!({ "username": "alice", "owner": { "kind": "user", "uid": uid }, "require": "admin" }),
-        json!({ "username": "alice", "owner": { "kind": "user", "uid": uid } }),
+        json!({ "username": "", "user_uid": uid, "owner": { "kind": "user", "uid": uid }, "require": "guest" }),
+        json!({ "username": "a/b", "user_uid": uid, "owner": { "kind": "user", "uid": uid }, "require": "guest" }),
+        json!({ "username": "alice", "user_uid": uid, "owner": { "kind": "user", "uid": "" }, "require": "guest" }),
+        json!({ "username": "alice", "user_uid": uid, "owner": { "kind": "group", "uid": "../x" }, "require": "guest" }),
+        json!({ "username": "alice", "user_uid": uid, "owner": { "kind": "repo", "uid": uid }, "require": "guest" }),
+        json!({ "username": "alice", "user_uid": uid, "owner": { "kind": "user", "uid": uid }, "require": "admin" }),
+        json!({ "username": "alice", "user_uid": uid, "owner": { "kind": "user", "uid": uid } }),
     ];
     for body in bad {
         let (status, _) = server.ask(&body).await;
@@ -294,8 +354,7 @@ async fn a_user_or_group_that_does_not_decrypt_is_a_500() {
     let server = Server::start().await;
     let alice = gitquarry_test_support::account(&server.ctx, "alice", None).await;
     server.corrupt(&User::COLLECTION.key("mallory").unwrap()).await;
-    let body =
-        json!({ "username": "mallory", "owner": { "kind": "user", "uid": alice.uid.as_str() }, "require": "guest" });
+    let body = json!({ "username": "mallory", "user_uid": alice.uid, "owner": { "kind": "user", "uid": alice.uid }, "require": "guest" });
     let (status, json) = server.ask(&body).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert!(json.is_none_or(|j| j.get("ok").is_none()));
@@ -306,8 +365,7 @@ async fn a_user_or_group_that_does_not_decrypt_is_a_500() {
         .unwrap();
     let acme = server.group("acme").await;
     server.corrupt(&Group::COLLECTION.key("acme").unwrap()).await;
-    let body =
-        json!({ "username": "alice", "owner": { "kind": "group", "uid": acme.uid.as_str() }, "require": "guest" });
+    let body = json!({ "username": "alice", "user_uid": alice.uid, "owner": { "kind": "group", "uid": acme.uid }, "require": "guest" });
     let (status, _) = server.ask(&body).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
 }

@@ -81,7 +81,7 @@ use gitquarry_core::client_url;
 use gitquarry_core::storage::entities::OwnerRef;
 use gitquarry_core::validate::validate_package_namespace;
 use gitquarry_wire::artifacts::{
-    CALLER_HEADER, CALLER_TOKEN_HEADER, NAMESPACE_HEADER, NO_SUCH_PACKAGE, NO_SUCH_PACKAGE_HINT,
+    CALLER_HEADER, CALLER_TOKEN_HEADER, CALLER_UID_HEADER, NAMESPACE_HEADER, NO_SUCH_PACKAGE, NO_SUCH_PACKAGE_HINT,
     NPM_REGISTRY_URL_HEADER, NamespaceOwner, OWNER_HEADER,
 };
 use gitquarry_wire::ipc::SignedRequestBuilderExt;
@@ -555,8 +555,9 @@ pub(crate) async fn proxy(axum::extract::State(ctx): State_, req: Request) -> Re
         Credential::Session => None,
         Credential::Token(principal) => Some(HeaderValue::from_str(principal.token().uid.as_str())),
     };
-    let (Ok(caller), Ok(token), Ok(addressed), Ok(namespace)) = (
+    let (Ok(caller), Ok(caller_uid), Ok(token), Ok(addressed), Ok(namespace)) = (
         HeaderValue::from_str(&user.username),
+        HeaderValue::from_str(user.uid.as_str()),
         token.transpose(),
         HeaderValue::from_str(&addressed.to_string()),
         HeaderValue::from_str(&utf8_percent_encode(&namespace, NAMESPACE_ENCODE).to_string()),
@@ -564,6 +565,7 @@ pub(crate) async fn proxy(axum::extract::State(ctx): State_, req: Request) -> Re
         return ApiError::new(ErrorCode::InvalidParameter, "the caller can't be named in a header").into_response();
     };
     headers.insert(CALLER_HEADER, caller);
+    headers.insert(CALLER_UID_HEADER, caller_uid);
     if let Some(token) = token {
         headers.insert(CALLER_TOKEN_HEADER, token);
     }

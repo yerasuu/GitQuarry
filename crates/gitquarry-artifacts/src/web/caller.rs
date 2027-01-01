@@ -8,8 +8,8 @@ use crate::validate::validate_owner_uid;
 use axum::http::HeaderMap;
 use gitquarry_wire::Uid;
 use gitquarry_wire::artifacts::{
-    CALLER_HEADER, CALLER_TOKEN_HEADER, NAMESPACE_HEADER, NamespaceOwner, NamespacePermissionRequest, OWNER_HEADER,
-    PermissionLevel,
+    CALLER_HEADER, CALLER_TOKEN_HEADER, CALLER_UID_HEADER, NAMESPACE_HEADER, NamespaceOwner,
+    NamespacePermissionRequest, OWNER_HEADER, PermissionLevel,
 };
 
 /// Downloading needs read access to the namespace, as cloning its repos does.
@@ -21,8 +21,16 @@ pub(crate) const PUBLISH: PermissionLevel = PermissionLevel::Developer;
 /// name. It is the tier that changes a repo's settings.
 const DELETE: PermissionLevel = PermissionLevel::Maintainer;
 
+/// Who core authenticated. Core is asked about `uid`: `username` may have passed
+/// to another account since.
+struct Account {
+    username: String,
+    uid: Uid,
+}
+
 pub(crate) struct Caller {
-    username: Option<String>,
+    /// `None` for an anonymous caller.
+    account: Option<Account>,
     /// [`CALLER_TOKEN_HEADER`], for core: what it may do, and the audit trail.
     pub(crate) token: Option<Uid>,
     /// The namespace the request addresses: the one a new package is
@@ -40,7 +48,8 @@ impl Caller {
     /// 401 when the request lacks the internal token: the router's layer
     /// already refuses those, and this check keeps the headers untrusted even
     /// on a route mounted outside it. 400 for a missing or malformed owner,
-    /// or a malformed caller or token, which core's proxy should never forward.
+    /// a malformed caller or token, or a caller without its uid, which core's
+    /// proxy should never forward.
     pub(crate) fn from_headers(headers: &HeaderMap, state: &ArtifactsState) -> Result<Self, ApiError> {
         if !state.accepted_tokens.matches(headers) {
             return Err(ApiError::new(
@@ -55,15 +64,21 @@ impl Caller {
             .ok_or_else(|| ApiError::new(ErrorCode::InvalidParameter, "missing or invalid package namespace"))?;
         let (NamespaceOwner::User(uid) | NamespaceOwner::Group(uid)) = &owner;
         validate_owner_uid(uid.as_str()).map_err(|e| ApiError::invalid(&e))?;
-        let username = match headers.get(CALLER_HEADER) {
+        let account = match headers.get(CALLER_HEADER) {
             None => None,
-            Some(raw) => Some(
-                raw.to_str()
-                    .ok()
-                    .filter(|name| !name.is_empty())
-                    .ok_or_else(|| ApiError::new(ErrorCode::InvalidParameter, "invalid caller identity"))?
-                    .to_string(),
-            ),
+            Some(raw) => {
+                let invalid = || ApiError::new(ErrorCode::InvalidParameter, "invalid caller identity");
+                let username = raw.to_str().ok().filter(|name| !name.is_empty()).ok_or_else(invalid)?;
+                let uid = headers
+                    .get(CALLER_UID_HEADER)
+                    .and_then(|v| v.to_str().ok())
+                    .filter(|uid| validate_owner_uid(uid).is_ok())
+                    .ok_or_else(invalid)?;
+                Some(Account {
+                    username: username.to_string(),
+                    uid: Uid::from(uid.to_string()),
+                })
+            }
         };
         // Without one the caller is a session, which a token's limits don't hold:
         // one that can't be read must not pass for none.
@@ -83,7 +98,7 @@ impl Caller {
             .filter(|v| !v.is_empty())
             .map(str::to_string);
         Ok(Caller {
-            username,
+            account,
             token,
             owner,
             namespace,
@@ -115,9 +130,9 @@ impl Caller {
     /// for package visibility, which doesn't exist yet), 403 when core says
     /// no, 502 when core can't be asked.
     pub(crate) async fn authorize(&self, state: &ArtifactsState, level: PermissionLevel) -> Result<&str, ApiError> {
-        let username = self.username()?;
-        if self.holds(state, username, level).await? {
-            Ok(username)
+        let account = self.account()?;
+        if self.holds(state, account, level).await? {
+            Ok(&account.username)
         } else {
             Err(ApiError::new(
                 ErrorCode::Forbidden,
@@ -132,22 +147,23 @@ impl Caller {
     /// # Errors
     ///
     /// [`Refused::AccessLost`], or core can't be asked.
-    pub(crate) async fn still_publishes(&self, state: &ArtifactsState, username: &str) -> anyhow::Result<()> {
-        let request = self.permission_request(username, PUBLISH);
-        if state.core.namespace_permission(&request).await? {
-            Ok(())
-        } else {
-            Err(Refused::AccessLost.into())
+    pub(crate) async fn still_publishes(&self, state: &ArtifactsState) -> anyhow::Result<()> {
+        if let Some(account) = &self.account {
+            let request = self.permission_request(account, PUBLISH);
+            if state.core.namespace_permission(&request).await? {
+                return Ok(());
+            }
         }
+        Err(Refused::AccessLost.into())
     }
 
     /// [`Self::authorize`] for [`DELETE`], except that a caller who can't
     /// even read the namespace gets the 404 of a package that doesn't exist.
     pub(crate) async fn authorize_delete(&self, state: &ArtifactsState) -> Result<&str, ApiError> {
-        let username = self.username()?;
-        if self.holds(state, username, DELETE).await? {
-            Ok(username)
-        } else if self.holds(state, username, READ).await? {
+        let account = self.account()?;
+        if self.holds(state, account, DELETE).await? {
+            Ok(&account.username)
+        } else if self.holds(state, account, READ).await? {
             Err(ApiError::new(
                 ErrorCode::Forbidden,
                 "deleting packages needs the maintainer role in this namespace",
@@ -158,21 +174,22 @@ impl Caller {
         }
     }
 
-    fn username(&self) -> Result<&str, ApiError> {
-        self.username.as_deref().ok_or_else(|| {
+    fn account(&self) -> Result<&Account, ApiError> {
+        self.account.as_ref().ok_or_else(|| {
             ApiError::new(ErrorCode::Unauthenticated, "authentication required")
                 .with_hint("log in to gitquarry or send a personal access token")
         })
     }
 
-    async fn holds(&self, state: &ArtifactsState, username: &str, level: PermissionLevel) -> Result<bool, ApiError> {
-        let request = self.permission_request(username, level);
+    async fn holds(&self, state: &ArtifactsState, account: &Account, level: PermissionLevel) -> Result<bool, ApiError> {
+        let request = self.permission_request(account, level);
         Ok(state.core.namespace_permission(&request).await?)
     }
 
-    fn permission_request(&self, username: &str, level: PermissionLevel) -> NamespacePermissionRequest {
+    fn permission_request(&self, account: &Account, level: PermissionLevel) -> NamespacePermissionRequest {
         NamespacePermissionRequest {
-            username: username.to_string(),
+            username: account.username.clone(),
+            user_uid: account.uid.clone(),
             token: self.token.clone(),
             owner: self.owner.clone(),
             require: level,

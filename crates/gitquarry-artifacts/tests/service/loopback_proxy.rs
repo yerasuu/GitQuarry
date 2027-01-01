@@ -32,7 +32,8 @@ async fn calls_to_core_never_go_through_the_proxy_of_the_environment() {
         "PUT",
         "/_packages/raw/pkg/1.0.0/file.txt",
         "x-gitquarry-owner: user:00000000000000000000000000000000\r\n\
-         x-gitquarry-caller: alice\r\nx-gitquarry-namespace: alice\r\n",
+         x-gitquarry-caller: alice\r\nx-gitquarry-caller-uid: 00000000000000000000000000000000\r\n\
+         x-gitquarry-namespace: alice\r\n",
         body,
         body.len(),
     )

@@ -47,6 +47,7 @@ async fn publish(port: u16, token: &str, version: &str) -> StatusCode {
         .header(WIRE_VERSION_HEADER, WIRE_PROTOCOL_VERSION)
         .header("x-gitquarry-owner", "user:00000000000000000000000000000000")
         .header("x-gitquarry-caller", "alice")
+        .header("x-gitquarry-caller-uid", "00000000000000000000000000000000")
         .header("x-gitquarry-namespace", "alice")
         .body("some bytes")
         .send()

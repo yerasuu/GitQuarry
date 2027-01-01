@@ -47,6 +47,7 @@ fn hold(port: u16) -> HeldRequest {
         "/_packages/raw/pkg/1.0.0/file.txt",
         "x-gitquarry-owner: user:00000000000000000000000000000000
 x-gitquarry-caller: alice
+x-gitquarry-caller-uid: 00000000000000000000000000000000
 \
          x-gitquarry-namespace: alice
 ",

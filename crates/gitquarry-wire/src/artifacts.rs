@@ -17,6 +17,13 @@ use std::str::FromStr;
 /// contract.
 pub const CALLER_HEADER: &str = "x-gitquarry-caller";
 
+/// Uid of the account [`CALLER_HEADER`] names, on every request that carries
+/// that one. The name may be another account's by the time artifacts asks
+/// about the caller again, so artifacts sends it back in
+/// [`NamespacePermissionRequest::user_uid`] and refuses a caller without it.
+/// Same trust rule as [`CALLER_HEADER`].
+pub const CALLER_UID_HEADER: &str = "x-gitquarry-caller-uid";
+
 /// Uid of the API token the caller authenticated with, absent for a session.
 /// Artifacts only hands it back, in [`NamespacePermissionRequest::token`] and
 /// [`PackageRemovalReport::token`]. Same trust rule as [`CALLER_HEADER`].
@@ -99,12 +106,16 @@ pub enum PermissionLevel {
     Owner,
 }
 
-/// `POST /_internal/artifacts/namespace-permission`: does `username`, through
-/// `token` if there is one, hold at least `require` over `owner`? Core makes the decision; artifacts never
-/// receives the user's actual permission.
+/// `POST /_internal/artifacts/namespace-permission`: does the account `user_uid`,
+/// while `username` is its name and through `token` if there is one, hold at least
+/// `require` over `owner`? Core makes the decision; artifacts never receives the
+/// user's actual permission.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NamespacePermissionRequest {
     pub username: String,
+    /// [`CALLER_UID_HEADER`] of the request being decided. Has no
+    /// `#[serde(default)]` on purpose: without it only the name would count.
+    pub user_uid: Uid,
     /// [`CALLER_TOKEN_HEADER`] of the request being decided; `None` for a session.
     #[serde(default)]
     pub token: Option<Uid>,

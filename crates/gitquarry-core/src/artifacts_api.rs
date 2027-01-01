@@ -113,20 +113,24 @@ async fn token_allows(ctx: &AppContext, uid: &Uid, user: &User, owner: &OwnerRef
     Ok(ceiling >= Some(needed.min(Permission::Developer)))
 }
 
-/// `POST /_internal/artifacts/namespace-permission` — does `username` hold at
-/// least `require` over `owner`? Decided by
+/// `POST /_internal/artifacts/namespace-permission` — does the account `user_uid`
+/// hold at least `require` over `owner`? Decided by
 /// [`access::effective_namespace_permission_for_user`], and for a request that
 /// came with an API token by what is left of that token too: it may have been
 /// revoked or narrowed since the request was let through.
 ///
 /// A user, group or token that doesn't exist is `ok: false`, not a 404:
 /// artifacts treats every non-2xx as core being unavailable, and a missing
-/// account holds no permission anywhere. A malformed request is a 400.
+/// account holds no permission anywhere. So is a name that is another account's
+/// now. A malformed request is a 400, one without the account's uid included.
 async fn handler_namespace_permission(State(ctx): State<Arc<AppContext>>, body: Bytes) -> Response {
     let Ok(request) = serde_json::from_slice::<NamespacePermissionRequest>(&body) else {
         return json_error(StatusCode::BAD_REQUEST, "invalid JSON body");
     };
     if let Err(e) = access::validate_username(&request.username) {
+        return json_error(StatusCode::BAD_REQUEST, &e.to_string());
+    }
+    if let Err(e) = validate::validate_owner_uid(request.user_uid.as_str()) {
         return json_error(StatusCode::BAD_REQUEST, &e.to_string());
     }
     let (NamespaceOwner::User(uid) | NamespaceOwner::Group(uid)) = &request.owner;
@@ -146,8 +150,8 @@ async fn handler_namespace_permission(State(ctx): State<Arc<AppContext>>, body: 
         false => ctx.backend(),
     };
     let user = match access::get_user(backend.as_ref(), &ctx.cipher, &request.username).await {
-        Ok((Some(user), _)) => user,
-        Ok((None, _)) => return decision(false),
+        Ok((Some(user), _)) if user.uid == request.user_uid => user,
+        Ok(_) => return decision(false),
         Err(e) => return storage_failure("reading the user", &e),
     };
     let owner = owner_ref(request.owner);

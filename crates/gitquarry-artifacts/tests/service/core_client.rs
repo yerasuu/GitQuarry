@@ -13,6 +13,7 @@ const TOKEN: &str = "secret";
 fn request() -> NamespacePermissionRequest {
     NamespacePermissionRequest {
         username: "alice".to_string(),
+        user_uid: Uid::from("alice-uid".to_string()),
         token: Some(Uid::from("token-uid".to_string())),
         owner: NamespaceOwner::Group(Uid::from("acme-uid".to_string())),
         require: PermissionLevel::Developer,
@@ -39,6 +40,7 @@ async fn handler_namespace_permission(headers: HeaderMap, body: axum::Json<serde
     }
     let expected = serde_json::json!({
         "username": "alice",
+        "user_uid": "alice-uid",
         "token": "token-uid",
         "owner": {"kind": "group", "uid": "acme-uid"},
         "require": "developer",
