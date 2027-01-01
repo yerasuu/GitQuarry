@@ -130,6 +130,8 @@ fn describe(kind: &IssueEventKindDto, repo_name: &str, locale: Locale) -> Html {
             K::Unlocked => { (t::event_unlocked(locale)) }
             K::Pinned => { (t::event_pinned(locale)) }
             K::Unpinned => { (t::event_unpinned(locale)) }
+            K::MadeConfidential => { (t::event_made_confidential(locale)) }
+            K::MadePublic => { (t::event_made_public(locale)) }
             K::Unknown => { (t::event_changed(locale)) }
         }
     }

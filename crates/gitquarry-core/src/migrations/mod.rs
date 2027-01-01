@@ -108,9 +108,9 @@
 //!   (`storage::settings::put_repo_config` for an `Unlisted` repo, before
 //!   the config itself is written; `storage::remote` before the first pack,
 //!   LFS object or release file; `auth::access` before a token is made or
-//!   edited in the form 0.8.0 would spoil; whoever asks the tracker for a
-//!   confidential issue ([`CONFIDENTIAL_READER_FLOOR`]), which it refuses to
-//!   store below that floor; the server at startup if it serves
+//!   edited in the form 0.8.0 would spoil; `tracker_client` when the
+//!   tracker refuses a confidential issue for a floor below
+//!   [`CONFIDENTIAL_READER_FLOOR`]; the server at startup if it serves
 //!   `[artifacts]`, whose uploads are written by another process), and by migration 3 for such data that
 //!   a build of the 0.7.0 cycle wrote before the floor existed. Raising it
 //!   for any other reason ends the overlap window with the previous release,

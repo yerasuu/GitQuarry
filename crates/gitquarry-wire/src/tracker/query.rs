@@ -45,6 +45,9 @@ pub enum MilestoneFilter {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct IssueQuery {
     pub state: Option<StateFilter>,
+    /// `is:confidential`. Matches nothing, rather than being refused, for
+    /// whoever may see none.
+    pub confidential: bool,
     /// Every label must match.
     pub labels: Vec<String>,
     pub no_label: bool,
@@ -199,6 +202,12 @@ impl FromStr for IssueQuery {
                 },
             };
             match key {
+                "is" if value == "confidential" => {
+                    if q.confidential {
+                        return err(start, QueryErrorKind::DuplicateKey("is:confidential"));
+                    }
+                    q.confidential = true;
+                }
                 "is" => {
                     let s = match value.as_str() {
                         "open" => StateFilter::Open,
@@ -297,6 +306,9 @@ impl fmt::Display for IssueQuery {
             Some(StateFilter::Open) => push("is", "open"),
             Some(StateFilter::Closed) => push("is", "closed"),
             None => {}
+        }
+        if self.confidential {
+            push("is", "confidential");
         }
         for l in &self.labels {
             push("label", l);

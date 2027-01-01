@@ -108,6 +108,19 @@ fn csv(field: &str, names: Option<Vec<String>>, current: &[String]) -> Result<St
     Ok(names.join(","))
 }
 
+/// Refuses a token that couldn't read the confidential issues of the repo that
+/// it would make. Says so, as there is nothing hidden from it to give away.
+fn check_may_mark(gate: &Gate<'_>) -> Result<(), ApiError> {
+    if gate.viewer.sees_confidential() {
+        return Ok(());
+    }
+    Err(ApiError::new(
+        ErrorCode::Forbidden,
+        "making an issue confidential needs the `confidential_issues:write` permission",
+    )
+    .with_hint("use a token with `issues:write` and `confidential_issues:write`"))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct CreateInput {
@@ -124,6 +137,8 @@ pub(super) struct CreateInput {
     assignees: Vec<String>,
     milestone: Option<u64>,
     estimate: Option<u32>,
+    #[serde(default)]
+    confidential: bool,
 }
 
 /// `POST /_api/v1/repos/{uid}/issues`: files an issue as the token's owner.
@@ -185,7 +200,11 @@ pub(super) async fn create_issue(
         assignees,
         milestone: milestone(input.milestone)?,
         estimate: input.estimate,
+        confidential: input.confidential,
     };
+    if req.confidential {
+        check_may_mark(gate)?;
+    }
     if mode == Mode::DryRun {
         let preview = IssueSummary {
             title: req.title,
@@ -198,6 +217,7 @@ pub(super) async fn create_issue(
             assignees: req.assignees,
             milestone: req.milestone,
             estimate: req.estimate,
+            confidential: req.confidential,
             ..IssueSummary::default()
         };
         check_create(ctx, gate, &preview, earlier).await?;
@@ -205,11 +225,15 @@ pub(super) async fn create_issue(
         return Ok(Json(gate.issue(headers, preview)).into_response());
     }
     let repo_uid = &gate.target.resolved.uid;
-    let issue = tracker_client::create_issue(gate.link, repo_uid, &gate.viewer, &req)
+    let send = || tracker_client::create_issue(gate.link, repo_uid, &gate.viewer, &req);
+    let issue = tracker_client::admitting_confidential(ctx, send)
         .await
         .map_err(|e| tracker_error(&e))?;
     let number = issue.number;
-    let detail = req.parent.map(|parent| format!("parent #{parent}"));
+    let parent = req.parent.map(|parent| format!("parent #{parent}"));
+    let confidential = req.confidential.then(|| "confidential".to_string());
+    let detail: Vec<String> = parent.into_iter().chain(confidential).collect();
+    let detail = (!detail.is_empty()).then(|| detail.join(", "));
     gate.record(ctx, principal, "issue.create", &format!("#{number}"), detail)
         .await;
     let location = format!("{}/repos/{repo_uid}/issues/{number}", crate::api::PREFIX);
@@ -241,6 +265,7 @@ pub(super) struct EditInput {
     /// `null` takes the issue out from under its parent.
     #[serde(default, deserialize_with = "present")]
     parent: Option<Option<u64>>,
+    confidential: Option<bool>,
 }
 
 /// `PATCH /_api/v1/repos/{uid}/issues/{number}`: the fields given, the
@@ -315,6 +340,11 @@ pub(super) async fn edit_issue(
     if let Some(number) = input.parent {
         issue.parent = parent(number)?;
     }
+    let marks = input.confidential.filter(|wanted| *wanted != issue.confidential);
+    if let Some(confidential) = marks {
+        check_may_mark(gate)?;
+        issue.confidential = confidential;
+    }
     if mode == Mode::DryRun {
         issue.labels = split(&labels_csv);
         issue.assignees = split(&assignees_csv);
@@ -334,9 +364,11 @@ pub(super) async fn edit_issue(
         parent: input
             .parent
             .map(|parent| parent.map_or(ParentChange::Clear, ParentChange::Set)),
+        confidential: marks,
         expected_version: sent.or(read),
     };
-    let written = tracker_client::edit_issue(gate.link, &gate.target.resolved.uid, &gate.viewer, number, &req)
+    let send = || tracker_client::edit_issue(gate.link, &gate.target.resolved.uid, &gate.viewer, number, &req);
+    let written = tracker_client::admitting_confidential(ctx, send)
         .await
         .map_err(|e| tracker_error(&e))?;
     if !written {
@@ -344,6 +376,14 @@ pub(super) async fn edit_issue(
     }
     gate.record(ctx, principal, "issue.edit", &format!("#{number}"), None)
         .await;
+    if let Some(confidential) = marks {
+        let action = if confidential {
+            "issue.make_confidential"
+        } else {
+            "issue.make_public"
+        };
+        gate.record(ctx, principal, action, &format!("#{number}"), None).await;
+    }
     current(gate, headers, number).await
 }
 

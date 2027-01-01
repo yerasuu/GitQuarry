@@ -7,7 +7,7 @@
 use anyhow::{Context, Result, bail};
 use gitquarry_wire::MergeRequestMeta;
 use gitquarry_wire::ipc::SignedRequestBuilderExt;
-use gitquarry_wire::tracker::{IssueFieldChoices, RepoLabelColor, WorkflowState};
+use gitquarry_wire::tracker::{IssueFieldChoices, NamedAccount, RepoLabelColor, WorkflowState};
 use serde::Deserialize;
 
 #[derive(Clone)]
@@ -48,6 +48,11 @@ struct RepoWorkflowStatesResponse {
 #[derive(Deserialize)]
 struct UserExistsResponse {
     exists: bool,
+}
+
+#[derive(Deserialize)]
+struct UserAccountResponse {
+    account: Option<NamedAccount>,
 }
 
 impl CoreClient {
@@ -164,6 +169,26 @@ impl CoreClient {
             .await
             .with_context(|| CoreUnavailable(format!("core's response from {url} wasn't valid JSON")))?;
         Ok(body.exists)
+    }
+
+    /// `GET /_internal/users/account?username=`: the account that holds
+    /// `username` now, whatever its grants; `None` if none does. For the readers
+    /// of a confidential issue, never for an answer.
+    pub async fn account(&self, username: &str) -> Result<Option<NamedAccount>> {
+        let url = self.url("/users/account", &[("username", username)])?;
+        let resp = self
+            .get_request(&url)
+            .send()
+            .await
+            .with_context(|| CoreUnavailable(format!("couldn't reach core at {url}")))?;
+        if !resp.status().is_success() {
+            bail!(CoreUnavailable(format!("core at {url} returned {}", resp.status())));
+        }
+        let body: UserAccountResponse = resp
+            .json()
+            .await
+            .with_context(|| CoreUnavailable(format!("core's response from {url} wasn't valid JSON")))?;
+        Ok(body.account)
     }
 
     /// `GET /_internal/tracker/merge-request?uid=&number=` — used both by

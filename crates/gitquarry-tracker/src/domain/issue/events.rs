@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 
 /// The events that turn `before` into `after`, for the fields an edit can
 /// change: title, labels, assignees, milestone, priority, kind, estimate,
-/// parent and dependencies. Labels, assignees and each dependency list give
+/// parent, dependencies and whether it is confidential. Labels, assignees and each dependency list give
 /// one event per entry added or removed, in the order `after` (added) or
 /// `before` (removed) holds them; reordering alone gives none. The body and
 /// the state are not compared: a state move records its own event.
@@ -79,6 +79,13 @@ pub fn diff(before: &IssueMeta, after: &IssueMeta) -> Vec<IssueEventKind> {
     }
     for &issue in before.blocked_by.iter().filter(|n| !after.blocked_by.contains(n)) {
         events.push(IssueEventKind::BlockedByRemoved { issue });
+    }
+    if before.confidential != after.confidential {
+        events.push(if after.confidential {
+            IssueEventKind::MadeConfidential
+        } else {
+            IssueEventKind::MadePublic
+        });
     }
     events
 }

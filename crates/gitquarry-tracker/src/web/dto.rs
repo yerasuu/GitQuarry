@@ -36,6 +36,7 @@ pub(super) fn issue_summary(issue: IssueMeta, states: &[WorkflowState]) -> Issue
         }),
         locked: issue.locked,
         pinned: issue.pinned,
+        confidential: issue.confidential,
         version: None,
     }
 }
@@ -130,6 +131,8 @@ pub(super) fn issue_event_dto(id: String, event: IssueEvent) -> IssueEventDto {
         IssueEventKind::Unlocked => IssueEventKindDto::Unlocked,
         IssueEventKind::Pinned => IssueEventKindDto::Pinned,
         IssueEventKind::Unpinned => IssueEventKindDto::Unpinned,
+        IssueEventKind::MadeConfidential => IssueEventKindDto::MadeConfidential,
+        IssueEventKind::MadePublic => IssueEventKindDto::MadePublic,
         IssueEventKind::Unknown => IssueEventKindDto::Unknown,
     };
     IssueEventDto {

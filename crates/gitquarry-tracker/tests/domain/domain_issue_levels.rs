@@ -247,7 +247,11 @@ async fn edit_parent(
         milestone: None,
         fields: IssueFields { priority: None, kind },
     };
-    edit_with_parent(state, target, &Viewer::public(), number, request, parent, Locale::En).await
+    let more = OptionalEdit {
+        parent,
+        ..OptionalEdit::default()
+    };
+    edit_with(state, target, &Viewer::public(), number, request, more, Locale::En).await
 }
 
 #[tokio::test]
