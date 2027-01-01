@@ -266,6 +266,12 @@ pub struct User {
     /// empty and nothing is rewritten until the user saves one.
     #[serde(default)]
     pub saved_filters: Vec<SavedFilter>,
+    /// When the account was created, never changed after. A name can be taken
+    /// again once its account is deleted, and this tells whether whoever has it
+    /// now is who something older meant. `None` for an account from before the
+    /// field, and for one that a release without it has written since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
 }
 
 impl std::fmt::Debug for User {
@@ -299,6 +305,7 @@ impl std::fmt::Debug for User {
             avatar_content_type,
             avatar_object,
             saved_filters,
+            created_at,
         } = self;
         f.debug_struct("User")
             .field("uid", uid)
@@ -328,6 +335,7 @@ impl std::fmt::Debug for User {
             .field("avatar_content_type", avatar_content_type)
             .field("avatar_object", avatar_object)
             .field("saved_filters", saved_filters)
+            .field("created_at", created_at)
             .finish()
     }
 }

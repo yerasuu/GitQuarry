@@ -152,6 +152,7 @@ impl NewIssueForm {
             assignees,
             milestone,
             estimate,
+            confidential: false,
         })
     }
 }

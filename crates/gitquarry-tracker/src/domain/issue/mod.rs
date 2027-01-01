@@ -32,6 +32,7 @@ pub mod questions;
 mod relations;
 mod seen;
 mod workflow;
+mod write;
 
 pub use change::{IssueChange, change};
 pub use comments::{
@@ -182,6 +183,9 @@ pub struct NewIssue<'a> {
     pub milestone: Option<u64>,
     /// Story points, at most [`MAX_ISSUE_ESTIMATE`].
     pub estimate: Option<u32>,
+    /// Filed as confidential, which whoever can file an issue may do. The
+    /// author among its readers is the viewer.
+    pub confidential: bool,
 }
 
 /// # Errors
@@ -190,8 +194,9 @@ pub struct NewIssue<'a> {
 /// effective sets, a parent that doesn't exist, that `viewer` may not see
 /// (told as if it didn't) or that the levels don't allow,
 /// an unknown label, account or milestone, a closed milestone, too many labels
-/// or assignees, an estimate out of range (nothing is written then), or a
-/// failed core or storage call.
+/// or assignees, an estimate out of range, or a confidential issue filed by no
+/// account or assigned by a viewer who doesn't see every one (nothing is written
+/// then), or a failed core or storage call.
 pub async fn create_issue(
     state: &TrackerState,
     target: &TrackerTarget,
@@ -222,6 +227,11 @@ pub async fn create_issue(
     {
         bail!(DomainError::Invalid(i18n::milestone_closed(locale, number)));
     }
+    let readers = if new.confidential {
+        write::first_readers(state, viewer, &assignees, locale).await?
+    } else {
+        Vec::new()
+    };
     let states = workflow_states(state, target).await?;
     let initial = first_state(&states, false)?;
     let stamp = now_stamp();
@@ -237,6 +247,8 @@ pub async fn create_issue(
         assignees,
         milestone: new.milestone,
         estimate: new.estimate,
+        confidential: new.confidential,
+        readers,
         created_at: stamp.clone(),
         updated_at: stamp,
         ..IssueMeta::default()
@@ -245,6 +257,9 @@ pub async fn create_issue(
         relations::check_reparent(state, target, viewer, &issue, parent, locale).await?;
     }
     issue.set_state(initial);
+    if issue.confidential {
+        write::require_reader_floor(state).await?;
+    }
     // An issue that names no other one needs no entry: a reader takes a
     // missing entry as empty facts.
     let indexed = !index::own_links(&issue).is_empty();
@@ -259,14 +274,32 @@ pub async fn create_issue(
     }
     created?;
     milestone::move_counts(state, target, None, milestone::counted_in(&issue, &states)).await;
-    state
-        .core
-        .push_event(&gitquarry_wire::tracker::TrackerEvent {
-            repo_uid: target.uid.clone(),
-            kind: gitquarry_wire::tracker::TrackerEventKind::IssueOpened { number: issue.number },
-        })
-        .await;
+    announce(
+        state,
+        target,
+        &issue,
+        gitquarry_wire::tracker::TrackerEventKind::IssueOpened { number: issue.number },
+    )
+    .await;
     Ok(issue)
+}
+
+/// Tells core what happened to `issue`, for the repo's webhooks. Nothing of a
+/// confidential one: whoever runs the receiver may not be among its readers.
+async fn announce(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    issue: &IssueMeta,
+    kind: gitquarry_wire::tracker::TrackerEventKind,
+) {
+    if issue.confidential {
+        return;
+    }
+    let event = gitquarry_wire::tracker::TrackerEvent {
+        repo_uid: target.uid.clone(),
+        kind,
+    };
+    state.core.push_event(&event).await;
 }
 
 /// Issue `number` whoever asks, for a check: an answer takes [`get_versioned`].
@@ -473,11 +506,18 @@ pub struct IssueEdit<'a> {
     pub expected_version: Option<&'a str>,
 }
 
-/// [`edit_with_parent`] that keeps the parent.
+/// What [`edit_with`] leaves as it is stored when it isn't given.
+#[derive(Default, Clone, Copy)]
+pub struct OptionalEdit {
+    pub parent: Option<ParentChange>,
+    pub confidential: Option<bool>,
+}
+
+/// [`edit_with`] that keeps what [`OptionalEdit`] can.
 ///
 /// # Errors
 ///
-/// As [`edit_with_parent`].
+/// As [`edit_with`].
 pub async fn edit(
     state: &TrackerState,
     target: &TrackerTarget,
@@ -486,7 +526,7 @@ pub async fn edit(
     edit: IssueEdit<'_>,
     locale: Locale,
 ) -> Result<Cas> {
-    edit_with_parent(state, target, viewer, number, edit, None, locale).await
+    edit_with(state, target, viewer, number, edit, OptionalEdit::default(), locale).await
 }
 
 /// One combined edit: title, body, labels, assignees, milestone, priority
@@ -505,7 +545,7 @@ pub async fn edit(
 /// holds are kept without the check, so a revoked grant doesn't block later
 /// edits.
 ///
-/// `parent` joins the same write; `None` keeps the stored one. A new parent is
+/// `more` joins the same write. A new parent is
 /// held to what [`edit_relations`] holds it to, with the kind this edit leaves
 /// the issue with, and one that `viewer` may not see is kept when they clear it:
 /// as far as they know there is none.
@@ -514,14 +554,16 @@ pub async fn edit(
 ///
 /// [`DomainError::NotFound`] if `number` doesn't exist or `viewer` may not see
 /// it, and [`DomainError::Conflict`] when `edit.expected_version` is set and is
-/// not the issue's current version.
-pub async fn edit_with_parent(
+/// not the issue's current version. [`DomainError::Forbidden`] for a viewer who
+/// doesn't see every confidential issue and would mark this one, take its mark
+/// off or change who is assigned to it while it is marked.
+pub async fn edit_with(
     state: &TrackerState,
     target: &TrackerTarget,
     viewer: &Viewer,
     number: u64,
     edit: IssueEdit<'_>,
-    parent: Option<ParentChange>,
+    more: OptionalEdit,
     locale: Locale,
 ) -> Result<Cas> {
     let title = validate_issue_title(edit.title)?;
@@ -569,7 +611,7 @@ pub async fn edit_with_parent(
     {
         bail!(DomainError::Invalid(i18n::milestone_closed(locale, milestone.number)));
     }
-    let change = match parent {
+    let change = match more.parent {
         Some(asked) => relations::parent_change(state, target, viewer, &issue, asked.parent()).await?,
         None => None,
     };
@@ -579,12 +621,6 @@ pub async fn edit_with_parent(
         None => None,
     };
     let (priority, kind) = validate_fields(state, target, viewer, edit.fields, Some((&issue, parent)), locale).await?;
-    let indexed_before = index::own_links(&issue);
-    let states = if issue.milestone == edit.milestone {
-        None
-    } else {
-        Some(workflow_states(state, target).await?)
-    };
     let before = issue.clone();
     issue.title = title;
     issue.body = edit.body.to_string();
@@ -594,43 +630,17 @@ pub async fn edit_with_parent(
     issue.priority = priority;
     issue.kind = kind;
     issue.parent = parent;
+    if let Some(confidential) = more.confidential {
+        issue.confidential = confidential;
+    }
     if let Some(parent) = &new_parent {
         levels::check_new_parent(state, target, &issue, parent, locale).await?;
     }
-    let secret = relations::secret_parents(state, target, &before, &issue).await?;
-    let events = events::settle(&before, &mut issue, &secret);
-    let indexed = index::own_links(&issue) != indexed_before;
-    let marker = if indexed {
-        index::begin(state, target).await
-    } else {
-        None
+    let edit = write::Edit {
+        viewer,
+        actor: edit.actor,
+        before: &before,
+        etag: etag.as_deref(),
     };
-    let cas = issues::put_issue(
-        state.backend.as_ref(),
-        &state.cipher,
-        &target.uid,
-        &issue,
-        etag.as_deref(),
-    )
-    .await;
-    if indexed {
-        index::finish(state, target, marker, &[number]).await;
-    }
-    let cas = cas?;
-    if cas == Cas::Ok {
-        events::record(state, target, number, edit.actor, events).await;
-    }
-    // Only once the reassignment itself actually landed — a `Cas::Conflict`
-    // means this edit never happened, so the milestone counts must stay
-    // exactly as they were.
-    if cas == Cas::Ok
-        && let Some(states) = &states
-    {
-        let (from, to) = (
-            milestone::counted_in(&before, states),
-            milestone::counted_in(&issue, states),
-        );
-        milestone::move_counts(state, target, from, to).await;
-    }
-    Ok(cas)
+    write::write(state, target, edit, issue, locale).await
 }

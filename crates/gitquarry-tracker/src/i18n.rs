@@ -300,6 +300,20 @@ gitquarry_i18n::msg!(
 );
 
 gitquarry_i18n::msg!(
+    issue_mark_forbidden() {
+        Locale::Es => "solo un developer del repo o superior puede cambiar si una tarea es confidencial",
+        Locale::En => "only a developer of the repo or above can change whether a task is confidential",
+    }
+);
+
+gitquarry_i18n::msg!(
+    issue_assign_forbidden() {
+        Locale::Es => "solo un developer del repo o superior puede asignar una tarea confidencial",
+        Locale::En => "only a developer of the repo or above can assign a confidential task",
+    }
+);
+
+gitquarry_i18n::msg!(
     issue_locked() {
         Locale::Es => "esta tarea está bloqueada: solo un developer del repo o superior puede comentar",
         Locale::En => "this task is locked: only a developer of the repo or above can comment",

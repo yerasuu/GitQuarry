@@ -25,6 +25,9 @@ pub enum DomainError {
     /// The request is well formed, but doing it would take the repo past a
     /// fixed cap (pinned issues); nothing was written.
     LimitReached(String),
+    /// Nothing is wrong with the request, but the bucket's reader floor is too low
+    /// for the confidential issue it would store; nothing was written.
+    ReaderFloor(String),
 }
 
 impl fmt::Display for DomainError {
@@ -34,7 +37,8 @@ impl fmt::Display for DomainError {
             | DomainError::NotFound(m)
             | DomainError::Forbidden(m)
             | DomainError::Conflict(m)
-            | DomainError::LimitReached(m) => f.write_str(m),
+            | DomainError::LimitReached(m)
+            | DomainError::ReaderFloor(m) => f.write_str(m),
         }
     }
 }

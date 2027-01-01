@@ -705,6 +705,8 @@ async fn the_openapi_document_names_every_kind_of_event() {
         Unlocked {}
         Pinned {}
         Unpinned {}
+        MadeConfidential {}
+        MadePublic {}
         Unknown {}
     };
     let mut emitted: Vec<Value> = events

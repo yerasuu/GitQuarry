@@ -115,6 +115,10 @@ pub struct IssueSummary {
     /// Listed first on the issue list while open; at most three per repo.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pinned: bool,
+    /// Shown to `Developer` and above on the repo, its author and its assignees
+    /// alone, so this is only ever sent to one of them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub confidential: bool,
     /// Opaque token of what this summary says of the issue to its viewer; an
     /// edit form sends it back as [`EditIssueRequest::expected_version`].
     /// Only the single-issue read fills it, and an older tracker never does.
@@ -158,6 +162,9 @@ pub struct IssueViewRequest {
     /// Any of these numbers.
     pub milestone: Option<IssueValueFilter<Vec<u64>>>,
     pub author: Option<String>,
+    /// Keeps the confidential ones among those the viewer may see.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub confidential: bool,
     pub priority: Option<IssueValueFilter<String>>,
     pub kind: Option<IssueValueFilter<String>>,
     /// Words the title or body must contain, ignoring ASCII case.
@@ -335,6 +342,11 @@ pub struct CreateIssueRequest {
     pub milestone: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub estimate: Option<u32>,
+    /// Filed as confidential, by whoever the request's viewer names. Refused
+    /// with [`super::TrackerErrorCode::ReaderFloor`] while the bucket isn't ready
+    /// for one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub confidential: bool,
 }
 
 /// `POST /_internal/issues/{number}/close`: the same already-decided
@@ -346,7 +358,7 @@ pub struct CloseIssueRequest {
 }
 
 /// Replaces every field it carries; `None` clears `milestone`, `priority`
-/// and `kind`. `parent` alone is left as stored when absent.
+/// and `kind`. `parent` and `confidential` are left as stored when absent.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EditIssueRequest {
     pub actor: String,
@@ -363,6 +375,10 @@ pub struct EditIssueRequest {
     /// field, or has no control for it, means.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<ParentChange>,
+    /// As [`IssueFieldChange::SetConfidential`], in the same write as the rest;
+    /// `None` leaves it as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidential: Option<bool>,
     /// The [`IssueSummary::version`] the edit was made against: tracker
     /// refuses it with [`super::TrackerErrorCode::EditConflict`] if the issue has
     /// changed since. `None` writes over whatever is stored, which is what
@@ -420,6 +436,9 @@ pub enum IssueFieldChange {
     SetEstimate(Option<u32>),
     /// `None` leaves the issue without a parent.
     SetParent(Option<u64>),
+    /// Only from a viewer who sees every confidential issue of the repo.
+    /// Marking one may be refused as [`CreateIssueRequest::confidential`] is.
+    SetConfidential(bool),
 }
 
 /// Replaces an issue's parent, dependencies and estimate whole: an empty

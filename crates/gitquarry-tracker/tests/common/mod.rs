@@ -1,6 +1,6 @@
 //! Shared test fixtures: a `TrackerState` backed by a real `LocalBackend`
 //! plus a tiny in-memory stand-in for `gitquarry-core`'s own
-//! `/_internal/{repos/labels,repos/workflow-states,repos/issue-fields,repos/reader,users/exists,tracker/merge-request}`, limited
+//! `/_internal/{repos/labels,repos/workflow-states,repos/issue-fields,repos/reader,users/exists,users/account,tracker/merge-request}`, limited
 //! to what tracker's domain layer actually calls.
 
 use axum::Router;
@@ -19,6 +19,8 @@ pub struct FakeCore {
     pub users: Arc<Mutex<HashSet<String>>>,
     /// Who can read the repo, by username.
     pub readers: Arc<Mutex<HashMap<String, RepoReader>>>,
+    /// The account behind each name that has one.
+    pub accounts: Arc<Mutex<HashMap<String, gitquarry_wire::tracker::NamedAccount>>>,
     pub merge_requests: Arc<Mutex<HashSet<u64>>>,
     /// The description of each of `merge_requests` that has one.
     pub merge_request_texts: Arc<Mutex<HashMap<u64, String>>>,
@@ -74,6 +76,15 @@ async fn handler_reader(
     axum::Json(RepoReaderResponse { reader })
 }
 
+async fn handler_user_account(
+    State(fake): State<FakeCore>,
+    Query(params): Query<HashMap<String, String>>,
+) -> axum::Json<serde_json::Value> {
+    let username = params.get("username").cloned().unwrap_or_default();
+    let account = fake.accounts.lock().unwrap().get(&username).cloned();
+    axum::Json(serde_json::json!({ "account": account }))
+}
+
 async fn handler_merge_request(
     State(fake): State<FakeCore>,
     Query(params): Query<HashMap<String, String>>,
@@ -114,6 +125,7 @@ pub async fn fake_core() -> (CoreClient, FakeCore) {
         .route("/repos/issue-fields", get(handler_issue_fields))
         .route("/repos/reader", get(handler_reader))
         .route("/users/exists", get(handler_user_exists))
+        .route("/users/account", get(handler_user_account))
         .route("/tracker/merge-request", get(handler_merge_request))
         .route("/tracker/event", axum::routing::post(handler_event))
         .with_state(fake.clone());

@@ -65,8 +65,8 @@ pub(super) fn closing_issue_numbers(text: &str) -> Vec<u64> {
 /// `number` doesn't exist or `viewer` may not see it, or it is already in that
 /// state. Milestone
 /// counters move, and `IssueClosed` (entering a terminal state) or
-/// `IssueReopened` (leaving one) is pushed, only when the move crosses
-/// between a non-terminal and a terminal state. Every move is recorded on
+/// `IssueReopened` (leaving one) is pushed unless the issue is confidential, only
+/// when the move crosses between a non-terminal and a terminal state. Every move is recorded on
 /// the issue's event thread, and a move out of an open state records
 /// `actor` as who closed the issue, as [`close`] does.
 pub async fn transition(
@@ -197,13 +197,7 @@ async fn move_to(move_: &Move<'_>) -> Result<Cas> {
     } else {
         gitquarry_wire::tracker::TrackerEventKind::IssueReopened { number }
     };
-    state
-        .core
-        .push_event(&gitquarry_wire::tracker::TrackerEvent {
-            repo_uid: target.uid.clone(),
-            kind,
-        })
-        .await;
+    super::announce(state, target, &issue, kind).await;
     Ok(cas)
 }
 

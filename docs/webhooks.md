@@ -148,6 +148,9 @@ imported by an external mirror), whoever merged, closed, reopened or edited it
 issue events and for a close or merge an external mirror recorded from
 upstream.
 
+A confidential issue sends nothing: neither when it is opened, closed or reopened,
+by hand or by merging a merge request, nor when it is made confidential or public.
+
 On a `merge_request` or `merge_request_updated` event, `head_sha` is the head
 of the source branch when the event was raised (omitted if that branch or its
 fork is gone) and `merge_commit_sha` is the commit a `merged` landed as; both
