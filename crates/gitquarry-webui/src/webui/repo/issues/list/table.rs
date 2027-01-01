@@ -4,7 +4,7 @@
 use super::{IssueListQuery, IssueSort};
 use crate::webui::repo::components::label_pill;
 use crate::webui::repo::issues::fields::{FieldChoices, IssueField};
-use crate::webui::repo::issues::{state_label, status_badge_class, when};
+use crate::webui::repo::issues::{confidential_badge, state_label, status_badge_class, when};
 use crate::webui::{identicon, repo_link};
 use gitquarry_core::storage::entities::RepoConfig;
 use gitquarry_i18n::Locale;
@@ -129,6 +129,7 @@ impl IssueTable<'_> {
         html! {
             td class="issue-title-cell" {
                 a href=(repo_link(self.repo_name, "issue", "").number(issue.number).to_string()) { (issue.title) }
+                (confidential_badge(issue, self.locale))
                 @if total > 0 || !issue.labels.is_empty() {
                     div class="issue-meta" {
                         @for name in &issue.labels {

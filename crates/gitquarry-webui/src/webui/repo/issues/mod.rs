@@ -20,6 +20,7 @@ use gitquarry_core::storage::entities::RepoConfig;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::issues as t;
 use gitquarry_wire::tracker::{IssueStatus, IssueSummary, Viewer};
+use maud::{Html, html};
 use subtasks::open_children;
 
 mod detail;
@@ -81,6 +82,15 @@ fn status_badge_class(status: IssueStatus) -> &'static str {
     }
 }
 
+/// Nothing for an issue that isn't confidential.
+pub(in crate::webui::repo) fn confidential_badge(issue: &IssueSummary, locale: Locale) -> Html {
+    html! {
+        @if issue.confidential {
+            " " span class="badge warn" title=(t::confidential_hint(locale)) { (t::confidential_badge(locale)) }
+        }
+    }
+}
+
 /// `true` if the current session can edit/close/reopen this issue: its own
 /// author, or `Developer`+ on the repo — same bar and same "the mutation
 /// handlers re-check this themselves" reasoning as
@@ -137,8 +147,9 @@ pub(super) mod templates;
 pub(in crate::webui::repo) use handlers::parse_issue_numbers;
 pub(crate) use handlers::{
     handler_bulk_post, handler_close_post, handler_comment_delete_post, handler_comment_edit_post,
-    handler_comment_post, handler_create_post, handler_edit_post, handler_field_post, handler_filter_delete_post,
-    handler_filter_save_post, handler_issues_suggest, handler_link_add_post, handler_link_remove_post,
-    handler_lock_post, handler_pin_post, handler_preview_post, handler_reopen_post, handler_subtask_add_post,
-    handler_subtask_create_post, handler_task_post, handler_transition_post, handler_users_suggest,
+    handler_comment_post, handler_confidential_post, handler_create_post, handler_edit_post, handler_field_post,
+    handler_filter_delete_post, handler_filter_save_post, handler_issues_suggest, handler_link_add_post,
+    handler_link_remove_post, handler_lock_post, handler_pin_post, handler_preview_post, handler_reopen_post,
+    handler_subtask_add_post, handler_subtask_create_post, handler_task_post, handler_transition_post,
+    handler_users_suggest,
 };

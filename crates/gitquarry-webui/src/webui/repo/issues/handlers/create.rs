@@ -19,7 +19,7 @@ use gitquarry_core::auth::entities::User;
 use gitquarry_core::validate::normalize_newlines;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::issues as t;
-use gitquarry_wire::tracker::{CardRefDto, CreateIssueRequest};
+use gitquarry_wire::tracker::{CardRefDto, CreateIssueRequest, IssueSummary};
 use gitquarry_wire::without_contents;
 
 /// Read by hand from the raw body: the label boxes send one `label` each,
@@ -40,6 +40,9 @@ struct NewIssueForm {
     milestone: String,
     estimate: String,
     parent: String,
+    confidential: bool,
+    /// As [`NewIssueDraft::confidential_parent`].
+    confidential_parent: Option<u64>,
     /// "Create and add another" was the button pressed.
     another: bool,
     /// The board column to file into, and its name when the form was opened.
@@ -69,6 +72,8 @@ impl NewIssueForm {
                 "milestone" => form.milestone = value,
                 "estimate" => form.estimate = value,
                 "parent" => form.parent = value,
+                "confidential" => form.confidential = true,
+                "confidential_parent" => form.confidential_parent = value.parse().ok(),
                 "another" => form.another = true,
                 "column" => form.column = value,
                 "column_name" => form.column_name = value,
@@ -98,6 +103,8 @@ impl NewIssueForm {
                 .ok()
                 .flatten()
                 .map(|index| (index, self.column_name.as_str())),
+            confidential: self.confidential,
+            confidential_parent: self.confidential_parent,
         }
     }
 
@@ -153,7 +160,7 @@ impl NewIssueForm {
             assignees,
             milestone,
             estimate,
-            confidential: false,
+            confidential: self.confidential,
         })
     }
 }
@@ -167,7 +174,7 @@ pub(crate) async fn handler_create_post(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Result<Response, AppError> {
-    let form = NewIssueForm::parse(&body);
+    let mut form = NewIssueForm::parse(&body);
     let me = match require_login(&ctx, &headers, &format!("/{}", url_encode(&form.repo))).await {
         Ok(u) => u,
         Err(resp) => return Ok(*resp),
@@ -212,10 +219,10 @@ pub(crate) async fn handler_create_post(
     let checked = match column.and_then(|column| Ok((column, form.request(&me, locale)?))) {
         Ok((column, request)) => check_parent(&ctx, &me, &resolved, &name, request.parent, locale)
             .await
-            .map(|()| (column, request)),
+            .map(|parent| (column, request, parent)),
         Err(e) => Err(e),
     };
-    let (column, request) = match checked {
+    let (column, request, parent) = match checked {
         Ok(checked) => checked,
         // What was typed stays on screen; a refusal to touch the parent or the
         // board doesn't.
@@ -224,8 +231,20 @@ pub(crate) async fn handler_create_post(
         }
         Err(e) => return Err(e),
     };
+    // A parent typed by hand, or marked since the form was opened: nobody has
+    // been told yet that this one would show what is filed under a hidden one.
+    if let Some(parent) = parent.filter(|parent| parent.confidential)
+        && !form.confidential
+        && form.confidential_parent != Some(parent.number)
+    {
+        form.confidential = true;
+        form.confidential_parent = Some(parent.number);
+        let notice = t::confidential_parent_notice(locale, parent.number);
+        return sender.refused(&form, &notice).await;
+    }
     let viewer = tracker_client::viewer_for(&ctx, &me, &resolved).await?;
-    let issue = match tracker_client::create_issue(tracker, &resolved.uid, &viewer, &request).await {
+    let send = || tracker_client::create_issue(tracker, &resolved.uid, &viewer, &request);
+    let issue = match tracker_client::admitting_confidential(&ctx, send).await {
         Ok(issue) => issue,
         Err(e) if !e.is::<tracker_client::TrackerRefusal>() => return Err(AppError::from(e)),
         // The dialog shows one line, so only what tracker wrote for the reader.
@@ -239,7 +258,7 @@ pub(crate) async fn handler_create_post(
         &request.actor,
         "issue.create",
         &format!("{name}#{}", issue.number),
-        request.parent.map(|parent| format!("parent #{parent}")),
+        created_detail(&request),
     )
     .await;
 
@@ -271,6 +290,7 @@ pub(crate) async fn handler_create_post(
             ("kind", request.kind.clone()),
             ("parent", request.parent.map(|n| n.to_string())),
             ("milestone", request.milestone.map(|n| n.to_string())),
+            ("confidential", request.confidential.then(|| "1".to_string())),
             ("column", column.as_ref().map(|(index, _)| index.to_string())),
         ];
         for (key, value) in kept {
@@ -290,6 +310,18 @@ pub(crate) async fn handler_create_post(
     })
 }
 
+/// What the audit entry of an issue filed with `request` records besides its
+/// number.
+pub(super) fn created_detail(request: &CreateIssueRequest) -> Option<String> {
+    let parent = request.parent.map(|parent| format!("parent #{parent}"));
+    match (parent, request.confidential) {
+        (parent, false) => parent,
+        (None, true) => Some("confidential".to_string()),
+        (Some(parent), true) => Some(format!("{parent}, confidential")),
+    }
+}
+
+/// The parent, once `me` is known to be allowed to file under it.
 async fn check_parent(
     ctx: &AppContext,
     me: &User,
@@ -297,10 +329,12 @@ async fn check_parent(
     name: &str,
     parent: Option<u64>,
     locale: Locale,
-) -> Result<(), AppError> {
+) -> Result<Option<IssueSummary>, AppError> {
     match parent {
-        Some(parent) => require_manage_permission(ctx, me, resolved, name, parent, locale).await,
-        None => Ok(()),
+        Some(parent) => require_manage_permission(ctx, me, resolved, name, parent, locale)
+            .await
+            .map(Some),
+        None => Ok(None),
     }
 }
 

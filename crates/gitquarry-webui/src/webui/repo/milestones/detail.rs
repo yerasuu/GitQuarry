@@ -5,6 +5,7 @@ use super::progress::{render_dates, render_progress};
 use super::{render_description, tracker_unavailable};
 use crate::webui::PreEscaped;
 use crate::webui::repo::components::unreadable_notice;
+use crate::webui::repo::issues::confidential_badge;
 use crate::webui::{AppError, repo_link, tracker_client};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_i18n::Locale;
@@ -96,7 +97,7 @@ pub async fn render_milestone_detail(
             @for issue in shown {
                 tr {
                     td { (issue.number) }
-                    td { a href=(repo_link(repo_name, "issue", "").number(issue.number).to_string()) { (issue.title) } }
+                    td { a href=(repo_link(repo_name, "issue", "").number(issue.number).to_string()) { (issue.title) } (confidential_badge(issue, locale)) }
                     td { (issue.author) }
                 }
             }

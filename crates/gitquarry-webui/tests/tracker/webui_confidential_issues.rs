@@ -125,6 +125,9 @@ async fn pages_are_those_of_a_repo_without_it() {
             format!("/team/proj?view=issues&author={CANARY}-author"),
             format!("/team/proj?view=issue&number={HIDDEN}"),
             format!("/team/proj?view=issue&number={HIDDEN}&edit=1"),
+            format!("/team/proj?view=issue&number={HIDDEN}&confidential=0"),
+            format!("/team/proj?view=new_issue&parent={HIDDEN}"),
+            "/team/proj?view=issue&number=1&confidential=1".to_string(),
             "/_issues/suggest?repo=team/proj&q=".to_string(),
             "/_issues/suggest?repo=team/proj&q=2".to_string(),
             format!("/_issues/suggest?repo=team/proj&q={CANARY}"),
@@ -201,7 +204,7 @@ async fn forms_answer_as_for_a_number_that_was_never_filed() {
     };
     let before = stored().await;
     let comment = r.comment.as_str();
-    let forms: [(&str, &[(&str, &str)]); 17] = [
+    let forms: [(&str, &[(&str, &str)]); 19] = [
         ("/_issues/edit", &[("title", "x"), ("body", "x")]),
         ("/_issues/task", &[("index", "0")]),
         ("/_issues/field", &[("field", "labels")]),
@@ -215,6 +218,8 @@ async fn forms_answer_as_for_a_number_that_was_never_filed() {
         ("/_issues/transition", &[("state", "closed")]),
         ("/_issues/lock", &[("enabled", "true")]),
         ("/_issues/pin", &[("enabled", "false")]),
+        ("/_issues/confidential", &[("enabled", "0")]),
+        ("/_issues/confidential", &[("enabled", "1")]),
         ("/_issues/comment", &[("body", "x")]),
         ("/_issues/comment", &[("body", "")]),
         ("/_issues/comment/edit", &[("comment_id", comment), ("body", "x")]),

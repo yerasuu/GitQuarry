@@ -91,7 +91,7 @@ since it was written:
   another account. Tracker resolves them through core when one is filed, marked or assigned (`domain/issue/write.rs`),
   and only for a viewer who sees every confidential issue. Tracker stores none while the bucket's reader floor admits a
   release that would show it: it refuses an otherwise good request with the code `reader_floor`, and core raises the
-  floor and repeats it (`tracker_client::admitting_confidential`). Marking moves the issue's dependencies into it, and no event of it is pushed
+  floor and repeats it (`tracker_client::admitting_confidential`, for the API and the web forms alike). Marking moves the issue's dependencies into it, and no event of it is pushed
   to core while it is confidential.
 - A process keeps a repo's issues in memory for up to 10 seconds (`web/listing.rs`), and another one on the bucket may
   mark an issue meanwhile. So whoever writes a confidential issue over a stored one first leaves an object named after

@@ -2,7 +2,7 @@
 //! opened it.
 
 use super::super::fields::{FieldChoices, IssueField};
-use super::super::when;
+use super::super::{confidential_badge, when};
 use super::{EDIT_FORM, actions};
 use crate::webui::flash::kept;
 use crate::webui::repo_link;
@@ -54,10 +54,12 @@ impl Head<'_> {
                         label class="sr-only" for="issue-edit-title" { (t::title_label(locale)) }
                         input id="issue-edit-title" class="issue-title-input" name="title" form=(EDIT_FORM)
                             value=(kept("edit_title").unwrap_or_else(|| issue.title.clone())) data-shortcut="edit";
+                        (confidential_badge(issue, locale))
                     } @else {
                         h2 class="tracker-title" {
                             @if let Some(kind) = &issue.kind { (self.choices.badge(IssueField::Kind, kind, locale)) " " }
                             span class="muted" { "#" (issue.number) } " " (issue.title)
+                            (confidential_badge(issue, locale))
                             @if issue.locked { " " span class="badge warn" id="issue-locked-badge" { (t::locked_badge(locale)) } }
                             @if issue.pinned { " " span class="badge accent" id="issue-pinned-badge" { (t::pinned_badge(locale)) } }
                         }

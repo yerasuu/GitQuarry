@@ -45,6 +45,7 @@ use crate::app::AppContext;
 use crate::client_url;
 use axum::Router;
 use axum::extract::{Request, State};
+use axum::http::{HeaderValue, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
@@ -72,6 +73,19 @@ pub fn router(ctx: &Arc<AppContext>) -> Router<Arc<AppContext>> {
             Arc::clone(ctx),
             limits::middleware,
         ))
+        .layer(axum::middleware::from_fn(forbid_storing))
+}
+
+/// Keeps every answer out of any cache: each is for one token, and may hold
+/// what only it is shown, a confidential issue among it. An `ETag` still works
+/// for a client that keeps its own copy.
+async fn forbid_storing(request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    response
+        .headers_mut()
+        .entry(header::CACHE_CONTROL)
+        .or_insert(HeaderValue::from_static("no-store"));
+    response
 }
 
 /// Settles the address that the links of an answer start with before any

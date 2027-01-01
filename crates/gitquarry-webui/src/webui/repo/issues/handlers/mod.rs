@@ -9,9 +9,11 @@ use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::auth::entities::{Permission, User};
 use gitquarry_core::validate;
 use gitquarry_i18n::Locale;
+use gitquarry_wire::tracker::IssueSummary;
 
 mod bulk;
 mod comments;
+mod confidential;
 mod create;
 mod edit;
 mod field;
@@ -26,6 +28,7 @@ mod task;
 
 pub(crate) use bulk::handler_bulk_post;
 pub(crate) use comments::{handler_comment_delete_post, handler_comment_edit_post, handler_comment_post};
+pub(crate) use confidential::handler_confidential_post;
 pub(crate) use create::handler_create_post;
 pub(crate) use edit::handler_edit_post;
 pub(crate) use field::handler_field_post;
@@ -81,7 +84,7 @@ async fn resolve_target(
     Ok((repo.resolved, name))
 }
 
-/// `Err` if `number` doesn't exist, or `me` is neither its author nor
+/// Issue `number`; `Err` if it doesn't exist, or `me` is neither its author nor
 /// `Developer`+ on `repo_name` — same shape as
 /// `pulls::handlers::require_manage_permission`.
 async fn require_manage_permission(
@@ -91,7 +94,7 @@ async fn require_manage_permission(
     repo_name: &str,
     number: u64,
     locale: Locale,
-) -> Result<(), AppError> {
+) -> Result<IssueSummary, AppError> {
     let Some(tracker) = &ctx.tracker else {
         return Err(tracker_unavailable(locale));
     };
@@ -103,7 +106,7 @@ async fn require_manage_permission(
         )));
     };
     if issue.signature().is_of(&me.account()) {
-        return Ok(());
+        return Ok(issue);
     }
     let perm =
         gitquarry_core::auth::access::effective_permission_for_user(ctx.backend().as_ref(), &ctx.cipher, me, repo_name)
@@ -114,7 +117,7 @@ async fn require_manage_permission(
             gitquarry_i18n::shared::repo::write_permission_required(locale)
         )));
     }
-    Ok(())
+    Ok(issue)
 }
 
 /// Whether `me` is `Developer`+ on `repo_name`: what tracker wants to know,

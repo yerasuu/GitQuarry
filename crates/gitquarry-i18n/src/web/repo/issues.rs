@@ -126,6 +126,54 @@ msg!(pin_button() { Locale::Es => "fijar", Locale::En => "pin" });
 msg!(unpin_button() { Locale::Es => "desfijar", Locale::En => "unpin" });
 msg!(locked_badge() { Locale::Es => "bloqueada", Locale::En => "locked" });
 msg!(pinned_badge() { Locale::Es => "fijada", Locale::En => "pinned" });
+msg!(confidential_badge() { Locale::Es => "confidencial", Locale::En => "confidential" });
+msg!(confidential_hint() {
+    Locale::Es => "Solo la ven los developers del repo, quien la abrió y sus asignados.",
+    Locale::En => "Only the repo's developers, whoever opened it and its assignees see it.",
+});
+msg!(confidential_new_hint() {
+    Locale::Es => "Solo la verán los developers del repo, tú y sus asignados.",
+    Locale::En => "Only the repo's developers, you and its assignees will see it.",
+});
+msg!(confidential_parent_notice(number: u64) {
+    Locale::Es => "#{number} es confidencial, así que se ha marcado la casilla «confidencial»: desmárcala si esta tarea debe ser pública",
+    Locale::En => "#{number} is confidential, so the \"confidential\" box is now ticked: untick it if this task should be public",
+});
+msg!(confidential_assign_hint() {
+    Locale::Es => "asignar a alguien le da acceso a esta tarea confidencial",
+    Locale::En => "assigning somebody gives them access to this confidential task",
+});
+msg!(visibility_label() { Locale::Es => "visibilidad", Locale::En => "visibility" });
+msg!(visibility_public_hint() {
+    Locale::Es => "La ve cualquiera que pueda ver el repo.",
+    Locale::En => "Anyone who can see the repo sees it.",
+});
+msg!(make_confidential_button() { Locale::Es => "hacer confidencial", Locale::En => "make confidential" });
+msg!(make_public_button() { Locale::Es => "hacer pública", Locale::En => "make public" });
+msg!(make_confidential_heading(number: u64) {
+    Locale::Es => "¿Hacer confidencial la tarea #{number}?",
+    Locale::En => "Make task #{number} confidential?",
+});
+msg!(make_public_heading(number: u64) {
+    Locale::Es => "¿Hacer pública la tarea #{number}?",
+    Locale::En => "Make task #{number} public?",
+});
+msg!(make_confidential_warning() {
+    Locale::Es => "Lo que ya se vio no se puede retirar: los webhooks y avisos enviados y las copias de terceros pueden conservarlo.",
+    Locale::En => "What was already seen can't be taken back: webhooks and notices already sent and other people's copies may keep it.",
+});
+msg!(make_confidential_late_account() {
+    Locale::Es => "Quien la abrió o tiene asignada no la verá si su cuenta es posterior a la tarea o no consta cuándo se creó. Para darle acceso, desasígnalo y vuelve a asignarlo.",
+    Locale::En => "Whoever opened it or is assigned to it won't see it if their account is newer than the task or its creation date isn't known. To give them access, unassign them and assign them again.",
+});
+msg!(make_public_warning() {
+    Locale::Es => "Se publica todo el hilo, no solo el texto actual: la descripción, todos los comentarios, las preguntas con sus respuestas y el historial, incluidos los títulos que tuvo mientras era confidencial.",
+    Locale::En => "The whole thread is published, not just the current text: the description, every comment, the questions with their answers and the history, including the titles it had while it was confidential.",
+});
+msg!(make_public_is_final() {
+    Locale::Es => "Repásalo antes: volver a hacerla confidencial no retira lo que alguien ya haya visto.",
+    Locale::En => "Review it first: making it confidential again doesn't take back what somebody has already seen.",
+});
 msg!(locked_comment_notice() {
     Locale::Es => "Esta conversación está bloqueada: solo los developers del repo pueden comentar.",
     Locale::En => "This conversation is locked: only the repo's developers can comment.",

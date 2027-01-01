@@ -1,6 +1,8 @@
 //! The issue page: a head, a main column and the side column of fields
 //! (`super::sidebar`). `&edit=1` turns the title and description into a form;
-//! `&activity=comments` leaves the history out of the thread.
+//! `&activity=comments` leaves the history out of the thread. `&confidential=1`
+//! and `&confidential=0` ask before marking the issue and before taking the
+//! mark off.
 
 use super::fields::FieldChoices;
 use super::subtasks::Subtasks;
@@ -22,6 +24,7 @@ use std::collections::HashMap;
 
 mod actions;
 mod activity;
+pub(super) mod confidential;
 mod edit;
 mod head;
 mod relations;
@@ -37,6 +40,8 @@ const EDIT_FORM: &str = "issue-edit-form";
 pub struct IssueView {
     edit: bool,
     comments_only: bool,
+    /// What the reader is about to make of the issue.
+    confidential: Option<bool>,
 }
 
 impl IssueView {
@@ -44,6 +49,11 @@ impl IssueView {
         Self {
             edit: params.get("edit").is_some_and(|v| v == "1"),
             comments_only: params.get("activity").is_some_and(|v| v == "comments"),
+            confidential: params.get("confidential").and_then(|v| match v.as_str() {
+                "1" => Some(true),
+                "0" => Some(false),
+                _ => None,
+            }),
         }
     }
 }
@@ -70,6 +80,13 @@ pub async fn render_issue_detail(
     let Some(issue) = tracker_client::get_issue(tracker, &target.uid, &seen_by, number).await? else {
         return Err(missing());
     };
+    // The link of a page left open while somebody else changed it shows the issue.
+    if let Some(wanted) = view.confidential
+        && wanted != issue.confidential
+        && seen_by.sees_confidential()
+    {
+        return Ok(confidential::render(&issue, wanted, repo_name, &csrf_field(headers), locale).into_string());
+    }
     let relations = tracker_client::issue_relations(tracker, &target.uid, &seen_by, number)
         .await?
         .unwrap_or_default();
@@ -173,6 +190,7 @@ pub async fn render_issue_detail(
                 unreadable_milestones,
                 milestone: milestone_title.as_ref(),
                 can_manage: can_manage && !editing,
+                can_mark: seen_by.sees_confidential() && !editing,
                 repo_name,
                 csrf_html: &csrf_html,
                 locale,

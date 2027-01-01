@@ -99,7 +99,10 @@ The full feature list of GitQuarry as published in 0.7.0. The README carries the
 - **Issues, boards and milestones (optional)** — a separate
   `gitquarry-tracker` process behind the repo pages, enabled by `[tracker]`.
   An issue page lists its subtasks with their progress, and the issues that
-  block it or are related to it.
+  block it or are related to it. An issue can be confidential: only the repo's
+  developers, its author and its assignees see it. Whoever files it ticks a box;
+  afterwards a developer changes it from the issue page, which first says what
+  that shows or can't take back.
 - **Package registry (optional)** — a separate `gitquarry-artifacts` process
   serving raw files and an npm registry at `/_packages/<namespace>/...`, with
   per-owner quotas, deletes (`npm unpublish` or the API) and token scopes,
