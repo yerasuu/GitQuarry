@@ -135,7 +135,9 @@ pub(super) fn tracker_routes() -> Vec<Route> {
                         "The fields given, the rest left as stored. The write always holds to a version: the \
                          one `If-Match` names, or else the one the request read; once the issue has moved past \
                          it, the answer is `edit_conflict` (409) and nothing is written. `precondition_failed` \
-                         is only for a tag this server never issued.",
+                         is only for a tag this server never issued. Making a confidential issue public takes \
+                         `If-Match`, and is `edit_conflict` too if its comments, questions or timeline changed \
+                         since that read.",
                     )
                     .needs(write)
                     .body(Body::Json("IssueUpdate"))

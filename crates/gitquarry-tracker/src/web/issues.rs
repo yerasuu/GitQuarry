@@ -266,6 +266,10 @@ pub(super) async fn handler_issue_change(
         Ok(actor) => actor,
         Err(resp) => return *resp,
     };
+    let confirmed = match validate::validate_version(req.confirmed_version.as_deref()) {
+        Ok(version) => version,
+        Err(e) => return json_error(StatusCode::BAD_REQUEST, e.to_string()),
+    };
     let change = match &req.change {
         IssueFieldChange::AddLabel(name) => issue::IssueChange::AddLabel(name),
         IssueFieldChange::RemoveLabel(name) => issue::IssueChange::RemoveLabel(name),
@@ -277,7 +281,10 @@ pub(super) async fn handler_issue_change(
         IssueFieldChange::SetKind(id) => issue::IssueChange::SetKind(id.as_deref()),
         IssueFieldChange::SetEstimate(points) => issue::IssueChange::SetEstimate(*points),
         IssueFieldChange::SetParent(number) => issue::IssueChange::SetParent(*number),
-        IssueFieldChange::SetConfidential(confidential) => issue::IssueChange::SetConfidential(*confidential),
+        IssueFieldChange::SetConfidential(confidential) => issue::IssueChange::SetConfidential {
+            confidential: *confidential,
+            confirmed,
+        },
     };
     match issue::change(&state, &target, &viewer, number, actor, change, API_LOCALE).await {
         Ok(cas) => Json(cas == s3db::Cas::Ok).into_response(),

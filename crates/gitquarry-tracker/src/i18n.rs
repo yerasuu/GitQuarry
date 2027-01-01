@@ -293,6 +293,22 @@ gitquarry_i18n::msg!(
 );
 
 gitquarry_i18n::msg!(
+    /// A comment or question written while the issue was confidential, and made
+    /// public by somebody who hadn't seen it.
+    issue_published_meanwhile() {
+        Locale::Es => "la tarea dejó de ser confidencial mientras escribías, así que no se ha guardado: si puede ser público, envíalo otra vez",
+        Locale::En => "the task stopped being confidential while you were writing, so this wasn't saved: send it again if it can be public",
+    }
+);
+
+gitquarry_i18n::msg!(
+    issue_publish_unconfirmed() {
+        Locale::Es => "para hacer pública una tarea confidencial hay que indicar la versión que se ha visto",
+        Locale::En => "making a confidential task public takes the version of it that was seen",
+    }
+);
+
+gitquarry_i18n::msg!(
     issue_moderation_forbidden() {
         Locale::Es => "solo un developer del repo o superior puede bloquear o fijar una tarea",
         Locale::En => "only a developer of the repo or above can lock or pin a task",

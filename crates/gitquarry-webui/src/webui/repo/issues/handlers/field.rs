@@ -128,6 +128,7 @@ pub(crate) async fn handler_field_post(
     let change = IssueChangeRequest {
         actor: me.username.clone(),
         change: form.change(locale)?,
+        confirmed_version: None,
     };
 
     let ok = tracker_client::change_issue(tracker, &resolved.uid, &viewer, number, &change)

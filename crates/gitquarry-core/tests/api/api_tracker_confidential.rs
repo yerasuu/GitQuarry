@@ -247,6 +247,18 @@ impl Fixture {
     }
 
     pub(crate) async fn call_as(&self, bearer: &str, method: Method, path: &str, body: Option<&Value>) -> Page {
+        self.call_held_to(None, bearer, method, path, body).await
+    }
+
+    /// With `etag` in `If-Match`.
+    pub(crate) async fn call_held_to(
+        &self,
+        etag: Option<&str>,
+        bearer: &str,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Page {
         let app = axum::Router::new()
             .merge(api::router(&self.ctx))
             .with_state(Arc::clone(&self.ctx));
@@ -255,6 +267,10 @@ impl Fixture {
             .uri(format!("/_api/v1/repos/{}{path}", self.repo))
             .header(header::HOST, "gq.example")
             .header(header::AUTHORIZATION, bearer);
+        let request = match etag {
+            Some(etag) => request.header(header::IF_MATCH, etag),
+            None => request,
+        };
         let request = match body {
             Some(body) => request
                 .header(header::CONTENT_TYPE, "application/json")

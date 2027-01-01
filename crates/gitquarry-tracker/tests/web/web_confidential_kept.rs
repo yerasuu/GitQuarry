@@ -81,7 +81,12 @@ impl Process {
     }
 
     async fn mark(&self, confidential: bool) {
-        let body = json!({ "actor": "carol", "change": { "op": "set_confidential", "value": confidential } });
+        let shown: Value = serde_json::from_str(&self.read(&format!("issues/{MARKED}"), &developer()).await).unwrap();
+        let body = json!({
+            "actor": "carol",
+            "change": { "op": "set_confidential", "value": confidential },
+            "confirmed_version": shown["version"],
+        });
         self.write(&format!("issues/{MARKED}/change"), body).await;
     }
 }

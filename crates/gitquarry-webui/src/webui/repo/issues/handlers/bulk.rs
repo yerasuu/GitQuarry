@@ -77,6 +77,7 @@ impl BulkAction {
             Self::Change(IssueChangeRequest {
                 actor: actor.to_string(),
                 change,
+                confirmed_version: None,
             })
         };
         // Whether the repo has such an entry, and fits it, is tracker's to say.

@@ -174,6 +174,10 @@ msg!(make_public_is_final() {
     Locale::Es => "Repásalo antes: volver a hacerla confidencial no retira lo que alguien ya haya visto.",
     Locale::En => "Review it first: making it confidential again doesn't take back what somebody has already seen.",
 });
+msg!(make_public_changed() {
+    Locale::Es => "La tarea o su hilo han cambiado desde que abriste esta página, así que sigue siendo confidencial. Repásala entera y confirma otra vez.",
+    Locale::En => "The task or its thread changed since you opened this page, so it is still confidential. Review all of it and confirm again.",
+});
 msg!(locked_comment_notice() {
     Locale::Es => "Esta conversación está bloqueada: solo los developers del repo pueden comentar.",
     Locale::En => "This conversation is locked: only the repo's developers can comment.",

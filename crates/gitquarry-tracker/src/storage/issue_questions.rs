@@ -57,6 +57,9 @@ pub struct IssueQuestion {
     pub created_at: String,
     #[serde(default)]
     pub state: QuestionState,
+    /// As [`super::issues::IssueComment::unsettled`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unsettled: bool,
 }
 
 /// Where a question is. The id is only unique within the issue.

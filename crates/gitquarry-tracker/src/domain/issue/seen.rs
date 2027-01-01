@@ -140,10 +140,13 @@ pub(in crate::domain) async fn hidden_from(
 /// that one, and would tell of it.
 pub(super) fn version(issue: &IssueMeta) -> Result<String> {
     use sha2::Digest;
+    Ok(hex(&sha2::Sha256::digest(serde_json::to_vec(issue)?)))
+}
+
+pub(super) fn hex(digest: &[u8]) -> String {
     use std::fmt::Write;
-    let digest = sha2::Sha256::digest(serde_json::to_vec(issue)?);
-    Ok(digest.iter().fold(String::with_capacity(64), |mut hex, byte| {
+    digest.iter().fold(String::with_capacity(64), |mut hex, byte| {
         let _ = write!(hex, "{byte:02x}");
         hex
-    }))
+    })
 }

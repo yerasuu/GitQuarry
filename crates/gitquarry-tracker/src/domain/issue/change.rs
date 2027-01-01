@@ -51,7 +51,12 @@ pub enum IssueChange<'a> {
     SetParent(Option<u64>),
     /// Marks the issue as confidential or takes the mark off, which only a
     /// viewer who sees every confidential issue may do.
-    SetConfidential(bool),
+    SetConfidential {
+        confidential: bool,
+        /// The version [`super::get_versioned`] gave of what the actor agreed to
+        /// publish. Only for taking the mark off, which is refused without it.
+        confirmed: Option<&'a str>,
+    },
 }
 
 /// Applies `change` to `number`. Nothing is written when the change is refused
@@ -67,7 +72,8 @@ pub enum IssueChange<'a> {
 /// list or a kind or parent that doesn't fit the hierarchy,
 /// [`DomainError::Forbidden`] for a viewer who doesn't see every confidential
 /// issue and would mark this one, take its mark off or change who is assigned to
-/// it while it is marked, or a failed core or storage call. `Ok(Cas::Conflict)` means the issue changed under the write and nothing was written.
+/// it while it is marked, [`DomainError::Conflict`] if what was confirmed isn't
+/// what would be published, or a failed core or storage call. `Ok(Cas::Conflict)` means the issue changed under the write and nothing was written.
 pub async fn change(
     state: &TrackerState,
     target: &TrackerTarget,
@@ -120,7 +126,7 @@ pub async fn change(
         | IssueChange::SetKind(_)
         | IssueChange::SetEstimate(_)
         | IssueChange::SetParent(_)
-        | IssueChange::SetConfidential(_) => None,
+        | IssueChange::SetConfidential { .. } => None,
     };
 
     let (issue, etag) = issues::get_issue(state.backend.as_ref(), &state.cipher, &target.uid, viewer, number).await?;
@@ -240,18 +246,23 @@ pub async fn change(
             }
             issue.parent = change.parent();
         }
-        IssueChange::SetConfidential(confidential) => {
+        IssueChange::SetConfidential { confidential, .. } => {
             if issue.confidential == confidential {
                 return Ok(Cas::Ok);
             }
             issue.confidential = confidential;
         }
     }
+    let confirmed = match change {
+        IssueChange::SetConfidential { confirmed, .. } => confirmed,
+        _ => None,
+    };
     let edit = Edit {
         viewer,
         actor,
         before: &before,
         etag: etag.as_deref(),
+        confirmed,
     };
     write(state, target, edit, issue, locale).await
 }

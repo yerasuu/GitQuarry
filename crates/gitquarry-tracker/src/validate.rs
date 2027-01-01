@@ -51,7 +51,7 @@ pub(crate) fn validate_issue_numbers(raw: &str) -> Result<Vec<u64>> {
 
 /// Longer than any etag or fingerprint tracker hands out; a version past it
 /// can't match anything stored.
-const MAX_VERSION_LEN: usize = 128;
+const MAX_VERSION_LEN: usize = 256;
 
 /// An `expected_version` as a client sends it back. It is only ever
 /// compared with the stored version, never used as a key; the bound keeps a

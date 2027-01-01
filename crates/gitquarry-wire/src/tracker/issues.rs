@@ -124,10 +124,29 @@ pub struct IssueSummary {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub confidential: bool,
     /// Opaque token of what this summary says of the issue to its viewer; an
-    /// edit form sends it back as [`EditIssueRequest::expected_version`].
+    /// edit form sends it back as [`EditIssueRequest::expected_version`]. That of a
+    /// confidential issue also covers its comments, questions and events for a viewer
+    /// who may make it public: see [`version_without_thread`].
     /// Only the single-issue read fills it, and an older tracker never does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
+}
+
+/// Apart from the digests at either side of it.
+const THREAD_VERSION_SEPARATOR: char = '.';
+
+/// An [`IssueSummary::version`] that covers the issue's thread too.
+pub fn version_with_thread(issue: &str, thread: &str) -> String {
+    format!("{issue}{THREAD_VERSION_SEPARATOR}{thread}")
+}
+
+/// What an [`IssueSummary::version`] says of the issue alone, which is all that
+/// any edit but making it public is held to: a comment added since doesn't refuse
+/// a new title.
+pub fn version_without_thread(version: &str) -> &str {
+    version
+        .split_once(THREAD_VERSION_SEPARATOR)
+        .map_or(version, |(issue, _thread)| issue)
 }
 
 /// What an [`IssueViewRequest`] asks of a value an issue may not have.
@@ -407,7 +426,7 @@ pub struct EditIssueRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<ParentChange>,
     /// As [`IssueFieldChange::SetConfidential`], in the same write as the rest;
-    /// `None` leaves it as it is.
+    /// `None` leaves it as it is. `false` takes [`Self::expected_version`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confidential: Option<bool>,
     /// The [`IssueSummary::version`] the edit was made against: tracker
@@ -444,6 +463,12 @@ impl ParentChange {
 pub struct IssueChangeRequest {
     pub actor: String,
     pub change: IssueFieldChange,
+    /// The [`IssueSummary::version`] of what `actor` agreed to publish. Only looked at
+    /// to take the mark off a confidential issue, which is refused without it, and
+    /// with [`super::TrackerErrorCode::EditConflict`] if the issue or its thread
+    /// changed since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmed_version: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
