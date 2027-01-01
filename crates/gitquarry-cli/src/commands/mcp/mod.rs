@@ -15,10 +15,11 @@ mod tools;
 mod write;
 
 use super::Ctx;
-use crate::client::Client;
+use crate::client::{Client, Versions};
 use crate::config;
 use crate::error::{Error, Result};
 use repos::Repos;
+use reqwest::header::HeaderValue;
 use rmcp::handler::server::common::reject_cursor;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, CancelledNotificationParam, ContentBlock, Implementation,
@@ -27,7 +28,8 @@ use rmcp::model::{
 use rmcp::service::{NotificationContext, QuitReason, RequestContext, ServerInitializeError};
 use rmcp::{ErrorData, RoleServer, ServerHandler};
 use serde_json::Value;
-use std::sync::OnceLock;
+use std::collections::HashSet;
+use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 use tokio::io::DuplexStream;
 use tools::{Areas, Tool};
 use write::{Keys, WriteTool};
@@ -106,7 +108,8 @@ pub async fn run(args: &Args, ctx: &Ctx) -> Result<()> {
             .with_hint("set GQ_HOST and GQ_TOKEN in the MCP client's configuration"));
     }
     let client = Client::new(&config::from_env()?, ctx.out)?;
-    let (tools, mut writes) = permitted(&whoami(&client).await?)?;
+    let (answer, versions) = whoami(&client).await?;
+    let (tools, mut writes) = permitted(&answer)?;
     if !args.allow_write {
         writes.clear();
     }
@@ -117,6 +120,7 @@ pub async fn run(args: &Args, ctx: &Ctx) -> Result<()> {
         repos: Repos::default(),
         keys: Keys::default(),
         refused: OnceLock::new(),
+        approved: RwLock::new(versions.into_iter().flatten().collect()),
     };
 
     let stdio = stdio::open();
@@ -139,11 +143,14 @@ async fn serve(server: Server, reader: DuplexStream, writer: DuplexStream) -> Re
     }
 }
 
-/// What the token is now, with as little of what it names as can be asked for.
-async fn whoami(client: &Client) -> Result<Value> {
+/// What the token is now, with as little of what it names as can be asked for,
+/// and the token versions it was answered with.
+async fn whoami(client: &Client) -> Result<(Value, Vec<Option<HeaderValue>>)> {
+    let versions = Arc::new(Versions::default());
     let mut url = client.url(&["whoami"])?;
     url.query_pairs_mut().append_pair("limit", "1");
-    client.get(url).await
+    let answer = client.watched(Arc::clone(&versions)).get(url).await?;
+    Ok((answer, versions.answered()))
 }
 
 /// Each permission of the token `whoami` describes, with its level.
@@ -237,6 +244,9 @@ struct Server {
     /// Never cleared: taking it off again must not let through an answer that
     /// was read meanwhile.
     refused: OnceLock<String>,
+    /// The token versions `whoami` answered along with permissions that pass
+    /// [`excess`]. An answer that carries one of them was given for such a token.
+    approved: RwLock<HashSet<HeaderValue>>,
 }
 
 impl Server {
@@ -255,21 +265,25 @@ impl Server {
         }
     }
 
-    /// The token is checked after the read, not before: one given more in
-    /// between would have its answer let through. An error is held back too,
-    /// since it can tell what exists.
+    /// The token is checked by what the read was answered with, not before: one
+    /// given more in between would have its answer let through. An error is held
+    /// back too, since it can tell what exists.
     async fn read(&self, tool: Tool, args: JsonObject) -> Result<Value> {
         self.not_refused()?;
-        let answer = tool.call(&self.client, &self.repos, args).await;
-        self.recheck().await?;
+        let versions = Arc::new(Versions::default());
+        let client = self.client.watched(Arc::clone(&versions));
+        let answer = tool.call(&client, &self.repos, args).await;
+        self.vet(&versions).await?;
         answer
     }
 
     /// Checked before as well, since what is written can't be held back.
     async fn write(&self, tool: WriteTool, id: &RequestId, args: JsonObject) -> Result<Value> {
         self.recheck().await?;
-        let answer = tool.call(&self.client, &self.repos, &self.keys, id, args).await;
-        if let Err(e) = self.recheck().await {
+        let versions = Arc::new(Versions::default());
+        let client = self.client.watched(Arc::clone(&versions));
+        let answer = tool.call(&client, &self.repos, &self.keys, id, args).await;
+        if let Err(e) = self.vet(&versions).await {
             // The client never gets the answer, so its repeat isn't a new write.
             self.keys.cancelled(id);
             return Err(if self.refused.get().is_some() {
@@ -291,6 +305,39 @@ impl Server {
         }
     }
 
+    /// Whether the answers of a call, noted in `versions`, may be handed over.
+    /// Asks the server only when they don't tell: none came, or one without a
+    /// version, as from an older server.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::recheck`]; `config` too for an answer with a version that
+    /// wasn't approved when it came, since what the token held then is unknown
+    /// even if it passes now.
+    async fn vet(&self, versions: &Versions) -> Result<()> {
+        let answered = versions.answered();
+        let (unknown, untold) = {
+            let approved = self.approved.read().unwrap_or_else(PoisonError::into_inner);
+            // Without an approved version there is nothing to differ from.
+            let unknown = !approved.is_empty() && answered.iter().flatten().any(|v| !approved.contains(v));
+            let untold = answered.is_empty()
+                || answered
+                    .iter()
+                    .any(|v| v.as_ref().is_none_or(|v| !approved.contains(v)));
+            (unknown, untold)
+        };
+        if untold {
+            self.recheck().await?;
+        }
+        if unknown {
+            return Err(
+                Error::config("the token was changed while this call ran, so its answer is dropped")
+                    .with_hint("call again"),
+            );
+        }
+        self.not_refused()
+    }
+
     /// Asks the server whether the token is still one [`permitted`] lets through.
     ///
     /// # Errors
@@ -299,8 +346,12 @@ impl Server {
     /// whatever `GET /whoami` fails with, as nothing is known of the token then.
     async fn recheck(&self) -> Result<()> {
         self.not_refused()?;
-        if let Some(excess) = excess(&held(&whoami(&self.client).await?)?) {
+        let (answer, versions) = whoami(&self.client).await?;
+        if let Some(excess) = excess(&held(&answer)?) {
             self.refused.get_or_init(|| excess);
+        } else {
+            let mut approved = self.approved.write().unwrap_or_else(PoisonError::into_inner);
+            approved.extend(versions.into_iter().flatten());
         }
         // Again, for what a call running alongside saw meanwhile.
         self.not_refused()

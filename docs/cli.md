@@ -326,14 +326,21 @@ flag but no tool writes with them, and no tool uses `releases`, `fork` or `packa
 `confidential_issues` is refused because a text the agent reads could have it copy a
 confidential issue where others see it.
 
-A token can be given more while `gq mcp` runs, so each call asks again: a read
-once it is done and before its answer is handed over, a write before and after.
-From the first call that finds such a permission every tool fails with the code
-`config`, naming it, and what that call had read is dropped. A write that was
-under way then may have been made, and the error says so. Taking the permission
-off again is not enough: `gq mcp` has to be started again. A call whose check
-fails (network, `rate_limited`, a revoked token) fails too. What isn't noticed is
-a permission given and taken off again while a single call runs.
+A token can be given more while `gq mcp` runs, so each call is checked. A write
+asks the server what the token holds before it is made. What a read or a write
+is then answered is handed over only if its
+[`X-GitQuarry-Token-Version`](api.md#token-version) is that of a token already
+checked, which costs no further request; a permission given and taken off again
+while a call runs is noticed by it. From the first check that finds a permission
+`gq mcp` refuses, every tool fails with the code `config`, naming it, and what
+that call had read is dropped. A write that was under way then may have been
+made, and the error says so. Taking the permission off again is not enough:
+`gq mcp` has to be started again. Any other change to the token while a call
+runs also drops its answer with `config`, and calling again works. A call whose
+check fails (network, `rate_limited`, a revoked token) fails too.
+
+Against a server that sends no such header, `gq mcp` asks again after each
+call instead, and misses a permission given and taken off again while one call runs.
 
 The server has to be of the same version as `gq` or newer. An agent
 that also has a shell could use any of them: leave them out. Only the tools the token can use are offered: the issue ones need

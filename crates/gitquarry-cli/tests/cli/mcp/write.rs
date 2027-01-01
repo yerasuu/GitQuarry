@@ -6,7 +6,7 @@ use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::Notify;
 
@@ -31,6 +31,11 @@ pub(super) enum Fault {
     Hold(Arc<Notify>),
 }
 
+const VERSION_HEADER: &str = "x-gitquarry-token-version";
+
+/// Notified once the server answered, and what lets its answer through.
+type Gate = (Arc<Notify>, Arc<Notify>);
+
 /// A proxy in front of the real server that spoils the answers to the first
 /// `POST`s, after the server has run them.
 pub(super) struct Proxy {
@@ -49,6 +54,13 @@ pub(super) struct Proxy {
     turn: Mutex<Option<(&'static str, Turn)>>,
     /// What the next `whoami` meets instead of its answer.
     whoami: Mutex<Option<Fault>>,
+    /// Whether the server's token version is passed on. Without it the proxy
+    /// stands for a server that sends none.
+    versions: AtomicBool,
+    /// How many times `whoami` was asked.
+    whoamis: AtomicUsize,
+    /// The next answer for a path that ends so is held until told to go.
+    pause: Mutex<Option<(&'static str, Gate)>>,
 }
 
 /// See [`Proxy::turn`].
@@ -76,6 +88,9 @@ impl Proxy {
             extra: Mutex::new(extra),
             turn: Mutex::default(),
             whoami: Mutex::default(),
+            versions: AtomicBool::new(false),
+            whoamis: AtomicUsize::new(0),
+            pause: Mutex::default(),
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -86,6 +101,23 @@ impl Proxy {
 
     pub(super) fn turn_after(&self, path: &'static str, turn: Turn) {
         *self.turn.lock().unwrap() = Some((path, turn));
+    }
+
+    pub(super) fn pass_versions(&self) {
+        self.versions.store(true, Ordering::SeqCst);
+    }
+
+    /// How many times `whoami` was asked since the last call.
+    pub(super) fn take_whoamis(&self) -> usize {
+        self.whoamis.swap(0, Ordering::SeqCst)
+    }
+
+    /// Holds the next answer to a path ending in `path`: the first notification
+    /// says the server gave it, the second lets it through.
+    pub(super) fn pause_after(&self, path: &'static str) -> Gate {
+        let (reached, go) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+        *self.pause.lock().unwrap() = Some((path, (Arc::clone(&reached), Arc::clone(&go))));
+        (reached, go)
     }
 
     pub(super) fn keys(&self) -> Vec<String> {
@@ -115,8 +147,25 @@ async fn forward(State(proxy): State<Arc<Proxy>>, request: Request) -> Response 
         .await
         .unwrap();
     let status = answer.status();
+    let version = answer
+        .headers()
+        .get(VERSION_HEADER)
+        .filter(|_| proxy.versions.load(Ordering::SeqCst))
+        .cloned();
     let mut body = answer.bytes().await.unwrap();
     let is_whoami = parts.uri.path() == "/_api/v1/whoami";
+    if is_whoami {
+        proxy.whoamis.fetch_add(1, Ordering::SeqCst);
+    }
+    let pause = proxy
+        .pause
+        .lock()
+        .unwrap()
+        .take_if(|(path, _)| parts.uri.path().ends_with(*path));
+    if let Some((_, (reached, go))) = pause {
+        reached.notify_one();
+        go.notified().await;
+    }
     if let (Some((resource, level)), true) = (proxy.extra.lock().unwrap().as_ref(), is_whoami) {
         let mut whoami: Value = serde_json::from_slice(&body).unwrap();
         whoami["token"]["permissions"][*resource] = level.clone();
@@ -142,7 +191,13 @@ async fn forward(State(proxy): State<Arc<Proxy>>, request: Request) -> Response 
             .flatten()
     };
     match fault {
-        None => (status, body).into_response(),
+        None => {
+            let mut response = (status, body).into_response();
+            if let Some(version) = version {
+                response.headers_mut().insert(VERSION_HEADER, version);
+            }
+            response
+        }
         Some(Fault::Cut) => {
             let half = body.slice(..body.len() / 2);
             let pieces = [Ok::<Bytes, std::io::Error>(half), Err(std::io::Error::other("cut"))];

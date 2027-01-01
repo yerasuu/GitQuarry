@@ -119,3 +119,116 @@ async fn a_write_whose_token_could_not_be_checked_is_not_made_twice() {
     );
     session.close().await;
 }
+
+/// A session behind a proxy that passes the server's token versions on, with a
+/// token that has [`HELD`] and one comment-free merge request to act on.
+async fn versioned(server: &Server) -> (Arc<Proxy>, Session, String) {
+    open_merge_request(server, "").await;
+    let token = server.token_with(&[REPO], &[ApiScope::RepoWrite], &[]).await;
+    server.regrant(&token, &HELD).await;
+    let (proxy, url) = Proxy::start(server, Vec::new(), None).await;
+    proxy.pass_versions();
+    let session = Session::spawn_at(server, &url, &token, &["--allow-write"]);
+    (proxy, session, token)
+}
+
+async fn send_call(session: &mut Session, tool: &str, arguments: &Value) {
+    session
+        .write(&json!({
+            "jsonrpc": "2.0", "id": "paused", "method": "tools/call",
+            "params": {"name": tool, "arguments": arguments, "_meta": meta(MODERN)},
+        }))
+        .await;
+}
+
+/// The error of the call [`send_call`] made.
+async fn error_of_call(session: &mut Session) -> Value {
+    let response = session.read().await;
+    let result = &response["result"];
+    assert_eq!(result["isError"], true, "{response}");
+    let body: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+    body["error"].clone()
+}
+
+fn widened() -> Vec<(Subject, Level)> {
+    [&HELD[..], &[(Subject::ConfidentialIssues, Level::Read)]].concat()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_permission_given_and_taken_back_during_a_read_drops_its_answer() {
+    let server = Server::start().await;
+    let (proxy, mut session, token) = versioned(&server).await;
+    let readme = json!({"repo": REPO, "path": "README.md"});
+    session.ok("get_blob", readme.clone()).await;
+
+    server.regrant(&token, &widened()).await;
+    let (answered, go) = proxy.pause_after("/blob");
+    send_call(&mut session, "get_blob", &readme).await;
+    answered.notified().await;
+    server.regrant(&token, &HELD).await;
+    go.notify_one();
+
+    let error = error_of_call(&mut session).await;
+    assert_eq!(error["code"], "config", "{error}");
+    session.ok("get_blob", readme).await;
+    session.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_permission_given_and_taken_back_during_a_write_drops_its_answer() {
+    let server = Server::start().await;
+    let (proxy, mut session, token) = versioned(&server).await;
+    let comment = json!({"repo": REPO, "number": 1, "body": "once"});
+    assert_eq!(comments_total(&mut session).await, 0);
+
+    let (checked, check_go) = proxy.pause_after("/whoami");
+    send_call(&mut session, "comment_merge_request", &comment).await;
+    checked.notified().await;
+    server.regrant(&token, &widened()).await;
+    let (written, write_go) = proxy.pause_after("/comments");
+    check_go.notify_one();
+    written.notified().await;
+    server.regrant(&token, &HELD).await;
+    write_go.notify_one();
+
+    let error = error_of_call(&mut session).await;
+    assert!(error["hint"].as_str().unwrap().contains("repeat this call"), "{error}");
+    session.ok("comment_merge_request", comment).await;
+    assert_eq!(comments_total(&mut session).await, 1);
+    session.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_token_version_spares_the_check_after_a_call() {
+    let server = Server::start().await;
+    let (proxy, mut session, _) = versioned(&server).await;
+    let readme = json!({"repo": REPO, "path": "README.md"});
+    let comment = json!({"repo": REPO, "number": 1, "body": "x"});
+    session.ok("get_blob", readme.clone()).await;
+    proxy.take_whoamis();
+
+    session.ok("get_blob", readme).await;
+    assert_eq!(proxy.take_whoamis(), 0, "a read");
+    session.ok("comment_merge_request", comment).await;
+    assert_eq!(proxy.take_whoamis(), 1, "a write is still checked before it is made");
+    session.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_token_version_each_call_is_checked_after_it() {
+    let server = Server::start().await;
+    open_merge_request(&server, "").await;
+    let (proxy, url) = Proxy::start(&server, Vec::new(), None).await;
+    let mut session = writer(&server, &url).await;
+    let readme = json!({"repo": REPO, "path": "README.md"});
+    session.ok("get_blob", readme.clone()).await;
+    proxy.take_whoamis();
+
+    session.ok("get_blob", readme).await;
+    assert_eq!(proxy.take_whoamis(), 1, "a read");
+    session
+        .ok("comment_merge_request", json!({"repo": REPO, "number": 1, "body": "x"}))
+        .await;
+    assert_eq!(proxy.take_whoamis(), 2, "a write");
+    session.close().await;
+}

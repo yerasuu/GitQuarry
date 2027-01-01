@@ -11,6 +11,7 @@ use reqwest::{Method, Response, StatusCode, Url, redirect};
 use serde_json::Value;
 use std::fmt;
 use std::str::FromStr;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -26,6 +27,7 @@ const MAX_ERROR_BODY: usize = 64 * 1024;
 /// How long to wait before each repeat of a write whose answer was lost.
 const LOST_ANSWER_WAITS: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(3)];
 const IDEMPOTENCY_HEADER: &str = "idempotency-key";
+const TOKEN_VERSION_HEADER: &str = "x-gitquarry-token-version";
 
 /// A repo as `namespace/name`, any number of namespace segments. Checked
 /// only as far as building a URL needs: no empty, `.` or `..` segment, which
@@ -58,6 +60,24 @@ pub struct Client {
     /// `None` for [`Client::anonymous`].
     auth: Option<HeaderValue>,
     out: Output,
+    /// Where a [`Client::watched`] client notes what it was answered.
+    versions: Option<Arc<Versions>>,
+}
+
+/// The `X-GitQuarry-Token-Version` of every answer a [`Client::watched`] client
+/// got, whatever its status; `None` for one without it.
+#[derive(Default)]
+pub struct Versions(Mutex<Vec<Option<HeaderValue>>>);
+
+impl Versions {
+    pub fn answered(&self) -> Vec<Option<HeaderValue>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    fn note(&self, version: Option<&HeaderValue>) {
+        let mut answered = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        answered.push(version.cloned());
+    }
 }
 
 impl Client {
@@ -99,7 +119,25 @@ impl Client {
         let http = builder
             .build()
             .map_err(|e| Error::config(format!("cannot set up the HTTP client: {e}")))?;
-        Ok(Client { http, host, auth, out })
+        Ok(Client {
+            http,
+            host,
+            auth,
+            out,
+            versions: None,
+        })
+    }
+
+    /// This client, noting in `versions` which token version each answer to it
+    /// came with.
+    pub fn watched(&self, versions: Arc<Versions>) -> Client {
+        Client {
+            http: self.http.clone(),
+            host: self.host.clone(),
+            auth: self.auth.clone(),
+            out: self.out,
+            versions: Some(versions),
+        }
     }
 
     /// `<host>/_api/v1/<segments>`, each segment percent-encoded.
@@ -339,6 +377,9 @@ impl Client {
     async fn send(&self, request: reqwest::RequestBuilder) -> Result<Response> {
         let started = Instant::now();
         let response = request.send().await.map_err(|e| Error::network(chain(&e)))?;
+        if let Some(versions) = &self.versions {
+            versions.note(response.headers().get(TOKEN_VERSION_HEADER));
+        }
         self.out.trace(&format!(
             "< {} in {} ms",
             response.status(),
