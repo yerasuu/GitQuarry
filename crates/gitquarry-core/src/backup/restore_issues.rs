@@ -12,6 +12,9 @@
 //! back as it was: `gitquarry-tracker` leaves that out of every answer to whoever
 //! may not see the issue it names.
 //!
+//! `gitquarry-tracker` keeps an index of what the issues of a repo say of each other,
+//! which no backup carries. It is marked as behind, and the tracker builds it again.
+//!
 //! Records are patched as the map they are stored as, so that a field this crate
 //! knows nothing of survives.
 
@@ -26,6 +29,7 @@ use crate::storage::uid::Uid;
 use crate::storage::{Backend, Cas, REPOS_PREFIX, get_json, put_json};
 use anyhow::{Context, Result, bail};
 use futures::stream::{self, StreamExt};
+use gitquarry_wire::time::unix_millis;
 use gitquarry_wire::tracker::{CLOSED_STATE_ID, OPEN_STATE_ID};
 use gitquarry_wire::without_contents;
 use s3db::Entity;
@@ -271,6 +275,10 @@ impl IssueRestore<'_> {
         let mut done = RestoredIssues::default();
         let mut miscounted = Vec::new();
         let floor = OnceCell::new();
+        let indexed = !self.dry_run && !held.is_empty();
+        if indexed {
+            self.distrust_index(&mut done).await;
+        }
         {
             let floor = &floor;
             let mut settled = std::pin::pin!(
@@ -294,6 +302,11 @@ impl IssueRestore<'_> {
                     }
                 }
             }
+        }
+        if indexed {
+            // Again, as a tracker takes the first one for abandoned some minutes after
+            // it was made, builds the index and trusts it, maybe with issues to come.
+            self.distrust_index(&mut done).await;
         }
         for &number in threads.difference(&held) {
             match self.live_issue(number).await {
@@ -439,6 +452,33 @@ impl IssueRestore<'_> {
             .await
             .context("announcing a confidential issue")?;
         Ok(())
+    }
+
+    /// Keeps a tracker from answering by the repo's issue index, as
+    /// `gitquarry-tracker`'s `storage::issue_index::mark_pending` does for its own
+    /// writes, under the same name. This one is never taken out here: a tracker may be
+    /// building the index from the issues as they were, and only once the mark is old
+    /// does one build it from those restored.
+    ///
+    /// A failure goes to [`RestoredIssues::failures`].
+    async fn distrust_index(&self, done: &mut RestoredIssues) {
+        /// Only its name is ever read.
+        #[derive(Serialize)]
+        struct Marker {}
+
+        let state = format!("{REPOS_PREFIX}/{}/issue-index/state", self.uid);
+        let key = format!(
+            "{state}/pending-{:020}-{:08x}.json",
+            unix_millis(),
+            rand::random::<u32>()
+        );
+        // A conflict means that one just like it is there.
+        if let Err(e) = put_json(self.live.backend, &key, &Marker {}, None, self.live.cipher).await {
+            done.failures.push(format!(
+                "{key}: {}; an issue may not list the others that name it",
+                without_contents(&e)
+            ));
+        }
     }
 
     /// Adds what the backup's milestones count of `issues`, which were public there:

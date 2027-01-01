@@ -205,6 +205,8 @@ answers when it can vouch for the answer. Everything lives under
 - `state/`: `built-v1` once a full rebuild finished, and one
   `pending-<millis>-<random>` marker per write in flight. A reader lists this
   prefix once per view; its size doesn't follow the number of issues.
+  `gitquarry restore` leaves one for each repo whose issues it writes and never
+  takes it out, so views scan until it is ten minutes old and then rebuild.
 - `marked/<N>`: not part of the index. Issue N may have been made confidential
   after being public; it is never removed, and the index neither reads nor
   rebuilds it (`storage/issue_marks.rs`).

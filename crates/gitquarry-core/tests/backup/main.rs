@@ -15,6 +15,7 @@ mod backup_report;
 mod backup_restore_avatars;
 mod backup_restore_blobs;
 mod backup_restore_deletion;
+mod backup_restore_issue_index;
 mod backup_restore_packs;
 mod backup_restore_refs;
 mod backup_restore_repo;
