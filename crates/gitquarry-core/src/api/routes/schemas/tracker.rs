@@ -5,7 +5,9 @@ use super::{
 use crate::domain::issue_fields::MAX_ISSUE_CHOICES;
 use crate::domain::tracker_catalogues::{MAX_LABEL_NAME_LEN, MAX_LABELS};
 use crate::domain::workflow::MAX_WORKFLOW_STATES;
-use gitquarry_wire::tracker::{MAX_ISSUE_TIME_ESTIMATE, MAX_QUESTION_BYTES};
+use gitquarry_wire::tracker::{
+    MAX_ISSUE_TIME_ESTIMATE, MAX_QUESTION_BYTES, MAX_TIME_ENTRY_MINUTES, MAX_TIME_NOTE_BYTES,
+};
 use serde_json::{Value, json};
 
 pub(super) fn tracker() -> Vec<(&'static str, Value)> {
@@ -54,6 +56,13 @@ pub(super) fn tracker() -> Vec<(&'static str, Value)> {
         })
     };
     let day = |what: &str| json!({ "type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "description": what });
+    let time_fields = || {
+        json!({
+            "minutes": { "type": "integer", "minimum": 1, "maximum": MAX_TIME_ENTRY_MINUTES },
+            "day": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "description": "When it was spent, `YYYY-MM-DD`, not in the future: tomorrow in UTC at the latest." },
+            "note": { "type": "string", "maxLength": MAX_TIME_NOTE_BYTES, "description": "Only whoever reads the entry reads it." },
+        })
+    };
     let create = input(
         &["title"],
         json!({
@@ -261,6 +270,31 @@ pub(super) fn tracker() -> Vec<(&'static str, Value)> {
                 json!({ "to": { "type": "string", "description": "The username of the person asked from now on." } }),
             ),
         ),
+        (
+            "IssueTimeEntry",
+            object(json!({
+                "id": { "type": ["string", "null"], "description": "Unique within the issue; `null` only in the dry run of logging it." },
+                "issue": { "type": "integer", "minimum": 1 },
+                "user": { "type": "string", "description": "The username of who spent it and logged it, as it was then. The account decides whose it is: whoever takes the name later can't change it." },
+                "minutes": { "type": "integer", "minimum": 1 },
+                "day": { "type": "string", "description": "`YYYY-MM-DD`, by the calendar of whoever logged it." },
+                "note": text(),
+                "created_at": time(),
+                "edited_at": time_or_null(),
+            })),
+        ),
+        (
+            "IssueTimePage",
+            object(json!({
+                "time_spent": { "type": "integer", "minimum": 0, "description": "Minutes logged by everybody, whatever entries the token reads." },
+                "time_estimate": { "type": ["integer", "null"], "minimum": 1, "description": "The issue's, in minutes." },
+                "items": { "type": "array", "items": reference("IssueTimeEntry"), "description": "Those the token may read." },
+                "next_cursor": { "type": ["string", "null"], "description": "Pass back as `cursor` for the next page; `null` on the last." },
+                "unreadable": { "type": "integer", "minimum": 0, "description": "Damaged entries of the issue, missing from `time_spent` too." },
+            })),
+        ),
+        ("IssueTimeCreate", input(&["minutes", "day"], time_fields())),
+        ("IssueTimeUpdate", input(&[], time_fields())),
         (
             "IssueMergeRequests",
             object(json!({

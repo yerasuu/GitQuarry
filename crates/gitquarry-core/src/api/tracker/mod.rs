@@ -42,9 +42,10 @@ mod settings;
 pub(in crate::api) use board::{add_card, move_card, remove_card, view_board};
 pub(in crate::api) use columns::{add_column, edit_column, list_columns, remove_column};
 pub(in crate::api) use issues::{
-    MAX_OPERATIONS, Status, add_comment, answer_question, ask_question, batch, close, create, delete_comment, edit,
-    edit_comment, edit_related, kinds, list, list_comments, list_merges, list_questions, list_related,
-    list_repo_questions, reassign_question, reopen, timeline, view, withdraw_question,
+    MAX_OPERATIONS, Status, add_comment, answer_question, ask_question, batch, close, create, delete_comment,
+    delete_time, edit, edit_comment, edit_related, edit_time, kinds, list, list_comments, list_merges, list_questions,
+    list_related, list_repo_questions, list_time, log_time, reassign_question, reopen, timeline, view,
+    withdraw_question,
 };
 pub(in crate::api) use milestones::{
     close_milestone, create_milestone, edit_milestone, list_milestones, reopen_milestone, view_milestone,
@@ -219,10 +220,11 @@ impl<'a> Gate<'a> {
         Gate::open_at(ctx, principal, uid, op, op).await
     }
 
-    /// [`Self::open`] for asking, answering and withdrawing a question, and nothing
-    /// else: the token needs its permission to write, as for any change, but on the
-    /// repo it is enough to read it. Nothing here says that the token's owner may
-    /// do any of them: the tracker decides that, by the uid of the account.
+    /// [`Self::open`] for asking, answering and withdrawing a question, and for
+    /// logging time and changing what was logged, and nothing else: the token needs
+    /// its permission to write, as for any change, but on the repo it is enough to
+    /// read it. Nothing here says that the token's owner may do any of them: the
+    /// tracker decides that, by the uid of the account.
     ///
     /// # Errors
     ///

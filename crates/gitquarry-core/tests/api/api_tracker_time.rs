@@ -5,8 +5,11 @@
 use crate::api_tracker_confidential::{Fixture, fixture, json};
 
 use axum::http::{Method, StatusCode};
+use gitquarry_core::auth::access;
+use gitquarry_core::auth::domain::user;
 use gitquarry_core::auth::entities::Permission;
 use gitquarry_core::auth::token_permissions::{Level, Subject};
+use gitquarry_core::storage::audit;
 use gitquarry_test_support::Page;
 use gitquarry_tracker::storage::issue_events::{IssueEvent, IssueEventKind, add_issue_event};
 use serde_json::{Value, json};
@@ -146,4 +149,288 @@ async fn a_time_estimate_out_of_bounds_or_from_whoever_may_not_edit_is_refused()
         assert_error(&page, StatusCode::NOT_FOUND, "not_found", "a hidden issue");
     }
     assert_eq!(get(&fx, &fx.bearer, "/issues/1").await["time_estimate"], Value::Null);
+}
+
+const WRITES: &[(Subject, Level)] = &[(Subject::Issues, Level::Write)];
+const DAY: &str = "2026-12-30";
+
+fn spent(minutes: u32, note: &str) -> Value {
+    json!({ "minutes": minutes, "day": DAY, "note": note })
+}
+
+async fn assign(fx: &Fixture, names: &[&str]) {
+    let page = patch(fx, &fx.bearer, "/issues/1", json!({ "assignees": names })).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+}
+
+async fn log(fx: &Fixture, bearer: &str, body: &Value) -> Value {
+    let page = fx.call_as(bearer, Method::POST, "/issues/1/time", Some(body)).await;
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+    json(&page)
+}
+
+fn entry(logged: &Value) -> String {
+    format!("/issues/1/time/{}", logged["id"].as_str().unwrap())
+}
+
+/// `dave`, a developer, and `bob`, a reporter it is assigned to, have logged time on
+/// issue 1. Their bearers, and the entry of each.
+async fn logged(fx: &Fixture) -> [(String, Value); 2] {
+    assign(fx, &["bob"]).await;
+    let dave = fx.token("dave", Permission::Developer, WRITES).await.1;
+    let bob = fx.token("bob", Permission::Reporter, WRITES).await.1;
+    let daves = log(fx, &dave, &spent(90, "pairing")).await;
+    let bobs = log(fx, &bob, &spent(30, "reading")).await;
+    [(dave, daves), (bob, bobs)]
+}
+
+#[tokio::test]
+async fn the_detail_of_the_time_is_only_for_a_developer_and_for_whose_it_is() {
+    let fx = fixture().await;
+    let [(dave, daves), (bob, bobs)] = logged(&fx).await;
+    assert_eq!(
+        (
+            &bobs["user"],
+            &bobs["issue"],
+            &bobs["minutes"],
+            &bobs["day"],
+            &bobs["note"]
+        ),
+        (&json!("bob"), &json!(1), &json!(30), &json!(DAY), &json!("reading"))
+    );
+    let carol = fx.token("carol", Permission::Reporter, READS).await.1;
+    // Held to its ceiling, whatever its owner may do.
+    let capped = fx.token("dave", Permission::Reporter, READS).await.1;
+    for (bearer, read) in [
+        (&dave, vec![&daves, &bobs]),
+        (&bob, vec![&bobs]),
+        (&capped, vec![&daves]),
+        (&carol, vec![]),
+    ] {
+        let page = get(&fx, bearer, "/issues/1/time").await;
+        assert_eq!(
+            page,
+            json!({
+                "time_spent": 120, "time_estimate": null, "items": read, "next_cursor": null, "unreadable": 0,
+            })
+        );
+    }
+}
+
+#[tokio::test]
+async fn entries_are_read_in_pages() {
+    let fx = fixture().await;
+    let [(dave, daves), (bob, bobs)] = logged(&fx).await;
+    let first = get(&fx, &dave, "/issues/1/time?limit=1").await;
+    assert_eq!((&first["items"], &first["time_spent"]), (&json!([daves]), &json!(120)));
+    let cursor = first["next_cursor"].as_str().unwrap();
+    let path = format!("/issues/1/time?limit=1&cursor={cursor}");
+    let second = get(&fx, &dave, &path).await;
+    assert_eq!(
+        (&second["items"], &second["next_cursor"]),
+        (&json!([bobs]), &Value::Null)
+    );
+    // No cursor tells whoever reads only their own that there is more.
+    let his = get(&fx, &bob, "/issues/1/time?limit=1").await;
+    assert_eq!((&his["items"], &his["next_cursor"]), (&json!([bobs]), &Value::Null));
+    let page = fx.call_as(&bob, Method::GET, &path, None).await;
+    assert_error(&page, StatusCode::BAD_REQUEST, "invalid_cursor", "another token's");
+}
+
+#[tokio::test]
+async fn time_is_logged_by_developers_and_assignees_with_a_token_that_writes() {
+    let fx = fixture().await;
+    assign(&fx, &["bob"]).await;
+    for (name, ceiling, levels) in [
+        ("carol", Permission::Reporter, WRITES),
+        ("dave", Permission::Reporter, WRITES),
+        ("bob", Permission::Reporter, READS),
+    ] {
+        let bearer = fx.token(name, ceiling, levels).await.1;
+        for path in ["/issues/1/time?dry_run=true", "/issues/1/time"] {
+            let page = fx.call_as(&bearer, Method::POST, path, Some(&spent(5, ""))).await;
+            assert_error(&page, StatusCode::FORBIDDEN, "forbidden", name);
+        }
+    }
+    let bob = fx.token("bob", Permission::Reporter, WRITES).await.1;
+    let page = fx
+        .call_as(&bob, Method::POST, "/issues/1/time?dry_run=true", Some(&spent(5, "")))
+        .await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let preview = json(&page);
+    assert_eq!((&preview["id"], &preview["minutes"]), (&Value::Null, &json!(5)));
+    assert_eq!(get(&fx, &fx.bearer, "/issues/1/time").await["items"], json!([]));
+}
+
+#[tokio::test]
+async fn time_out_of_bounds_is_refused() {
+    let fx = fixture().await;
+    let logged = log(&fx, &fx.bearer, &spent(5, "")).await;
+    for bad in [
+        json!({ "minutes": 0, "day": DAY }),
+        json!({ "minutes": 1441, "day": DAY }),
+        json!({ "minutes": -1, "day": DAY }),
+        json!({ "minutes": 1.5, "day": DAY }),
+        json!({ "minutes": 5, "day": "2100-01-01" }),
+        json!({ "minutes": 5, "day": "2026-02-30" }),
+        json!({ "minutes": 5, "day": "" }),
+        json!({ "minutes": 5, "day": DAY, "note": "a".repeat(501) }),
+        json!({ "minutes": 5, "day": DAY, "user": "bob" }),
+    ] {
+        for (method, path) in [
+            (Method::POST, "/issues/1/time".to_string()),
+            (Method::PATCH, entry(&logged)),
+        ] {
+            let page = fx.call_as(&fx.bearer, method, &path, Some(&bad)).await;
+            assert_error(
+                &page,
+                StatusCode::BAD_REQUEST,
+                "invalid_parameter",
+                &format!("{path} {bad}"),
+            );
+        }
+    }
+    for missing in [json!({ "minutes": 5 }), json!({ "day": DAY })] {
+        let page = fx
+            .call_as(&fx.bearer, Method::POST, "/issues/1/time", Some(&missing))
+            .await;
+        assert_error(
+            &page,
+            StatusCode::BAD_REQUEST,
+            "invalid_parameter",
+            &missing.to_string(),
+        );
+    }
+    assert_eq!(get(&fx, &fx.bearer, "/issues/1/time").await["items"], json!([logged]));
+}
+
+#[tokio::test]
+async fn an_entry_is_edited_by_whose_it_is_and_by_nobody_else() {
+    let fx = fixture().await;
+    let [(dave, daves), (bob, bobs)] = logged(&fx).await;
+    let change = json!({ "minutes": 45 });
+    let page = patch(&fx, &dave, &entry(&bobs), change.clone()).await;
+    assert_error(&page, StatusCode::FORBIDDEN, "forbidden", "a developer");
+    let page = patch(&fx, &bob, &entry(&daves), change.clone()).await;
+    assert_error(&page, StatusCode::NOT_FOUND, "not_found", "somebody else's");
+    let never = "/issues/1/time/00000000000000000000000000000001-0123abcd";
+    let missing = patch(&fx, &bob, never, change.clone()).await;
+    assert_eq!(page.body, missing.body, "it tells that the entry is there");
+    let page = patch(&fx, &bob, "/issues/1/time/..%2Fx", change.clone()).await;
+    assert_error(&page, StatusCode::NOT_FOUND, "not_found", "no id");
+
+    // It stays his once the issue isn't.
+    assign(&fx, &[]).await;
+    for (query, stored) in [("?dry_run=true", 30), ("", 45)] {
+        let page = patch(&fx, &bob, &format!("{}{query}", entry(&bobs)), change.clone()).await;
+        assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+        let edited = json(&page);
+        assert_eq!((&edited["minutes"], &edited["note"]), (&json!(45), &json!("reading")));
+        assert!(edited["edited_at"].is_string(), "{edited}");
+        let read = get(&fx, &bob, "/issues/1/time").await;
+        assert_eq!(read["items"][0]["minutes"], stored, "{query}");
+    }
+    let page = patch(&fx, &bob, &entry(&bobs), json!({ "note": "" })).await;
+    assert_eq!(json(&page)["note"], "", "{}", page.body);
+}
+
+#[tokio::test]
+async fn deleting_time_is_audited_with_whose_it_was_and_none_of_what_it_said() {
+    let fx = fixture().await;
+    let [(dave, daves), (bob, bobs)] = logged(&fx).await;
+    let page = fx.call_as(&bob, Method::DELETE, &entry(&daves), None).await;
+    assert_error(&page, StatusCode::NOT_FOUND, "not_found", "somebody else's");
+    let dry = format!("{}?dry_run=true", entry(&bobs));
+    for (path, left) in [(dry, 2), (entry(&bobs), 1)] {
+        let page = fx.call_as(&dave, Method::DELETE, &path, None).await;
+        assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+        assert_eq!(json(&page), bobs);
+        let read = get(&fx, &dave, "/issues/1/time").await;
+        assert_eq!(read["items"].as_array().unwrap().len(), left, "{path}");
+    }
+    let page = fx.call_as(&dave, Method::DELETE, &entry(&bobs), None).await;
+    assert_error(&page, StatusCode::NOT_FOUND, "not_found", "twice");
+    let page = patch(&fx, &dave, &entry(&daves), json!({ "minutes": 77 })).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+
+    let bob_uid = access::get_user(fx.ctx.backend().as_ref(), &fx.ctx.cipher, "bob").await;
+    let bob_uid = bob_uid.unwrap().0.unwrap().uid;
+    let trail = audit::list_recent(&fx.ctx.backend(), &fx.ctx.cipher).await.unwrap();
+    let mut told: Vec<_> = trail
+        .iter()
+        .filter(|e| e.action.starts_with("issue.time."))
+        .map(|e| {
+            assert_eq!(e.target, "alice/proj#1");
+            // `by=token:{uid}` goes before it.
+            let (_, detail) = e.detail.as_deref().unwrap().split_once(' ').unwrap();
+            (e.actor.clone(), e.action.clone(), detail.to_string())
+        })
+        .collect();
+    told.sort();
+    let id = |logged: &Value| logged["id"].as_str().unwrap().to_string();
+    let line = |actor: &str, action: &str, detail: String| (actor.to_string(), action.to_string(), detail);
+    assert_eq!(
+        told,
+        [
+            line("bob", "issue.time.log", format!("time {}", id(&bobs))),
+            line(
+                "dave",
+                "issue.time.delete",
+                format!("time {} of bob ({bob_uid})", id(&bobs))
+            ),
+            line("dave", "issue.time.edit", format!("time {}", id(&daves))),
+            line("dave", "issue.time.log", format!("time {}", id(&daves))),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_time_of_a_hidden_issue_answers_as_that_of_a_missing_one() {
+    let fx = fixture().await;
+    let id = "00000000000000000000000000000001-0123abcd";
+    let body = r#"{"minutes":5,"day":"2026-12-30"}"#;
+    for (method, path, body) in [
+        (Method::GET, "/issues/N/time".to_string(), None),
+        (Method::POST, "/issues/N/time".to_string(), Some(body)),
+        (Method::POST, "/issues/N/time?dry_run=true".to_string(), Some(body)),
+        (Method::PATCH, format!("/issues/N/time/{id}"), Some(body)),
+        (Method::DELETE, format!("/issues/N/time/{id}"), None),
+    ] {
+        let page = fx.hidden_as_missing(method, &path, body).await;
+        assert_error(&page, StatusCode::NOT_FOUND, "not_found", &path);
+    }
+    // Reading confidential issues is not enough to write to one.
+    for (confidential, status) in [
+        (Level::Read, StatusCode::NOT_FOUND),
+        (Level::Write, StatusCode::CREATED),
+    ] {
+        let levels = [
+            (Subject::Issues, Level::Write),
+            (Subject::ConfidentialIssues, confidential),
+        ];
+        let bearer = fx.token("dave", Permission::Developer, &levels).await.1;
+        let page = fx
+            .call_as(&bearer, Method::POST, "/issues/2/time", Some(&spent(5, "")))
+            .await;
+        assert_eq!(page.status, status, "{}", page.body);
+        assert_eq!(get(&fx, &bearer, "/issues/2/time").await["time_estimate"], Value::Null);
+    }
+}
+
+#[tokio::test]
+async fn whoever_takes_the_name_of_a_deleted_account_gets_none_of_its_time() {
+    let fx = fixture().await;
+    let [_, (_, bobs)] = logged(&fx).await;
+    user::delete(&fx.ctx, "bob").await.unwrap();
+    fx.join("bob", Permission::Reporter).await;
+    let second = fx.token("bob", Permission::Reporter, WRITES).await.1;
+    assert_eq!(get(&fx, &second, "/issues/1/time").await["items"], json!([]));
+    for method in [Method::PATCH, Method::DELETE] {
+        let page = fx.call_as(&second, method, &entry(&bobs), Some(&json!({}))).await;
+        assert_error(&page, StatusCode::NOT_FOUND, "not_found", "the first one's");
+    }
+    let page = fx
+        .call_as(&second, Method::POST, "/issues/1/time", Some(&spent(5, "")))
+        .await;
+    assert_error(&page, StatusCode::FORBIDDEN, "forbidden", "not who it is assigned to");
 }

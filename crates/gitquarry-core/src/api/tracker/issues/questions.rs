@@ -101,7 +101,7 @@ impl<S: Send + Sync> FromRequestParts<S> for QuestionId {
 
 /// Who writes, by the account's uid: [`Gate::viewer`] names nobody for a token
 /// without the permission for confidential issues.
-fn actor(gate: &Gate<'_>, principal: &ApiPrincipal) -> QuestionActor {
+pub(super) fn actor(gate: &Gate<'_>, principal: &ApiPrincipal) -> QuestionActor {
     QuestionActor {
         username: gate.actor(principal).to_string(),
         uid: principal.user().uid.clone(),
