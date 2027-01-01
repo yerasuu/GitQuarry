@@ -39,6 +39,7 @@ mod api_tracker_auth;
 mod api_tracker_batch;
 mod api_tracker_board;
 mod api_tracker_confidential;
+mod api_tracker_confidential_board;
 mod api_tracker_issues;
 mod api_tracker_settings;
 mod api_tracker_timeline;
