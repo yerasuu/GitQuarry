@@ -40,6 +40,7 @@ pub mod restore_avatars;
 pub mod restore_blobs;
 pub mod restore_config;
 pub mod restore_issues;
+pub mod restore_mirrors;
 mod restore_missing;
 mod restore_packs;
 pub mod restore_peers;

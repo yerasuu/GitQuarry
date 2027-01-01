@@ -25,6 +25,7 @@ use gitquarry_core::backup::restore_avatars::{AvatarOutcome, RestoredAvatar};
 use gitquarry_core::backup::restore_blobs::BlobReport;
 use gitquarry_core::backup::restore_config::RestoredVisibility;
 use gitquarry_core::backup::restore_issues::{IssueOutcome, RestoredIssue};
+use gitquarry_core::backup::restore_mirrors::{MirrorOutcome, RestoredMirror};
 use gitquarry_core::backup::restore_peers::{PeerOutcome, RestoredPeer};
 use gitquarry_core::backup::restore_refs::{ChangedRepo, ReposDiffer};
 use gitquarry_core::backup::restore_repo::{self, EntitySource, Mode, RefsDiffer, RepoRestoreReport};
@@ -310,6 +311,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         list_deletions(&report.deletions);
         list_visibilities(&report.visibilities);
         list_peers(&report.peers);
+        list_mirrors(&report.mirrors);
         list_issues(&report.issues);
         if !report.failures.is_empty() {
             warn!("objects that would fail ({}):", report.failures.len());
@@ -340,6 +342,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
     list_deletions(&report.deletions);
     list_visibilities(&report.visibilities);
     list_peers(&report.peers);
+    list_mirrors(&report.mirrors);
     list_issues(&report.issues);
     if !report.failures.is_empty() {
         warn!("failures ({}):", report.failures.len());
@@ -490,6 +493,48 @@ fn list_peers(peers: &[RestoredPeer]) {
             }
         };
         warn!("  - {name}: {outcome}");
+    }
+}
+
+/// Said of a dry run too, which finds the same.
+fn list_mirrors(mirrors: &[RestoredMirror]) {
+    if mirrors.is_empty() {
+        return;
+    }
+    warn!(
+        "publish mirrors that don't come back as the backup has them, so as not to publish more than they do now ({}):",
+        mirrors.len()
+    );
+    for RestoredMirror {
+        repo,
+        id,
+        label,
+        outcome,
+        enabled,
+    } in mirrors
+    {
+        let outcome = match outcome {
+            MirrorOutcome::KeptCurrent => "publishes less now than in the backup: keeps its current settings",
+            MirrorOutcome::CantTell => {
+                "its settings aren't the backup's, and which publish less can't be told: keeps the current ones"
+            }
+            MirrorOutcome::Rewrites => {
+                "publishes more now than in the backup: restored with the backup's settings, which rewrite the public \
+                 history the next time it is published"
+            }
+            MirrorOutcome::KeptOff => "turned off now: restored with the backup's settings",
+            MirrorOutcome::Unknown => {
+                "gone or unreadable now, so it may have been deleted or changed: restored with the stricter of the \
+                 settings that the backup has"
+            }
+        };
+        let state = if *enabled {
+            "turned on"
+        } else {
+            "turned off; check its settings before turning it on"
+        };
+        let name = if label.is_empty() { id } else { label };
+        warn!("  - {name} ({id}) of repo {repo}: {outcome}; {state}");
     }
 }
 
@@ -670,6 +715,7 @@ async fn run_repo(
         info!("the backed-up config marks repo {uid} as deleted; the restore clears that so it serves again");
     }
     list_visibilities(report.visibility.as_slice());
+    list_mirrors(&report.mirrors);
     list_issues(&report.issues);
     if mode == Mode::DryRun {
         info!(

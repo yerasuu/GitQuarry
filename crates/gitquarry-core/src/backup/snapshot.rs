@@ -43,6 +43,7 @@ use crate::backup::restore_avatars::{AvatarRestore, RestoredAvatar};
 use crate::backup::restore_blobs::{BlobReport, BlobRestore, stored};
 use crate::backup::restore_config::{ConfigRestore, Deletion, RestoredVisibility};
 use crate::backup::restore_issues::{self, IssueRestore, RestoredIssue, RestoredIssues};
+use crate::backup::restore_mirrors::{self, RestoredMirror};
 use crate::backup::restore_packs::{self, PACK_WITHOUT_IDX, Packs};
 use crate::backup::restore_peers::{self, RestoredPeer};
 use crate::backup::restore_refs::{ChangedRepo, LiveRefs, ReposDiffer, repo_key};
@@ -593,6 +594,9 @@ pub struct RestoreReport {
     /// The federation peers that the snapshot would have left more open than they are
     /// now, and what becomes of each.
     pub peers: Vec<RestoredPeer>,
+    /// The publish mirrors that don't come back as the snapshot has them, so as not to
+    /// publish more than they do now, and what becomes of each.
+    pub mirrors: Vec<RestoredMirror>,
 }
 
 /// Writes snapshot `id` back over the live data at `dest`, re-sealed under
@@ -639,7 +643,9 @@ pub struct RestoreReport {
 /// [`super::restore_config`]).
 ///
 /// A federation peer keeps its ban and its access level if they are stricter
-/// ([`RestoreReport::peers`], [`super::restore_peers`]).
+/// ([`RestoreReport::peers`], [`super::restore_peers`]), and a publish mirror
+/// publishes no more than now ([`RestoreReport::mirrors`],
+/// [`super::restore_mirrors`]).
 ///
 /// # Errors
 ///
@@ -830,6 +836,17 @@ pub async fn restore(
                     report.restored += 1;
                     report.bytes += size;
                     report.peers.extend(peer);
+                }
+                Err(e) => report.failures.push(format!("{live_key}: {}", without_contents(&e))),
+            }
+            continue;
+        }
+        if restore_mirrors::is_mirror(live_key) {
+            match restore_mirrors::restore(&stricter, live_key).await {
+                Ok(mirror) => {
+                    report.restored += 1;
+                    report.bytes += size;
+                    report.mirrors.extend(mirror);
                 }
                 Err(e) => report.failures.push(format!("{live_key}: {}", without_contents(&e))),
             }
@@ -1040,8 +1057,8 @@ pub(crate) async fn verify_one(
 /// it. Neither the floor nor a counter goes back to the snapshot's
 /// ([`never_back`]).
 ///
-/// Not for an issue or a peer, which [`super::restore_issues`] and
-/// [`super::restore_peers`] settle against the live one.
+/// Not for an issue, a peer or a publish mirror, which [`super::restore_issues`],
+/// [`super::restore_peers`] and [`super::restore_mirrors`] settle against the live one.
 pub(crate) async fn restore_one(
     snapshot: &dyn Backend,
     snapshot_cipher: &Cipher,

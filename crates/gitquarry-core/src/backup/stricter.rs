@@ -1,5 +1,6 @@
-//! Restoring a record of another crate, which is only a map here, settled against what
-//! is known of it now.
+//! What [`super::restore_peers`] and [`super::restore_mirrors`] share: restoring a
+//! record of another crate, which is only a map here, settled against what is known
+//! of it now.
 
 use crate::backup::never_back::{self, Sealed};
 use crate::backup::restore_issues::decode_map;

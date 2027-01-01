@@ -11,7 +11,8 @@ use gitquarry_core::storage::entities::{OwnerRef, Visibility};
 use gitquarry_core::storage::{Cas, list_all_keys, settings};
 use gitquarry_federation::entities::{Peer, PeerAccessLevel};
 use gitquarry_i18n::Locale;
-use gitquarry_test_support::{Work, account, ctx};
+use gitquarry_mirror_external::publish::PublishMirror;
+use gitquarry_test_support::{Work, account, ctx, store_publish_mirror};
 use gitquarry_tracker::storage::issues::{IssueMeta, get_issue_unfiltered, put_issue};
 use s3db::Entity;
 use std::path::{Path, PathBuf};
@@ -469,5 +470,44 @@ async fn restoring_a_snapshot_names_the_peers_it_keeps_closed() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(out.status.success(), "{stderr}");
         assert!(stderr.contains("  - acme: has a lower access level now"), "{stderr}");
+    }
+}
+#[tokio::test]
+async fn restoring_a_repo_names_the_publish_mirrors_it_turns_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = write_config(dir.path());
+    let replica = dir.path().join("replica");
+    std::fs::create_dir(&replica).unwrap();
+    let dest = format!("path:{}", replica.display());
+    let mirror = PublishMirror {
+        id: "m1".to_string(),
+        label: "public copy".to_string(),
+        enabled: true,
+        ..PublishMirror::default()
+    };
+    let uid = {
+        let ctx = instance(dir.path()).await;
+        let made = repo::create(&ctx, "alice/proj", None, None, None, Visibility::Private).await;
+        let uid = made.unwrap().unwrap().uid;
+        store_publish_mirror(&ctx, &uid, "m1", &mirror).await;
+        uid
+    };
+    let out = gitquarry(&config, &["backup", "--dest", &dest]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    {
+        let ctx = instance(dir.path()).await;
+        let key = format!("repos/{uid}/publish-mirrors/m1.json");
+        assert_eq!(ctx.backend().delete(&key).await.unwrap().confirmed, 1);
+    }
+
+    for more in [&[][..], &["--apply"]] {
+        let args = [&["restore", "--repo", uid.as_str(), "--from", &dest], more].concat();
+        let out = gitquarry(&config, &args);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{stderr}");
+        assert!(
+            stderr.contains(&format!("  - public copy (m1) of repo {uid}: gone")) && stderr.contains("turned off"),
+            "{stderr}"
+        );
     }
 }
