@@ -1156,7 +1156,7 @@ Two endpoints describe all the others. They need an API token like
 | Request | What it answers |
 | --- | --- |
 | `GET /_api/v1` | `{version, openapi, resources: [{name, url_template, methods, operations}]}`: every route, its URL template, its methods and their `operationId`s |
-| `GET /_api/v1/openapi.json` | An OpenAPI 3.1 document of every `/_api/v1` endpoint: path and query parameters with their constraints (`uid` 32 lowercase hex, `{tag}` one percent-encoded segment, `number` from 1, `limit`, `cursor`), `dry_run`, `Idempotency-Key` and `If-Match`, request and answer bodies as JSON Schemas, the error codes and their statuses, the `RateLimit-*`, `ETag` and `Idempotent-Replayed` headers, and per operation the permission it needs of the token (`security`, `x-gitquarry-scope`) and the permission on the repo (`x-gitquarry-permission`) |
+| `GET /_api/v1/openapi.json` | An OpenAPI 3.1 document of every `/_api/v1` endpoint: path and query parameters with their constraints (`uid` 32 lowercase hex, `{tag}` one percent-encoded segment, `number` from 1, `limit`, `cursor`), `dry_run`, `Idempotency-Key` and `If-Match`, request and answer bodies as JSON Schemas, the error codes and their statuses, the `RateLimit-*`, `X-GitQuarry-Token-Version`, `ETag` and `Idempotent-Replayed` headers, and per operation the permission it needs of the token (`security`, `x-gitquarry-scope`) and the permission on the repo (`x-gitquarry-permission`) |
 
 Both come from the table the server registers its routes from, so neither
 lists a route that doesn't answer or misses one that does. The document is
@@ -1250,6 +1250,21 @@ when `gitquarry-artifacts` does.
 | `artifacts_unreachable` | 502 | `/_packages/*` or `/_api/v1/packages` couldn't reach `gitquarry-artifacts`, or it failed. |
 | `artifacts_unavailable` | 503 | `/_packages/*` or `/_api/v1/packages` on an instance without `[artifacts]`. |
 | `tracker_unavailable` | 503 | A tracker endpoint on an instance without `[tracker]`, or `gitquarry-tracker` didn't answer core. |
+
+### Token version
+
+A response to a request with a valid token, success or error, carries
+`X-GitQuarry-Token-Version`: an opaque value that changes when what the token
+may do does (its permissions, repos, places and paths, or whether its owner is
+an instance admin). It is the version of the token that request was authorised
+with, so a client that checked what the token holds, with
+[`whoami`](#what-a-token-may-do), knows from the same header on a later answer
+that nothing changed in between. Compare it only for equality: it is not ordered,
+and one token's says nothing about another's. It doesn't change with the
+owner's own permissions on a repo, nor with the token's label or expiry. A
+response without a valid token, every `401` included, carries none, and neither
+does an unknown route. The entries of a [batch](#batch-reads) leave it to the
+batch's own header.
 
 ### Rate limits, replays and paging
 

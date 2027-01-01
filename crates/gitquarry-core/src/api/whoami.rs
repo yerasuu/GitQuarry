@@ -92,7 +92,8 @@ async fn may_name(ctx: &AppContext, principal: &ApiPrincipal, config: &RepoConfi
 
 /// `GET /_api/v1/whoami`: the token's owner, the token with the places it
 /// names, and one page of the repos it names one by one with what it may do on
-/// each right now. The token is read past every cache: `gq mcp` takes the
+/// each right now. The token is read past every cache: `gq mcp` approves the
+/// answer's `X-GitQuarry-Token-Version` by what it says the token holds, and takes the
 /// answer for what the token was at any earlier request, which another instance
 /// may have served, and drops what that one answered if it has been given more.
 pub(super) async fn handler(

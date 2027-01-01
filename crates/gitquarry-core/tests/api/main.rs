@@ -34,6 +34,7 @@ mod api_token_grants;
 mod api_token_lifetime;
 mod api_token_matrix;
 mod api_token_places;
+mod api_token_version;
 mod api_token_widening;
 mod api_tokens;
 mod api_tracker_auth;

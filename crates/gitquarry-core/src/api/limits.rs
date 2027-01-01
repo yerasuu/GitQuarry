@@ -33,6 +33,7 @@
 //! [`MAX_SEARCH_REPOS`] and answers a cursor for the rest.
 
 use super::error::{ApiError, ErrorCode};
+use super::token_version::{self, VersionSlot};
 use crate::app::AppContext;
 use crate::auth::domain::pat;
 use crate::auth::token_permissions::Risk;
@@ -467,7 +468,8 @@ impl TokenQuota {
 }
 
 /// Caps every `/_api/v1` response body at `[api] max_response_bytes`, and
-/// puts the `RateLimit-*` fields on every response for an accepted token.
+/// puts the `RateLimit-*` fields and `X-GitQuarry-Token-Version` on every
+/// response for an accepted token.
 /// A response without one (missing or refused credentials, an unknown
 /// route) carries none, so a caller learns nothing about any token's
 /// budget; only a `429` from the failed-credential limit adds `Retry-After`.
@@ -479,12 +481,21 @@ pub(crate) async fn middleware(State(ctx): State<Arc<AppContext>>, mut request: 
     let client = client(&ctx, request.headers(), request.extensions());
     let slot = TokenQuota::default();
     request.extensions_mut().insert(slot.clone());
+    let version = VersionSlot::default();
+    request.extensions_mut().insert(version.clone());
     let response = next.run(request).await;
     let mut response = if response.extensions().get::<Streamed>().is_some() {
         response
     } else {
         capped(response, ctx.api_limits.max_response_bytes).await
     };
+    // A 401 may follow a first authentication, as a token revoked while its
+    // request's body was arriving does: by then there is no valid token.
+    if response.status() != StatusCode::UNAUTHORIZED
+        && let Some(version) = version.get()
+    {
+        response.headers_mut().insert(token_version::HEADER, version);
+    }
     let refused = response.status() == StatusCode::TOO_MANY_REQUESTS;
     match slot.0.get() {
         Some(quota) => quota.write_headers(response.headers_mut(), refused),
