@@ -6,6 +6,7 @@ mod config_check;
 mod graceful_shutdown;
 mod healthcheck;
 mod instance_lock;
+mod leak_inventory;
 mod loopback_calls;
 mod pre_receive_hook;
 mod serve_setup;
