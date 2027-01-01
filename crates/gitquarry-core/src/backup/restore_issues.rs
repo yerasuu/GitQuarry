@@ -20,12 +20,13 @@
 //! Records are patched as the map they are stored as, so that a field this crate
 //! knows nothing of survives.
 
+use crate::backup::floored;
 use crate::backup::never_back::Sealed;
 use crate::backup::pager::KeyPages;
 use crate::backup::replica::DEFAULT_CONCURRENCY;
 use crate::backup::restore_repo::overwrite;
 use crate::crypto::{Cipher, CompressionStrategy};
-use crate::migrations::{self, CONFIDENTIAL_READER_FLOOR};
+use crate::migrations::{self, CONFIDENTIAL_READER_FLOOR, ISSUE_READER_FLOOR};
 use crate::storage::entities::{RepoConfig, WorkflowState};
 use crate::storage::uid::Uid;
 use crate::storage::{Backend, Cas, REPOS_PREFIX, get_json, put_json};
@@ -431,28 +432,29 @@ impl IssueRestore<'_> {
             let was_public = held.as_ref().is_some_and(|held| !held.known.confidential);
             let published = hidden.is_some() && was_public;
             let confidential = hidden.is_some() || held.as_ref().is_some_and(|held| held.known.confidential);
+            let restored = hidden.as_ref().unwrap_or(&plain);
+            let needs_floor = confidential || floored::issue_needs(restored).is_some();
             let resealed = self
                 .live
                 .cipher
-                .seal(&live_key, hidden.as_ref().unwrap_or(&plain), CompressionStrategy::None)
+                .seal(&live_key, restored, CompressionStrategy::None)
                 .context("re-encrypting the issue")?;
             let settled = Settled {
                 written: Some(resealed.len() as u64),
                 outcome,
             };
             if !self.dry_run {
-                if confidential {
+                if needs_floor {
+                    // The backup may have taken its floor before the issue that raised it.
                     // Once for all of them, as raising it at the same time from
                     // each would have them fail each other's writes.
                     floor
                         .get_or_try_init(|| {
-                            migrations::raise_reader_floor(
-                                self.live.backend,
-                                self.live.cipher,
-                                CONFIDENTIAL_READER_FLOOR,
-                            )
+                            migrations::raise_reader_floor(self.live.backend, self.live.cipher, ISSUE_READER_FLOOR)
                         })
                         .await?;
+                }
+                if confidential {
                     self.announce(number).await?;
                 }
                 let written = self.live.backend.put_cas(&live_key, resealed, etag.as_deref()).await;

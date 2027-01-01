@@ -54,11 +54,7 @@ impl Floored {
             Floored::Token => access::is_sealed_in_new_form(cipher, key, sealed)?.then_some(TOKEN_READER_FLOOR),
             Floored::Issue => {
                 let plain = cipher.open(key, sealed).context("decrypting the issue")?;
-                let issue = rmp_serde::from_slice::<Issue>(&plain).ok();
-                issue.and_then(|issue| {
-                    let marked = issue.confidential.then_some(CONFIDENTIAL_READER_FLOOR);
-                    marked.max(issue.time_estimate.map(|_minutes| TIME_READER_FLOOR))
-                })
+                issue_needs(&plain)
             }
             Floored::Question => {
                 cipher.open(key, sealed).context("decrypting the question")?;
@@ -70,6 +66,13 @@ impl Floored {
             }
         })
     }
+}
+
+/// As [`Floored::needs`], for the decrypted issue `plain`.
+pub(super) fn issue_needs(plain: &[u8]) -> Option<u32> {
+    let issue = rmp_serde::from_slice::<Issue>(plain).ok()?;
+    let marked = issue.confidential.then_some(CONFIDENTIAL_READER_FLOOR);
+    marked.max(issue.time_estimate.map(|_minutes| TIME_READER_FLOOR))
 }
 
 /// Not so for the comments and events of an issue, which are kept below it.
