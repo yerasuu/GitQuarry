@@ -136,7 +136,8 @@ fn plain(value: Value, versions: bool) -> Value {
             .into_iter()
             .filter(|(name, _)| name != "id" && (versions || name != "version"))
             .map(|(name, value)| {
-                let moved = matches!(name.as_str(), "updated_at" | "created_at") && value != STAMP;
+                let dated = matches!(name.as_str(), "updated_at" | "created_at" | "closed_at");
+                let moved = dated && !value.is_null() && value != STAMP;
                 let value = if moved { json!("now") } else { plain(value, versions) };
                 (name, value)
             })
