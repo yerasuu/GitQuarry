@@ -42,6 +42,8 @@ pub use review::{
 pub use state::{StateChange, StatusFilter, matches_query, may_manage, may_merge};
 
 use crate::app::{AppContext, ResolvedRepo};
+use crate::auth::access;
+use crate::auth::entities::User;
 use crate::git;
 use crate::storage::Cas;
 use crate::storage::merge_requests::{self, CommentAnchor, MergeRequestMeta, MrComment, MrStatus};
@@ -55,6 +57,17 @@ use gitquarry_wire::without_contents;
 use rejection::reject;
 use std::collections::BTreeSet;
 use tracing::warn;
+
+/// The account that `username` names now. `None` too for a name that is no
+/// username, as an imported author's, which must not reach a storage key. Past the
+/// cache: another process may have just deleted the account and made it again.
+async fn account_named(ctx: &AppContext, username: &str) -> Result<Option<User>> {
+    if access::validate_username(username).is_err() {
+        return Ok(None);
+    }
+    let (user, _etag) = access::get_user(ctx.latest_backend().as_ref(), &ctx.cipher, username).await?;
+    Ok(user)
+}
 
 async fn branch_exists(remote: &Remote, branch: &str) -> Result<bool> {
     let name = format!("refs/heads/{branch}");
@@ -221,6 +234,7 @@ pub async fn preview_create(
         target_branch: new.target_branch.to_string(),
         status: MrStatus::Open,
         author: new.author.to_string(),
+        author_uid: account_named(ctx, new.author).await?.map(|user| user.uid),
         created_at: stamp.clone(),
         updated_at: stamp,
         merged_at: None,
@@ -243,13 +257,15 @@ pub async fn create(
     new: NewMergeRequest<'_>,
     locale: gitquarry_i18n::Locale,
 ) -> Result<MergeRequestMeta> {
-    let mr = import(ctx, target, new, locale).await?;
+    let mr = store(ctx, target, preview_create(ctx, target, &new, locale).await?).await?;
     tracker_push::referenced(ctx, target, mr.number, tracker_push::mentioned_issues(&mr), &mr.author);
     Ok(mr)
 }
 
 /// [`create`] for a merge request copied from another forge: the `#N` in its
-/// text are that forge's numbers, so no issue here is told of them.
+/// text are that forge's numbers, so no issue here is told of them. Its
+/// author has no account here, so none is recorded: what keeps one from passing for
+/// them is that the name given isn't a valid username (`host/login`).
 pub async fn import(
     ctx: &AppContext,
     target: &ResolvedRepo,
@@ -257,6 +273,12 @@ pub async fn import(
     locale: gitquarry_i18n::Locale,
 ) -> Result<MergeRequestMeta> {
     let mut mr = preview_create(ctx, target, &new, locale).await?;
+    mr.author_uid = None;
+    store(ctx, target, mr).await
+}
+
+/// Mints the number of `mr` and writes it.
+async fn store(ctx: &AppContext, target: &ResolvedRepo, mut mr: MergeRequestMeta) -> Result<MergeRequestMeta> {
     let backend = ctx.backend();
     merge_requests::create_merge_request(backend.as_ref(), &ctx.cipher, &target.uid, &mut mr).await?;
     crate::events::emit(
@@ -627,6 +649,7 @@ async fn add_comment_anchored(
     }
     let comment = MrComment {
         author: author.to_string(),
+        author_uid: account_named(ctx, author).await?.map(|user| user.uid),
         body: body.to_string(),
         created_at: now_stamp(),
         anchor,
@@ -689,7 +712,7 @@ pub async fn edit_comment(
     target: &ResolvedRepo,
     number: u64,
     comment_id: &str,
-    actor: &str,
+    actor: &User,
     body: &str,
     locale: gitquarry_i18n::Locale,
 ) -> Result<Cas> {
@@ -700,7 +723,7 @@ pub async fn edit_comment(
     let Some(mut comment) = comment else {
         bail!("comment {comment_id} not found on MR !{number}");
     };
-    if comment.author != actor {
+    if !comment.signature().is_of(&actor.account()) {
         bail!("{}", gitquarry_i18n::shared::merge_request::not_comment_author(locale));
     }
     comment.body = body.to_string();
@@ -724,7 +747,7 @@ pub async fn delete_comment(
     target: &ResolvedRepo,
     number: u64,
     comment_id: &str,
-    actor: &str,
+    actor: &User,
     is_moderator: bool,
     locale: gitquarry_i18n::Locale,
 ) -> Result<()> {
@@ -735,7 +758,7 @@ pub async fn delete_comment(
     let Some(comment) = comment else {
         bail!("comment {comment_id} not found on MR !{number}");
     };
-    if comment.author != actor && !is_moderator {
+    if !is_moderator && !comment.signature().is_of(&actor.account()) {
         bail!("{}", gitquarry_i18n::shared::merge_request::not_comment_author(locale));
     }
     merge_requests::delete_mr_comment(backend.as_ref(), &ctx.cipher, &target.uid, number, comment_id)

@@ -2,7 +2,7 @@
 //! and tracker both let an author do what others can't, and a name alone doesn't
 //! say who that is, as it can be taken again once its account is deleted.
 
-use crate::Uid;
+use crate::{MergeRequestMeta, MrComment, Uid};
 
 /// The account asking for what only an author may do.
 #[derive(Debug, Clone, Copy)]
@@ -59,5 +59,25 @@ impl Signature<'_> {
     /// Whether `account` may do what only the author may.
     pub fn is_of(&self, account: &Account<'_>) -> bool {
         self.whose(account) == Whose::Theirs
+    }
+}
+
+impl MergeRequestMeta {
+    pub fn signature(&self) -> Signature<'_> {
+        Signature {
+            username: &self.author,
+            uid: self.author_uid.as_ref(),
+            at: &self.created_at,
+        }
+    }
+}
+
+impl MrComment {
+    pub fn signature(&self) -> Signature<'_> {
+        Signature {
+            username: &self.author,
+            uid: self.author_uid.as_ref(),
+            at: &self.created_at,
+        }
     }
 }

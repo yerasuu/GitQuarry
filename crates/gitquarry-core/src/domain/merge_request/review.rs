@@ -1,5 +1,5 @@
 use super::rejection::{RejectionKind, reject};
-use super::{get, not_found, require_unarchived, source_head};
+use super::{account_named, get, not_found, require_unarchived, source_head};
 use crate::app::{AppContext, ResolvedRepo};
 use crate::auth::access;
 use crate::auth::entities::User;
@@ -10,6 +10,7 @@ use crate::storage::uid::Uid;
 use anyhow::Result;
 use gitquarry_i18n::shared::merge_request as msg;
 use gitquarry_wire::PartialListing;
+use gitquarry_wire::authorship::Whose;
 use gitquarry_wire::time::now_stamp;
 use std::collections::HashMap;
 
@@ -65,7 +66,13 @@ pub async fn preview_review(
     let mr = get(ctx, target, number)
         .await?
         .ok_or_else(|| not_found(number, locale))?;
-    if mr.author == new.author && new.verdict != ReviewVerdict::Commented {
+    let author = account_named(ctx, new.author).await?;
+    // Refused also when it can't be told, or an author could approve their own.
+    let own = match &author {
+        Some(user) => mr.signature().whose(&user.account()) != Whose::Others,
+        None => mr.author == new.author,
+    };
+    if own && new.verdict != ReviewVerdict::Commented {
         return Err(reject(
             RejectionKind::NotAllowed,
             msg::cannot_review_own_merge_request(locale),
@@ -75,7 +82,6 @@ pub async fn preview_review(
     if head_sha.as_deref() != new.seen_head {
         return Err(reject(RejectionKind::StaleHead, msg::review_of_outdated_head(locale)));
     }
-    let (author, _etag) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, new.author).await?;
     Ok(MrReview {
         author: new.author.to_string(),
         verdict: new.verdict,

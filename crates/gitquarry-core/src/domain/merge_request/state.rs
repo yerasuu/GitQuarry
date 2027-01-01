@@ -1,15 +1,15 @@
 use super::rejection::{RejectionKind, reject};
-use crate::auth::entities::Permission;
+use crate::auth::entities::{Permission, User};
 use crate::storage::merge_requests::{MergeRequestMeta, MrStatus};
 use anyhow::Result;
 use gitquarry_wire::time::now_stamp;
 
-/// Whether `actor` may edit, close, reopen or flip the draft state of a
-/// merge request `author` opened, holding `permission` on its repo: its
-/// author always may, anyone else needs `Developer`. Every transport gates
-/// those actions on this, so the web UI and the API can't drift apart.
-pub fn may_manage(author: &str, actor: &str, permission: Option<Permission>) -> bool {
-    actor == author || may_merge(permission)
+/// Whether `actor` may edit, close, reopen or flip the draft state of `mr`,
+/// holding `permission` on its repo: its author always may, anyone else needs
+/// `Developer`. Every transport gates those actions on this, so the web UI and
+/// the API can't drift apart.
+pub fn may_manage(mr: &MergeRequestMeta, actor: &User, permission: Option<Permission>) -> bool {
+    mr.signature().is_of(&actor.account()) || may_merge(permission)
 }
 
 /// Whether `permission` on the repo is enough to merge, or to act on many

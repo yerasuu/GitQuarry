@@ -11,6 +11,7 @@
 use crate::webui::PreEscaped;
 use crate::webui::{csrf_field, repo_link, url_encode};
 use axum::http::HeaderMap;
+use gitquarry_core::auth::entities::User;
 use gitquarry_core::storage::merge_requests::{CommentAnchor, DiffSide, MrComment};
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::merges as t;
@@ -174,12 +175,12 @@ fn comment_row(
     repo_name: &str,
     repo_uid: &gitquarry_core::storage::uid::Uid,
     number: u64,
-    viewer: Option<&str>,
+    viewer: Option<&User>,
     can_moderate: bool,
     headers: &HeaderMap,
     locale: Locale,
 ) -> Html {
-    let is_author = viewer == Some(comment.author.as_str());
+    let is_author = viewer.is_some_and(|viewer| comment.signature().is_of(&viewer.account()));
     html! {
         tr class="diff-comment" {
             td colspan="3" {
@@ -250,7 +251,7 @@ pub(super) struct View<'a> {
     /// edit controls to its author, and (together with [`Self::can_moderate`])
     /// its delete control (see
     /// `super::super::components::comment_edit_delete_controls`).
-    pub(super) viewer: Option<&'a str>,
+    pub(super) viewer: Option<&'a User>,
     /// Whether the viewer is `Developer`+ on this repo — lets them delete
     /// (never edit) someone else's comment, same override
     /// `domain::merge_request::delete_comment`'s `is_moderator` param grants.

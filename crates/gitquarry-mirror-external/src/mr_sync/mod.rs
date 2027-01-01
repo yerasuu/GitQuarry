@@ -566,6 +566,7 @@ async fn sync_one_linked_mr(writes: MirrorWrites<'_>, forge: &dyn ForgeApi, loca
         // comments, which carry no diff position of their own.
         let comment = MrComment {
             author: imported_author(mirror, &rc.author),
+            author_uid: None,
             body: rc.body.clone(),
             created_at: rc.created_at.clone(),
             origin: Some(mirror.id.clone()),

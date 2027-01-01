@@ -2994,6 +2994,8 @@ async fn edit_comment_updates_the_body_but_rejects_a_non_author() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
     let target = test_target(&ctx).await;
+    let alice = gitquarry_test_support::account(&ctx, "alice", None).await;
+    let bob = gitquarry_test_support::account(&ctx, "bob", None).await;
     put_branch(&target, "main", &"a".repeat(40)).await;
     put_branch(&target, "feature", &"b".repeat(40)).await;
     let mr = create_test_mr(&ctx, &target).await;
@@ -3008,7 +3010,7 @@ async fn edit_comment_updates_the_body_but_rejects_a_non_author() {
             &target,
             mr.number,
             comment_id,
-            "bob",
+            &bob,
             "hijacked",
             gitquarry_i18n::Locale::En,
         )
@@ -3022,7 +3024,7 @@ async fn edit_comment_updates_the_body_but_rejects_a_non_author() {
             &target,
             mr.number,
             comment_id,
-            "alice",
+            &alice,
             "edited",
             gitquarry_i18n::Locale::En,
         )
@@ -3034,7 +3036,7 @@ async fn edit_comment_updates_the_body_but_rejects_a_non_author() {
     assert_eq!(comments[0].1.body, "edited");
 
     let locale = gitquarry_i18n::Locale::En;
-    let missing = edit_comment(&ctx, &target, mr.number, "gone", "alice", "x", locale)
+    let missing = edit_comment(&ctx, &target, mr.number, "gone", &alice, "x", locale)
         .await
         .unwrap_err();
     assert_eq!(
@@ -3048,6 +3050,8 @@ async fn delete_comment_removes_it_but_rejects_a_non_author() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
     let target = test_target(&ctx).await;
+    let alice = gitquarry_test_support::account(&ctx, "alice", None).await;
+    let bob = gitquarry_test_support::account(&ctx, "bob", None).await;
     put_branch(&target, "main", &"a".repeat(40)).await;
     put_branch(&target, "feature", &"b".repeat(40)).await;
     let mr = create_test_mr(&ctx, &target).await;
@@ -3062,7 +3066,7 @@ async fn delete_comment_removes_it_but_rejects_a_non_author() {
             &target,
             mr.number,
             comment_id,
-            "bob",
+            &bob,
             false,
             gitquarry_i18n::Locale::En,
         )
@@ -3075,7 +3079,7 @@ async fn delete_comment_removes_it_but_rejects_a_non_author() {
         &target,
         mr.number,
         comment_id,
-        "alice",
+        &alice,
         false,
         gitquarry_i18n::Locale::En,
     )
@@ -3089,6 +3093,7 @@ async fn delete_comment_allows_a_moderator_to_remove_someone_elses() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
     let target = test_target(&ctx).await;
+    let bob = gitquarry_test_support::account(&ctx, "bob", None).await;
     put_branch(&target, "main", &"a".repeat(40)).await;
     put_branch(&target, "feature", &"b".repeat(40)).await;
     let mr = create_test_mr(&ctx, &target).await;
@@ -3103,7 +3108,7 @@ async fn delete_comment_allows_a_moderator_to_remove_someone_elses() {
         &target,
         mr.number,
         comment_id,
-        "bob",
+        &bob,
         true,
         gitquarry_i18n::Locale::En,
     )
@@ -3564,6 +3569,7 @@ async fn a_comment_the_bucket_keeps_is_not_reported_deleted() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = gitquarry_test_support::undeletable::refusing_deletes(ctx(dir.path()), "repos/");
     let target = test_target(&ctx).await;
+    let alice = gitquarry_test_support::account(&ctx, "alice", None).await;
     put_branch(&target, "main", &"a".repeat(40)).await;
     put_branch(&target, "feature", &"b".repeat(40)).await;
     let mr = create_test_mr(&ctx, &target).await;
@@ -3577,7 +3583,7 @@ async fn a_comment_the_bucket_keeps_is_not_reported_deleted() {
         &target,
         mr.number,
         comment_id,
-        "alice",
+        &alice,
         false,
         gitquarry_i18n::Locale::En,
     )
@@ -3585,4 +3591,37 @@ async fn a_comment_the_bucket_keeps_is_not_reported_deleted() {
 
     assert!(deleted.is_err());
     assert_eq!(list_comments(&ctx, &target, mr.number).await.unwrap().len(), 1);
+}
+
+/// An account that may be the author's can't approve, and one that provably isn't
+/// can, and is then asked to like anybody else.
+#[tokio::test]
+async fn only_an_account_that_is_provably_not_the_author_s_approves() {
+    for (created_at, may) in [
+        (Some("2020-01-01T00:00:00Z"), false),
+        (None, false),
+        (Some("2999-01-01T00:00:00Z"), true),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ctx(dir.path());
+        let target = test_target(&ctx).await;
+        reviewer(&ctx, &target, "dave").await;
+        open_mr_requiring_dave(&ctx, &target).await;
+        reviewer(&ctx, &target, "alice").await;
+        gitquarry_test_support::created_on(&ctx, "alice", created_at).await;
+        let _ = repo::set_required_reviewers(&ctx, &target, "alice", Locale::En)
+            .await
+            .unwrap();
+        review_current_head(&ctx, &target, 1, "dave", ReviewVerdict::Approved, "")
+            .await
+            .unwrap();
+        if may {
+            let refusal = merge_refusal(&ctx, &target).await;
+            assert!(refusal.contains("missing approval from: alice"), "{refusal}");
+        }
+        let approved = review_current_head(&ctx, &target, 1, "alice", ReviewVerdict::Approved, "").await;
+        assert_eq!(approved.is_ok(), may, "{created_at:?}");
+        let merged = merge(&ctx, &target, 1, "bob", MergeStrategy::Merge, Locale::En).await;
+        assert!(matches!(merged.unwrap(), MergeOutcome::Merged(_)), "{created_at:?}");
+    }
 }

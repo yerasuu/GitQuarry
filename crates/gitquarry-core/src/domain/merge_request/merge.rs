@@ -1,7 +1,10 @@
 use super::diff::fetch_source_ref;
 use super::rejection::{RejectionKind, reject, reject_naming};
 use super::review::{CountedReviews, ReviewSummary, counted_reviews, list_reviews};
-use super::{archived, branch_exists, event_head, not_found, refresh, require_unarchived, source_fork, tracker_push};
+use super::{
+    account_named, archived, branch_exists, event_head, not_found, refresh, require_unarchived, source_fork,
+    tracker_push,
+};
 use crate::app::{AppContext, ResolvedRepo};
 use crate::auth::access;
 use crate::git;
@@ -11,6 +14,7 @@ use crate::storage::merge_requests::{self, MergeRequestMeta, MergeStrategy, MrSt
 use crate::storage::remote::{Manifest, Remote};
 use anyhow::{Context, Result, bail};
 use gitquarry_i18n::shared::merge_request as msg;
+use gitquarry_wire::authorship::Whose;
 use gitquarry_wire::time::{now_stamp, unix_secs};
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -264,11 +268,13 @@ struct RequiredReviewers {
 /// `RepoConfig::required_reviewers` plus whoever `CODEOWNERS` names for a
 /// path it touches. The MR's own author is left out even if named:
 /// self-approval is already blocked elsewhere ([`super::add_review`]), so requiring
-/// it would make such an MR permanently unmergeable. `CODEOWNERS` is read
-/// from the *target* branch's tree at `target_sha` (the state this MR would
-/// land against), same "target's rules apply" convention GitHub's own feature
-/// uses; [`codeowners_rules`] says which files it refuses.
+/// it would make such an MR permanently unmergeable. When that name is provably
+/// another account's by now it isn't left out, as that one can approve.
+/// `CODEOWNERS` is read from the *target* branch's tree at `target_sha` (the
+/// state this MR would land against), same "target's rules apply" convention
+/// GitHub's own feature uses; [`codeowners_rules`] says which files it refuses.
 async fn required_reviewers(
+    ctx: &AppContext,
     repo_config: &RepoConfig,
     git_dir: &Path,
     mr: &MergeRequestMeta,
@@ -287,11 +293,16 @@ async fn required_reviewers(
         codeowners = tokio::task::spawn_blocking(move || git::codeowners::owners_for_paths(&rules, &paths))
             .await
             .context("matching CODEOWNERS against the changed paths")?;
-        codeowners.remove(&mr.author);
         names.extend(codeowners.iter().cloned());
     }
 
-    names.remove(&mr.author);
+    if names.contains(&mr.author) {
+        let named = account_named(ctx, &mr.author).await?;
+        if named.is_none_or(|user| mr.signature().whose(&user.account()) != Whose::Others) {
+            names.remove(&mr.author);
+            codeowners.remove(&mr.author);
+        }
+    }
     Ok(RequiredReviewers { names, codeowners })
 }
 
@@ -442,7 +453,7 @@ async fn ready(
     let RequiredReviewers {
         names: required,
         codeowners,
-    } = required_reviewers(&repo_config, git_dir, &mr, &target_sha, &head_sha, locale).await?;
+    } = required_reviewers(ctx, &repo_config, git_dir, &mr, &target_sha, &head_sha, locale).await?;
     let MissingReviewers {
         names: missing,
         mut approved_without_grant,

@@ -100,6 +100,12 @@ pub struct MergeRequestMeta {
     /// PRs created before this field existed.
     #[serde(default)]
     pub milestone: Option<u64>,
+    /// The account behind `author`, whose name another can take once it is
+    /// deleted. `None` for one stored before this field existed, for an author on
+    /// another forge, and in whatever a peer is sent. See
+    /// [`crate::authorship::Signature`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_uid: Option<Uid>,
 }
 
 /// Which side of a diff a [`CommentAnchor`]'s line number counts on: a
@@ -156,6 +162,9 @@ pub struct MrComment {
     /// not send this) reads back as a plain thread comment.
     #[serde(default)]
     pub anchor: Option<CommentAnchor>,
+    /// As [`MergeRequestMeta::author_uid`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_uid: Option<Uid>,
 }
 
 /// A reviewer's verdict on an MR. `Comment` is the neutral one — a review

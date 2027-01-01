@@ -357,8 +357,7 @@ pub(super) async fn view_resource(
 
     let can_write = super::allows(ctx, principal, Area::MergeRequests, &target.uid, Permission::Developer).await?;
     let archived = gate.target.config.archived;
-    let can_manage =
-        !archived && can_write && mrs::may_manage(&mr.author, &principal.user().username, Some(gate.permission));
+    let can_manage = !archived && can_write && mrs::may_manage(&mr, principal.user(), Some(gate.permission));
     let can_merge = !archived && gate.can_merge(ctx, principal).await?;
     let (id, stamps) = gate.identity(&mr);
     let reviews_total = reviews.len();
