@@ -130,6 +130,13 @@ impl Subtasks<'_> {
             html! {
                 (self.choices.select_under(self.issue.kind.as_deref(), locale))
                 input type="text" name="title" size="40" value=[kept("title")] required aria-label=(t::subtask_title_label(locale)) placeholder=(t::subtask_title_label(locale));
+                @if self.issue.confidential {
+                    input type="hidden" name="confidential_offered" value="1";
+                    label class="issue-check" title=(t::confidential_new_hint(locale)) {
+                        input type="checkbox" name="confidential" value="1" checked;
+                        " " (t::confidential_badge(locale))
+                    }
+                }
                 button type="submit" { (t::subtask_create_button(locale)) }
                 a id="subtask-all-fields" href=(format!("/{}?view=new_issue&parent={}", url_encode(self.repo_name), self.issue.number)) {
                     (t::create_with_all_fields_link(locale))

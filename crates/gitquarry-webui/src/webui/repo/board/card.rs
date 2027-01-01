@@ -3,7 +3,7 @@
 use super::state_name;
 use crate::webui::PreEscaped;
 use crate::webui::repo::components::label_pill;
-use crate::webui::repo::issues::{FieldChoices, IssueField};
+use crate::webui::repo::issues::{FieldChoices, IssueField, confidential_badge};
 use crate::webui::{identicon, repo_link};
 use gitquarry_core::storage::entities::RepoConfig;
 use gitquarry_core::storage::merge_requests::MergeRequestMeta;
@@ -150,6 +150,7 @@ impl BoardPage<'_> {
             key: Some(("●", t::card_kind_issue(locale), format!("#{number}"))),
             labels: &issue.labels,
             badges: html! {
+                (confidential_badge(issue, locale))
                 @if let Some(kind) = &issue.kind {
                     (FieldChoices::new(self.config).badge(IssueField::Kind, kind, locale))
                 }

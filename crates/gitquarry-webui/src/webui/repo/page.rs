@@ -455,13 +455,14 @@ async fn render_tracker_view_inner(view: &str, a: RepoViewArgs<'_>) -> Result<St
             let param = |name: &str| a.params.get(name).map(String::as_str).filter(|v| !v.is_empty());
             let parent = param("parent").and_then(|raw| raw.parse::<u64>().ok());
             let mut kind = param("kind").map(str::to_string);
-            if kind.is_none()
-                && let (Some(number), Some(tracker)) = (parent, &a.ctx.tracker)
+            let mut confidential_parent = None;
+            if let (Some(number), Some(tracker)) = (parent, &a.ctx.tracker)
                 // Only picks what the form starts on: the parent is checked when
                 // it is filed.
                 && let Ok(Some(parent)) = crate::webui::tracker_client::get_issue(tracker, &a.resolved.uid, &viewer, number).await
             {
-                kind = default_kind_under(&config, parent.kind.as_deref());
+                kind = kind.or_else(|| default_kind_under(&config, parent.kind.as_deref()));
+                confidential_parent = parent.confidential.then_some(number);
             }
             let parent = parent.map(|n| n.to_string()).unwrap_or_default();
             let column = match param("column") {
@@ -480,6 +481,8 @@ async fn render_tracker_view_inner(view: &str, a: RepoViewArgs<'_>) -> Result<St
                     parent: &parent,
                     milestone: param("milestone").and_then(|raw| raw.parse().ok()),
                     column: column.as_ref().map(|(index, name)| (*index, name.as_str())),
+                    confidential: confidential_parent.is_some() || param("confidential") == Some("1"),
+                    confidential_parent,
                     ..NewIssueDraft::default()
                 },
                 config: &config,

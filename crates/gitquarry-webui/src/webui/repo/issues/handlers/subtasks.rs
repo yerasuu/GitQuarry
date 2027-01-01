@@ -2,6 +2,7 @@
 //! whose page the form is on. The parent lives in the child, so the child is
 //! the only issue either of them writes.
 
+use super::create::created_detail;
 use super::relations::parse_issue_number;
 use super::{refused, require_manage_permission, resolve_target, tracker_unavailable};
 use crate::webui::{
@@ -21,6 +22,10 @@ pub(crate) struct NewSubtaskForm {
     title: String,
     #[serde(default)]
     kind: String,
+    confidential: Option<String>,
+    /// Whether the form offered the box above, which it does under a
+    /// confidential parent.
+    confidential_offered: Option<String>,
     #[serde(default)]
     csrf: String,
 }
@@ -51,7 +56,7 @@ pub(crate) async fn handler_subtask_create_post(
     require_csrf(&headers, &form.csrf)?;
     let locale = effective_locale(&ctx, &headers).await;
     let (resolved, name) = resolve_target(&ctx, &headers, &form.repo, locale).await?;
-    require_manage_permission(&ctx, &me, &resolved, &name, form.number, locale).await?;
+    let parent = require_manage_permission(&ctx, &me, &resolved, &name, form.number, locale).await?;
     let Some(tracker) = &ctx.tracker else {
         return Err(tracker_unavailable(locale));
     };
@@ -65,9 +70,12 @@ pub(crate) async fn handler_subtask_create_post(
         title: form.title,
         body: String::new(),
         actor: me.username,
+        // The parent may have been marked since the form was opened.
+        confidential: form.confidential.is_some() || (parent.confidential && form.confidential_offered.is_none()),
         ..CreateIssueRequest::default()
     };
-    let issue = tracker_client::create_issue(tracker, &resolved.uid, &viewer, &request)
+    let send = || tracker_client::create_issue(tracker, &resolved.uid, &viewer, &request);
+    let issue = tracker_client::admitting_confidential(&ctx, send)
         .await
         .map_err(|e| refused(&headers, &page, e).keeping(&headers, &[("title", &request.title)]))?;
 
@@ -77,7 +85,7 @@ pub(crate) async fn handler_subtask_create_post(
         &request.actor,
         "issue.create",
         &format!("{name}#{}", issue.number),
-        Some(format!("parent #{}", form.number)),
+        created_detail(&request),
     )
     .await;
     Ok(Redirect::to(&format!("{page}#issue-subtasks")).into_response())

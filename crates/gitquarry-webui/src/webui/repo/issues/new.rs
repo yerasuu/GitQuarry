@@ -35,6 +35,10 @@ pub struct NewIssueDraft<'a> {
     /// The board column the task is filed into: its index and the name it had
     /// when the form was opened, which the submit is checked against.
     pub column: Option<(usize, &'a str)>,
+    pub confidential: bool,
+    /// The parent, if this form was ticked as confidential because it is. Sent
+    /// back, it tells a box that was unticked from one never ticked.
+    pub confidential_parent: Option<u64>,
 }
 
 /// Everything [`render_new_issue_form`] draws from.
@@ -113,6 +117,9 @@ pub fn render_new_issue_form(page: &NewIssuePage<'_>, headers: &HeaderMap, local
     if let Some((column, _)) = draft.column {
         carried.push_str(&format!("&column={column}"));
     }
+    if draft.confidential {
+        carried.push_str("&confidential=1");
+    }
     html! {
         form method="post" action="/_issues" class="issue-layout issue-new" {
             (PreEscaped(csrf_field(headers)))
@@ -120,6 +127,9 @@ pub fn render_new_issue_form(page: &NewIssuePage<'_>, headers: &HeaderMap, local
             @if let Some((column, name)) = draft.column {
                 input type="hidden" name="column" value=(column);
                 input type="hidden" name="column_name" value=(name);
+            }
+            @if let Some(parent) = draft.confidential_parent {
+                input type="hidden" name="confidential_parent" value=(parent);
             }
             header class="issue-head" {
                 h2 class="tracker-title" {
@@ -189,6 +199,7 @@ pub(super) fn common_fields(page: &NewIssuePage<'_>, choices: &FieldChoices<'_>,
     let assignees = format!("{scope}-assignees");
     let milestone = format!("{scope}-milestone");
     let estimate = format!("{scope}-estimate");
+    let confidential_hint = format!("{scope}-confidential-hint");
     html! {
         (choices.select(IssueField::Kind, scope, draft.kind, locale))
         (choices.select(IssueField::Priority, scope, draft.priority, locale))
@@ -231,6 +242,13 @@ pub(super) fn common_fields(page: &NewIssuePage<'_>, choices: &FieldChoices<'_>,
         div class="field" {
             label for=(estimate) { (t::estimate_label(locale)) }
             input type="number" id=(estimate) name="estimate" min="0" max="1000" value=(draft.estimate) placeholder=(t::estimate_placeholder(locale));
+        }
+        div class="field" {
+            label class="issue-check" {
+                input type="checkbox" name="confidential" value="1" checked[draft.confidential] aria-describedby=(confidential_hint);
+                " " (t::confidential_badge(locale))
+            }
+            span class="muted" id=(confidential_hint) { (t::confidential_new_hint(locale)) }
         }
     }
 }

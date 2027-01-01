@@ -263,6 +263,10 @@ fn tracker_routes(router: Router<Arc<AppContext>>, ctx: &Arc<AppContext>) -> Rou
             axum::routing::post(repo::issues::handler_reopen_post),
         )
         .route("/_issues/lock", axum::routing::post(repo::issues::handler_lock_post))
+        .route(
+            "/_issues/confidential",
+            axum::routing::post(repo::issues::handler_confidential_post),
+        )
         .route("/_issues/pin", axum::routing::post(repo::issues::handler_pin_post))
         .route("/_issues/bulk", axum::routing::post(repo::issues::handler_bulk_post))
         .route(

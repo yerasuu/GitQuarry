@@ -5,6 +5,7 @@
 //! only adds the label filter on top. On a narrow screen the fields after
 //! priority fold under a "details" checkbox (`style/issue-sidebar.css`).
 
+use super::detail::confidential;
 use super::fields::{FieldChoices, IssueField};
 use super::when;
 use crate::webui::PreEscaped;
@@ -33,6 +34,10 @@ pub(super) struct Sidebar<'a> {
     /// Number and display title of the milestone the issue is on.
     pub milestone: Option<&'a (u64, String)>,
     pub can_manage: bool,
+    /// Whether the reader may decide who sees the issue: mark it as
+    /// confidential, take the mark off, and choose who is assigned to it
+    /// meanwhile. Tracker refuses anyone else.
+    pub can_mark: bool,
     pub repo_name: &'a str,
     pub csrf_html: &'a str,
     pub locale: Locale,
@@ -48,7 +53,10 @@ impl Sidebar<'_> {
                     h3 class="sidebar-field-title" { (t::state_label(locale)) }
                     (self.state)
                 }
-                (self.section("sidebar-assignees", &t::assignees_label(locale), self.assignees_value(), self.text_picker("assignees", "assignees", &issue.assignees.join(", "), &t::assignees_picker_hint(locale))))
+                @if issue.confidential || self.can_mark {
+                    (self.section("sidebar-visibility", &t::visibility_label(locale), self.visibility_value(), None))
+                }
+                (self.section("sidebar-assignees", &t::assignees_label(locale), self.assignees_value(), self.assignees_picker()))
                 (self.section("sidebar-priority", &t::priority_label(locale), self.choice_value(IssueField::Priority, issue.priority.as_deref()), self.choice_picker(IssueField::Priority)))
                 input type="checkbox" id="issue-details-toggle" class="details-toggle-input";
                 label for="issue-details-toggle" class="details-toggle-btn" { (t::details_toggle(locale)) }
@@ -223,16 +231,36 @@ impl Sidebar<'_> {
         }
     }
 
-    fn text_picker(&self, field: &str, name: &str, value: &str, hint: &str) -> Option<Html> {
-        self.can_manage.then(|| {
+    fn assignees_picker(&self) -> Option<Html> {
+        let confidential = self.issue.confidential;
+        let hint = t::assignees_picker_hint(self.locale);
+        (self.can_manage && (self.can_mark || !confidential)).then(|| {
             self.form(
-                field,
+                "assignees",
                 html! {
-                    input type="text" name=(name) size="24" value=(value) aria-label=(hint) placeholder=(hint)
+                    input type="text" name="assignees" size="24" value=(self.issue.assignees.join(", ")) aria-label=(hint) placeholder=(hint)
                         data-suggest-users="/_users/suggest" data-suggest-list="" data-repo=(self.repo_name);
+                    @if confidential { p class="muted" { (t::confidential_assign_hint(self.locale)) } }
                 },
             )
         })
+    }
+
+    /// Who sees the issue, and the link to the page that asks before changing it.
+    fn visibility_value(&self) -> Html {
+        let (issue, locale) = (self.issue, self.locale);
+        let (hint, action) = if issue.confidential {
+            (t::confidential_hint(locale), t::make_public_button(locale))
+        } else {
+            (t::visibility_public_hint(locale), t::make_confidential_button(locale))
+        };
+        html! {
+            p { (hint) }
+            @if self.can_mark {
+                a class="btn secondary" id="issue-visibility-link"
+                    href=(confidential::link(self.repo_name, issue.number, !issue.confidential)) { (action) }
+            }
+        }
     }
 
     fn milestone_picker(&self) -> Option<Html> {
