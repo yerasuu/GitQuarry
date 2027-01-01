@@ -108,6 +108,11 @@ bucket; from then on it refuses to. The replica made by 0.8.0 is protected in
 the same way as above, also from a token stored while a backup is under way:
 that one is withheld and the backup reports it.
 
+A change of the time estimate leaves a new kind of event on the issue. It is only ever
+written after an estimate, so never below floor 5. A process of 0.8.0 that was already
+running reads it as a change it can't name, as it does any kind it doesn't know: its page
+says who changed the issue and when, and not what.
+
 From 0.9.0 on, issues, merge requests, their comments, required reviewers and LFS
 locks store the account behind each name. This raises no floor: 0.8.0 ignores it, and
 goes by the name alone as it always did. What 0.8.0 writes or rewrites loses it, and

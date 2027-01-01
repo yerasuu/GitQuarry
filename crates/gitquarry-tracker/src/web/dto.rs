@@ -115,6 +115,7 @@ pub(super) fn issue_event_dto(id: String, event: IssueEvent) -> IssueEventDto {
         IssueEventKind::PriorityChanged { from, to } => IssueEventKindDto::PriorityChanged { from, to },
         IssueEventKind::KindChanged { from, to } => IssueEventKindDto::KindChanged { from, to },
         IssueEventKind::EstimateChanged { from, to } => IssueEventKindDto::EstimateChanged { from, to },
+        IssueEventKind::TimeEstimateChanged { from, to } => IssueEventKindDto::TimeEstimateChanged { from, to },
         IssueEventKind::Closed { state } => IssueEventKindDto::Closed { state },
         IssueEventKind::ClosedByMergeRequest { number } => IssueEventKindDto::ClosedByMergeRequest { number },
         IssueEventKind::ReferencedByMergeRequest { number } => IssueEventKindDto::ReferencedByMergeRequest { number },

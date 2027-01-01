@@ -184,14 +184,14 @@ pub(super) fn tracker() -> Vec<(&'static str, Value)> {
                         "type": "string",
                         "enum": [
                             "renamed", "labeled", "unlabeled", "assigned", "unassigned", "milestone_changed",
-                            "priority_changed", "kind_changed", "estimate_changed", "closed",
+                            "priority_changed", "kind_changed", "estimate_changed", "time_estimate_changed", "closed",
                             "closed_by_merge_request", "referenced_by_merge_request", "reopened", "state_changed",
                             "parent_changed", "blocks_added", "blocks_removed", "blocked_by_added",
                             "blocked_by_removed", "related_added", "related_removed", "merge_request_linked",
                             "merge_request_unlinked", "locked", "unlocked",
                             "pinned", "unpinned", "made_confidential", "made_public", "unknown"
                         ],
-                        "description": "Of an `event`; `unknown` is one a newer tracker records, and `referenced_by_merge_request`, `merge_request_linked` and `merge_request_unlinked` are left out for a token that can't read the repo's merge requests, which gets `closed_by_merge_request` without its `number`. The fields of the type follow: `from`/`to`, `label`, `user`, `state`, `number`, `closes`, `issue`.",
+                        "description": "Of an `event`; `unknown` is one a newer tracker records, and `referenced_by_merge_request`, `merge_request_linked` and `merge_request_unlinked` are left out for a token that can't read the repo's merge requests, which gets `closed_by_merge_request` without its `number`. `time_estimate_changed`, in minutes, is only for developers of the repo and for whoever made the change. The fields of the type follow: `from`/`to`, `label`, `user`, `state`, `number`, `closes`, `issue`.",
                     },
                 },
                 "additionalProperties": true,

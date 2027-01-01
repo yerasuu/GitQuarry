@@ -52,6 +52,12 @@ pub enum IssueEventKind {
         from: Option<u32>,
         to: Option<u32>,
     },
+    /// In minutes. Says who works out the time of the issue and when, so it isn't for
+    /// everybody who sees the issue: `domain::issue::events` leaves it out.
+    TimeEstimateChanged {
+        from: Option<u32>,
+        to: Option<u32>,
+    },
     /// Moved by a user from an open state into the terminal `state`.
     Closed {
         state: String,
@@ -144,6 +150,7 @@ impl IssueEventKind {
             | Self::PriorityChanged { .. }
             | Self::KindChanged { .. }
             | Self::EstimateChanged { .. }
+            | Self::TimeEstimateChanged { .. }
             | Self::Closed { .. }
             | Self::ClosedByMergeRequest { .. }
             | Self::ReferencedByMergeRequest { .. }

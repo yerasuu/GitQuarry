@@ -92,6 +92,13 @@ fn optional_text(value: Option<&str>, locale: Locale) -> Html {
     }
 }
 
+fn optional_minutes(value: Option<u32>, locale: Locale) -> Html {
+    match value {
+        Some(minutes) => html! { (t::duration(minutes)) },
+        None => html! { (t::event_none_value(locale)) },
+    }
+}
+
 fn describe(kind: &IssueEventKindDto, repo_name: &str, locale: Locale) -> Html {
     use IssueEventKindDto as K;
     html! {
@@ -124,6 +131,10 @@ fn describe(kind: &IssueEventKindDto, repo_name: &str, locale: Locale) -> Html {
                     html! { @if let Some(n) = from { (n) } @else { (t::event_none_value(locale)) } },
                     html! { @if let Some(n) = to { (n) } @else { (t::event_none_value(locale)) } },
                 ))
+            }
+            K::TimeEstimateChanged { from, to } => {
+                (t::event_time_estimate_changed(locale)) " "
+                (change(optional_minutes(*from, locale), optional_minutes(*to, locale)))
             }
             K::Closed { state } => { (t::event_closed(locale)) " " code { (state) } }
             K::ClosedByMergeRequest { number } => {

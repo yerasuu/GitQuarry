@@ -17,7 +17,7 @@ use axum::http::HeaderMap;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::issues as t;
-use gitquarry_wire::tracker::{MilestoneStatus, QuestionsQuery};
+use gitquarry_wire::tracker::{MilestoneStatus, QuestionsQuery, TimeQuery};
 use gitquarry_wire::without_contents;
 use maud::html;
 use std::collections::HashMap;
@@ -107,9 +107,14 @@ pub async fn render_issue_detail(
         .await
         .map_err(tracker_client::app_error)?
         .ok_or_else(missing)?;
+    // Not `can_moderate_comments`, which an archived repo turns off for everybody.
+    let reader = TimeQuery {
+        uid: seen_by.uid().cloned(),
+        is_moderator: seen_by.sees_confidential(),
+    };
     // History is secondary to the page: a tracker that cannot answer it
     // must not take the comments down with it.
-    let events = match tracker_client::list_issue_events(tracker, &target.uid, &seen_by, number).await {
+    let events = match tracker_client::list_issue_events(tracker, &target.uid, &seen_by, number, &reader).await {
         Ok(events) => events,
         Err(err) => {
             tracing::warn!(target: "gitquarry_webui::webui::repo::issues", repo = %repo_name, issue = number,

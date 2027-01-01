@@ -1,6 +1,8 @@
 //! Issue event thread handler.
 
 use super::dto::issue_event_dto;
+use super::issue_time::reader_from;
+use super::questions::scope;
 use super::*;
 
 pub(super) async fn handler_issue_events(
@@ -8,15 +10,11 @@ pub(super) async fn handler_issue_events(
     Path(number): Path<u64>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
-    let target = match target_from(&params) {
-        Ok(t) => t,
+    let ((target, viewer), reader) = match scope(&params).and_then(|scope| Ok((scope, reader_from(&params)?))) {
+        Ok(parsed) => parsed,
         Err(resp) => return *resp,
     };
-    let viewer = match viewer_from(&params) {
-        Ok(viewer) => viewer,
-        Err(resp) => return *resp,
-    };
-    match issue::events::list(&state, &target, &viewer, number).await {
+    match issue::events::list_read_by(&state, &target, &viewer, number, &reader).await {
         Ok(Some(listed)) => Json(IssueEventsDto {
             events: listed
                 .events

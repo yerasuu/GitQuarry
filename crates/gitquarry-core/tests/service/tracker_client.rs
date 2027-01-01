@@ -8,7 +8,7 @@ use gitquarry_core::tracker_client::{self, TrackerRefusal};
 use gitquarry_test_support::module_process::free_port;
 use gitquarry_wire::Uid;
 use gitquarry_wire::ipc::INTERNAL_TOKEN_HEADER;
-use gitquarry_wire::tracker::{IssueViewRequest, VIEWER_PARAM, Viewer};
+use gitquarry_wire::tracker::{IssueViewRequest, TimeQuery, VIEWER_PARAM, Viewer};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -388,7 +388,7 @@ async fn a_404_on_an_issues_thread_is_an_issue_that_is_not_there() {
             .is_none()
     );
     assert!(
-        tracker_client::list_issue_events(t, &u, &viewer, 1)
+        tracker_client::list_issue_events(t, &u, &viewer, 1, &TimeQuery::default())
             .await
             .unwrap()
             .is_none()

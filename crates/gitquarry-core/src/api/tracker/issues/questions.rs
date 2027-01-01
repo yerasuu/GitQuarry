@@ -7,7 +7,6 @@ use crate::api::resource::Operation;
 use crate::api::tracker::{Gate, tracker_error};
 use crate::api::write::{Mode, WriteRequest, parse};
 use crate::app::AppContext;
-use crate::auth::entities::Permission;
 use crate::tracker_client;
 use crate::validate;
 use axum::Json;
@@ -100,17 +99,13 @@ impl<S: Send + Sync> FromRequestParts<S> for QuestionId {
     }
 }
 
-fn is_moderator(gate: &Gate<'_>) -> bool {
-    gate.permission >= Permission::Developer
-}
-
 /// Who writes, by the account's uid: [`Gate::viewer`] names nobody for a token
 /// without the permission for confidential issues.
 fn actor(gate: &Gate<'_>, principal: &ApiPrincipal) -> QuestionActor {
     QuestionActor {
         username: gate.actor(principal).to_string(),
         uid: principal.user().uid.clone(),
-        is_moderator: is_moderator(gate),
+        is_moderator: gate.is_moderator(),
     }
 }
 
@@ -122,7 +117,7 @@ fn filters(
     principal: &ApiPrincipal,
 ) -> Result<(QuestionsQuery, String), ApiError> {
     let mut asked = QuestionsQuery {
-        is_moderator: is_moderator(gate),
+        is_moderator: gate.is_moderator(),
         ..QuestionsQuery::default()
     };
     let mut state = String::new();

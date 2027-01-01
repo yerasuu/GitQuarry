@@ -591,12 +591,10 @@ pub async fn list_issue_events(
     uid: &Uid,
     viewer: &Viewer,
     number: u64,
+    reader: &TimeQuery,
 ) -> Result<Option<IssueEventsDto>> {
-    get(
-        tracker,
-        endpoint(tracker, uid, viewer, &["issues", &number.to_string(), "events"])?,
-    )
-    .await
+    let url = endpoint(tracker, uid, viewer, &["issues", &number.to_string(), "events"])?;
+    get(tracker, read_by(url, reader)?).await
 }
 
 /// `is_moderator` is whether `actor` is `Developer` or above on the repo,
@@ -783,10 +781,14 @@ pub async fn issue_time(
     number: u64,
     reader: &TimeQuery,
 ) -> Result<Option<IssueTimeDto>> {
-    let mut url = endpoint(tracker, uid, viewer, &["issues", &number.to_string(), "time"])?;
+    let url = endpoint(tracker, uid, viewer, &["issues", &number.to_string(), "time"])?;
+    get(tracker, read_by(url, reader)?).await
+}
+
+fn read_by(mut url: Url, reader: &TimeQuery) -> Result<Url> {
     let reader = serde_json::to_string(reader).context("encoding who reads the time of an issue")?;
     url.query_pairs_mut().append_pair(TIME_PARAM, &reader);
-    get(tracker, url).await
+    Ok(url)
 }
 
 /// Raises the bucket's reader floor with the first entry stored, as [`ask_question`]

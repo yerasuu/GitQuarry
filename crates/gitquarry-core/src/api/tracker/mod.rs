@@ -66,7 +66,7 @@ use crate::storage::uid::Uid;
 use crate::tracker_client::{self, TrackerRefusal};
 use axum::Json;
 use axum::extract::State;
-use gitquarry_wire::tracker::{TrackerErrorCode, Viewer};
+use gitquarry_wire::tracker::{TimeQuery, TrackerErrorCode, Viewer};
 use reqwest::StatusCode;
 use serde::Serialize;
 use std::sync::Arc;
@@ -256,6 +256,22 @@ impl<'a> Gate<'a> {
             permission,
             reads_merge_requests,
         })
+    }
+
+    /// Whether the tracker is told that who asks is a moderator, who reads and changes
+    /// some of what is somebody else's.
+    fn is_moderator(&self) -> bool {
+        self.permission >= Permission::Developer
+    }
+
+    /// Whom the detail of an issue's time is told to, by the account's uid:
+    /// [`Self::viewer`] names nobody for a token without the permission for
+    /// confidential issues.
+    fn time_reader(&self, principal: &ApiPrincipal) -> TimeQuery {
+        TimeQuery {
+            uid: Some(principal.user().uid.clone()),
+            is_moderator: self.is_moderator(),
+        }
     }
 
     /// The `actor` of every loopback write this request makes.

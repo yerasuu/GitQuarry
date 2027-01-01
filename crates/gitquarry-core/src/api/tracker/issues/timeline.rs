@@ -133,7 +133,8 @@ fn merge(comments: Vec<IssueCommentDto>, events: Vec<IssueEventDto>, reads_merge
 /// `GET /_api/v1/repos/{uid}/issues/{number}/timeline`: one page of the
 /// issue's comments and events, oldest first. A mention from a merge request
 /// or a link to one is left out for a token that can't read the repo's merge
-/// requests, and a close by one comes without its number.
+/// requests, and a close by one comes without its number. A change of the time
+/// estimate is told to whom the time logged is, see [`Gate::time_reader`].
 pub(in crate::api) async fn timeline(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
@@ -159,10 +160,11 @@ pub(in crate::api) async fn timeline(
         .await
         .map_err(|e| tracker_error(&e))?
         .ok_or_else(no_such_issue)?;
-    let events = tracker_client::list_issue_events(gate.link, repo_uid, &gate.viewer, number)
-        .await
-        .map_err(|e| tracker_error(&e))?
-        .ok_or_else(no_such_issue)?;
+    let events =
+        tracker_client::list_issue_events(gate.link, repo_uid, &gate.viewer, number, &gate.time_reader(&principal))
+            .await
+            .map_err(|e| tracker_error(&e))?
+            .ok_or_else(no_such_issue)?;
     let partial = events.partial;
     let unreadable = comments.unreadable + events.unreadable;
     let entries = merge(comments.items, events.events, gate.reads_merge_requests);
