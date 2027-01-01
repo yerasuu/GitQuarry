@@ -101,6 +101,12 @@ since it was written:
   release that would show it: it refuses an otherwise good request with the code `reader_floor`, and core raises the
   floor and repeats it (`tracker_client::admitting_confidential`, for the API and the web forms alike). Marking moves the issue's dependencies into it, and no event of it is pushed
   to core while it is confidential.
+- Taking the mark off publishes only what was confirmed (`domain/issue/publish.rs`). The version of a confidential issue
+  is `<issue>.<thread>` for a viewer who may take the mark off, and that write is refused without it or if either half changed;
+  other edits look at the first half. Comments and questions are objects of their own, so whoever writes one on a
+  confidential issue stores it as `unsettled`, rewrites the issue unchanged, which fails any publication decided before,
+  and then settles it. If the issue is public by then the entry is taken back. One left `unsettled` by a writer
+  that died is only told to whoever sees every confidential issue until a publication confirms it.
 - A process keeps a repo's issues in memory for up to 10 seconds (`web/listing.rs`), and another one on the bucket may
   mark an issue meanwhile. So whoever writes a confidential issue over a stored one first leaves an object named after
   its number in `repos/<uid>/issue-index/marked/` (`storage/issue_marks.rs`), and a kept listing is only answered from

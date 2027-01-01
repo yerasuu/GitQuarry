@@ -211,6 +211,11 @@ pub async fn add_issue_event(
     Ok(())
 }
 
+/// The thread key of every event on `number`, oldest first. Costs one listing.
+pub async fn list_issue_event_ids(backend: &dyn Backend, uid: &Uid, number: u64) -> Result<Vec<String>> {
+    issue_events_collection(uid, number).list_names(backend).await
+}
+
 /// What one read of an issue's event thread returns.
 #[derive(Debug, Default)]
 pub struct IssueEvents {

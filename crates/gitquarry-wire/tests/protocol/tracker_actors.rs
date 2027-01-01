@@ -10,6 +10,7 @@ fn a_change_carries_its_actor_beside_the_operation() {
     let req = IssueChangeRequest {
         actor: "ann".to_string(),
         change: IssueFieldChange::AddLabel("bug".to_string()),
+        confirmed_version: None,
     };
     assert_eq!(
         serde_json::to_value(&req).unwrap(),

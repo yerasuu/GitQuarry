@@ -6,6 +6,7 @@
 //! An open question doesn't keep the issue from being closed, and asking gives
 //! nobody access to anything.
 
+use super::publish::{settle, withholds};
 use super::{authors, write};
 use crate::domain::{DomainError, validate_text};
 use crate::i18n;
@@ -117,6 +118,8 @@ async fn find_issue(
 struct Found {
     issue: IssueMeta,
     key: QuestionKey,
+    /// As stored.
+    before: IssueQuestion,
     question: IssueQuestion,
     etag: Option<String>,
     reassigned_from: Option<Person>,
@@ -137,10 +140,11 @@ impl Found {
         if let Some(key) = QuestionKey::new(at.issue, at.id) {
             let (question, etag) =
                 issue_questions::get(state.backend.as_ref(), &state.cipher, &target.uid, &key).await?;
-            if let Some(question) = question {
+            if let Some(question) = question.filter(|question| !withholds(&issue, question, viewer)) {
                 return Ok(Found {
                     issue,
                     key,
+                    before: question.clone(),
                     question,
                     etag,
                     reassigned_from: None,
@@ -157,10 +161,15 @@ impl Found {
         Ok(())
     }
 
-    async fn save(self, state: &TrackerState, target: &TrackerTarget, locale: Locale) -> Result<Question> {
+    async fn save(mut self, state: &TrackerState, target: &TrackerTarget, locale: Locale) -> Result<Question> {
         let (backend, etag) = (state.backend.as_ref(), self.etag.as_deref());
+        self.question.unsettled = self.issue.confidential;
         match issue_questions::put(backend, &state.cipher, &target.uid, &self.key, &self.question, etag).await? {
-            Cas::Ok => Ok(self.into()),
+            Cas::Ok => {
+                let written = (&self.question, Some(&self.before));
+                settle(state, target, self.key.issue, &self.key, written, locale).await?;
+                Ok(self.into())
+            }
             Cas::Conflict => bail!(DomainError::Conflict(i18n::question_changed(locale))),
         }
     }
@@ -215,7 +224,11 @@ async fn takes_part(state: &TrackerState, issue: &IssueMeta, person: &Person) ->
     Ok(false)
 }
 
-async fn keys_of_issue(state: &TrackerState, target: &TrackerTarget, number: u64) -> Result<Vec<QuestionKey>> {
+pub(super) async fn keys_of_issue(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    number: u64,
+) -> Result<Vec<QuestionKey>> {
     let mut keys = issue_questions::list_keys(state.backend.as_ref(), &target.uid).await?;
     keys.retain(|key| key.issue == number);
     Ok(keys)
@@ -279,6 +292,7 @@ async fn asked(
         body: body.to_string(),
         created_at: now_stamp(),
         state: QuestionState::Open,
+        unsettled: issue.confidential,
     };
     Ok(Asked { question, before, open })
 }
@@ -316,6 +330,8 @@ pub async fn preview_ask(
 /// who can't be asked, [`DomainError::LimitReached`] past
 /// [`MAX_OPEN_QUESTIONS`] or [`MAX_ISSUE_QUESTIONS`], and
 /// [`DomainError::ReaderFloor`] if nothing but the bucket's floor is in the way.
+/// [`DomainError::Conflict`] if a confidential issue was made public meanwhile, and
+/// the question isn't kept.
 pub async fn ask(
     state: &TrackerState,
     target: &TrackerTarget,
@@ -345,6 +361,7 @@ pub async fn ask(
         issue_questions::remove(backend, &target.uid, &key).await?;
         return Err(refusal);
     }
+    settle(state, target, number, &key, (&question, None), locale).await?;
     Ok(Question {
         key,
         question,
@@ -433,7 +450,7 @@ pub async fn preview(
 /// [`DomainError::Forbidden`] for anybody but the person asked, a moderator
 /// included, and on a locked issue unless they are a moderator,
 /// [`DomainError::Conflict`] for a question that isn't open or changed
-/// meanwhile, [`DomainError::Invalid`] for an empty or too long text.
+/// meanwhile, or a confidential issue made public meanwhile, [`DomainError::Invalid`] for an empty or too long text.
 pub async fn answer(
     state: &TrackerState,
     target: &TrackerTarget,
@@ -509,10 +526,12 @@ pub async fn list(
     }
     let keys = keys_of_issue(state, target, number).await?;
     let read = issue_questions::read(backend, cipher, &target.uid, &keys).await?;
+    let issue = found.issues.first();
     let mut questions: Vec<Question> = read
         .questions
         .into_iter()
         .filter(|(_key, question)| asked_for(question, query))
+        .filter(|(_key, question)| !issue.is_some_and(|issue| withholds(issue, question, viewer)))
         .map(|(key, question)| Question {
             key,
             question,
@@ -587,7 +606,8 @@ pub async fn list_in_repo(
         let read = issue_questions::read(backend, cipher, &target.uid, &seen).await?;
         unreadable += read.unreadable;
         for (key, question) in read.questions {
-            if !asked_for(&question, query) {
+            let issue = issues.get(&key.issue).and_then(Option::as_ref);
+            if !asked_for(&question, query) || issue.is_some_and(|issue| withholds(issue, &question, viewer)) {
                 continue;
             }
             if items.len() == limit {

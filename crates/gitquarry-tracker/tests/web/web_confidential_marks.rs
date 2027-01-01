@@ -92,9 +92,18 @@ async fn done(r: &Repos, route: &str, viewer: &Viewer, body: Value) {
     );
 }
 
+/// The version a developer is shown, which taking the mark off needs.
+async fn shown(r: &Repos, number: u64) -> Value {
+    let route = format!("issues/{number}");
+    let issue = call(&r.state, &r.with, &route, Some(&developer()), None).await;
+    issue.json()["version"].take()
+}
+
 async fn mark(r: &Repos, number: u64, confidential: bool) {
     let route = format!("issues/{number}/change");
-    done(r, &route, &developer(), change("set_confidential", confidential)).await;
+    let mut body = change("set_confidential", confidential);
+    body["confirmed_version"] = shown(r, number).await;
+    done(r, &route, &developer(), body).await;
 }
 
 /// What an answer says but for ids, versions and the moment of each write, which
@@ -557,7 +566,9 @@ async fn an_edit_that_marks_it_moves_it_between_milestones_out_of_every_count() 
         (true, 1, (1, 0), (0, 0)),
         (false, 1, (2, 0), (0, 0)),
     ] {
-        done(&r, "issues/4/edit", &sees, to_two(confidential, on)).await;
+        let mut body = to_two(confidential, on);
+        body["expected_version"] = shown(&r, 4).await;
+        done(&r, "issues/4/edit", &sees, body).await;
         assert_eq!(stored_counts(&r, &r.with, 1).await, first, "{confidential} {on}");
         assert_eq!(stored_counts(&r, &r.with, 2).await, second, "{confidential} {on}");
     }
@@ -670,11 +681,14 @@ async fn marking_and_assigning_at_once_never_leave_a_reader_behind() {
             change("set_confidential", true),
             change("set_milestone", Value::Null),
         ];
-        let writes = bodies
-            .iter()
-            .map(|body| write(&r, "issues/4/change", &sees, body.clone()));
-        for answer in join_all(writes).await {
-            assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+        let writes = bodies.iter().map(async |body| {
+            let mut body = body.clone();
+            body["confirmed_version"] = shown(&r, 4).await;
+            write(&r, "issues/4/change", &sees, body).await
+        });
+        for (body, answer) in bodies.iter().zip(join_all(writes).await) {
+            let refused = answer.status == StatusCode::CONFLICT && body["change"]["value"] == false;
+            assert!(answer.status == StatusCode::OK || refused, "{body}: {}", answer.body);
         }
         // Whatever order they took, the last word is a mark.
         while write(&r, "issues/4/change", &sees, change("set_confidential", true))

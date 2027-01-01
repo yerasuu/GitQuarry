@@ -121,6 +121,23 @@ fn check_may_mark(gate: &Gate<'_>) -> Result<(), ApiError> {
     .with_hint("use a token with `issues:write` and `confidential_issues:write`"))
 }
 
+/// Refuses to make a confidential issue public unless `sent` is what this request
+/// `read`, its thread included: what a token never read it can't mean to publish.
+/// The tracker checks it again in the write.
+fn check_confirmed(sent: Option<&str>, read: Option<&str>) -> Result<(), ApiError> {
+    if sent.is_none() {
+        return Err(ApiError::new(
+            ErrorCode::InvalidParameter,
+            "making a confidential issue public takes the `ETag` of what it publishes",
+        )
+        .with_hint("read the issue, then its comments, questions and timeline, and send the issue's `ETag` in `If-Match`, or `if_match` in a batch"));
+    }
+    if sent != read {
+        return Err(edit_conflict());
+    }
+    Ok(())
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct CreateInput {
@@ -274,7 +291,8 @@ pub(super) struct EditInput {
 /// `PATCH /_api/v1/repos/{uid}/issues/{number}`: the fields given, the
 /// rest left as stored. The tracker replaces every field of an issue in
 /// one edit, so the write always names the version it was built on: the
-/// one `If-Match` names, or else the one this request read.
+/// one `If-Match` names, or else the one this request read. Making a
+/// confidential issue public takes the former.
 pub(in crate::api) async fn edit(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
@@ -347,6 +365,9 @@ pub(super) async fn edit_issue(
     let marks = input.confidential.filter(|wanted| *wanted != issue.confidential);
     if let Some(confidential) = marks {
         check_may_mark(gate)?;
+        if !confidential {
+            check_confirmed(sent.as_deref(), read.as_deref())?;
+        }
         issue.confidential = confidential;
     }
     if mode == Mode::DryRun {

@@ -97,7 +97,7 @@ pub(super) fn tracker() -> Vec<(&'static str, Value)> {
                 "minimum": 1,
                 "description": "The issue of this repo to put it under; `null` takes it out. One that already sits under it, or whose kind's level isn't above its own, is refused.",
             },
-            "confidential": { "type": "boolean", "description": "`true` hides it from all but the developers of the repo, its author and its assignees; `false` shows it, its comments and its timeline to whoever reads the repo's issues. The token needs `confidential_issues:write`." },
+            "confidential": { "type": "boolean", "description": "`true` hides it from all but the developers of the repo, its author and its assignees; `false` shows it, its comments and its timeline to whoever reads the repo's issues, and takes the `ETag` of the issue in `If-Match` (`if_match` in a batch). The token needs `confidential_issues:write`." },
         }),
     );
     let comment = input(

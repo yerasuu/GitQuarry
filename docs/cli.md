@@ -77,7 +77,7 @@ gq auth status
 | `gq mr list` / `view` / `diff` / `create` / `comment` / `review` / `edit` / `close` / `reopen` / `ready` / `draft` / `merge` | Merge requests, by number; `merge` needs a token with `merge:write`, not just `merge_requests:write` |
 | `gq mr issue list` / `add` / `remove MR ISSUE...` | The issues linked to a merge request; `add` takes `--close` or `--no-close`, which stands above a `closes #N` in the text (needs `issues:write` and `merge_requests:write`) |
 | `gq release list` / `view` / `create` / `edit` / `delete` | Releases, by tag |
-| `gq issue list` / `view` / `create` / `edit` / `close` / `reopen` | Issues, by number (`issues:read` to read, `issues:write` to change). `list --q QUERY --status S` takes the tracker's search syntax; `view --timeline` adds comments and events; `create` takes `--title`, `--body`, `--priority`, `--kind` and `--parent NUMBER`, which files it under that issue in the same write; `edit` takes `--title`, `--body`, `--label`, `--assignee`, `--milestone`, `--priority`, `--kind`, `--parent NUMBER\|none` (these two refused if the levels of the issue and its parent or children don't fit) and `--if-match VERSION` |
+| `gq issue list` / `view` / `create` / `edit` / `close` / `reopen` | Issues, by number (`issues:read` to read, `issues:write` to change). `list --q QUERY --status S` takes the tracker's search syntax; `view --timeline` adds comments and events; `create` takes `--title`, `--body`, `--priority`, `--kind`, `--confidential` and `--parent NUMBER`, which files it under that issue in the same write; `edit` takes `--title`, `--body`, `--label`, `--assignee`, `--milestone`, `--priority`, `--kind`, `--parent NUMBER\|none` (these two refused if the levels of the issue and its parent or children don't fit) `--confidential` or `--public` ([confidential issues](#confidential-issues)) and `--if-match VERSION` |
 | `gq issue kinds` | The kinds the repo's issues may have, with their levels: a child's level number must be higher than its parent's (`issues:read`) |
 | `gq issue comment list` / `add` / `edit` / `delete` | An issue's comments; `edit` takes `--if-match` with the comment's `etag`, `delete` asks first |
 | `gq issue related list` / `add` / `remove ISSUE OTHER...` | The issues related to one: a link both show, with no other effect |
@@ -213,7 +213,7 @@ and answers what it would do, changing nothing. `release asset upload
 --dry-run` sends no file, only its size as `?size=`, which the server checks
 against the 2 GiB cap. Each run sends a fresh
 `Idempotency-Key`; pass `--idempotency-key` to make a retry of the same write
-safe. `branch delete`, `tag delete`, `mr merge`, `release delete`, `release asset delete`, `issue comment delete`, `board remove-card`, `token revoke`,
+safe. `branch delete`, `tag delete`, `mr merge`, `release delete`, `release asset delete`, `issue comment delete`, `issue edit --public` (and an `issue batch` that publishes an issue), `board remove-card`, `token revoke`,
 and `group member remove` ask y/N on a
 terminal and otherwise refuse with exit 2 unless `--yes`. A read answered
 429 with a short `Retry-After` is retried once.
@@ -230,6 +230,22 @@ a race with another writer is the same exit 5. Every tracker write takes
 `[tracker]`, or whose tracker does not answer, exits 8 with code
 `tracker_unavailable`; a token without `issues:read` or `issues:write` exits
 3 with code `forbidden`.
+
+<a id="confidential-issues"></a>**Confidential issues.** A [confidential
+issue](api.md#the-issue-tracker) is seen only by the repo's developers, its
+author and its assignees, and by a token only with `confidential_issues` besides
+`issues`: without it `gq` is told there is no such issue and lists leave it out.
+`issue create --confidential` files one and `issue edit --confidential` marks
+one, both with `confidential_issues:write`. `issue list` and `view` show
+`confidential` beside the status (the `confidential` field in the JSON), and
+`issue list --q is:confidential` keeps only those. `issue edit --public` takes
+the mark off, which publishes the whole history (former titles, comments,
+timeline and questions): it asks first and holds to the version read before
+asking, so anything added since is exit 5 and the issue stays confidential. A
+script passes `--yes`, and `--if-match` with the `etag` of the `view` it
+reviewed, or whatever was added after that is published too. In `issue batch`,
+an edit with `"confidential": false` needs its own `if_match`, and the batch
+asks first (`--yes` to skip).
 
 **Audit.** `GET /_api/v1/tokens/self/audit` (any API token, no permission needed,
 rate-limited like every read) lists the writes the token itself made through

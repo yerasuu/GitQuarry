@@ -17,6 +17,7 @@ use gitquarry_wire::Uid;
 use gitquarry_wire::time::now_stamp;
 use gitquarry_wire::tracker::{
     IssueFieldIdsInUse, MAX_ISSUE_ASSIGNEES, MAX_ISSUE_ESTIMATE, MAX_ISSUE_LABELS, ParentChange, Viewer, WorkflowState,
+    version_without_thread,
 };
 use s3db::Cas;
 use seen::Seen;
@@ -31,6 +32,7 @@ mod levels;
 mod mentions;
 mod merge_links;
 mod moderation;
+mod publish;
 pub mod questions;
 mod relations;
 mod seen;
@@ -327,7 +329,9 @@ pub async fn get_unfiltered(state: &TrackerState, target: &TrackerTarget, number
 /// The issue as `viewer` may see it, its links to the issues they may not see
 /// left out, plus its version: an opaque token of all it says to them, what
 /// [`IssueEdit::expected_version`] is checked against. Not `updated_at`, which
-/// two edits within the same second would share.
+/// two edits within the same second would share. That of a confidential issue
+/// covers its thread too for a viewer who may take the mark off, which is checked
+/// against it whole; the thread doesn't count for any other edit.
 pub async fn get_versioned(
     state: &TrackerState,
     target: &TrackerTarget,
@@ -336,12 +340,17 @@ pub async fn get_versioned(
 ) -> Result<Option<(IssueMeta, String)>> {
     let (issue, _etag) = issues::get_issue(state.backend.as_ref(), &state.cipher, &target.uid, viewer, number).await?;
     match issue {
-        Some(issue) => versioned(state, target, viewer, issue).await.map(Some),
+        Some(issue) => {
+            let (issue, version) = versioned(state, target, viewer, issue).await?;
+            let version = publish::with_thread(state, target, viewer, &issue, version).await?;
+            Ok(Some((issue, version)))
+        }
         None => Ok(None),
     }
 }
 
-/// `issue`, as stored, turned into what [`get_versioned`] gives.
+/// `issue`, as stored, turned into what [`get_versioned`] gives, but for what the
+/// version says of its thread.
 async fn versioned(
     state: &TrackerState,
     target: &TrackerTarget,
@@ -369,7 +378,7 @@ async fn check_issue_version(
         return Ok(());
     }
     let (_issue, version) = versioned(state, target, viewer, issue.clone()).await?;
-    check_version(expected, Some(&version), locale)
+    check_version(expected.map(version_without_thread), Some(&version), locale)
 }
 
 /// The issues among `numbers` that exist and `viewer` may see, in the order
@@ -517,7 +526,7 @@ pub struct IssueEdit<'a> {
     /// Replaced whole like the fields above: `None` clears each one.
     pub fields: IssueFields<'a>,
     /// The version (see [`get_versioned`]) the edit was made against;
-    /// `None` skips the check.
+    /// `None` skips the check, and can't take the mark off a confidential issue.
     pub expected_version: Option<&'a str>,
 }
 
@@ -571,7 +580,9 @@ pub async fn edit(
 /// it, and [`DomainError::Conflict`] when `edit.expected_version` is set and is
 /// not the issue's current version. [`DomainError::Forbidden`] for a viewer who
 /// doesn't see every confidential issue and would mark this one, take its mark
-/// off or change who is assigned to it while it is marked.
+/// off or change who is assigned to it while it is marked. Taking it off also takes
+/// the version, or it is [`DomainError::Invalid`], and is a conflict if anything was
+/// added to the thread since.
 pub async fn edit_with(
     state: &TrackerState,
     target: &TrackerTarget,
@@ -656,6 +667,7 @@ pub async fn edit_with(
         actor: edit.actor,
         before: &before,
         etag: etag.as_deref(),
+        confirmed: edit.expected_version,
     };
     write::write(state, target, edit, issue, locale).await
 }

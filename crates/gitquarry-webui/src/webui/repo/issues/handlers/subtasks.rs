@@ -124,6 +124,7 @@ pub(crate) async fn handler_subtask_add_post(
     let change = IssueChangeRequest {
         actor: me.username,
         change: IssueFieldChange::SetParent(Some(form.number)),
+        confirmed_version: None,
     };
     let ok = tracker_client::change_issue(tracker, &resolved.uid, &viewer, child, &change)
         .await

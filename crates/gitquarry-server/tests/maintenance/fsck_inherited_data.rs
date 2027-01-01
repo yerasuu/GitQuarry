@@ -175,6 +175,7 @@ async fn source(ctx: &AppContext) -> ResolvedRepo {
             author_uid: None,
             body: SECRET.to_string(),
             created_at: before(),
+            unsettled: false,
         };
         issues::add_issue_comment(backend.as_ref(), cipher, uid, 1, &comment)
             .await

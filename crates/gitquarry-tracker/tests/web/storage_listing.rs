@@ -67,6 +67,7 @@ async fn list_issue_comments_bounds_reads_in_flight_and_keeps_thread_order() {
             author_uid: None,
             body: format!("comment {i}"),
             created_at: String::new(),
+            unsettled: false,
         };
         add_issue_comment(backend.as_ref(), &cipher, &uid, 1, &comment)
             .await

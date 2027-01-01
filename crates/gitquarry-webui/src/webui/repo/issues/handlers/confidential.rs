@@ -15,7 +15,7 @@ pub(crate) struct ConfidentialForm {
     /// `"1"` makes it confidential and `"0"` public. Required, so that a form
     /// that lost it publishes nothing.
     enabled: String,
-    /// The issue's version when the form was rendered.
+    /// The version of the issue and its thread when the form was rendered.
     #[serde(default)]
     version: String,
     #[serde(default)]
@@ -66,23 +66,37 @@ pub(crate) async fn handler_confidential_post(
     if issue.confidential == wanted {
         return Ok(Redirect::to(&back).into_response());
     }
-    // Publishing is agreed to for the issue that was shown. Hiding it is never
-    // put off: whatever changed is better hidden too.
-    let shown = tracker_client::expected_version(form.version);
-    if !wanted && shown != issue.version {
-        let notice = gitquarry_i18n::shared::tracker::edit_conflict(locale);
+    // Publishing is agreed to for what was shown, which tracker checks in the
+    // write. Hiding it is never put off: whatever changed is better hidden too.
+    let confirmed_version = tracker_client::expected_version(form.version).filter(|_| !wanted);
+    let ask_again = || {
+        let notice = gitquarry_i18n::web::repo::issues::make_public_changed(locale);
         let confirm = confidential::link(&name, form.number, wanted);
-        return Err(AppError::flash_back(&headers, &confirm, anyhow::anyhow!("{notice}")));
+        AppError::flash_back(&headers, &confirm, anyhow::anyhow!("{notice}"))
+    };
+    if !wanted && confirmed_version.is_none() {
+        return Err(ask_again());
     }
 
     let change = IssueChangeRequest {
         actor: me.username,
         change: IssueFieldChange::SetConfidential(wanted),
+        confirmed_version,
     };
     let send = || tracker_client::change_issue(tracker, &resolved.uid, &viewer, form.number, &change);
-    let ok = tracker_client::admitting_confidential(&ctx, send)
-        .await
-        .map_err(tracker_client::app_error)?;
+    let ok = tracker_client::admitting_confidential(&ctx, send).await.map_err(|e| {
+        let changed = e
+            .downcast_ref::<tracker_client::TrackerRefusal>()
+            .is_some_and(tracker_client::TrackerRefusal::is_edit_conflict);
+        if changed && !wanted {
+            ask_again()
+        } else {
+            tracker_client::app_error(e)
+        }
+    })?;
+    if !ok && !wanted {
+        return Err(ask_again());
+    }
     if !ok {
         return Err(AppError::bad_request(anyhow::anyhow!(
             "{}",

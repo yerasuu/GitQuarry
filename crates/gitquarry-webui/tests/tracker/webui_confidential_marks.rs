@@ -339,6 +339,16 @@ async fn each_change_is_confirmed_on_a_page_that_says_what_it_shows_or_hides() {
 
     let asked = s.get(&s.dev, "view=issue&number=1&confidential=0").await;
     let version = hidden(&asked, "/_issues/confidential", "version");
+    let comment = [("number", "1"), ("body", "what nobody confirmed")];
+    let page = s.post(&s.dev, "/_issues/comment", &comment).await;
+    assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
+    let fields = [("number", "1"), ("enabled", "0"), ("version", version)];
+    let page = s.post(&s.dev, "/_issues/confidential", &fields).await;
+    assert!(page.location().ends_with("&confidential=0"), "{}", page.body);
+    assert!(s.filed(1).await.confidential, "a comment came after the page");
+
+    let asked = s.get(&s.dev, "view=issue&number=1&confidential=0").await;
+    let version = hidden(&asked, "/_issues/confidential", "version");
     let fields = [("number", "1"), ("enabled", "0"), ("version", version)];
     let page = s.post(&s.dev, "/_issues/confidential", &fields).await;
     assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);

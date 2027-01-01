@@ -43,6 +43,7 @@ fn question() -> IssueQuestion {
         body: "Which one?".to_string(),
         created_at: "2027-01-01T00:00:00Z".to_string(),
         state: QuestionState::Open,
+        unsettled: false,
     }
 }
 

@@ -406,7 +406,7 @@ async fn a_malformed_expected_version_is_a_400() {
     let (state, _fake) = test_state(dir.path()).await;
     let target = test_target();
     let created = issue::create(&state, &target, "Bug", "b", "alice").await.unwrap();
-    for version in [String::new(), "x".repeat(129), "a\nb".to_string()] {
+    for version in [String::new(), "x".repeat(257), "a\nb".to_string()] {
         let (status, body) = call(
             &state,
             Method::POST,

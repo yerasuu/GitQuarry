@@ -3,7 +3,7 @@
 //! confidential one, where its links are stored and what is counted.
 
 use super::relations::{Moved, sync_moved};
-use super::{events, index, relations, workflow_states};
+use super::{events, index, publish, relations, workflow_states};
 use crate::domain::{DomainError, milestone};
 use crate::i18n;
 use crate::state::{TrackerState, TrackerTarget};
@@ -24,6 +24,8 @@ pub(super) struct Edit<'a> {
     /// The issue as read, with its etag.
     pub(super) before: &'a IssueMeta,
     pub(super) etag: Option<&'a str>,
+    /// The version whoever makes it was shown, which taking the mark off needs.
+    pub(super) confirmed: Option<&'a str>,
 }
 
 /// Writes `after` over `edit.before` and records what changed.
@@ -38,8 +40,9 @@ pub(super) struct Edit<'a> {
 ///
 /// [`DomainError::Forbidden`] for a change that only whoever sees every
 /// confidential issue may make, [`DomainError::ReaderFloor`] for a mark that the
-/// bucket isn't ready for, or a failed core or storage call. `Ok(Cas::Conflict)`
-/// means the issue changed since it was read and it wasn't written.
+/// bucket isn't ready for, what [`publish::check_confirmed`] refuses, or a failed
+/// core or storage call. `Ok(Cas::Conflict)` means the issue changed since it was
+/// read, or its thread if it was to be published, and it wasn't written.
 pub(super) async fn write(
     state: &TrackerState,
     target: &TrackerTarget,
@@ -52,9 +55,13 @@ pub(super) async fn write(
         actor,
         before,
         etag,
+        confirmed,
     } = edit;
     let number = before.number;
     check_may_change(viewer, before, &after, locale)?;
+    if before.confidential && !after.confidential {
+        publish::check_confirmed(state, target, viewer, before, confirmed, locale).await?;
+    }
     after.assignee_uids = assignee_uids(state, before, &after.assignees).await?;
     after.readers = readers(state, before, &after).await?;
     let marked = before.confidential != after.confidential;

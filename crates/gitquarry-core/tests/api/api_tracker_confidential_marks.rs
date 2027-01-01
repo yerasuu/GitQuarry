@@ -39,6 +39,17 @@ async fn patch(fx: &Fixture, bearer: &str, path: &str, body: Value) -> Page {
     fx.call_as(bearer, Method::PATCH, path, Some(&body)).await
 }
 
+/// [`patch`] held to what `bearer` reads now, as making an issue public takes.
+async fn patch_as_read(fx: &Fixture, bearer: &str, path: &str, body: Value) -> Page {
+    let etag = etag(&get(fx, bearer, path).await);
+    fx.call_held_to(Some(&etag), bearer, Method::PATCH, path, Some(&body))
+        .await
+}
+
+fn etag(page: &Page) -> String {
+    page.headers["etag"].to_str().unwrap().to_string()
+}
+
 async fn get(fx: &Fixture, bearer: &str, path: &str) -> Page {
     fx.call_as(bearer, Method::GET, path, None).await
 }
@@ -156,7 +167,7 @@ async fn a_mark_comes_with_the_rest_of_the_edit_and_goes_again() {
         let page = patch(&fx, &full, "/issues/3", body).await;
         assert_eq!(json(&page)["confidential"], true, "{}", page.body);
     }
-    let public = patch(
+    let public = patch_as_read(
         &fx,
         &full,
         "/issues/3",
@@ -175,6 +186,61 @@ async fn a_mark_comes_with_the_rest_of_the_edit_and_goes_again() {
         .collect();
     assert!(types.contains(&&json!("made_confidential")), "{timeline}");
     assert!(types.contains(&&json!("made_public")), "{timeline}");
+}
+
+#[tokio::test]
+async fn one_is_made_public_as_it_was_read_or_not_at_all() {
+    let fx = fixture().await;
+    let full = token(&fx, "alice", FULL).await;
+    let path = format!("/issues/{HIDDEN}");
+    let public = json!({ "confidential": false });
+    let batch = |if_match: Option<&str>| {
+        json!({ "operations": [
+            { "op": "edit", "number": HIDDEN, "confidential": false, "if_match": if_match },
+        ]})
+    };
+    let is_confidential = async || json(&get(&fx, &full, &path).await)["confidential"] == true;
+
+    for dry_run in ["?dry_run=true", ""] {
+        let page = patch(&fx, &full, &format!("{path}{dry_run}"), public.clone()).await;
+        assert_eq!(page.status, StatusCode::BAD_REQUEST, "{}", page.body);
+        assert!(page.body.contains("If-Match"), "{}", page.body);
+        let any = fx
+            .call_held_to(Some("*"), &full, Method::PATCH, &path, Some(&public))
+            .await;
+        assert_eq!(any.status, StatusCode::BAD_REQUEST, "{}", any.body);
+        let page = post(&fx, &full, &format!("/issues/batch{dry_run}"), batch(None)).await;
+        assert_eq!(json(&page)["results"][0]["status"], 400, "{}", page.body);
+    }
+
+    let read = etag(&get(&fx, &full, &path).await);
+    let said = post(&fx, &full, &format!("{path}/comments"), json!({ "body": CANARY })).await;
+    assert_eq!(said.status, StatusCode::CREATED, "{}", said.body);
+    for dry_run in ["?dry_run=true", ""] {
+        let page = fx
+            .call_held_to(
+                Some(&read),
+                &full,
+                Method::PATCH,
+                &format!("{path}{dry_run}"),
+                Some(&public),
+            )
+            .await;
+        assert_eq!(page.status, StatusCode::CONFLICT, "{}", page.body);
+        let page = post(&fx, &full, &format!("/issues/batch{dry_run}"), batch(Some(&read))).await;
+        assert_eq!(json(&page)["results"][0]["status"], 409, "{}", page.body);
+    }
+    assert!(is_confidential().await);
+
+    // The comment is no reason to refuse an edit that publishes nothing.
+    let title = json!({ "title": "three" });
+    let page = fx
+        .call_held_to(Some(&read), &full, Method::PATCH, &path, Some(&title))
+        .await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let page = patch_as_read(&fx, &full, &path, public).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert!(!is_confidential().await);
 }
 
 #[tokio::test]
@@ -240,7 +306,7 @@ async fn the_audit_has_its_number_and_the_webhooks_nothing() {
     }
     for confidential in [false, true] {
         let body = json!({ "confidential": confidential, "body": CANARY });
-        let page = patch(&fx, &full, &format!("/issues/{number}"), body).await;
+        let page = patch_as_read(&fx, &full, &format!("/issues/{number}"), body).await;
         assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     }
     let public = post(&fx, &full, "/issues", json!({ "title": "x" })).await;
@@ -292,7 +358,7 @@ async fn edits_at_once_are_done_whole_or_not_at_all() {
         .iter()
         .cycle()
         .take(12)
-        .map(|body| patch(&fx, &full, "/issues/3", body.clone()));
+        .map(|body| patch_as_read(&fx, &full, "/issues/3", body.clone()));
     let mut written = 0;
     for page in futures::future::join_all(edits).await {
         assert!(

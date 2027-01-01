@@ -9,6 +9,10 @@
 //! here and the write there. That refusal is `edit_conflict`, as every
 //! tracker conflict is (see [`super::tracker_error`]); `precondition_failed`
 //! is only for a tag this server never issued.
+//!
+//! The version of a confidential issue also covers its thread for a token that may
+//! make it public, which takes an `If-Match` and is held to all of it. Every other
+//! edit is held to the issue's own half, here as in the tracker.
 
 mod batch;
 mod comments;
@@ -43,7 +47,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use gitquarry_wire::tracker::{CloseReasonDto, IssueCommentDto, IssueStatus, IssueSummary};
+use gitquarry_wire::tracker::{CloseReasonDto, IssueCommentDto, IssueStatus, IssueSummary, version_without_thread};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -233,7 +237,11 @@ impl Previewed {
             };
         }
         let issue = gate.existing(number).await?;
-        if sent.is_some() && issue.version.is_some() && sent != issue.version.as_deref() {
+        let current = issue.version.as_deref();
+        if sent.is_some()
+            && current.is_some()
+            && sent.map(version_without_thread) != current.map(version_without_thread)
+        {
             return Err(edit_conflict());
         }
         Ok(issue)

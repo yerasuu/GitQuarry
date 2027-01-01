@@ -2,6 +2,7 @@
 //! (author-only, with a moderator override the caller resolves).
 
 use super::authors::{Requester, is_of};
+use super::publish::{settle, withholds};
 use super::validate_body;
 use crate::domain::{DomainError, check_version};
 use crate::i18n;
@@ -47,6 +48,8 @@ pub async fn add_comment(
 /// [`DomainError::NotFound`] if `number` doesn't exist — a comment can't be
 /// left on an issue that was never created — or `viewer` may not see it, and
 /// [`DomainError::Forbidden`] on a locked issue unless `commenter.is_moderator`.
+/// [`DomainError::Conflict`] if a confidential issue was made public meanwhile: the
+/// comment was written for the few who read it, and isn't kept.
 pub async fn add_comment_as(
     state: &TrackerState,
     target: &TrackerTarget,
@@ -69,9 +72,13 @@ pub async fn add_comment_as(
         author_uid: commenter.uid.cloned(),
         body: body.to_string(),
         created_at: now_stamp(),
+        unsettled: issue.confidential,
     };
     let backend = state.backend.as_ref();
     let id = issues::add_issue_comment(backend, &state.cipher, &target.uid, number, &comment).await?;
+    let key = (number, id);
+    settle(state, target, number, &key, (&comment, None), locale).await?;
+    let (_number, id) = key;
     let version = match issues::get_issue_comment(backend, &state.cipher, &target.uid, number, &id).await {
         Ok((Some(stored), version)) if stored.body == comment.body => version,
         Ok(_) => None,
@@ -104,12 +111,17 @@ pub async fn list_readable_comments(
     viewer: &Viewer,
     number: u64,
 ) -> Result<Option<PartialListing<(String, IssueComment, Option<String>)>>> {
-    if find(state, target, viewer, number).await?.is_empty() {
+    let found = find(state, target, viewer, number).await?;
+    if found.is_empty() {
         return Ok(None);
     }
-    issues::list_readable_issue_comments(&state.backend, &state.cipher, &target.uid, number)
-        .await
-        .map(Some)
+    let mut listed = issues::list_readable_issue_comments(&state.backend, &state.cipher, &target.uid, number).await?;
+    if let Some(issue) = found.issues.first() {
+        listed
+            .items
+            .retain(|(_id, comment, _etag)| !withholds(issue, comment, viewer));
+    }
+    Ok(Some(listed))
 }
 
 /// One comment of one issue.
@@ -138,6 +150,8 @@ pub struct CommentEdit<'a> {
 /// it, told before anything about the comment; [`DomainError::Conflict`] when
 /// `edit.expected_version` is set and is not the comment's current version;
 /// [`DomainError::Forbidden`] on a locked issue unless `actor.is_moderator`.
+/// [`DomainError::Conflict`] also as for [`add_comment_as`], and the comment says
+/// what it did.
 pub async fn edit_comment(
     state: &TrackerState,
     target: &TrackerTarget,
@@ -168,8 +182,10 @@ pub async fn edit_comment(
         bail!(DomainError::Forbidden(i18n::issue_locked(locale)));
     }
     check_version(edit.expected_version, etag.as_deref(), locale)?;
+    let before = comment.clone();
     comment.body = edit.body.to_string();
-    issues::put_issue_comment(
+    comment.unsettled = found.issues.first().is_some_and(|issue| issue.confidential);
+    let cas = issues::put_issue_comment(
         state.backend.as_ref(),
         &state.cipher,
         &target.uid,
@@ -178,7 +194,12 @@ pub async fn edit_comment(
         &comment,
         etag.as_deref(),
     )
-    .await
+    .await?;
+    if cas == Cas::Ok {
+        let key = (number, id.to_string());
+        settle(state, target, number, &key, (&comment, Some(&before)), locale).await?;
+    }
+    Ok(cas)
 }
 
 /// Same author-only bar as [`edit_comment`] — *unless* `actor.is_moderator` (the

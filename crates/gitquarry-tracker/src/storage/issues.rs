@@ -282,6 +282,12 @@ pub struct IssueComment {
     pub body: String,
     #[serde(default)]
     pub created_at: String,
+    /// Set while it is written on a confidential issue, until the issue is known not
+    /// to have been made public meanwhile (`domain::issue::publish`); for good if the
+    /// writer died in between. On a public issue it is only told to whoever sees every
+    /// confidential one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unsettled: bool,
 }
 
 impl IssueComment {
@@ -307,6 +313,9 @@ const COUNTER_KEY: &str = "_counter";
 
 /// Same retry bound as `pull_requests::COUNTER_MAX_RETRIES`.
 const COUNTER_MAX_RETRIES: u32 = 8;
+
+/// Everyone who writes in the thread of one confidential issue at once rewrites it.
+const REWRITE_ATTEMPTS: u32 = 16;
 
 pub fn issues_collection(uid: &Uid) -> Collection {
     Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/issues")).without_history()
@@ -421,6 +430,29 @@ pub async fn put_issue(
     issues_collection(uid)
         .put(backend, cipher, &issue.number.to_string(), issue, expected_etag)
         .await
+}
+
+/// Writes issue `number` over itself if it is confidential, which gives it another
+/// etag since no two seals of it are alike: every write decided on an earlier read
+/// of it fails from here on. `false` if it is public, or gone.
+///
+/// # Errors
+///
+/// The bucket failed, or others kept writing it. Whether it is confidential isn't
+/// known then.
+pub async fn rewrite_if_confidential(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, number: u64) -> Result<bool> {
+    let (collection, name) = (issues_collection(uid), number.to_string());
+    for attempt in 1..=REWRITE_ATTEMPTS {
+        let (issue, etag) = collection.get::<IssueMeta>(backend, cipher, &name).await?;
+        let Some(issue) = issue.filter(|issue| issue.confidential) else {
+            return Ok(false);
+        };
+        if collection.put(backend, cipher, &name, &issue, etag.as_deref()).await? == Cas::Ok {
+            return Ok(true);
+        }
+        crate::storage::cas_retry_backoff(attempt).await;
+    }
+    bail!("too many CAS conflicts rewriting issue {number} (giving up after {REWRITE_ATTEMPTS} attempts)")
 }
 
 /// Every issue currently stored for this repo, newest-number-first. Skips

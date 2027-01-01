@@ -137,6 +137,7 @@ async fn list_issues_skips_the_comment_threads_nested_under_each_issue() {
         author_uid: None,
         body: "a comment, not an issue".to_string(),
         created_at: "2024-01-01T00:00:00Z".to_string(),
+        unsettled: false,
     };
     add_issue_comment(backend.as_ref(), &cipher, &uid, 1, &comment)
         .await
@@ -173,6 +174,7 @@ async fn comments_roundtrip_in_chronological_order() {
             author_uid: None,
             body: body.to_string(),
             created_at: "2024-01-01T00:00:00Z".to_string(),
+            unsettled: false,
         };
         add_issue_comment(backend.as_ref(), &cipher, &uid, 1, &comment)
             .await
@@ -199,6 +201,7 @@ async fn comments_are_scoped_per_issue_number() {
         author_uid: None,
         body: "on issue 1".to_string(),
         created_at: "2024-01-01T00:00:00Z".to_string(),
+        unsettled: false,
     };
     add_issue_comment(backend.as_ref(), &cipher, &uid, 1, &comment)
         .await

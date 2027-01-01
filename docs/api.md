@@ -689,6 +689,13 @@ changing one:
   had that name. Unassigning and assigning them again gives it; an author, by
   assigning them.
 - Taking the mark off shows the whole issue, its comments and its timeline included, former titles too.
+  So it takes the issue's `ETag` in `If-Match` (`if_match` in a batch), and is `invalid_parameter` without it.
+  While an issue is confidential that `ETag` also covers its comments, questions and timeline, for a token that
+  may take the mark off: `GET` the issue first and then its thread, and if anything was added or edited since,
+  the answer is `edit_conflict` and the issue stays confidential. Any other edit with that `ETag` only minds the issue itself.
+
+A comment or a question sent while somebody makes the issue public may be `edit_conflict`: it was
+written for the few who read the issue, so it isn't stored. Send it again if it can be public.
 
 A confidential issue sends no [webhook](webhooks.md) for anything done to it.
 Every answer of the API says `Cache-Control: no-store`, so none is kept by a
