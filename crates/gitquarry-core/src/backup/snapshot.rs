@@ -33,7 +33,7 @@
 //! rather than at everything.
 
 use crate::backup::deletion::{self, RestoredDeletion};
-use crate::backup::floored::{self, Floored};
+use crate::backup::floored::Floored;
 use crate::backup::heads::{self, Broken, Copied, Destination};
 use crate::backup::inventory::{self, Class, Selection, is_package_version};
 use crate::backup::never_back::{self, Sealed};
@@ -41,6 +41,7 @@ use crate::backup::pager::{KeyPages, PAGE_SIZE};
 use crate::backup::report::BackupRun;
 use crate::backup::restore_avatars::{self, AvatarRestore, RestoredAvatar};
 use crate::backup::restore_blobs::{BlobReport, BlobRestore, stored};
+use crate::backup::restore_issues::{self, IssueRestore, RestoredIssue, RestoredIssues};
 use crate::backup::restore_packs::{self, PACK_WITHOUT_IDX, Packs};
 use crate::backup::restore_refs::{ChangedRepo, LiveRefs, ReposDiffer, repo_key};
 use crate::backup::restore_repo::{Mode, REFS_CHANGED, idx_of_pack, overwrite};
@@ -578,6 +579,9 @@ pub struct RestoreReport {
     /// The live repos whose refs aren't the snapshot's. The restore puts them
     /// back to it, or under [`Mode::ApplyKeepRefs`] leaves them as they are.
     pub refs_changed: Vec<ChangedRepo>,
+    /// The issues that are or may be confidential now and that the snapshot would
+    /// have published, and what becomes of each.
+    pub issues: Vec<RestoredIssue>,
 }
 
 /// Writes snapshot `id` back over the live data at `dest`, re-sealed under
@@ -615,6 +619,9 @@ pub struct RestoreReport {
 /// deleted now, and otherwise starts its grace window again
 /// ([`RestoreReport::deletions`]): with the snapshot's own `deleted_at`,
 /// `mirror::deleted_repo_sweep` could purge it right after the restore.
+///
+/// An issue that is confidential now stays so, for those who may read it now
+/// ([`RestoreReport::issues`], [`super::restore_issues`]).
 ///
 /// # Errors
 ///
@@ -685,6 +692,13 @@ pub async fn restore(
         live_cipher: dest_cipher,
         dry_run,
     };
+    let live = Sealed {
+        backend: dest,
+        cipher: dest_cipher,
+    };
+    let may_be_confidential = restore_issues::may_hold_confidential(live).await;
+    // The repo whose issues were restored last.
+    let mut issues: Option<(String, RestoredIssues)> = None;
     let deleted_index = settings::deleted_index_prefix();
     let mut present = 0;
     let mut keys = KeyPages::new(Arc::clone(snapshot), &prefix);
@@ -721,6 +735,42 @@ pub async fn restore(
         {
             report.failures.push(format!("{live_key}: withheld, {reason}"));
             continue;
+        }
+        if let Some((uid, tail)) = repo
+            && restore_issues::waits_for_issues(tail)
+        {
+            let of_repo = IssueRestore {
+                backup: snapshot,
+                cipher: snapshot_cipher,
+                prefix: &prefix,
+                live,
+                uid,
+                may_be_confidential,
+                dry_run,
+            };
+            if issues.as_ref().is_none_or(|(done, _)| done != uid) {
+                let mut done = of_repo.restore().await?;
+                report.restored += done.objects;
+                report.bytes += done.bytes;
+                report.failures.append(&mut done.failures);
+                report.issues.append(&mut done.issues);
+                issues = Some((uid.to_string(), done));
+            }
+            if let Some((_, done)) = &issues {
+                if done.settles(tail) {
+                    continue;
+                }
+                if !dry_run && done.miscounts(tail) {
+                    match of_repo.restore_milestone(tail, done).await {
+                        Ok(bytes) => {
+                            report.restored += 1;
+                            report.bytes += bytes;
+                        }
+                        Err(e) => report.failures.push(format!("{live_key}: {}", without_contents(&e))),
+                    }
+                    continue;
+                }
+            }
         }
         if is_package_version(live_key)
             && let Err(e) = blobs
@@ -947,9 +997,10 @@ pub(crate) async fn verify_one(
 /// A stream raises the live bucket's reader floor first, as an upload does, and
 /// so does an access token in the form that needs it, a confidential issue or a
 /// question on one: the snapshot may have captured the floor before the record that
-/// raised it. Such an issue is announced too
-/// ([`floored::announce_confidential`]). Neither the floor nor a counter goes back
-/// to the snapshot's ([`never_back`]).
+/// raised it. Neither the floor nor a counter goes back to the snapshot's
+/// ([`never_back`]).
+///
+/// Not for an issue, which [`super::restore_issues`] settles against the live one.
 pub(crate) async fn restore_one(
     snapshot: &dyn Backend,
     snapshot_cipher: &Cipher,
@@ -984,12 +1035,6 @@ pub(crate) async fn restore_one(
         && let Some(floor) = floor_needed(record, &sealed, snapshot_cipher, snapshot_key).await?
     {
         migrations::raise_reader_floor(dest, dest_cipher, floor).await?;
-        let live = Sealed {
-            backend: dest,
-            cipher: dest_cipher,
-        };
-        let sealed = sealed.bytes().await?;
-        floored::announce_confidential(snapshot_cipher, snapshot_key, &sealed, live, live_key).await?;
     }
     let resealed = reseal_body(sealed, snapshot_cipher, snapshot_key, dest_cipher, live_key)
         .await

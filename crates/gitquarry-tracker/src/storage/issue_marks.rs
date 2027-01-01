@@ -8,7 +8,7 @@
 //! the one of a mark being made at that moment.
 //!
 //! `gitquarry restore` writes issues without this crate and announces the
-//! confidential ones itself (`gitquarry_core::backup::floored`), under this same
+//! confidential ones itself (`gitquarry_core::backup::restore_issues`), under this same
 //! name.
 
 use crate::storage::REPOS_PREFIX;
