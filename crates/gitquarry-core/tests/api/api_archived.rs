@@ -65,6 +65,9 @@ fn refused(operation: &str) -> Option<Value> {
             { "op": "close", "number": 1 }
         ] }),
         "edit_related_issues" => json!({ "add": [2] }),
+        "ask_issue_question" => json!({ "to": "alice", "body": "changed" }),
+        "answer_issue_question" => json!({ "body": "changed" }),
+        "reassign_issue_question" => json!({ "to": "alice" }),
         "add_board_card" => json!({ "type": "note", "text": "changed" }),
         "move_board_card" => json!({ "column": 1 }),
         "add_board_column" | "update_board_column" => json!({ "name": "changed" }),
@@ -84,7 +87,8 @@ fn refused(operation: &str) -> Option<Value> {
         | "close_milestone"
         | "reopen_milestone"
         | "remove_board_card"
-        | "remove_board_column" => Value::Null,
+        | "remove_board_column"
+        | "withdraw_issue_question" => Value::Null,
         _ => return None,
     })
 }
@@ -241,6 +245,8 @@ async fn an_archived_repo_refuses_every_write_but_to_its_settings() {
                 .replace("{uid}", w.repo.uid.as_str())
                 .replace("{number}", "1")
                 .replace("{comment_id}", &comment)
+                // Any id of the right shape: the refusal comes before it is looked up.
+                .replace("{question_id}", &comment)
                 .replace("{card_id}", &card)
                 .replace("{column}", "0");
             // Whatever is left names a branch, a tag or a file.
