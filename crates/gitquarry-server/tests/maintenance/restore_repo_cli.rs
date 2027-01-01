@@ -8,10 +8,12 @@ use gitquarry_core::crypto::bootstrap;
 use gitquarry_core::domain::{repo, repo_redirect};
 use gitquarry_core::migrations::{self, CONFIDENTIAL_READER_FLOOR};
 use gitquarry_core::storage::entities::{OwnerRef, Visibility};
-use gitquarry_core::storage::{list_all_keys, settings};
+use gitquarry_core::storage::{Cas, list_all_keys, settings};
+use gitquarry_federation::entities::{Peer, PeerAccessLevel};
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::{Work, account, ctx};
 use gitquarry_tracker::storage::issues::{IssueMeta, get_issue_unfiltered, put_issue};
+use s3db::Entity;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::Arc;
@@ -432,4 +434,40 @@ async fn a_repo_that_a_restore_keeps_private_is_named() {
         .await
         .unwrap();
     assert_eq!(stored.visibility, Visibility::Private);
+}
+
+#[tokio::test]
+async fn restoring_a_snapshot_names_the_peers_it_keeps_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = write_config(dir.path());
+    let peer = |access_level| Peer {
+        name: "acme".to_string(),
+        web_base_url: "https://acme.example".to_string(),
+        access_level,
+        ..Peer::default()
+    };
+    {
+        let ctx = instance(dir.path()).await;
+        let (backend, linked) = (ctx.backend(), peer(PeerAccessLevel::Full));
+        let stored = linked.put(backend.as_ref(), &ctx.cipher, None).await;
+        assert_eq!(stored.unwrap(), Cas::Ok);
+    }
+    let out = gitquarry(&config, &["backup", "--dest", "self"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let id = {
+        let ctx = instance(dir.path()).await;
+        let backend = ctx.backend();
+        let (_, etag) = Peer::get(backend.as_ref(), &ctx.cipher, "acme").await.unwrap();
+        let lowered = peer(PeerAccessLevel::BrowseOnly);
+        let stored = lowered.put(backend.as_ref(), &ctx.cipher, etag.as_deref()).await;
+        assert_eq!(stored.unwrap(), Cas::Ok);
+        snapshot::list(&backend, &ctx.cipher).await.unwrap()[0].id.clone()
+    };
+
+    for more in [&[][..], &["--apply"]] {
+        let out = gitquarry(&config, &[&["restore", &id, "--from", "self"], more].concat());
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{stderr}");
+        assert!(stderr.contains("  - acme: has a lower access level now"), "{stderr}");
+    }
 }

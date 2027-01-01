@@ -44,9 +44,11 @@ use crate::backup::restore_blobs::{BlobReport, BlobRestore, stored};
 use crate::backup::restore_config::{ConfigRestore, Deletion, RestoredVisibility};
 use crate::backup::restore_issues::{self, IssueRestore, RestoredIssue, RestoredIssues};
 use crate::backup::restore_packs::{self, PACK_WITHOUT_IDX, Packs};
+use crate::backup::restore_peers::{self, RestoredPeer};
 use crate::backup::restore_refs::{ChangedRepo, LiveRefs, ReposDiffer, repo_key};
 use crate::backup::restore_repo::{Mode, REFS_CHANGED, idx_of_pack, overwrite};
 use crate::backup::restore_users;
+use crate::backup::stricter::StricterRestore;
 use crate::crypto::{Cipher, CompressionStrategy};
 use crate::migrations;
 use crate::storage::commit_sig;
@@ -588,6 +590,9 @@ pub struct RestoreReport {
     /// The repos that the snapshot would have left more open than they are now, and
     /// what becomes of each.
     pub visibilities: Vec<RestoredVisibility>,
+    /// The federation peers that the snapshot would have left more open than they are
+    /// now, and what becomes of each.
+    pub peers: Vec<RestoredPeer>,
 }
 
 /// Writes snapshot `id` back over the live data at `dest`, re-sealed under
@@ -632,6 +637,9 @@ pub struct RestoreReport {
 /// ([`RestoreReport::issues`], [`super::restore_issues`]), and a repo shows itself to
 /// nobody that it is closed to now ([`RestoreReport::visibilities`],
 /// [`super::restore_config`]).
+///
+/// A federation peer keeps its ban and its access level if they are stricter
+/// ([`RestoreReport::peers`], [`super::restore_peers`]).
 ///
 /// # Errors
 ///
@@ -709,6 +717,15 @@ pub async fn restore(
     let replica = Sealed {
         backend: snapshot.as_ref(),
         cipher: dest_cipher,
+    };
+    let stricter = StricterRestore {
+        backup: Sealed {
+            backend: snapshot.as_ref(),
+            cipher: snapshot_cipher,
+        },
+        prefix: &prefix,
+        live,
+        dry_run,
     };
     let may_be_confidential =
         restore_issues::may_hold_confidential(live).await || restore_issues::may_hold_confidential(replica).await;
@@ -802,6 +819,17 @@ pub async fn restore(
                     users_restored = true;
                     report.restored += 1;
                     report.bytes += size;
+                }
+                Err(e) => report.failures.push(format!("{live_key}: {}", without_contents(&e))),
+            }
+            continue;
+        }
+        if restore_peers::is_peer(live_key) {
+            match restore_peers::restore(&stricter, live_key).await {
+                Ok(peer) => {
+                    report.restored += 1;
+                    report.bytes += size;
+                    report.peers.extend(peer);
                 }
                 Err(e) => report.failures.push(format!("{live_key}: {}", without_contents(&e))),
             }
@@ -1012,7 +1040,8 @@ pub(crate) async fn verify_one(
 /// it. Neither the floor nor a counter goes back to the snapshot's
 /// ([`never_back`]).
 ///
-/// Not for an issue, which [`super::restore_issues`] settles against the live one.
+/// Not for an issue or a peer, which [`super::restore_issues`] and
+/// [`super::restore_peers`] settle against the live one.
 pub(crate) async fn restore_one(
     snapshot: &dyn Backend,
     snapshot_cipher: &Cipher,
