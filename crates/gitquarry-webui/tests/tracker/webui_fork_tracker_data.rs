@@ -72,8 +72,11 @@ async fn fixture_with_tracker_data() -> TrackerFixture {
             issue: filed.number,
             id: &comments[0].0,
         },
-        "alice",
-        false,
+        issue::Requester {
+            username: "developer",
+            uid: None,
+            is_moderator: true,
+        },
         Locale::En,
     )
     .await

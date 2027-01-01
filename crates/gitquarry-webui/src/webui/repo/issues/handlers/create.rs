@@ -113,15 +113,15 @@ impl NewIssueForm {
 
     /// The request the form asks for, checked for shape only; the repo's own
     /// vocabularies are tracker's to refuse.
-    fn request(&self, me: &str, locale: Locale) -> Result<CreateIssueRequest, AppError> {
+    fn request(&self, me: &User, locale: Locale) -> Result<CreateIssueRequest, AppError> {
         let bad = AppError::bad_request;
         let filled = |raw: &str| Some(raw.trim().to_string()).filter(|v| !v.is_empty());
         let mut assignees: Vec<String> = self.assignees.split(',').filter_map(filled).collect();
         for name in &assignees {
             gitquarry_core::auth::access::validate_username(name).map_err(bad)?;
         }
-        if self.assign_me && !assignees.iter().any(|name| name == me) {
-            assignees.push(me.to_string());
+        if self.assign_me && !assignees.contains(&me.username) {
+            assignees.push(me.username.clone());
         }
         for name in &self.labels {
             validate::validate_label_name(name).map_err(bad)?;
@@ -144,7 +144,8 @@ impl NewIssueForm {
         Ok(CreateIssueRequest {
             title: self.title.clone(),
             body: self.body.clone(),
-            actor: me.to_string(),
+            actor: me.username.clone(),
+            actor_uid: Some(me.uid.clone()),
             priority: super::super::fields::submitted(&self.priority).map(str::to_string),
             kind: super::super::fields::submitted(&self.kind).map(str::to_string),
             parent,
@@ -208,7 +209,7 @@ pub(crate) async fn handler_create_post(
         };
     }
 
-    let checked = match column.and_then(|column| Ok((column, form.request(&me.username, locale)?))) {
+    let checked = match column.and_then(|column| Ok((column, form.request(&me, locale)?))) {
         Ok((column, request)) => check_parent(&ctx, &me, &resolved, &name, request.parent, locale)
             .await
             .map(|()| (column, request)),

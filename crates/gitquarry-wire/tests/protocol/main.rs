@@ -2,6 +2,7 @@
 
 mod address;
 mod audit;
+mod authorship;
 mod ipc;
 mod loopback_redirect;
 mod mentions;

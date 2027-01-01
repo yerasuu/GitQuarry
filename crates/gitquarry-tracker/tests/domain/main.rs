@@ -38,3 +38,4 @@ pub async fn blank_board(
             .unwrap();
     assert_eq!(cas, s3db::Cas::Ok);
 }
+mod signed;

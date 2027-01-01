@@ -29,7 +29,7 @@ use axum::routing::{get, post};
 use axum::{Extension, Router};
 use gitquarry_wire::ipc::{AcceptedTokens, require_internal_token};
 use gitquarry_wire::shutdown::{Grace, ModuleShutdown};
-use gitquarry_wire::without_contents;
+use gitquarry_wire::{Uid, without_contents};
 use std::sync::Arc;
 
 // Shared so the handler submodules (`use super::*`) reach them unchanged.
@@ -121,6 +121,13 @@ fn viewer_from(params: &HashMap<String, String>) -> Result<Viewer, Box<Response>
 /// records it as given, so its shape is checked here before anything runs.
 fn actor_from(raw: &str) -> Result<&str, Box<Response>> {
     validate::validate_actor(raw).map_err(|e| Box::new(json_error(StatusCode::BAD_REQUEST, e.to_string())))
+}
+
+/// The account behind [`actor_from`], which is stored with what they write.
+fn actor_uid_from(raw: Option<Uid>) -> Result<Option<Uid>, Box<Response>> {
+    raw.map(|uid| validate::validate_uid(uid.as_str()))
+        .transpose()
+        .map_err(|e| Box::new(json_error(StatusCode::BAD_REQUEST, e.to_string())))
 }
 
 pub fn router(state: Arc<TrackerState>) -> Router {

@@ -156,7 +156,7 @@ pub(super) async fn comment(w: Writer<'_>, mode: Mode, number: u64, input: Comme
         &gate.target.resolved.uid,
         &gate.viewer,
         number,
-        actor,
+        principal.user(),
         body,
         is_moderator,
     )
@@ -193,7 +193,7 @@ pub(in crate::api) async fn edit_comment(
             let is_moderator = gate.permission >= Permission::Developer;
             if mode == Mode::DryRun {
                 let mut comment = stored(gate, number, id).await?;
-                if comment.author != actor {
+                if !comment.signature().is_of(&principal.user().account()) {
                     return Err(not_the_author());
                 }
                 if sent.is_some() && comment.version.is_some() && sent != comment.version {
@@ -205,6 +205,7 @@ pub(in crate::api) async fn edit_comment(
             }
             let req = EditIssueCommentRequest {
                 actor: actor.to_string(),
+                actor_uid: Some(principal.user().uid.clone()),
                 body: body.to_string(),
                 expected_version: sent,
                 is_moderator,
@@ -250,11 +251,10 @@ pub(in crate::api) async fn delete_comment(
     let response = write
         .run(ctx, principal, |mode, body| async move {
             parse::<NoFields>(&body)?;
-            let actor = gate.actor(principal);
             let is_moderator = gate.permission >= Permission::Developer;
             let comment = stored(gate, number, id).await?;
             if mode == Mode::DryRun {
-                if comment.author != actor && !is_moderator {
+                if !is_moderator && !comment.signature().is_of(&principal.user().account()) {
                     return Err(not_the_author());
                 }
             } else {
@@ -264,7 +264,7 @@ pub(in crate::api) async fn delete_comment(
                     &gate.viewer,
                     number,
                     id,
-                    actor,
+                    principal.user(),
                     is_moderator,
                 )
                 .await
