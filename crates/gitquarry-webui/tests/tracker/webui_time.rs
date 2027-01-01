@@ -10,7 +10,7 @@ use gitquarry_core::storage::audit;
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::{Page, Session, TrackerFixture, set_archived, tracker_fixture};
-use gitquarry_tracker::domain::issue;
+use gitquarry_tracker::domain::{issue, milestone};
 use std::sync::Arc;
 
 const DAY: &str = "2026-12-30";
@@ -304,4 +304,50 @@ async fn a_hidden_issue_is_missing_and_an_archived_repo_takes_no_time() {
     let page = s.page(&s.dev).await;
     assert!(block(&page).contains("kept"), "{page}");
     assert!(!page.contains("/_issues/time/"), "{page}");
+}
+
+#[tokio::test]
+async fn a_milestone_adds_up_time_for_signed_in_readers_only() {
+    let s = setup().await;
+    milestone::create(&s.f.tracker, &s.f.target, "1.0", "", "", "")
+        .await
+        .unwrap();
+    issue::create(&s.f.tracker, &s.f.target, "Second", "", "rita")
+        .await
+        .unwrap();
+    for number in ["1", "2"] {
+        let fields = [
+            ("repo", "team/proj"),
+            ("number", number),
+            ("field", "milestone"),
+            ("milestone", "1"),
+        ];
+        let moved = s.dev.post(&s.app, "/_issues/field", &fields).await;
+        assert_eq!(moved.status, StatusCode::SEE_OTHER, "{}", moved.body);
+    }
+    let view = "/team/proj?view=milestone&number=1";
+    let shown = |page: &str| {
+        let from = page.split_once(r#"id="milestone-time">"#)?.1;
+        Some(from.split_once("</p>").unwrap().0.to_string())
+    };
+    // Nothing to add up yet.
+    assert_eq!(shown(&s.dev.get(&s.app, view).await.body), None);
+
+    let estimate = [("field", "time_estimate"), ("time_estimate", "2h")];
+    assert_eq!(s.post(&s.dev, "field", &estimate).await.status, StatusCode::SEE_OTHER);
+    s.log(&s.bob, "90m", "work").await;
+    let total = shown(&s.eve.get(&s.app, view).await.body).expect("no totals");
+    assert!(total.contains("1 h 30 min") && total.contains("2 h"), "{total}");
+    // The second issue has none.
+    assert!(total.contains("1 task has no time estimate"), "{total}");
+
+    let anonymous = Session::get_as(&s.app, view, None).await;
+    assert_eq!(anonymous.status, StatusCode::OK, "{}", anonymous.body);
+    assert_eq!(shown(&anonymous.body), None);
+
+    // A confidential issue leaves the sum of whoever doesn't see it, with no notice.
+    let hidden = s.post(&s.dev, "confidential", &[("enabled", "1")]).await;
+    assert_eq!(hidden.status, StatusCode::SEE_OTHER, "{}", hidden.body);
+    assert_eq!(shown(&s.eve.get(&s.app, view).await.body), None);
+    assert!(shown(&s.dev.get(&s.app, view).await.body).is_some());
 }

@@ -1,7 +1,7 @@
 //! `?view=milestone&number=N`: one milestone with its description, progress
 //! and the issues on it, split into open and closed tabs.
 
-use super::progress::{render_dates, render_progress};
+use super::progress::{render_dates, render_progress, render_time};
 use super::{render_description, tracker_unavailable};
 use crate::webui::PreEscaped;
 use crate::webui::repo::components::unreadable_notice;
@@ -12,6 +12,7 @@ use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::issues as issues_t;
 use gitquarry_i18n::web::repo::milestones as t;
 use gitquarry_wire::tracker::{IssueStatus, MilestoneStatus, Viewer};
+use gitquarry_wire::without_contents;
 use maud::html;
 
 pub async fn render_milestone_detail(
@@ -40,6 +41,20 @@ pub async fn render_milestone_detail(
             "{}",
             t::milestone_not_found(locale, number)
         )));
+    };
+    // Not for anonymous visitors: adding it up reads every entry of the issues of
+    // every milestone, which is too much to let anybody ask for without an account.
+    // Apart from the listing, so that an entry that can't be read costs this alone.
+    let time = match viewer.uid() {
+        Some(_) => match tracker_client::get_milestone_with_time(tracker, &target.uid, viewer, number).await {
+            Ok(found) => found.and_then(|found| found.time),
+            Err(err) => {
+                tracing::warn!(target: "gitquarry_webui::webui::repo::milestones", repo = %repo_name,
+                    milestone = number, error = %without_contents(&err), "could not add up the time of the milestone");
+                None
+            }
+        },
+        None => None,
     };
     let on_it = tracker_client::issues_in_milestone(tracker, &target.uid, viewer, number).await?;
     let issues: Vec<_> = on_it
@@ -77,6 +92,9 @@ pub async fn render_milestone_detail(
         }
         (render_dates(&milestone, locale))
         (render_progress(&milestone, locale))
+        @if let Some(time) = time {
+            (render_time(time, locale))
+        }
         @if !milestone.description.is_empty() {
             div class="readme" { (PreEscaped(description)) }
         }
