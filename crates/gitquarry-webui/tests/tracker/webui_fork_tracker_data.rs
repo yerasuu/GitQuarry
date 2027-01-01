@@ -9,21 +9,22 @@ use gitquarry_core::domain::repo;
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::entities::{OwnerRef, RepoConfig};
 use gitquarry_core::storage::settings::put_repo_config;
-use gitquarry_core::tracker_client::ask_question;
+use gitquarry_core::tracker_client::{ask_question, log_time};
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::{TrackerFixture, account, blank_board, tracker_fixture};
 use gitquarry_tracker::domain::{board, issue, milestone};
 use gitquarry_tracker::state::TrackerTarget;
 use gitquarry_tracker::storage::board::CardRef;
 use gitquarry_tracker::storage::issue_index;
-use gitquarry_wire::tracker::{AskQuestionRequest, QuestionActor, Viewer};
+use gitquarry_wire::tracker::{AskQuestionRequest, LogTimeRequest, QuestionActor, Viewer};
 use std::collections::BTreeSet;
 
-const TRACKER_DIRS: [&str; 6] = [
+const TRACKER_DIRS: [&str; 7] = [
     "board",
     "issue-index",
     "issue-links",
     "issue-questions",
+    "issue-time",
     "issues",
     "milestones",
 ];
@@ -102,18 +103,29 @@ async fn fixture_with_tracker_data() -> TrackerFixture {
     .await
     .unwrap();
     let alice = account(&f.ctx, "alice", None).await;
+    let actor = QuestionActor {
+        username: "alice".to_string(),
+        uid: alice.uid,
+        is_moderator: true,
+    };
     let question = AskQuestionRequest {
-        actor: QuestionActor {
-            username: "alice".to_string(),
-            uid: alice.uid,
-            is_moderator: true,
-        },
+        actor: actor.clone(),
         to: "alice".to_string(),
         body: "is the key still in use?".to_string(),
         dry_run: false,
     };
     let link = f.ctx.tracker.as_ref().unwrap();
     ask_question(&f.ctx, link, &f.target.uid, &Viewer::public(), filed.number, &question)
+        .await
+        .unwrap();
+    let time = LogTimeRequest {
+        actor,
+        minutes: 30,
+        day: "2026-12-30".to_string(),
+        note: "rotated the key".to_string(),
+        dry_run: false,
+    };
+    log_time(&f.ctx, link, &f.target.uid, &Viewer::public(), filed.number, &time)
         .await
         .unwrap();
     // The issue's own links may leave nothing in the index; this marker is there

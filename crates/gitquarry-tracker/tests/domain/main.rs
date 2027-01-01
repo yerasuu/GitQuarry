@@ -22,6 +22,7 @@ mod domain_issue_related;
 mod domain_issue_relations;
 mod domain_issue_relations_reach;
 mod domain_issue_subtasks;
+mod domain_issue_time;
 mod domain_issue_workflow;
 mod domain_milestone;
 mod domain_milestone_counts;

@@ -4,7 +4,7 @@ use super::*;
 use crate::domain::issue::questions::{self, Actor, Change, Question, QuestionRef};
 use crate::storage::issue_questions::{IssueQuestion, Person, QuestionState};
 
-fn person_dto(person: Person) -> QuestionPersonDto {
+pub(super) fn person_dto(person: Person) -> QuestionPersonDto {
     QuestionPersonDto {
         username: person.username,
         uid: person.uid,
@@ -50,12 +50,12 @@ fn written(result: Result<Question>) -> Response {
     }
 }
 
-fn bad_request(e: &anyhow::Error) -> Box<Response> {
+pub(super) fn bad_request(e: &anyhow::Error) -> Box<Response> {
     Box::new(json_error(StatusCode::BAD_REQUEST, e.to_string()))
 }
 
 /// The repo and whom the call is for.
-fn scope(params: &HashMap<String, String>) -> Result<(TrackerTarget, Viewer), Box<Response>> {
+pub(super) fn scope(params: &HashMap<String, String>) -> Result<(TrackerTarget, Viewer), Box<Response>> {
     Ok((target_from(params)?, viewer_from(params)?))
 }
 
@@ -74,7 +74,7 @@ fn query_from(params: &HashMap<String, String>) -> Result<QuestionsQuery, Box<Re
     Ok(query)
 }
 
-fn question_actor(raw: QuestionActor) -> Result<Actor, Box<Response>> {
+pub(super) fn question_actor(raw: QuestionActor) -> Result<Actor, Box<Response>> {
     actor_from(&raw.username)?;
     let uid = validate::validate_uid(raw.uid.as_str()).map_err(|e| bad_request(&e))?;
     Ok(Actor {

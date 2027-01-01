@@ -2,6 +2,8 @@
 //! every issue of the repo, and the issue list, the milestone pages, the `#`
 //! completion and the API's list each ask for one per request.
 //!
+//! The time logged on the issues is kept along with them.
+//!
 //! Holds no permission decision. Core checks the requester's access to the
 //! repo before every call it makes here, so a revoked grant never gets as
 //! far as a kept listing. For the same reason what is kept is every issue, and
@@ -10,6 +12,7 @@
 
 use crate::state::{TrackerState, TrackerTarget};
 use crate::storage::issue_marks;
+use crate::storage::issue_time::{self, TimeSpent};
 use crate::storage::issues::{self, IssueMeta};
 use anyhow::Result;
 use axum::extract::{Query, Request, State};
@@ -18,7 +21,7 @@ use axum::middleware::Next;
 use axum::response::Response;
 use gitquarry_wire::Uid;
 use gitquarry_wire::tracker::Viewer;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use tokio::sync::OnceCell;
@@ -42,8 +45,18 @@ struct Loaded {
     unreadable: usize,
 }
 
-/// Empty while its scan runs; whoever asks meanwhile waits for that scan.
-type Slot = Arc<OnceCell<Loaded>>;
+/// What is kept of one repo, dropped all at once.
+#[derive(Default)]
+struct Kept {
+    /// Empty while its scan runs; whoever asks meanwhile waits for that scan.
+    listing: OnceCell<Loaded>,
+    /// What is logged on each issue that somebody asked about, read after the slot
+    /// was made and so never older than `listing`. Held while the entries are read,
+    /// so that whoever asks meanwhile waits for them instead of reading them too.
+    time: tokio::sync::Mutex<HashMap<u64, TimeSpent>>,
+}
+
+type Slot = Arc<Kept>;
 
 /// What a scan found, whoever asked for it: [`Self::visible_to`] is what an
 /// answer is made from.
@@ -53,6 +66,7 @@ pub(super) struct Listing {
     /// Read for this very call, not kept from an earlier one or shared with
     /// one already running.
     pub(super) fresh: bool,
+    kept: Slot,
 }
 
 impl Listing {
@@ -86,6 +100,29 @@ impl Listing {
     /// [`issues::list_readable_issues_unfiltered`].
     pub(super) fn unreadable_unfiltered(&self) -> usize {
         self.unreadable
+    }
+
+    /// What is logged on each of `issues`, as old as the listing at most. They have
+    /// to be among [`Self::visible_to`] of whoever gets an answer made from it.
+    ///
+    /// # Errors
+    ///
+    /// An entry that can't be read or decrypted; the next call tries again.
+    pub(super) async fn time_spent(
+        &self,
+        state: &TrackerState,
+        target: &TrackerTarget,
+        issues: impl Iterator<Item = u64> + Clone,
+    ) -> Result<HashMap<u64, TimeSpent>> {
+        let mut known = self.kept.time.lock().await;
+        let missing: BTreeSet<u64> = issues.clone().filter(|number| !known.contains_key(number)).collect();
+        if !missing.is_empty() {
+            let read = issue_time::spent(state.backend.as_ref(), &state.cipher, &target.uid, &missing).await?;
+            known.extend(read);
+        }
+        Ok(issues
+            .filter_map(|number| Some((number, *known.get(&number)?)))
+            .collect())
     }
 
     /// Every one, for what is counted and stored whoever asks.
@@ -146,7 +183,7 @@ impl IssueListings {
 
     fn slot(&self, uid: &Uid) -> Slot {
         let mut slots = self.lock();
-        slots.retain(|_, slot| match slot.get() {
+        slots.retain(|_, slot| match slot.listing.get() {
             Some(loaded) => loaded.at.elapsed() < TTL,
             // Nobody else holds it: its scan failed or its request went away.
             None => Arc::strong_count(slot) > 1,
@@ -184,6 +221,7 @@ impl IssueListings {
     async fn load(&self, slot: &Slot, state: &TrackerState, target: &TrackerTarget) -> Result<Listing> {
         let mut fresh = false;
         let loaded = slot
+            .listing
             .get_or_try_init(|| async {
                 fresh = true;
                 let listed =
@@ -206,6 +244,7 @@ impl IssueListings {
             issues: Arc::clone(&loaded.issues),
             unreadable: loaded.unreadable,
             fresh,
+            kept: Arc::clone(slot),
         })
     }
 
@@ -215,7 +254,7 @@ impl IssueListings {
         let mut slots = self.lock();
         let mut held: Vec<_> = slots
             .iter()
-            .filter_map(|(uid, slot)| slot.get().map(|loaded| (loaded.at, loaded.bytes, uid.clone())))
+            .filter_map(|(uid, slot)| slot.listing.get().map(|loaded| (loaded.at, loaded.bytes, uid.clone())))
             .collect();
         let mut total: usize = held.iter().map(|(_, bytes, _)| bytes).sum();
         if total <= MAX_BYTES {

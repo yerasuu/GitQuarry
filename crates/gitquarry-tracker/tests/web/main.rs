@@ -21,5 +21,6 @@ mod web_damaged_issues;
 mod web_issue_listing;
 mod web_questions;
 mod web_router;
+mod web_time;
 mod web_token;
 mod web_viewer;

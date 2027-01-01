@@ -268,6 +268,13 @@ gitquarry_i18n::msg!(
 );
 
 gitquarry_i18n::msg!(
+    time_estimate_out_of_range(max: u32) {
+        Locale::Es => "el tiempo estimado va de 1 a {max} minutos, o vacío para no tener",
+        Locale::En => "the time estimate is 1 to {max} minutes, or empty for none",
+    }
+);
+
+gitquarry_i18n::msg!(
     relation_target_full(number: u64, max: usize) {
         Locale::Es => "#{number} ya tiene el maximo de {max} dependencias en ese sentido",
         Locale::En => "#{number} already has the maximum of {max} dependencies that way",
@@ -403,5 +410,55 @@ gitquarry_i18n::msg!(
     question_too_many(max: usize) {
         Locale::Es => "la tarea ya tiene el máximo de {max} preguntas, contando las cerradas",
         Locale::En => "the task already has the maximum of {max} questions, closed ones included",
+    }
+);
+
+gitquarry_i18n::msg!(
+    time_out_of_range(max: u32) {
+        Locale::Es => "cada apunte de tiempo va de 1 a {max} minutos",
+        Locale::En => "each time entry is 1 to {max} minutes",
+    }
+);
+
+gitquarry_i18n::msg!(
+    time_invalid_day() {
+        Locale::Es => "el día tiene que ser una fecha AAAA-MM-DD que no sea futura",
+        Locale::En => "the day must be a YYYY-MM-DD date that isn't in the future",
+    }
+);
+
+gitquarry_i18n::msg!(
+    time_log_forbidden() {
+        Locale::Es => "solo pueden apuntar tiempo los asignados a la tarea y un developer del repo o superior",
+        Locale::En => "only the task's assignees and a developer of the repo or above can log time on it",
+    }
+);
+
+gitquarry_i18n::msg!(
+    /// Also for an entry that whoever asks may not read.
+    time_not_found(number: u64) {
+        Locale::Es => "no existe ese apunte de tiempo en la tarea #{number}",
+        Locale::En => "no such time entry on task #{number}",
+    }
+);
+
+gitquarry_i18n::msg!(
+    time_edit_forbidden() {
+        Locale::Es => "solo puede cambiar un apunte de tiempo quien lo hizo",
+        Locale::En => "only whoever logged a time entry can change it",
+    }
+);
+
+gitquarry_i18n::msg!(
+    time_changed() {
+        Locale::Es => "el apunte de tiempo cambió mientras tanto; vuelve a cargarlo",
+        Locale::En => "the time entry changed meanwhile; load it again",
+    }
+);
+
+gitquarry_i18n::msg!(
+    time_too_many(max: usize) {
+        Locale::Es => "la tarea ya tiene el máximo de {max} apuntes de tiempo",
+        Locale::En => "the task already has the maximum of {max} time entries",
     }
 );

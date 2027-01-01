@@ -276,6 +276,7 @@ pub(super) async fn handler_issue_change(
         IssueFieldChange::SetPriority(id) => issue::IssueChange::SetPriority(id.as_deref()),
         IssueFieldChange::SetKind(id) => issue::IssueChange::SetKind(id.as_deref()),
         IssueFieldChange::SetEstimate(points) => issue::IssueChange::SetEstimate(*points),
+        IssueFieldChange::SetTimeEstimate(minutes) => issue::IssueChange::SetTimeEstimate(*minutes),
         IssueFieldChange::SetParent(number) => issue::IssueChange::SetParent(*number),
         IssueFieldChange::SetConfidential(confidential) => issue::IssueChange::SetConfidential(*confidential),
     };

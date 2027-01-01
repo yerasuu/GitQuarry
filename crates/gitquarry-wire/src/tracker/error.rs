@@ -23,7 +23,7 @@ pub enum TrackerErrorCode {
     LimitReached,
     /// `409`: the request is good, but the bucket can still be opened by a
     /// release that would show a confidential issue to anyone, or that knows
-    /// nothing of the questions on one. Nothing was written; core raises the
+    /// nothing of the questions on one, its time or its time estimate. Nothing was written; core raises the
     /// reader floor and asks again.
     ReaderFloor,
     /// A code from a newer tracker than this build knows, so a version skew
