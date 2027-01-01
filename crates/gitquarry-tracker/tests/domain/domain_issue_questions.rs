@@ -704,6 +704,23 @@ async fn a_page_stops_looking_after_so_many_questions() {
     assert_eq!(pages(&lab, &public, &open).await, (Vec::new(), 1));
 }
 
+/// Core raises the floor for good when told that nothing else is in the way.
+#[tokio::test]
+async fn the_reader_floor_is_named_only_when_nothing_else_is_wrong() {
+    let lab = Lab::new().await;
+    let (backend, cipher) = (lab.state.backend.as_ref(), &lab.state.cipher);
+    let (_, etag) = DATA_VERSION.get::<serde_json::Value>(backend, cipher).await.unwrap();
+    let low = serde_json::json!({ "version": QUESTION_READER_FLOOR, "min_reader": QUESTION_READER_FLOOR - 1 });
+    let put = DATA_VERSION.put(backend, cipher, &low, etag.as_deref()).await;
+    assert_eq!(put.unwrap(), Cas::Ok);
+
+    assert_refused!(lab.ask("dev", 1, "stranger").await, Invalid, "nobody to ask");
+    assert_refused!(lab.ask("bob", 1, "carol").await, Forbidden, "no part in the issue");
+    assert_refused!(lab.ask("dev", 9, "bob").await, NotFound, "no issue");
+    assert_refused!(lab.ask("dev", 1, "bob").await, ReaderFloor, "a good one");
+    assert!(lab.listed(1).await.is_empty());
+}
+
 #[tokio::test]
 async fn a_preview_checks_all_that_the_write_does_and_stores_nothing() {
     let lab = Lab::new().await;

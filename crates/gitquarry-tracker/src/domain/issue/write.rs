@@ -75,7 +75,7 @@ pub(super) async fn write(
     };
     let hides = marked && after.confidential;
     if hides {
-        require_reader_floor(state).await?;
+        require_reader_floor(state, CONFIDENTIAL_READER_FLOOR, "confidential issue").await?;
     }
 
     let indexed = !moved.is_empty() || index::own_links(&after) != index::own_links(before);
@@ -111,19 +111,19 @@ pub(super) async fn write(
     Ok(cas)
 }
 
-/// Refuses to store a first confidential issue in a bucket that an older release
-/// can still open. To be called once everything else about the request has been
+/// Refuses to store `what` in a bucket that a release older than data revision
+/// `needed`, which knows nothing of it, can still open. To be called once everything else about the request has been
 /// checked and before anything is written: core answers it by raising the floor,
 /// which can't be undone, and repeating the request.
 ///
 /// # Errors
 ///
 /// [`DomainError::ReaderFloor`] if the floor is too low; or it can't be read.
-pub(super) async fn require_reader_floor(state: &TrackerState) -> Result<()> {
+pub(super) async fn require_reader_floor(state: &TrackerState, needed: u32, what: &str) -> Result<()> {
     let floor = gitquarry_config::reader_floor(state.backend.as_ref(), &state.cipher).await?;
-    if floor < CONFIDENTIAL_READER_FLOOR {
+    if floor < needed {
         bail!(DomainError::ReaderFloor(format!(
-            "the bucket's reader floor is {floor} and a confidential issue needs {CONFIDENTIAL_READER_FLOOR}"
+            "the bucket's reader floor is {floor} and a {what} needs {needed}"
         )));
     }
     Ok(())

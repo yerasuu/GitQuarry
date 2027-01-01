@@ -96,8 +96,7 @@ since it was written:
 - A write of a question carries who makes it with their uid, apart from the `Viewer`, which names nobody for a token
   that may not see confidential issues. `GET /_internal/questions` gives pages of at most 100 and reads about a
   thousand questions for one: where a page ends is never decided by a question its viewer may not see. With `dry_run` a
-  write is checked and not stored; core asks so first when the bucket's reader floor is still below what a question
-  needs, and only raises it for one the tracker takes.
+  write is checked and not stored. Asking goes through the same `reader_floor` refusal as a confidential issue.
 - The merge push (core to tracker, `POST /_internal/tracker/merge-request-merged`, a
   `MergeRequestMergedNotification { repo_uid, mr_number, actor, title, description }`, `actor`
   being who merged) is sent only when core decided the merge closes issues (`closes_issues` in

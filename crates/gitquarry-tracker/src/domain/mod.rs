@@ -26,7 +26,7 @@ pub enum DomainError {
     /// fixed cap (pinned issues); nothing was written.
     LimitReached(String),
     /// Nothing is wrong with the request, but the bucket's reader floor is too low
-    /// for the confidential issue it would store; nothing was written.
+    /// for the confidential issue or the question it would store; nothing was written.
     ReaderFloor(String),
 }
 

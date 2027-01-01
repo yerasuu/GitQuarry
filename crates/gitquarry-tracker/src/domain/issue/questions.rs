@@ -6,6 +6,7 @@
 //! An open question doesn't keep the issue from being closed, and asking gives
 //! nobody access to anything.
 
+use super::write;
 use crate::domain::{DomainError, validate_text};
 use crate::i18n;
 use crate::state::{TrackerState, TrackerTarget};
@@ -13,6 +14,7 @@ use crate::storage::issue_questions::{self, IssueQuestion, Person, QuestionKey, 
 use crate::storage::issues::{self, IssueMeta};
 use anyhow::{Result, bail};
 use futures::stream::{self, StreamExt, TryStreamExt};
+use gitquarry_config::QUESTION_READER_FLOOR;
 use gitquarry_i18n::Locale;
 use gitquarry_wire::PartialListing;
 use gitquarry_wire::time::now_stamp;
@@ -276,7 +278,7 @@ async fn asked(
 ///
 /// # Errors
 ///
-/// As [`ask`].
+/// As [`ask`], but for the floor, which doesn't matter to what isn't stored.
 pub async fn preview_ask(
     state: &TrackerState,
     target: &TrackerTarget,
@@ -303,7 +305,8 @@ pub async fn preview_ask(
 /// issue's author or an assignee, and on a locked issue unless they are a
 /// moderator, [`DomainError::Invalid`] for an empty or too long text or somebody
 /// who can't be asked, [`DomainError::LimitReached`] past
-/// [`MAX_OPEN_QUESTIONS`] or [`MAX_ISSUE_QUESTIONS`].
+/// [`MAX_OPEN_QUESTIONS`] or [`MAX_ISSUE_QUESTIONS`], and
+/// [`DomainError::ReaderFloor`] if nothing but the bucket's floor is in the way.
 pub async fn ask(
     state: &TrackerState,
     target: &TrackerTarget,
@@ -314,6 +317,7 @@ pub async fn ask(
     locale: Locale,
 ) -> Result<Question> {
     let Asked { question, before, open } = asked(state, target, viewer, number, actor, (to, body), locale).await?;
+    write::require_reader_floor(state, QUESTION_READER_FLOOR, "question on an issue").await?;
     let backend = state.backend.as_ref();
     let key = issue_questions::add(backend, &state.cipher, &target.uid, number, &question).await?;
     // The question is stored: an error from here on would have it asked twice.

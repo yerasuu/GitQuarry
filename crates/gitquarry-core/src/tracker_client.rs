@@ -163,16 +163,26 @@ impl TrackerRefusal {
     }
 }
 
-/// Sends a write that may make an issue confidential. If all that tracker has
-/// against it is the bucket's reader floor, raises the floor and sends it again.
-/// Raising it ends the way back to the releases that would show the issue to
-/// anyone, so a request refused for anything else leaves the floor as it was.
+/// Sends a write that may make an issue confidential, raising the bucket's reader
+/// floor for it if it has to, see [`above_floor`].
 ///
 /// # Errors
 ///
 /// As `send`, or the floor couldn't be raised.
 pub async fn admitting_confidential<T, F: Future<Output = Result<T>>>(
     ctx: &AppContext,
+    send: impl Fn() -> F,
+) -> Result<T> {
+    above_floor(ctx, CONFIDENTIAL_READER_FLOOR, send).await
+}
+
+/// Sends a write and, if all that tracker has against it is the bucket's reader
+/// floor, raises the floor to `needed` and sends it again. Raising it ends the way
+/// back to the releases below it, so a request refused for anything else leaves the
+/// floor as it was.
+async fn above_floor<T, F: Future<Output = Result<T>>>(
+    ctx: &AppContext,
+    needed: u32,
     send: impl Fn() -> F,
 ) -> Result<T> {
     let sent = send().await;
@@ -183,7 +193,7 @@ pub async fn admitting_confidential<T, F: Future<Output = Result<T>>>(
     if !sent.as_ref().is_err_and(needs_floor) {
         return sent;
     }
-    migrations::raise_reader_floor(ctx.backend().as_ref(), &ctx.cipher, CONFIDENTIAL_READER_FLOOR).await?;
+    migrations::raise_reader_floor(ctx.backend().as_ref(), &ctx.cipher, needed).await?;
     send().await
 }
 
@@ -700,9 +710,8 @@ fn questions_url(
     Ok(url)
 }
 
-/// The tracker only stores a question above a reader floor that 0.8.0 is under, so
-/// the first one asked raises it, for good. That waits until the tracker has said
-/// that it would take the question: a refused one must leave the way back open.
+/// The first question stored raises the bucket's reader floor, for good: 0.8.0 can't
+/// open it from then on. A refused one or a dry run doesn't, see [`above_floor`].
 pub async fn ask_question(
     ctx: &AppContext,
     tracker: &TrackerLink,
@@ -712,19 +721,8 @@ pub async fn ask_question(
     req: &AskQuestionRequest,
 ) -> Result<QuestionDto> {
     let url = endpoint(tracker, uid, viewer, &["issues", &number.to_string(), "questions"])?;
-    if !req.dry_run {
-        let (backend, floor) = (ctx.backend(), migrations::QUESTION_READER_FLOOR);
-        let stored = migrations::stored_version(backend.as_ref(), &ctx.cipher).await?;
-        if stored.min_reader < floor {
-            let check = AskQuestionRequest {
-                dry_run: true,
-                ..req.clone()
-            };
-            let _acceptable: QuestionDto = post(tracker, url.clone(), &check).await?;
-            migrations::raise_reader_floor(backend.as_ref(), &ctx.cipher, floor).await?;
-        }
-    }
-    post(tracker, url, req).await
+    let send = || post(tracker, url.clone(), req);
+    above_floor(ctx, migrations::QUESTION_READER_FLOOR, send).await
 }
 
 pub async fn answer_question(
