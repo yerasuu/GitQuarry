@@ -48,7 +48,7 @@ Lists answer `{items, next_cursor}`: pass `next_cursor` back as `cursor` until i
 but `GET` takes `?dry_run=true` (check everything, write nothing) and `Idempotency-Key` (a retry with the \
 same key and request replays the first answer with `Idempotent-Replayed: true`). A `GET` of one resource \
 answers an `ETag`; `If-Match` with it makes a write apply only to that version (`precondition_failed` \
-otherwise). Every answer to a valid token carries its `RateLimit-*` budget.
+otherwise). Every answer to a valid token carries its `RateLimit-*` budget and `X-GitQuarry-Token-Version`, which changes when what the token may do does.
 
 Every failure is `{code, message, hint}` with a `code` from the closed `ErrorCode` list, each always with \
 the same HTTP status.";
@@ -72,6 +72,8 @@ const WRITES: [ErrorCode; 4] = [
     ErrorCode::IdempotencyKeyInUse,
     ErrorCode::EditConflict,
 ];
+
+const TOKEN_VERSION: &str = "X-GitQuarry-Token-Version";
 
 const RATE_LIMIT_HEADERS: [&str; 4] = [
     "RateLimit-Limit",
@@ -272,6 +274,7 @@ fn responses(op: &Op) -> Value {
         .iter()
         .map(|name| (name.to_string(), header_ref(name)))
         .collect();
+    headers.insert(TOKEN_VERSION.into(), header_ref(TOKEN_VERSION));
     if op.answer.etag {
         headers.insert("ETag".into(), header_ref("ETag"));
     }
@@ -346,6 +349,7 @@ fn components(schemas: Map<String, Value>) -> Value {
         .iter()
         .map(|name| (name.to_string(), header_ref(name)))
         .chain([
+            (TOKEN_VERSION.to_string(), header_ref(TOKEN_VERSION)),
             ("Retry-After".to_string(), header_ref("Retry-After")),
             ("WWW-Authenticate".to_string(), header_ref("WWW-Authenticate")),
         ])
@@ -533,6 +537,10 @@ fn components(schemas: Map<String, Value>) -> Value {
             "RateLimit-Remaining": { "description": "Requests left in this window.", "schema": { "type": "integer" } },
             "RateLimit-Reset": { "description": "Seconds until the window ends.", "schema": { "type": "integer" } },
             "RateLimit-Policy": { "description": "`<limit>;w=60`.", "schema": { "type": "string" } },
+            (TOKEN_VERSION): {
+                "description": "An opaque value that changes when what the token may do does: its permissions, repos, places and paths, or whether its owner is an instance admin. Compare it only for equality. Absent from answers without a valid token, a `401` included.",
+                "schema": { "type": "string" },
+            },
             "Retry-After": { "description": "On a `429`: seconds to wait.", "schema": { "type": "integer" } },
             "WWW-Authenticate": { "description": "On a `401`: the Bearer challenge.", "schema": { "type": "string" } },
             "ETag": { "description": "The resource's strong entity tag, for `If-Match`.", "schema": { "type": "string" } },

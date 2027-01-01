@@ -13,6 +13,7 @@
 //! has.
 
 use super::error::{ApiError, ErrorCode};
+use super::token_version::VersionSlot;
 use super::{idempotency, limits};
 use crate::app::{AppContext, REQUEST_BACKEND, ResolvedRepo};
 use crate::auth::access;
@@ -136,6 +137,7 @@ pub struct ApiPrincipal {
     /// What `token` holds. Always read from it, by [`Self::new`].
     reach: Arc<Reach>,
     request_id: Option<String>,
+    version: VersionSlot,
 }
 
 impl ApiPrincipal {
@@ -147,6 +149,7 @@ impl ApiPrincipal {
             token: Arc::new(token),
             reach: Arc::new(reach),
             request_id,
+            version: VersionSlot::default(),
         })
     }
 
@@ -157,6 +160,7 @@ impl ApiPrincipal {
             token: Arc::clone(&self.token),
             reach: Arc::clone(&self.reach),
             request_id: None,
+            version: VersionSlot::default(),
         }
     }
 
@@ -444,11 +448,16 @@ impl ApiPrincipal {
     /// `invalid_token` when the token was revoked or expired, or its owner
     /// deleted, `internal` on storage failures.
     pub async fn as_stored_now(&self, ctx: &AppContext) -> Result<ApiPrincipal, ApiError> {
-        REQUEST_BACKEND
+        let mut principal = REQUEST_BACKEND
             .scope(ctx.latest_backend(), self.reread(ctx))
             .await
             .map_err(|e| ApiError::internal(&e))?
-            .ok_or_else(invalid_token)
+            .ok_or_else(invalid_token)?;
+        // Not in `reread`: the guards that use it can only refuse what this
+        // principal was let do, never allow more.
+        principal.version = self.version.clone();
+        principal.version.set(&principal.user, &principal.token);
+        Ok(principal)
     }
 
     /// [`Self::as_stored_now`] by the backend in scope; `None` for a principal
@@ -718,7 +727,11 @@ impl FromRequestParts<Arc<AppContext>> for ApiPrincipal {
 
 /// Counts the request against `principal`'s token, and lets it through if
 /// that keeps the token within its rate.
-fn admit(ctx: &AppContext, parts: &Parts, principal: ApiPrincipal) -> Result<ApiPrincipal, ApiError> {
+fn admit(ctx: &AppContext, parts: &Parts, mut principal: ApiPrincipal) -> Result<ApiPrincipal, ApiError> {
+    if let Some(slot) = parts.extensions.get::<VersionSlot>() {
+        slot.set(&principal.user, &principal.token);
+        principal.version = slot.clone();
+    }
     let quota = ctx.api_limits.hit_token(principal.token.uid.as_str());
     if let Some(slot) = parts.extensions.get::<limits::TokenQuota>() {
         slot.set(quota);

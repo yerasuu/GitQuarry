@@ -36,6 +36,7 @@ mod routes;
 mod search;
 mod token_grant;
 mod token_lifetime;
+mod token_version;
 mod tokens;
 mod tracker;
 mod whoami;
