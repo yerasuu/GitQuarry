@@ -237,6 +237,47 @@ pub async fn list_recent_for(backend: &Arc<dyn Backend>, cipher: &Cipher, target
     Ok(entries.into_iter().filter(|e| e.target == target).collect())
 }
 
+/// Gives `visit` every entry of the trail, newest first, with when it was
+/// recorded; `None` for one that is damaged.
+///
+/// # Errors
+///
+/// A listing or a read that failed, an entry that can't be decrypted, or a
+/// damaged one whose key doesn't tell when it is from.
+pub(crate) async fn visit_all(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    mut visit: impl FnMut(String, Option<AuditEntry>),
+) -> Result<()> {
+    let mut keys = list_all_keys(backend, AUDIT_PREFIX).await?;
+    // By the name, which starts with the time, as the oldest are in no month.
+    keys.sort_unstable_by(|a, b| b.rsplit('/').next().cmp(&a.rsplit('/').next()));
+    let mut reads = stream::iter(keys)
+        .map(|key| async move {
+            let read = get_json::<AuditEntry>(backend, &key, cipher).await;
+            (key, read)
+        })
+        .buffered(PAGE_READS_AT_ONCE);
+    while let Some((key, read)) = reads.next().await {
+        let recorded = key
+            .rsplit('/')
+            .next()
+            .and_then(recorded_millis)
+            .and_then(|millis| u64::try_from(millis / 1000).ok())
+            .map(format_unix_secs);
+        match read {
+            Ok((_, None)) => {}
+            Ok((entry, Some(_))) => visit(recorded.unwrap_or_else(|| entry.at.clone()), Some(entry)),
+            Err(e) if is_undecodable(&e) => {
+                let recorded = recorded.with_context(|| format!("the audit entry {key} is damaged and has no time"))?;
+                visit(recorded, None);
+            }
+            Err(e) => return Err(e.context(format!("couldn't read the audit entry {key}"))),
+        }
+    }
+    Ok(())
+}
+
 const PAGE_READS_AT_ONCE: usize = 16;
 
 /// Some entries of the whole trail, newest first.

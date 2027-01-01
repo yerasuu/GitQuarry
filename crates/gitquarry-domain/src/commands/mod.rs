@@ -22,4 +22,5 @@ pub mod secret_output;
 pub mod settings;
 pub mod token;
 pub mod user;
+mod vouch;
 pub mod webhook;
