@@ -7,7 +7,7 @@ use crate::storage::issue_events::{self, IssueEvent, IssueEventKind, IssueEvents
 use crate::storage::issues::{self, IssueMeta};
 use anyhow::Result;
 use futures::StreamExt;
-use gitquarry_wire::authorship::{Account, Signature};
+use gitquarry_wire::authorship::Signature;
 use gitquarry_wire::time::now_stamp;
 use gitquarry_wire::tracker::{TimeQuery, Viewer};
 use gitquarry_wire::without_contents;
@@ -252,11 +252,7 @@ async fn own_time_changes(
             uid: None,
             at: &event.created_at,
         };
-        let account = Account {
-            username: actor,
-            uid: &account.uid,
-            created_at: account.created_at.as_deref(),
-        };
+        let account = account.called(actor);
         if account.uid == uid && signature.is_of(&account) {
             own.insert(id.clone());
         }

@@ -3,6 +3,7 @@
 //! endpoint filters on its own.
 
 use crate::Uid;
+use crate::authorship::Account;
 use serde::{Deserialize, Serialize};
 
 /// The query parameter that carries a [`Viewer`], as JSON, on every loopback
@@ -66,4 +67,20 @@ pub struct NamedAccount {
     /// tells whether somebody else had the name earlier.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_at: Option<String>,
+    /// As [`Account::vouched_since`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vouched_since: Option<String>,
+}
+
+impl NamedAccount {
+    /// The account for [`Signature::whose`](crate::authorship::Signature::whose),
+    /// `username` being the name it was asked for by.
+    pub fn called<'a>(&'a self, username: &'a str) -> Account<'a> {
+        Account {
+            username,
+            uid: &self.uid,
+            created_at: self.created_at.as_deref(),
+            vouched_since: self.vouched_since.as_deref(),
+        }
+    }
 }

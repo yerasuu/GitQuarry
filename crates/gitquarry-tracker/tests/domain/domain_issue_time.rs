@@ -664,6 +664,7 @@ async fn who_changed_the_time_estimate_is_told_as_who_logged_time_is() {
     let account = |uid: Uid, created_at: &str| NamedAccount {
         uid,
         created_at: Some(created_at.to_string()),
+        vouched_since: None,
     };
     for name in ["author", "assignee", "stranger"] {
         let account = account(uid_of(name), "2020-01-01 00:00:00");

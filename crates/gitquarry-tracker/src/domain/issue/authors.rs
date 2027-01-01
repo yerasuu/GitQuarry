@@ -35,19 +35,14 @@ pub(super) async fn is_of(
         username,
         uid,
         created_at: None,
+        vouched_since: None,
     };
     match signature.whose(&undated) {
         Whose::Theirs => Ok(true),
         Whose::Others => Ok(false),
         Whose::Unproven => {
             let account = state.core.account(username).await?;
-            Ok(account.is_some_and(|account| {
-                account.uid == *uid
-                    && signature.is_of(&Account {
-                        created_at: account.created_at.as_deref(),
-                        ..undated
-                    })
-            }))
+            Ok(account.is_some_and(|account| account.uid == *uid && signature.is_of(&account.called(username))))
         }
     }
 }

@@ -792,6 +792,7 @@ async fn seed_admin_user(
         secondary_emails: Default::default(),
         saved_filters: Default::default(),
         created_at: Some(gitquarry_wire::time::now_stamp()),
+        vouched_since: None,
     };
     let refused = match access::put_user(backend, cipher, &user, None).await {
         Ok(Cas::Ok) => None,

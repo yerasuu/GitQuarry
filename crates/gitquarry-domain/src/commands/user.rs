@@ -7,7 +7,7 @@
 
 use super::args::{self, Args, Shape, shown_on_off};
 use super::secret_output::{self, Choice};
-use super::{operator, public_key, secret_input};
+use super::{operator, public_key, secret_input, vouch};
 use anyhow::{Context, Result, bail, ensure};
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
@@ -46,6 +46,9 @@ usage:
   gitquarry user moderator set NAME on|off
   gitquarry user quota set NAME SIZE|none
   gitquarry user permission set NAME OWNER/NAME|'*' PERMISSION|none
+  gitquarry user vouch NAME [--since DATE] [--apply]
+  gitquarry user vouch --all [--apply --plan-digest DIGEST]
+  gitquarry user unvouch NAME [--apply]
 Every one of them takes [--bucket NAME].
 
 Manages an account that exists. 'admin create', the web page /_users and the
@@ -82,7 +85,18 @@ tokens, which would otherwise start making them in any namespace, and keeps
 the rest. If either can't do it for them all, the account is left without the
 role: run it again.
 
-'moderator' may manage the linked instances without being an admin.";
+'moderator' may manage the linked instances without being an admin.
+
+'vouch' is for an account created before 0.9.0, whose creation date nobody
+recorded, so it isn't known whether older issues, merge requests, comments
+and repos of its name are its own. Your word that it has had the name since
+DATE (YYYY-MM-DD, or YYYY-MM-DDTHH:MM:SSZ in UTC) makes what is from later
+count as its own. Give the day it was created, or a later one: with an
+earlier one it gets what somebody else of that name wrote. A date from when
+the bucket shows the name was somebody else's is refused, and a creation
+date on record is never changed. Without --since it is the creation in the
+audit trail, and --all lists every account that has one there. Nothing is
+written without --apply. 'unvouch' takes it back.";
 
 /// `None` for a command there isn't.
 fn shape(command: &str) -> Option<Shape> {
@@ -145,6 +159,11 @@ pub async fn run(rest: &[String]) -> Result<()> {
         // stdout, not tracing, because --help output is the CLI's answer
         println!("{USAGE}\n\n{}", secret_output::USAGE);
         return Ok(());
+    }
+    match rest.first().map(String::as_str) {
+        Some("vouch") => return vouch::vouch(&rest[1..], USAGE).await,
+        Some("unvouch") => return vouch::unvouch(&rest[1..], USAGE).await,
+        _ => {}
     }
     let words = match rest.first().map(String::as_str) {
         None => bail!("missing subcommand\n\n{USAGE}"),
@@ -449,7 +468,14 @@ async fn show(ctx: &AppContext, user: &User) -> Result<()> {
         ("password", shown_on_off(user.password_hash.is_some()).to_string()),
         ("2fa", shown_on_off(user.totp_enabled).to_string()),
         ("quota-bytes", quota),
+        (
+            "created",
+            user.created_at.clone().unwrap_or_else(|| "unknown".to_string()),
+        ),
     ];
+    if let Some(since) = &user.vouched_since {
+        lines.push(("vouched-since", since.clone()));
+    }
     lines.extend(user.secondary_emails.iter().map(|email| ("other-email", email.clone())));
     if let Some(permission) = user.default_permission {
         lines.push(("permission", format!("* {}", args::permission_name(permission))));

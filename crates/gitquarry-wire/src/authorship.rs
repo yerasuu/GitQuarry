@@ -11,6 +11,10 @@ pub struct Account<'a> {
     pub uid: &'a Uid,
     /// `None` if nothing tells when it was created.
     pub created_at: Option<&'a str>,
+    /// Since when an operator answers for the name having been theirs, for an
+    /// account without `created_at`. They may have had it for longer, so unlike
+    /// that date it never proves that something older is somebody else's.
+    pub vouched_since: Option<&'a str>,
 }
 
 /// What a record says of who it is by.
@@ -52,6 +56,9 @@ impl Signature<'_> {
             // passed from one account to another.
             Some(created_at) if !account.uid.is_empty() && created_at < self.at => Whose::Theirs,
             Some(created_at) if !self.at.is_empty() && created_at > self.at => Whose::Others,
+            None if !account.uid.is_empty() && account.vouched_since.is_some_and(|since| since < self.at) => {
+                Whose::Theirs
+            }
             Some(_) | None => Whose::Unproven,
         }
     }

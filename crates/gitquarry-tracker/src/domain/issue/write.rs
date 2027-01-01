@@ -12,7 +12,7 @@ use anyhow::{Result, bail};
 use gitquarry_config::{CONFIDENTIAL_READER_FLOOR, TIME_READER_FLOOR};
 use gitquarry_i18n::Locale;
 use gitquarry_wire::Uid;
-use gitquarry_wire::authorship::{Account, Whose};
+use gitquarry_wire::authorship::Whose;
 use gitquarry_wire::tracker::Viewer;
 use s3db::Cas;
 use std::collections::{BTreeMap, BTreeSet};
@@ -229,11 +229,7 @@ async fn readers(state: &TrackerState, before: &IssueMeta, after: &IssueMeta) ->
             continue;
         };
         let assigned = after.assignees.contains(name);
-        let account = Account {
-            username: name,
-            uid: &account.uid,
-            created_at: account.created_at.as_deref(),
-        };
+        let account = account.called(name);
         let admitted = if assigned && !before.assignees.contains(name) {
             true
         } else if before.confidential {

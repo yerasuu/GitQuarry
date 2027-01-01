@@ -29,6 +29,7 @@ fn a_recorded_account_is_the_only_thing_that_counts() {
                 username: name,
                 uid: asks,
                 created_at,
+                vouched_since: created_at,
             };
             assert_eq!(signature.whose(&account), expected, "{signature:?} {account:?}");
             assert_eq!(signature.is_of(&account), expected == Whose::Theirs);
@@ -57,6 +58,39 @@ fn a_name_alone_is_proven_by_an_account_that_was_there_before() {
             username: name,
             uid,
             created_at,
+            vouched_since: None,
+        };
+        assert_eq!(signature.whose(&account), expected, "{account:?} at {at:?}");
+    }
+}
+
+/// An operator's word gives, and never proves that something is somebody else's:
+/// that would let the author of a merge request approve it (CWE-863).
+#[test]
+fn a_name_alone_is_proven_by_an_account_vouched_for_since_before() {
+    const BEFORE: &str = "2026-06-01T11:59:59Z";
+    const AFTER: &str = "2026-06-01T12:00:01Z";
+    let (known, nobody) = (uid("1"), uid(""));
+    for (uid, created_at, vouched_since, at, expected) in [
+        (&known, None, Some(BEFORE), AT, Whose::Theirs),
+        (&known, None, Some(AT), AT, Whose::Unproven),
+        (&known, None, Some(AFTER), AT, Whose::Unproven),
+        (&known, None, Some(BEFORE), "", Whose::Unproven),
+        (&nobody, None, Some(BEFORE), AT, Whose::Unproven),
+        // The date on record is what counts.
+        (&known, Some(AFTER), Some(BEFORE), AT, Whose::Others),
+        (&known, Some(AT), Some(BEFORE), AT, Whose::Unproven),
+    ] {
+        let signature = Signature {
+            username: "alice",
+            uid: None,
+            at,
+        };
+        let account = Account {
+            username: "alice",
+            uid,
+            created_at,
+            vouched_since,
         };
         assert_eq!(signature.whose(&account), expected, "{account:?} at {at:?}");
     }

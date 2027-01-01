@@ -692,7 +692,8 @@ changing one:
 - An author or an assignee whose account is newer than the issue, or whose creation date isn't
   known (an account created before 0.9.0), gets no access when it is marked, as somebody else may have
   had that name. Unassigning and assigning them again gives it; an author, by
-  assigning them.
+  assigning them. An operator can also [vouch for the account](operations.md#accounts-from-before-090)
+  before the issue is marked.
 - Taking the mark off shows the whole issue, its comments and its timeline included, former titles too.
   So it takes the issue's `ETag` in `If-Match` (`if_match` in a batch), and is `invalid_parameter` without it.
   While an issue is confidential that `ETag` also covers its comments, questions and timeline, for a token that

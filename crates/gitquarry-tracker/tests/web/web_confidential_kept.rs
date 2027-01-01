@@ -194,6 +194,7 @@ async fn whoever_is_taken_off_an_issue_by_one_process_loses_it_at_once_in_the_ot
     let account = NamedAccount {
         uid: zoe.clone(),
         created_at: None,
+        vouched_since: None,
     };
     r.fake.accounts.lock().unwrap().insert("zoe".to_string(), account);
     r.fake.users.lock().unwrap().insert("zoe".to_string());

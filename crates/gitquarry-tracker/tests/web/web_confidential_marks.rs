@@ -28,6 +28,7 @@ fn person(r: &Repos, name: &str, created_at: Option<&str>) -> Viewer {
     let account = NamedAccount {
         uid: uid.clone(),
         created_at: created_at.map(str::to_string),
+        vouched_since: None,
     };
     r.fake.accounts.lock().unwrap().insert(name.to_string(), account);
     r.fake.users.lock().unwrap().insert(name.to_string());
@@ -255,20 +256,34 @@ async fn marking_lets_in_only_accounts_known_to_be_older_than_the_issue() {
     person(&r, "same", Some(STAMP));
     person(&r, "newer", Some(AFTER));
     person(&r, "undated", None);
+    let vouched = person(&r, "vouched", None);
+    person(&r, "vouched-later", None);
+    for (name, since) in [("vouched", BEFORE), ("vouched-later", AFTER)] {
+        let mut accounts = r.fake.accounts.lock().unwrap();
+        accounts.get_mut(name).unwrap().vouched_since = Some(since.to_string());
+    }
     for (number, author) in [(4, "alice"), (5, "newer"), (6, "gone")] {
         let issue = IssueMeta {
             author: author.to_string(),
-            assignees: ["older", "same", "newer", "undated", "deleted"]
-                .map(str::to_string)
-                .to_vec(),
+            assignees: [
+                "older",
+                "same",
+                "newer",
+                "undated",
+                "vouched",
+                "vouched-later",
+                "deleted",
+            ]
+            .map(str::to_string)
+            .to_vec(),
             ..public_issue(number)
         };
         put(&r.state, &r.with, &issue).await;
         mark(&r, number, true).await;
     }
-    assert_eq!(readers(&r, 4).await, uids(&[&author, &older]));
-    assert_eq!(readers(&r, 5).await, uids(&[&older]));
-    assert_eq!(readers(&r, 6).await, uids(&[&older]));
+    assert_eq!(readers(&r, 4).await, uids(&[&author, &older, &vouched]));
+    assert_eq!(readers(&r, 5).await, uids(&[&older, &vouched]));
+    assert_eq!(readers(&r, 6).await, uids(&[&older, &vouched]));
 
     // Assigning somebody is choosing the account there is now.
     let of = stored(&r, &r.with, 3).await;

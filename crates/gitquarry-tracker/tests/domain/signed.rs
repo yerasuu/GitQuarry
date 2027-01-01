@@ -12,6 +12,7 @@ pub fn account(fake: &FakeCore, username: &str) -> Uid {
     let account = NamedAccount {
         uid: uid_of(username),
         created_at: Some("2020-01-01T00:00:00Z".to_string()),
+        vouched_since: None,
     };
     fake.accounts.lock().unwrap().insert(username.to_string(), account);
     uid_of(username)

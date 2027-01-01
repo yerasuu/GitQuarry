@@ -197,6 +197,7 @@ pub async fn create(ctx: &AppContext, new_user: NewUser<'_>, revoked: &mut Vec<U
         secondary_emails: Default::default(),
         saved_filters: Default::default(),
         created_at: Some(gitquarry_wire::time::now_stamp()),
+        vouched_since: None,
     };
     reject_if_claimed_as_secondary(ctx, username, user.email.as_deref(), locale).await?;
     if let Some(op) = user.email_claim_op()? {

@@ -16,4 +16,5 @@ mod startup;
 mod token_permissions;
 mod unconfirmed_deletes;
 mod users;
+mod vouch;
 mod webhooks;
