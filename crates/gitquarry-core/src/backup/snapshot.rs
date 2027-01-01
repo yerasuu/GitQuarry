@@ -39,13 +39,14 @@ use crate::backup::inventory::{self, Class, Selection, is_package_version};
 use crate::backup::never_back::{self, Sealed};
 use crate::backup::pager::{KeyPages, PAGE_SIZE};
 use crate::backup::report::BackupRun;
-use crate::backup::restore_avatars::{self, AvatarRestore, RestoredAvatar};
+use crate::backup::restore_avatars::{AvatarRestore, RestoredAvatar};
 use crate::backup::restore_blobs::{BlobReport, BlobRestore, stored};
 use crate::backup::restore_config::{ConfigRestore, Deletion, RestoredVisibility};
 use crate::backup::restore_issues::{self, IssueRestore, RestoredIssue, RestoredIssues};
 use crate::backup::restore_packs::{self, PACK_WITHOUT_IDX, Packs};
 use crate::backup::restore_refs::{ChangedRepo, LiveRefs, ReposDiffer, repo_key};
 use crate::backup::restore_repo::{Mode, REFS_CHANGED, idx_of_pack, overwrite};
+use crate::backup::restore_users;
 use crate::crypto::{Cipher, CompressionStrategy};
 use crate::migrations;
 use crate::storage::remote::{MANIFEST_SUFFIX, PACK_CATALOG_SUFFIX, PackCatalog};
@@ -617,7 +618,8 @@ pub struct RestoreReport {
 ///
 /// A restored user whose avatar image the live bucket lacks gets it from there
 /// too. If it isn't there either, they keep the avatar they have now, or none
-/// ([`RestoreReport::avatars`], [`super::restore_avatars`]).
+/// ([`RestoreReport::avatars`], [`super::restore_avatars`]). No session that had
+/// ended by now opens again with them ([`super::restore_users`]).
 ///
 /// A repo that the snapshot holds as deleted keeps its live state if it isn't
 /// deleted now, and otherwise starts its grace window again
@@ -792,22 +794,15 @@ pub async fn restore(
             report.failures.push(format!("{live_key}: {}", without_contents(&e)));
             continue;
         }
-        if restore_avatars::is_user(live_key) {
-            match avatars
-                .restore_user(live_key, &mut report.avatars, &mut report.failures)
-                .await
-            {
-                Ok(false) => {}
-                Ok(true) => {
+        if restore_users::is_user(live_key) {
+            match restore_users::restore(&avatars, live_key, &mut report.avatars, &mut report.failures).await {
+                Ok(()) => {
                     report.restored += 1;
                     report.bytes += size;
-                    continue;
                 }
-                Err(e) => {
-                    report.failures.push(format!("{live_key}: {}", without_contents(&e)));
-                    continue;
-                }
+                Err(e) => report.failures.push(format!("{live_key}: {}", without_contents(&e))),
             }
+            continue;
         }
         if let Some((uid, ".conf/config.json")) = repo {
             let uid = Uid::from(uid.to_string());

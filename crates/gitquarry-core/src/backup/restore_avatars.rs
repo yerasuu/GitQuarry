@@ -4,19 +4,18 @@
 //! (`Class::Avatars`), and an upload deletes the image it replaces. The record of
 //! a user who changed their avatar since the snapshot would come back naming an
 //! image that is gone, and nothing would name the one they have now, which
-//! `gitquarry fsck --apply` then deletes. So [`super::snapshot::restore`] runs
-//! each user record through [`AvatarRestore`].
+//! `gitquarry fsck --apply` then deletes. So [`super::restore_users`] runs each
+//! record through [`AvatarRestore`].
 
 use crate::auth::entities::User;
 use crate::backup::authenticate;
 use crate::backup::restore_blobs::stored;
 use crate::crypto::Cipher;
 use crate::migrations;
-use crate::storage::{Backend, Cas, get_json, put_json};
-use anyhow::{Context, Result, bail};
+use crate::storage::Backend;
+use anyhow::{Context, Result};
 use gitquarry_wire::without_contents;
 
-const USERS: &str = ".conf/users/";
 const AVATARS: &str = "avatars/";
 
 /// A user whose avatar in the snapshot was no longer in the live bucket.
@@ -36,15 +35,6 @@ pub enum AvatarOutcome {
     Removed,
 }
 
-/// Whether `live_key` holds a user's record, and not the collection's own
-/// bookkeeping (`.deleted/`).
-pub(super) fn is_user(live_key: &str) -> bool {
-    live_key
-        .strip_prefix(USERS)
-        .and_then(|name| name.strip_suffix(".json"))
-        .is_some_and(|name| !name.contains('/'))
-}
-
 /// One restore's pass over the avatars its user records name.
 pub(super) struct AvatarRestore<'a> {
     pub(super) backup: &'a dyn Backend,
@@ -59,53 +49,43 @@ pub(super) struct AvatarRestore<'a> {
 }
 
 impl AvatarRestore<'_> {
-    /// Sees to it that the user record at `live_key` ([`is_user`]) comes back
-    /// with an avatar that is there. `true` if that took restoring the record
-    /// here, `false` if the caller has to restore it as any other object.
+    /// Whether the avatar `held` names is there for it to come back with, once it
+    /// has been copied from the replica if need be. `false` if the record has to
+    /// take another ([`Self::take_live`]).
     ///
-    /// Adds to `report` each avatar that was gone, and to `failures` a
-    /// `key: error` line for an image the replica holds but that can't be used;
-    /// the record is then restored as if the replica lacked it.
+    /// Adds to `report` one that came from the replica, and to `failures` a
+    /// `key: error` line for an image the replica holds but that can't be used,
+    /// which is then as good as not there.
     ///
     /// # Errors
     ///
-    /// The live bucket failed, or the live record kept changing. The record
-    /// wasn't restored then.
-    pub(super) async fn restore_user(
+    /// A bucket couldn't be asked for the image.
+    pub(super) async fn bring_back(
         &self,
-        live_key: &str,
+        held: &User,
         report: &mut Vec<RestoredAvatar>,
         failures: &mut Vec<String>,
     ) -> Result<bool> {
-        let record_key = format!("{}{live_key}", self.snapshot_prefix);
-        // One that can't be read says nothing about an avatar. Restoring it as any
-        // other object reports it if it is damaged.
-        let Ok((held, Some(_etag))) = get_json::<User>(self.backup, &record_key, self.snapshot_cipher).await else {
-            return Ok(false);
-        };
         if held.avatar_content_type.is_none() {
-            return Ok(false);
+            return Ok(true);
         }
-        let image = image_key(&held);
+        let image = image_key(held);
         // A snapshot that does hold the images restores this one itself, later on.
         if stored(self.live, &image).await? || stored(self.backup, &format!("{}{image}", self.snapshot_prefix)).await? {
-            return Ok(false);
+            return Ok(true);
         }
         match self.copy_from_replica(&image).await {
             Ok(true) => {
                 report.push(RestoredAvatar {
-                    username: held.username,
+                    username: held.username.clone(),
                     outcome: AvatarOutcome::FromReplica,
                 });
-                return Ok(false);
+                return Ok(true);
             }
             Ok(false) => {}
             Err(e) => failures.push(format!("{image}: {}", without_contents(&e))),
         }
-        let username = held.username.clone();
-        let outcome = self.restore_with_live_avatar(live_key, held).await?;
-        report.push(RestoredAvatar { username, outcome });
-        Ok(true)
+        Ok(false)
     }
 
     /// `false` if the replica doesn't hold it. The live bucket gets the image
@@ -135,32 +115,22 @@ impl AvatarRestore<'_> {
         Ok(true)
     }
 
-    async fn restore_with_live_avatar(&self, live_key: &str, mut held: User) -> Result<AvatarOutcome> {
-        for _ in 0..3 {
-            let (current, etag) = get_json::<User>(self.live, live_key, self.live_cipher)
-                .await
-                .context("reading the live user, whose avatar the restored one would keep")?;
-            let outcome = if current.avatar_content_type.is_some() && stored(self.live, &image_key(&current)).await? {
-                held.avatar_content_type = current.avatar_content_type;
-                held.avatar_object = current.avatar_object;
-                AvatarOutcome::KeptLive
-            } else {
-                held.avatar_content_type = None;
-                held.avatar_object = None;
-                AvatarOutcome::Removed
-            };
-            if self.dry_run {
-                return Ok(outcome);
-            }
-            // At the etag just judged: an avatar uploaded meanwhile is judged again.
-            let written = put_json(self.live, live_key, &held, etag.as_deref(), self.live_cipher)
-                .await
-                .context("writing the live user")?;
-            if written == Cas::Ok {
-                return Ok(outcome);
-            }
+    /// Gives `held` the avatar of the `live` record it replaces, or none.
+    ///
+    /// # Errors
+    ///
+    /// The bucket couldn't be asked for the image.
+    pub(super) async fn take_live(&self, held: &mut User, live: Option<&User>) -> Result<AvatarOutcome> {
+        if let Some(live) = live.filter(|live| live.avatar_content_type.is_some())
+            && stored(self.live, &image_key(live)).await?
+        {
+            held.avatar_content_type.clone_from(&live.avatar_content_type);
+            held.avatar_object.clone_from(&live.avatar_object);
+            return Ok(AvatarOutcome::KeptLive);
         }
-        bail!("too many write conflicts restoring it (gave up after 3 attempts)")
+        held.avatar_content_type = None;
+        held.avatar_object = None;
+        Ok(AvatarOutcome::Removed)
     }
 }
 

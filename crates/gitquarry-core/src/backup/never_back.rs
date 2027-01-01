@@ -7,11 +7,17 @@
 //!   for would count as done ([`migrations::restore_data_version`]).
 //! - The counters that number a repo's issues, merge requests, milestones and
 //!   LFS locks: the old one would give out numbers already taken.
+//!
+//! The same goes for what a user record holds of this kind
+//! ([`super::restore_users`]).
 
+use crate::backup::restore_issues::decode_map;
 use crate::crypto::Cipher;
 use crate::migrations::{self, DataVersion};
 use crate::storage::{Backend, Cas, REPOS_PREFIX, get_json, put_json};
 use anyhow::{Context, Result, bail};
+use s3db::Entity;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 /// The same record in the four collections, one of them of `gitquarry-tracker`.
@@ -35,9 +41,30 @@ fn is_counter(key: &str) -> bool {
     )
 }
 
+/// Whether `key` holds a `T`, and not its collection's own bookkeeping, such as
+/// `.deleted/`.
+pub(super) fn is_record<T: Entity>(key: &str) -> bool {
+    key.rsplit_once('/')
+        .and_then(|(_collection, name)| name.strip_suffix(".json"))
+        .and_then(|name| T::COLLECTION.key(name).ok())
+        .is_some_and(|own| own == key)
+}
+
 /// Whether the object at `live_key` has to be restored with [`restore`].
 pub(super) fn applies_to(live_key: &str) -> bool {
     live_key == migrations::DATA_VERSION_KEY || is_counter(live_key)
+}
+
+/// The epoch to restore where the backup has `held`, so that nothing stamped with
+/// one that has ended counts again. `live` is `None` if that one can't be told.
+///
+/// Unless the live one is the latest known, the ones given out since the backup
+/// aren't known either, so the next after `held` could be one of them: it gets a
+/// random one. Epochs are only compared for equality, and half of the range is
+/// left for the bumps to come.
+pub(super) fn epoch_after(held: u64, live: Option<u64>) -> u64 {
+    live.filter(|live| *live >= held)
+        .unwrap_or_else(|| rand::random::<u64>() >> 1)
 }
 
 /// One bucket and what it is sealed under.
@@ -77,12 +104,41 @@ pub(super) async fn restore(backup: Sealed<'_>, backup_key: &str, live: Sealed<'
     bail!("too many write conflicts restoring it (gave up after 3 attempts)")
 }
 
-async fn read<T: serde::de::DeserializeOwned + Default>(from: Sealed<'_>, key: &str) -> Result<T> {
-    let (held, etag) = get_json::<T>(from.backend, key, from.cipher)
+/// The object at `key` and its etag, past the caches. One that is there but doesn't
+/// open, or isn't a `T`, is an etag alone: the restore is what mends it.
+///
+/// # Errors
+///
+/// The bucket failed.
+pub(super) async fn live_copy<T: DeserializeOwned>(live: Sealed<'_>, key: &str) -> Result<(Option<T>, Option<String>)> {
+    let (sealed, etag) = live
+        .backend
+        .get_uncached(key)
         .await
-        .context("reading the backup object")?;
+        .context("reading the live object")?;
+    if etag.is_none() {
+        return Ok((None, None));
+    }
+    let opened = live.cipher.open(key, &sealed).ok();
+    Ok((opened.and_then(|plain| decode(&plain)), etag))
+}
+
+/// The backup's object at `key`.
+///
+/// # Errors
+///
+/// It is gone, doesn't open or isn't a `T`, or the bucket failed.
+pub(super) async fn read<T: DeserializeOwned>(from: Sealed<'_>, key: &str) -> Result<T> {
+    let (sealed, etag) = from.backend.get(key).await.context("reading the backup object")?;
     if etag.is_none() {
         bail!("vanished from the backup mid-restore");
     }
-    Ok(held)
+    let plain = from.cipher.open(key, &sealed).context("opening the backup object")?;
+    decode(&plain).context("the backup object isn't a valid record")
+}
+
+/// `None` unless `plain` is a `T`. A list isn't, though serde would take it for one.
+fn decode<T: DeserializeOwned>(plain: &[u8]) -> Option<T> {
+    decode_map(plain)?;
+    rmp_serde::from_slice(plain).ok()
 }

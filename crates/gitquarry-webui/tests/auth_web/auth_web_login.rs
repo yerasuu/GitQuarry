@@ -9,6 +9,10 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::{access, domain};
+use gitquarry_core::backup::inventory::Class;
+use gitquarry_core::backup::report::{BackupRun, Trigger};
+use gitquarry_core::backup::restore_repo::Mode;
+use gitquarry_core::backup::snapshot;
 use gitquarry_core::crypto::CompressionStrategy;
 use gitquarry_test_support::{PASSWORD, Page, Session, ctx, post_form, send, user};
 use std::sync::Arc;
@@ -341,6 +345,36 @@ async fn a_session_of_a_deleted_account_does_not_open_a_new_one_under_its_name()
     assert!(!session_is_live(&app, &old.cookie).await);
     let new = Session::login(&app, "alice").await;
     assert!(session_is_live(&app, &new.cookie).await);
+}
+
+/// The backup brings back the account as it was when the cookie still counted.
+#[tokio::test]
+async fn a_session_ended_before_a_restore_stays_ended_after_it() {
+    for deleted in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (ctx, app) = app_with_alice(dir.path()).await;
+        let stolen = Session::login(&app, "alice").await;
+        let (bucket, cipher) = (ctx.backend(), &ctx.cipher);
+        let mut run = BackupRun::starting("self", Trigger::Cli);
+        snapshot::capture(&bucket, cipher, &bucket, cipher, "s1", &[Class::Entities], 2, &mut run)
+            .await
+            .unwrap();
+        if deleted {
+            domain::user::delete(&ctx, "alice").await.unwrap();
+        } else {
+            domain::user::revoke_sessions(&ctx, "alice", gitquarry_i18n::Locale::En)
+                .await
+                .unwrap();
+        }
+        assert!(!session_is_live(&app, &stolen.cookie).await);
+
+        let restored = snapshot::restore(&bucket, cipher, bucket.as_ref(), cipher, "s1", Mode::Apply).await;
+        assert!(restored.unwrap().failures.is_empty());
+
+        assert!(!session_is_live(&app, &stolen.cookie).await, "deleted: {deleted}");
+        let new = Session::login(&app, "alice").await;
+        assert!(session_is_live(&app, &new.cookie).await, "deleted: {deleted}");
+    }
 }
 
 async fn enable_totp_with_recovery_code(ctx: &AppContext, username: &str, code: &str) {
