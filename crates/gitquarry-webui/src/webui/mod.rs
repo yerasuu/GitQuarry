@@ -143,6 +143,7 @@ mod flash;
 pub(crate) mod guards;
 mod locale_pref;
 mod loopback_url;
+mod no_store;
 mod page_chrome;
 pub(crate) mod raw;
 mod raw_link;
@@ -1029,16 +1030,22 @@ async fn security_headers(req: axum::extract::Request, next: axum::middleware::N
     // browsers and any intermediary free to heuristically cache them. Keyed on
     // "is there such a cookie" rather than on the route, so a page that becomes
     // sensitive later can't be forgotten here; anonymous responses (the
-    // public browse surface this project is largely about) stay cacheable.
+    // public browse surface this project is largely about) stay cacheable, but
+    // for those that [`no_store`] tells of.
     let authenticated = [crate::auth::web::login::SESSION_COOKIE, bootstrap::BOOTSTRAP_COOKIE]
         .iter()
         .any(|name| cookies::get_cookie(req.headers(), name).is_some());
-    let mut resp = next.run(req).await;
+    let (mut resp, unstorable) = no_store::watch(next.run(req)).await;
     let headers = resp.headers_mut();
     if authenticated {
         headers.insert(
             axum::http::header::CACHE_CONTROL,
             axum::http::HeaderValue::from_static("private, no-store"),
+        );
+    } else if unstorable {
+        headers.insert(
+            axum::http::header::CACHE_CONTROL,
+            axum::http::HeaderValue::from_static("no-store"),
         );
     }
     headers.insert(

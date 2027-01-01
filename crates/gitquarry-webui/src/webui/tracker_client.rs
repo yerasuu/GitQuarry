@@ -6,7 +6,7 @@
 pub use gitquarry_core::tracker_client::*;
 
 use crate::auth::web::login;
-use crate::webui::AppError;
+use crate::webui::{AppError, no_store};
 use axum::http::HeaderMap;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::auth::access;
@@ -15,8 +15,10 @@ use gitquarry_wire::tracker::{TrackerErrorCode, Viewer};
 use reqwest::StatusCode;
 
 /// Whom the session in `headers` makes the tracker's answers about `target`
-/// for; nobody signed in is [`Viewer::public`].
+/// for; nobody signed in is [`Viewer::public`]. The response is then kept out of
+/// every cache ([`no_store`]).
 pub async fn viewer(ctx: &AppContext, headers: &HeaderMap, target: &ResolvedRepo) -> Result<Viewer, AppError> {
+    no_store::mark();
     match login::current_user(ctx, headers).await {
         Some(user) => viewer_for(ctx, &user, target).await,
         None => Ok(Viewer::public()),

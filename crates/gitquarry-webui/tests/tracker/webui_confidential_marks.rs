@@ -6,6 +6,7 @@ use axum::Router;
 use axum::http::{StatusCode, header};
 use gitquarry_core::auth::domain::user;
 use gitquarry_core::auth::entities::Permission;
+use gitquarry_core::domain::merge_request::{self, NewMergeRequest};
 use gitquarry_core::storage::audit;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::issues as t;
@@ -360,4 +361,50 @@ async fn a_form_that_lost_what_it_asks_for_changes_nothing() {
         assert!(page.status.is_client_error(), "{enabled:?}: {}", page.body);
     }
     assert!(s.filed(1).await.confidential);
+}
+
+/// Public today, an issue may be confidential tomorrow, and a proxy would go on
+/// serving the page it stored.
+#[tokio::test]
+async fn no_page_that_shows_issues_is_left_in_a_cache_for_anybody() {
+    let s = setup().await;
+    milestone::create(&s.f.tracker, &s.f.target, "v1", "", "", "")
+        .await
+        .unwrap();
+    issue::create(&s.f.tracker, &s.f.target, CANARY, "body", "rita")
+        .await
+        .unwrap();
+    s.f.work.commit(&[("readme.txt", "r\n")], "add the readme").await;
+    gitquarry_test_support::git(s.f.work.path(), &["checkout", "--quiet", "-b", "feature"]).await;
+    s.f.work.commit(&[("a.txt", "a\n")], "add a").await;
+    s.f.work.push(&s.f.repo, "refs/heads/main").await;
+    let new = NewMergeRequest {
+        source_repo: &s.f.repo.uid,
+        source_branch: "feature",
+        target_branch: "main",
+        title: "Add a",
+        description: "closes #1",
+        author: "dev",
+    };
+    merge_request::create(&s.f.ctx, &s.f.repo, new, Locale::En)
+        .await
+        .unwrap();
+    for (query, status) in [
+        ("view=issues", StatusCode::OK),
+        ("view=issue&number=1", StatusCode::OK),
+        ("view=issue&number=9", StatusCode::NOT_FOUND),
+        ("view=board", StatusCode::OK),
+        ("view=milestones", StatusCode::OK),
+        ("view=milestone&number=1", StatusCode::OK),
+        ("view=milestone&number=9", StatusCode::NOT_FOUND),
+        ("view=merge&number=1", StatusCode::OK),
+    ] {
+        let page = Session::get_as(&s.app, &format!("/team/proj?{query}"), None).await;
+        assert_eq!(page.status, status, "{query}: {}", page.body);
+        let cache = page.headers.get(header::CACHE_CONTROL);
+        assert_eq!(cache.map(|v| v.to_str().unwrap()), Some("no-store"), "{query}");
+    }
+    let code = Session::get_as(&s.app, "/team/proj?view=log", None).await;
+    assert_eq!(code.status, StatusCode::OK, "{}", code.body);
+    assert!(!code.headers.contains_key(header::CACHE_CONTROL));
 }
