@@ -20,6 +20,13 @@ use std::time::{Duration, Instant};
 /// debug build, minutes on a machine running many at once.
 const STARTUP: Duration = Duration::from_secs(300);
 
+/// A stop takes milliseconds, and seconds on a loaded machine. It stays under
+/// [`GRACE_SECS`], so that a wizard held until its grace runs out still fails.
+const STOP: Duration = STARTUP;
+
+/// The largest grace the server takes.
+const GRACE_SECS: &str = "3600";
+
 struct Server(Child);
 
 impl Server {
@@ -121,6 +128,7 @@ fn launch_wizard(config: &Path, mirrors: &Path, env: &[(&str, &str)], before: im
                 .env("XDG_DATA_HOME", mirrors.with_file_name("data"))
                 .env("XDG_CACHE_HOME", mirrors.with_file_name("cache"))
                 .env("NO_COLOR", "1")
+                .env("GITQUARRY_SHUTDOWN_GRACE", GRACE_SECS)
                 .envs(env.iter().copied())
                 .stdout(Stdio::null())
                 .stderr(Stdio::piped())
@@ -148,7 +156,7 @@ fn the_log_names_a_private_file_with_the_link_and_never_the_token() {
     assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
 
     server.signal("TERM");
-    server.wait_exit(Duration::from_secs(10));
+    server.wait_exit(STOP);
     assert!(!path.exists(), "the link outlived the wizard");
 }
 
@@ -262,7 +270,7 @@ fn the_wizard_stops_on_a_signal() {
 
         server.signal(signal);
 
-        let status = server.wait_exit(Duration::from_secs(10));
+        let status = server.wait_exit(STOP);
         assert_eq!(status.code(), Some(0), "SIG{signal}: {status}");
     }
 }
@@ -274,7 +282,7 @@ fn submit_cut_by_sigterm(server: &Server, web: u16, body: &str) -> HeldRequest {
     let submit = HeldRequest::open(web, "POST", "/_setup", form, body.as_bytes(), 5);
     submit.wait_served(server.0.id());
     server.signal("TERM");
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + STOP;
     while listens(server.0.id(), web) {
         assert!(Instant::now() < deadline, "still accepting after SIGTERM");
         std::thread::sleep(Duration::from_millis(20));
@@ -298,7 +306,7 @@ fn a_submit_under_way_finishes_before_the_wizard_stops() {
     let response = submit.finish();
 
     assert!(response.starts_with("HTTP/1.1 200"), "{response:?}");
-    let status = server.wait_exit(Duration::from_secs(10));
+    let status = server.wait_exit(STOP);
     assert_eq!(status.code(), Some(0), "{status}");
     assert!(config.is_file());
 }
@@ -345,7 +353,7 @@ async fn a_submit_whose_browser_left_finishes_before_the_wizard_stops() {
     assert!(browser.await.unwrap_err().is_cancelled());
 
     server.signal("TERM");
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + STOP;
     while listens(server.0.id(), web) {
         assert!(Instant::now() < deadline, "still accepting after SIGTERM");
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -367,7 +375,7 @@ fn a_second_signal_does_not_wait_for_a_submit() {
     assert!(server.0.try_wait().unwrap().is_none(), "didn't wait for the submit");
     server.signal("TERM");
 
-    let status = server.wait_exit(Duration::from_secs(10));
+    let status = server.wait_exit(STOP);
     assert_eq!(status.code(), Some(1), "{status}");
 }
 
@@ -401,6 +409,6 @@ fn a_start_that_waits_for_the_storage_stops_on_a_signal() {
 
     server.signal("TERM");
 
-    let status = server.wait_exit(Duration::from_secs(10));
+    let status = server.wait_exit(STOP);
     assert_eq!(status.code(), Some(0), "{status}");
 }
