@@ -33,7 +33,7 @@
 //! rather than at everything.
 
 use crate::backup::deletion::{self, RestoredDeletion};
-use crate::backup::floored::Floored;
+use crate::backup::floored::{self, Floored};
 use crate::backup::heads::{self, Broken, Copied, Destination};
 use crate::backup::inventory::{self, Class, Selection, is_package_version};
 use crate::backup::never_back::{self, Sealed};
@@ -54,6 +54,7 @@ use futures::stream::{self, StreamExt};
 use gitquarry_wire::time::unix_secs;
 use gitquarry_wire::without_contents;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tempfile::TempPath;
@@ -381,6 +382,15 @@ enum Body {
     File(TempPath),
 }
 
+impl Body {
+    async fn bytes(&self) -> Result<Cow<'_, [u8]>> {
+        Ok(match self {
+            Body::Memory(bytes) => Cow::Borrowed(bytes),
+            Body::File(path) => Cow::Owned(tokio::fs::read(path).await.context("reading the downloaded object")?),
+        })
+    }
+}
+
 fn scratch_file() -> Result<TempPath> {
     Ok(tempfile::Builder::new()
         .prefix(".gitquarry-snapshot-")
@@ -421,13 +431,7 @@ async fn is_stream_sealed(sealed: &Body) -> Result<bool> {
 }
 
 async fn floor_needed(record: Floored, sealed: &Body, cipher: &Cipher, key: &str) -> Result<Option<u32>> {
-    match sealed {
-        Body::Memory(bytes) => record.needs(cipher, key, bytes),
-        Body::File(path) => {
-            let bytes = tokio::fs::read(path).await.context("reading the downloaded object")?;
-            record.needs(cipher, key, &bytes)
-        }
-    }
+    record.needs(cipher, key, &sealed.bytes().await?)
 }
 
 /// Opens the downloaded `sealed` under `key` in its own envelope and throws
@@ -943,8 +947,9 @@ pub(crate) async fn verify_one(
 /// A stream raises the live bucket's reader floor first, as an upload does, and
 /// so does an access token in the form that needs it, a confidential issue or a
 /// question on one: the snapshot may have captured the floor before the record that
-/// raised it. Neither the floor nor a counter goes back to the snapshot's
-/// ([`never_back`]).
+/// raised it. Such an issue is announced too
+/// ([`floored::announce_confidential`]). Neither the floor nor a counter goes back
+/// to the snapshot's ([`never_back`]).
 pub(crate) async fn restore_one(
     snapshot: &dyn Backend,
     snapshot_cipher: &Cipher,
@@ -979,6 +984,12 @@ pub(crate) async fn restore_one(
         && let Some(floor) = floor_needed(record, &sealed, snapshot_cipher, snapshot_key).await?
     {
         migrations::raise_reader_floor(dest, dest_cipher, floor).await?;
+        let live = Sealed {
+            backend: dest,
+            cipher: dest_cipher,
+        };
+        let sealed = sealed.bytes().await?;
+        floored::announce_confidential(snapshot_cipher, snapshot_key, &sealed, live, live_key).await?;
     }
     let resealed = reseal_body(sealed, snapshot_cipher, snapshot_key, dest_cipher, live_key)
         .await

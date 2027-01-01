@@ -88,6 +88,8 @@ since it was written:
   the confidential ones its viewer may see, without storing them. Whatever changes whether an issue is confidential
   has to move the stored totals with it, and whoever stores a total counted from a scan has to read the milestone
   before the issues and write it on that etag: a mark counts again once it has landed, which makes an older count fail.
+- `gitquarry restore` writes issues without this binary, so it leaves the same note as a mark for each confidential one
+  (`storage/issue_marks.rs`): a running tracker then stops answering with the public version it keeps in memory.
 - `IssueMeta.readers` holds the accounts of the author and the assignees of a confidential issue, as a name can pass to
   another account. Tracker resolves them through core when one is filed, marked or assigned (`domain/issue/write.rs`),
   and only for a viewer who sees every confidential issue. Tracker stores none while the bucket's reader floor admits a
