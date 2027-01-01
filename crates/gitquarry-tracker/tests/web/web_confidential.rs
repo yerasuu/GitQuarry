@@ -32,7 +32,7 @@ pub(crate) struct Answer {
 impl Answer {
     /// What two repos with the same issues answer alike: versions are the
     /// bucket's, one for each write.
-    fn comparable(&self) -> (StatusCode, Vec<(String, String)>, Value) {
+    pub(crate) fn comparable(&self) -> (StatusCode, Vec<(String, String)>, Value) {
         fn without_versions(value: &mut Value) {
             match value {
                 Value::Object(fields) => {
@@ -383,18 +383,24 @@ async fn a_hidden_pin_takes_no_room_from_the_ones_that_show() {
     assert!(!answer.body.contains(&format!("#{HIDDEN}")), "{}", answer.body);
 }
 
-/// Whether it is confidential can't be told, so it is treated as such.
-#[tokio::test]
-async fn an_issue_that_cannot_be_parsed_is_only_told_to_whoever_sees_every_issue() {
-    let r = repos().await;
-    let issues = issues_collection(&r.with.uid);
-    let (backend, cipher) = (r.state.backend.as_ref(), &r.state.cipher);
-    let name = HIDDEN.to_string();
+/// Gives stored issue `number` a status no version writes: it still decrypts, but
+/// can't be parsed.
+pub(crate) async fn damage(state: &TrackerState, target: &TrackerTarget, number: u64) {
+    let issues = issues_collection(&target.uid);
+    let (backend, cipher) = (state.backend.as_ref(), &state.cipher);
+    let name = number.to_string();
     let (record, etag) = issues.get::<Value>(backend, cipher, &name).await.unwrap();
     let mut record = record.unwrap();
     record["status"] = json!("Archived");
     let damaged = issues.put(backend, cipher, &name, &record, etag.as_deref()).await;
     assert_eq!(damaged.unwrap(), Cas::Ok);
+}
+
+/// Whether it is confidential can't be told, so it is treated as such.
+#[tokio::test]
+async fn an_issue_that_cannot_be_parsed_is_only_told_to_whoever_sees_every_issue() {
+    let r = repos().await;
+    damage(&r.state, &r.with, HIDDEN).await;
 
     for viewer in [None, Some(&r.reader)] {
         for route in reads() {

@@ -4,7 +4,7 @@
 
 use super::merge_links::closed_by_merging;
 use super::{first_state, workflow_states};
-use crate::domain::DomainError;
+use crate::domain::{DomainError, milestone};
 use crate::i18n;
 use crate::state::{TrackerState, TrackerTarget};
 use crate::storage::issue_events::IssueEventKind;
@@ -170,7 +170,7 @@ async fn move_to(move_: &Move<'_>) -> Result<Cas> {
         bail!(DomainError::Invalid(i18n::issue_wrong_status(locale)));
     }
     let was_open = issue.is_open(states);
-    let milestone = issue.milestone;
+    let counted_before = milestone::counted_in(&issue, states);
     let from = issue.state_id().to_string();
     issue.set_state(to);
     let event = match (was_open, to.terminal) {
@@ -215,10 +215,7 @@ async fn move_to(move_: &Move<'_>) -> Result<Cas> {
     if was_open != to.terminal {
         return Ok(cas);
     }
-    if let Some(milestone) = milestone {
-        let (open_delta, closed_delta) = if to.terminal { (-1, 1) } else { (1, -1) };
-        crate::domain::milestone::bump_counts(state, target, milestone, open_delta, closed_delta).await;
-    }
+    milestone::move_counts(state, target, counted_before, milestone::counted_in(&issue, states)).await;
     let kind = if to.terminal {
         gitquarry_wire::tracker::TrackerEventKind::IssueClosed { number }
     } else {

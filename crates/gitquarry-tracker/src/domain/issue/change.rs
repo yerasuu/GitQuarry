@@ -6,8 +6,8 @@
 //! of the issue's other fields with a stale copy.
 
 use super::relations::{check_reparent, parent_change, secret_parents};
-use super::{IssueFields, index, move_milestone_counts, validate_fields, workflow_states};
-use crate::domain::DomainError;
+use super::{IssueFields, index, validate_fields, workflow_states};
+use crate::domain::{DomainError, milestone};
 use crate::i18n;
 use crate::state::{TrackerState, TrackerTarget};
 use crate::storage::issues;
@@ -234,8 +234,8 @@ pub async fn change(
             issue.parent = change.parent();
         }
     }
-    let was_open = match change {
-        IssueChange::SetMilestone(_) => Some(issue.is_open(&workflow_states(state, target).await?)),
+    let states = match change {
+        IssueChange::SetMilestone(_) => Some(workflow_states(state, target).await?),
         _ => None,
     };
     let secret = secret_parents(state, target, &before, &issue).await?;
@@ -262,9 +262,13 @@ pub async fn change(
         super::events::record(state, target, number, actor, events).await;
     }
     if cas == Cas::Ok
-        && let Some(was_open) = was_open
+        && let Some(states) = &states
     {
-        move_milestone_counts(state, target, was_open, old_milestone, issue.milestone).await;
+        let (from, to) = (
+            milestone::counted_in(&before, states),
+            milestone::counted_in(&issue, states),
+        );
+        milestone::move_counts(state, target, from, to).await;
     }
     Ok(cas)
 }

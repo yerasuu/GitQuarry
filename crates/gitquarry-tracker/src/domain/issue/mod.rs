@@ -5,7 +5,7 @@
 //! Unlike a pull request, an issue has no merge/diff/shadow-ref machinery —
 //! it's just a title, a markdown body, a status, labels, and assignees.
 
-use crate::domain::{DomainError, check_version};
+use crate::domain::{DomainError, check_version, milestone};
 use crate::i18n;
 use crate::state::{TrackerState, TrackerTarget};
 use crate::storage::issues::{self, FoundIssues, IssueMeta, IssueStatus};
@@ -257,9 +257,7 @@ pub async fn create_issue(
         index::finish(state, target, marker, &[issue.number]).await;
     }
     created?;
-    if let Some(milestone) = issue.milestone {
-        crate::domain::milestone::bump_counts(state, target, milestone, 1, 0).await;
-    }
+    milestone::move_counts(state, target, None, milestone::counted_in(&issue, &states)).await;
     state
         .core
         .push_event(&gitquarry_wire::tracker::TrackerEvent {
@@ -581,11 +579,10 @@ pub async fn edit_with_parent(
     };
     let (priority, kind) = validate_fields(state, target, viewer, edit.fields, Some((&issue, parent)), locale).await?;
     let indexed_before = index::own_links(&issue);
-    let old_milestone = issue.milestone;
-    let was_open = if old_milestone == edit.milestone {
+    let states = if issue.milestone == edit.milestone {
         None
     } else {
-        Some(issue.is_open(&workflow_states(state, target).await?))
+        Some(workflow_states(state, target).await?)
     };
     let before = issue.clone();
     issue.title = title;
@@ -626,27 +623,13 @@ pub async fn edit_with_parent(
     // means this edit never happened, so the milestone counts must stay
     // exactly as they were.
     if cas == Cas::Ok
-        && let Some(was_open) = was_open
+        && let Some(states) = &states
     {
-        move_milestone_counts(state, target, was_open, old_milestone, edit.milestone).await;
+        let (from, to) = (
+            milestone::counted_in(&before, states),
+            milestone::counted_in(&issue, states),
+        );
+        milestone::move_counts(state, target, from, to).await;
     }
     Ok(cas)
-}
-
-/// Moves one issue's weight in the milestone counters from `old` to `new`,
-/// after a write that reassigned it has landed.
-async fn move_milestone_counts(
-    state: &TrackerState,
-    target: &TrackerTarget,
-    was_open: bool,
-    old: Option<u64>,
-    new: Option<u64>,
-) {
-    let (open_delta, closed_delta) = if was_open { (-1, 0) } else { (0, -1) };
-    if let Some(old) = old {
-        crate::domain::milestone::bump_counts(state, target, old, open_delta, closed_delta).await;
-    }
-    if let Some(new) = new {
-        crate::domain::milestone::bump_counts(state, target, new, -open_delta, -closed_delta).await;
-    }
 }

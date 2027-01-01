@@ -44,10 +44,10 @@ pub struct MilestoneMeta {
     pub start_date: String,
     #[serde(default)]
     pub status: MilestoneStatus,
-    /// How many currently-open issues have this milestone set — maintained
-    /// incrementally (`domain::milestone::bump_counts`, called from
-    /// `domain::issue::edit`/`transition`) rather than computed by scanning
-    /// every issue in the repo on every milestones-page render. Same
+    /// How many currently-open public issues have this milestone set, maintained
+    /// incrementally (`domain::milestone::move_counts`) rather than computed by
+    /// scanning every issue in the repo for every reader. A confidential one is
+    /// never in it, as anybody may be answered with it. Same
     /// "doesn't need to stay in sync with reality" tolerance as
     /// `RepoConfig::fork_count`: a lost race under concurrent issue edits
     /// just drifts the count by one, self-heals on the next successful
