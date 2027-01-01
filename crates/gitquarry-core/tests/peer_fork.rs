@@ -138,22 +138,31 @@ impl Peer {
 
 /// Alice's request for `alice/demo`, as federation sends it to core.
 fn fork_request(peer_url: &str, alice: &Uid) -> Bytes {
+    fork_request_to(peer_url, "alice", "alice/demo", ("user", alice))
+}
+
+/// `who`'s request for `dest`, to be owned by the account or group `owner`.
+fn fork_request_to(peer_url: &str, who: &str, dest: &str, owner: (&str, &Uid)) -> Bytes {
     let body = serde_json::json!({
         "source_git_base_url": peer_url,
         "source_repo_name": REPO,
-        "dest_full_name": "alice/demo",
-        "dest_owner_kind": "user",
-        "dest_owner_uid": alice,
+        "dest_full_name": dest,
+        "dest_owner_kind": owner.0,
+        "dest_owner_uid": owner.1,
         "description": null,
         "peer_label": PEER,
-        "acting_username": "alice",
+        "acting_username": who,
     });
     Bytes::from(serde_json::to_vec(&body).unwrap())
 }
 
 /// What core answers to [`fork_request`].
 async fn ask_core(ctx: &Arc<AppContext>, peer_url: &str, alice: &Uid) -> serde_json::Value {
-    let response = handler_fork_from_remote(State(Arc::clone(ctx)), fork_request(peer_url, alice)).await;
+    ask_core_with(ctx, fork_request(peer_url, alice)).await
+}
+
+async fn ask_core_with(ctx: &Arc<AppContext>, request: Bytes) -> serde_json::Value {
+    let response = handler_fork_from_remote(State(Arc::clone(ctx)), request).await;
     let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
     serde_json::from_slice(&body).unwrap()
 }
@@ -570,4 +579,55 @@ async fn a_fork_still_uploading_does_not_hold_up_the_mirror() {
     assert_eq!(opened.unwrap().unwrap(), newer);
     let (manifest, _etag) = fork.unwrap().unwrap().remote.get_manifest().await.unwrap();
     assert_eq!(manifest.refs.get("refs/heads/main"), Some(&forked));
+}
+
+/// The owner and the name of a fork arrive apart: a repo of alice's called
+/// `bob/demo` would pass for one of bob's (#1590).
+#[tokio::test]
+async fn a_fork_lands_only_in_the_namespace_of_its_owner() {
+    let dir = tempfile::tempdir().unwrap();
+    let peer = Peer::start(&dir.path().join("b")).await;
+    peer.commit("hello\n").await;
+    let ctx = Arc::new(lab_peers(&dir.path().join("a")));
+    let alice = account(&ctx, "alice", None).await.uid;
+    let bob = account(&ctx, "bob", None).await.uid;
+    gitquarry_test_support::user(&ctx, "root", true).await;
+    for (name, creator) in [("acme", &alice), ("umbrella", &bob)] {
+        let made = gitquarry_core::auth::domain::group::create(&ctx, name, None, creator.clone(), None, Locale::En);
+        assert_eq!(made.await.unwrap(), Some(Cas::Ok));
+    }
+    let backend = ctx.backend();
+    let (acme, _etag) = gitquarry_core::auth::access::get_group(backend.as_ref(), &ctx.cipher, "acme")
+        .await
+        .unwrap();
+    let acme = acme.unwrap().uid;
+
+    let (of_alice, of_bob, of_acme) = (("user", &alice), ("user", &bob), ("group", &acme));
+    for (who, dest, owner) in [
+        ("alice", "bob/demo", of_alice),
+        ("alice", "umbrella/demo", of_alice),
+        ("alice", "acme/demo", of_alice),
+        ("alice", "bob/demo", of_acme),
+        ("alice", "umbrella/demo", of_acme),
+        ("alice", "acme/sub/demo", of_acme),
+        ("alice", "alice/demo", of_acme),
+        ("alice", "nobody/demo", of_alice),
+        ("alice", "demo", of_alice),
+        ("alice", "alice/../bob/demo", of_alice),
+        ("alice", "/alice/demo", of_alice),
+        ("root", "bob/demo", of_alice),
+    ] {
+        let refused = ask_core_with(&ctx, fork_request_to(&peer.url, who, dest, owner)).await;
+        assert_eq!(refused["ok"], false, "{who} to {dest} of {owner:?}: {refused}");
+        assert_eq!(ctx.backend.list_prefix("repos/").await.unwrap(), Vec::new(), "{dest}");
+    }
+
+    for (who, dest, owner) in [
+        ("alice", "alice/demo", of_alice),
+        ("alice", "acme/demo", of_acme),
+        ("root", "bob/demo", of_bob),
+    ] {
+        let made = ask_core_with(&ctx, fork_request_to(&peer.url, who, dest, owner)).await;
+        assert_eq!(made["ok"], true, "{who} to {dest} of {owner:?}: {made}");
+    }
 }

@@ -797,19 +797,30 @@ fn fork_failure_reason(peer: &str, repo: &str, error: &anyhow::Error) -> String 
     "couldn't copy the repo from the peer, try again later".to_string()
 }
 
-/// The user `acting_username`, if they control the namespace `dest_owner_kind`
-/// `dest_owner_uid` names — their own user uid, or a group they hold at
+/// Where a fork goes, as federation asks for it.
+struct ForkDestination {
+    /// Without the repo's own name.
+    namespace: String,
+    owner_kind: String,
+    owner_uid: Uid,
+}
+
+/// The user `acting_username`, if they control `dest`: their own user
+/// namespace, any user's for an admin, or a group they hold at
 /// least [`Permission::Owner`] on (anywhere in its ancestor chain, same bar
 /// [`access::can_manage_group`] applies everywhere else). Checked here,
 /// never trusted from the federation side: `acting_username` reaches this
 /// handler having already authenticated to federation's own public API, but
 /// federation itself has no way to know what namespaces that user actually
 /// controls in this bucket.
+///
+/// The account or group is looked up by the namespace and must be the one
+/// `dest` names as owner: the two arrive apart, and a repo of one's own under
+/// somebody else's name would pass for theirs.
 async fn acting_user_controls_namespace(
     ctx: &AppContext,
     acting_username: &str,
-    dest_owner_kind: &str,
-    dest_owner_uid: &Uid,
+    dest: &ForkDestination,
 ) -> Result<Option<User>> {
     let backend = ctx.latest_backend();
     let Some(acting_user) = access::get_user(backend.as_ref(), &ctx.cipher, acting_username)
@@ -818,10 +829,15 @@ async fn acting_user_controls_namespace(
     else {
         return Ok(None);
     };
-    let controls = match dest_owner_kind {
-        "user" => acting_user.is_admin || &acting_user.uid == dest_owner_uid,
+    let controls = match dest.owner_kind.as_str() {
+        "user" => {
+            let (holder, _etag) = access::get_user(backend.as_ref(), &ctx.cipher, &dest.namespace).await?;
+            holder.is_some_and(|holder| holder.uid == dest.owner_uid)
+                && (acting_user.is_admin || acting_user.uid == dest.owner_uid)
+        }
         "group" => {
-            let Some(group) = access::resolve_group_uid(backend.as_ref(), &ctx.cipher, dest_owner_uid).await? else {
+            let (group, _etag) = access::get_group(backend.as_ref(), &ctx.cipher, &dest.namespace).await?;
+            let Some(group) = group.filter(|group| group.uid == dest.owner_uid) else {
                 return Ok(None);
             };
             let chain = access::ancestor_group_chain(backend.as_ref(), &ctx.cipher, &group.name).await?;
@@ -856,8 +872,19 @@ pub async fn handler_fork_from_remote(State(ctx): State<Arc<AppContext>>, body: 
 }
 
 async fn fork_from_remote(ctx: &Arc<AppContext>, req: ForkFromRemoteRequest) -> Response {
-    let controls =
-        acting_user_controls_namespace(ctx, &req.acting_username, &req.dest_owner_kind, &req.dest_owner_uid).await;
+    let dest_full_name = match validate::sanitize_path(&req.dest_full_name) {
+        Ok(name) if name == req.dest_full_name => name,
+        _ => return fork_rejected("invalid destination name"),
+    };
+    let Some((namespace, _name)) = dest_full_name.rsplit_once('/') else {
+        return fork_rejected("the destination has no namespace");
+    };
+    let dest = ForkDestination {
+        namespace: namespace.to_string(),
+        owner_kind: req.dest_owner_kind,
+        owner_uid: req.dest_owner_uid,
+    };
+    let controls = acting_user_controls_namespace(ctx, &req.acting_username, &dest).await;
     let acting_user = match controls {
         Ok(Some(user)) => user,
         Ok(None) => {
@@ -865,22 +892,18 @@ async fn fork_from_remote(ctx: &Arc<AppContext>, req: ForkFromRemoteRequest) -> 
         }
         Err(e) => return internal_failure("checking a fork's destination", &e),
     };
-    let dest_owner = match req.dest_owner_kind.as_str() {
-        "user" => OwnerRef::User(req.dest_owner_uid.clone()),
-        "group" => OwnerRef::Group(req.dest_owner_uid.clone()),
+    let dest_owner = match dest.owner_kind.as_str() {
+        "user" => OwnerRef::User(dest.owner_uid.clone()),
+        "group" => OwnerRef::Group(dest.owner_uid.clone()),
         _ => return json_error(StatusCode::BAD_REQUEST, "invalid dest_owner_kind"),
     };
-    let asked = Arc::new((
-        req.acting_username.clone(),
-        req.dest_owner_kind.clone(),
-        req.dest_owner_uid.clone(),
-    ));
+    let asked = Arc::new((req.acting_username.clone(), dest));
     let guard_ctx = Arc::clone(ctx);
     let guard = WriteGuard::new(move || {
         let (ctx, asked) = (Arc::clone(&guard_ctx), Arc::clone(&asked));
         async move {
-            let (username, kind, uid) = asked.as_ref();
-            match acting_user_controls_namespace(&ctx, username, kind, uid).await? {
+            let (username, dest) = asked.as_ref();
+            match acting_user_controls_namespace(&ctx, username, dest).await? {
                 Some(_) => Ok(()),
                 None => Err(AccessLost::Permission.into()),
             }
@@ -889,7 +912,7 @@ async fn fork_from_remote(ctx: &Arc<AppContext>, req: ForkFromRemoteRequest) -> 
     let seed = SeedFromRemote {
         source_git_base_url: &req.source_git_base_url,
         source_repo_name: &req.source_repo_name,
-        dest_full_name: &req.dest_full_name,
+        dest_full_name: &dest_full_name,
         dest_owner,
         description: req.description,
         peer_label: &req.peer_label,
@@ -906,7 +929,7 @@ async fn fork_from_remote(ctx: &Arc<AppContext>, req: ForkFromRemoteRequest) -> 
                 reason: None,
             },
         ),
-        Ok(None) => fork_rejected(format!("{} already exists or is being created", req.dest_full_name)),
+        Ok(None) => fork_rejected(format!("{dest_full_name} already exists or is being created")),
         Err(e) => fork_rejected(fork_failure_reason(&req.peer_label, &req.source_repo_name, &e)),
     }
 }
