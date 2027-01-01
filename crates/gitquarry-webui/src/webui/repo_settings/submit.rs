@@ -145,7 +145,7 @@ pub(crate) async fn handler_repo_conf_post(
     // A repo can't go to an account that can't be read.
     let users = access::list_all_users(&ctx.backend(), &ctx.cipher).await?.items;
     let group_names = access::list_group_names(ctx.backend().as_ref()).await?;
-    let move_targets = MoveTargets::for_actor(&ctx, me.as_ref(), &name, &users, &group_names).await?;
+    let move_targets = MoveTargets::for_actor(&ctx, me.as_ref(), (&name, &resolved.uid), &users, &group_names).await?;
     let actor = me.as_ref().map_or("", |u| u.username.as_str());
     let is_admin = me.as_ref().is_none_or(|u| u.is_admin);
 

@@ -4,10 +4,13 @@
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::group;
-use gitquarry_core::auth::entities::User;
-use gitquarry_core::domain::repo::{can_move_out_of, transfer_target};
+use gitquarry_core::auth::entities::{Permission, User};
+use gitquarry_core::domain::repo::{self, can_move_out_of, transfer_target};
+use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::entities::OwnerRef;
+use gitquarry_core::storage::uid::Uid;
 use gitquarry_i18n::Locale;
+use gitquarry_test_support::namespaces::owned_repo;
 
 async fn user(ctx: &AppContext, name: &str, is_admin: bool) -> User {
     gitquarry_test_support::user(ctx, name, is_admin).await;
@@ -81,7 +84,7 @@ async fn only_the_namespace_owner_or_an_admin_may_move_a_repo_out_of_it() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = gitquarry_test_support::ctx(dir.path());
     let root = user(&ctx, "root", true).await;
-    let alice = user(&ctx, "alice", false).await;
+    user(&ctx, "alice", false).await;
     let bob = user(&ctx, "bob", false).await;
     let dave = user(&ctx, "dave", false).await;
     group_owned_by(&ctx, "org", &bob).await;
@@ -91,14 +94,36 @@ async fn only_the_namespace_owner_or_an_admin_may_move_a_repo_out_of_it() {
         .unwrap()
         .unwrap();
 
-    assert!(can_move_out_of(&ctx, &alice, "alice").await.unwrap());
-    assert!(!can_move_out_of(&ctx, &alice, "bob").await.unwrap());
-    assert!(!can_move_out_of(&ctx, &alice, "org").await.unwrap());
-    assert!(!can_move_out_of(&ctx, &alice, "org/team").await.unwrap());
-    assert!(can_move_out_of(&ctx, &bob, "org").await.unwrap());
-    assert!(can_move_out_of(&ctx, &bob, "org/team").await.unwrap());
-    assert!(can_move_out_of(&ctx, &dave, "org/team").await.unwrap());
-    assert!(!can_move_out_of(&ctx, &dave, "org").await.unwrap());
-    assert!(can_move_out_of(&ctx, &root, "org").await.unwrap());
-    assert!(can_move_out_of(&ctx, &root, "alice").await.unwrap());
+    let own = owned_repo(&ctx, "alice/proj").await.uid;
+    let bobs = owned_repo(&ctx, "bob/proj").await.uid;
+    let orgs = owned_repo(&ctx, "org/proj").await.uid;
+    let teams = owned_repo(&ctx, "org/team/proj").await.uid;
+    for uid in [&bobs, &orgs] {
+        let granted = repo::set_permission(&ctx, uid, "alice", Some(Permission::Owner), Locale::En).await;
+        assert_eq!(granted.unwrap(), Cas::Ok);
+    }
+    let alice = access::get_user(ctx.backend().as_ref(), &ctx.cipher, "alice").await;
+    let alice = alice.unwrap().0.unwrap();
+
+    for (who, uid, may) in [
+        (&alice, &own, true),
+        (&alice, &bobs, false),
+        (&alice, &orgs, false),
+        (&alice, &teams, false),
+        (&bob, &orgs, true),
+        (&bob, &teams, true),
+        (&dave, &teams, true),
+        (&dave, &orgs, false),
+        (&root, &orgs, true),
+        (&root, &own, true),
+    ] {
+        assert_eq!(can_move_out_of(&ctx, who, uid).await.unwrap(), may, "{}", who.username);
+    }
+
+    // Whoever takes the name of a deleted account, even with a grant on the repo.
+    let successor = User {
+        uid: Uid::new(),
+        ..alice
+    };
+    assert!(!can_move_out_of(&ctx, &successor, &own).await.unwrap());
 }

@@ -2,12 +2,15 @@
 
 use crate::support::*;
 use axum::http::StatusCode;
+use gitquarry_core::auth::entities::Permission;
+use gitquarry_core::storage::entities::OwnerRef;
+use gitquarry_core::storage::uid::Uid;
 use gitquarry_test_support::PASSWORD;
 
 /// Regression: `owner` used to be a free `<select>` any admin could point
 /// at an unrelated user/group, independent of the repo's actual namespace.
-/// `save_conf` now always re-derives it from the namespace, so there's
-/// nothing left to submit here — and a hand-crafted `owner` field is ignored.
+/// `save_conf` leaves it as it is, so there's nothing left to submit here —
+/// and a hand-crafted `owner` field is ignored.
 #[tokio::test]
 async fn owner_is_shown_read_only_and_a_submitted_owner_is_ignored() {
     let gq = Instance::new().await;
@@ -23,6 +26,74 @@ async fn owner_is_shown_read_only_and_a_submitted_owner_is_ignored() {
     let after = gq.config().await;
     assert_eq!(after.description.as_deref(), Some("d"));
     assert_eq!(after.owner, before);
+}
+
+/// The namespace may be another account's by now, and the save anybody's who was
+/// given the repo (#1418, CWE-708).
+#[tokio::test]
+async fn a_save_or_a_rename_does_not_give_the_repo_to_whoever_has_its_namespace() {
+    let gq = Instance::new().await;
+    gq.user_with_perm("carol", Permission::Owner).await;
+    gq.grant("alice", Permission::Owner).await;
+    let deleted = Some(OwnerRef::User(Uid::new()));
+    gq.set_owner(deleted.clone()).await;
+
+    for who in ["carol", "alice"] {
+        let session = gq.login(who).await;
+        let saved = gq.save(&session, &[("description", who)]).await;
+        assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+        let config = gq.config().await;
+        assert_eq!((config.description.as_deref(), &config.owner), (Some(who), &deleted));
+    }
+
+    let uid = gq.resolved().await.uid;
+    let alice = gq.login("alice").await;
+    let rename = |to| {
+        [
+            ("conf_action", "move_repo"),
+            ("reauth", PASSWORD),
+            ("new_namespace", "alice"),
+            ("new_local_name", to),
+            ("confirm_name", REPO),
+        ]
+    };
+    let renamed = gq.save(&alice, &rename("renamed")).await;
+    assert_eq!(renamed.status, StatusCode::SEE_OTHER, "{}", renamed.body);
+    let (config, _etag) = gq.ctx.remote_for_uid(&uid).get_repo_config().await.unwrap();
+    assert_eq!((config.full_name.as_str(), &config.owner), ("alice/renamed", &deleted));
+}
+
+/// With no owner on record a rename would have to take it from the name, which is
+/// for an admin to say.
+#[tokio::test]
+async fn only_an_admin_renames_a_repo_with_no_owner_on_record() {
+    let gq = Instance::new().await;
+    gq.grant("alice", Permission::Owner).await;
+    gq.set_owner(None).await;
+    let rename = [
+        ("conf_action", "move_repo"),
+        ("reauth", PASSWORD),
+        ("new_namespace", "alice"),
+        ("new_local_name", "renamed"),
+        ("confirm_name", REPO),
+    ];
+
+    let refused = gq.save(&gq.login("alice").await, &rename).await;
+    let why = gitquarry_i18n::shared::repo::move_target_not_allowed(gitquarry_i18n::Locale::En, "alice");
+    assert!(
+        refused.body.contains(&maud::html! { (why) }.into_string()),
+        "{}",
+        refused.body
+    );
+    let config = gq.config().await;
+    assert_eq!((config.full_name.as_str(), config.owner), (REPO, None));
+
+    let renamed = gq.save(&gq.login("root").await, &rename).await;
+    assert_eq!(renamed.status, StatusCode::SEE_OTHER, "{}", renamed.body);
+    let alice = gitquarry_core::domain::repo::resolve_owner_ref(&gq.ctx, "alice").await;
+    let repo = gq.ctx.resolve_repo("alice/renamed").await.unwrap().unwrap();
+    let owner = repo.remote.get_repo_config().await.unwrap().0.owner;
+    assert_eq!(owner, alice.unwrap());
 }
 
 #[tokio::test]

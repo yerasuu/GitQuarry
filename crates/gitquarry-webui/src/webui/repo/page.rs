@@ -221,7 +221,8 @@ pub(crate) async fn handler_repo(
             None => None,
         };
         let move_targets =
-            repo_settings::MoveTargets::for_actor(&ctx, me.as_ref(), &name, &users, &group_names).await?;
+            repo_settings::MoveTargets::for_actor(&ctx, me.as_ref(), (&name, &resolved.uid), &users, &group_names)
+                .await?;
         let body = repo_settings::render_settings_section(
             view,
             &name,

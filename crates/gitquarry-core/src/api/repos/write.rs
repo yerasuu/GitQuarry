@@ -495,9 +495,7 @@ pub(in crate::api) async fn update(
             only_closes(&body, &current)?;
             let patch = domain::repo::ConfPatch {
                 description: description(body.description.as_deref())?.unwrap_or_else(|| current.description.clone()),
-                owner: domain::repo::namespace_owner(ctx, &full_name)
-                    .await
-                    .map_err(|e| ApiError::internal(&e))?,
+                owner: current.owner.clone(),
                 visibility: body.visibility.unwrap_or(current.visibility),
                 archived: body.archived.unwrap_or(current.archived),
                 is_template: current.is_template,

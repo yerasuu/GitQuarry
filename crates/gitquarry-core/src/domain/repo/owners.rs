@@ -7,6 +7,7 @@ use crate::auth::token_permissions::CreateIn;
 use crate::crypto::Cipher;
 use crate::storage::Backend;
 use crate::storage::entities::OwnerRef;
+use crate::storage::settings;
 use crate::storage::uid::Uid;
 use anyhow::Result;
 
@@ -37,8 +38,9 @@ pub(in crate::domain) async fn owner_called(
 
 /// The owner a repo at `full_name` gets from its own namespace segment (the
 /// whole name for a repo with none), as [`resolve_owner_ref`] resolves it.
-/// A repo's `owner` always follows its namespace; moving it is how it
-/// changes hands.
+/// Only for a repo being made or moved there: one that is already there keeps
+/// the owner it has on record, as its namespace may have passed to somebody else
+/// since.
 ///
 /// # Errors
 ///
@@ -136,24 +138,47 @@ pub async fn token_repo_owner(
     Ok(allowed.then_some(OwnerRef::Group(group.uid)))
 }
 
-/// Whether `me` may take a repo out of `namespace`, the source side of a
-/// move to another namespace: a global admin, `me` for their own username,
-/// or a manager of the group `namespace` names (an `Owner` of an ancestor
-/// group counts). A repo-level `Owner` grant alone is not enough, because
+/// The owner the repo `uid` has after `me` renames it inside `namespace`, where it
+/// is: the one on record, whoever has the namespace now. A repo with none gets
+/// whoever that is, which takes running the namespace of the repo, or an admin:
+/// `None` for anyone else. No `me` is the operator.
+///
+/// # Errors
+///
+/// Storage failures reading the repo's config, the user or the group.
+pub async fn owner_after_rename(
+    ctx: &AppContext,
+    me: Option<&User>,
+    uid: &Uid,
+    namespace: &str,
+) -> Result<Option<OwnerRef>> {
+    let backend = ctx.backend();
+    let (config, _etag) = settings::get_repo_config(backend.as_ref(), uid.as_str(), &ctx.cipher).await?;
+    let recorded = config
+        .owner
+        .filter(|(OwnerRef::User(uid) | OwnerRef::Group(uid))| !uid.is_empty());
+    if recorded.is_some() {
+        return Ok(recorded);
+    }
+    match me {
+        Some(me) if !can_move_out_of(ctx, me, uid).await? => Ok(None),
+        Some(_) | None => resolve_owner_ref(ctx, namespace).await,
+    }
+}
+
+/// Whether `me` may take the repo `uid` out of its namespace, the source side of a
+/// move to another one: a global admin, the account whose namespace it is in, or a
+/// manager of the group it belongs to (an `Owner` of an ancestor group counts), as
+/// [`access::runs_namespace_of`] tells them from whoever took the name of a deleted
+/// one. A repo-level `Owner` grant alone is not enough, because
 /// the move hands the repo to a new owner and the namespace's owner loses
 /// it; a rename inside the same namespace keeps the owner and doesn't need
 /// this. Meant to be checked before [`transfer_target`], so a refusal here
 /// says nothing about the destination.
 ///
-/// For a repo with no namespace segment, pass its whole name, as
-/// [`namespace_owner`] does.
-///
 /// # Errors
 ///
-/// Storage failures reading the user, the group or its ancestors.
-pub async fn can_move_out_of(ctx: &AppContext, me: &User, namespace: &str) -> Result<bool> {
-    if me.is_admin || namespace == me.username {
-        return Ok(true);
-    }
-    access::can_manage_group_for(ctx.backend().as_ref(), &ctx.cipher, &me.username, namespace).await
+/// Storage failures reading the repo's config, the group or its ancestors.
+pub async fn can_move_out_of(ctx: &AppContext, me: &User, uid: &Uid) -> Result<bool> {
+    Ok(me.is_admin || access::runs_namespace_of(ctx.backend().as_ref(), &ctx.cipher, me, uid).await?)
 }

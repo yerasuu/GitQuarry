@@ -42,7 +42,8 @@ pub use deletion::{
 };
 pub(in crate::domain) use owners::owner_called;
 pub use owners::{
-    can_move_out_of, fork_owner, namespace_owner, new_repo_owner, resolve_owner_ref, token_repo_owner, transfer_target,
+    can_move_out_of, fork_owner, namespace_owner, new_repo_owner, owner_after_rename, resolve_owner_ref,
+    token_repo_owner, transfer_target,
 };
 pub(crate) use protection::{can_approve, holds_grant, replaced_reviewers};
 pub use protection::{
