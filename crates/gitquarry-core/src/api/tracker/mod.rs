@@ -296,12 +296,31 @@ impl<'a> Gate<'a> {
 
     /// Whom the detail of an issue's time is told to, by the account's uid:
     /// [`Self::viewer`] names nobody for a token without the permission for
-    /// confidential issues.
-    fn time_reader(&self, principal: &ApiPrincipal) -> TimeQuery {
-        TimeQuery {
-            uid: Some(principal.user().uid.clone()),
-            is_moderator: self.is_moderator(),
-        }
+    /// confidential issues. Not by [`Self::is_moderator`], which is never so for a
+    /// token that only reads: as in [`token_viewer`], what counts is the ceiling on the
+    /// repo and what the owner may do there.
+    ///
+    /// # Errors
+    ///
+    /// `internal` on storage failures.
+    async fn time_reader(&self, ctx: &AppContext, principal: &ApiPrincipal) -> Result<TimeQuery, ApiError> {
+        let (backend, user) = (ctx.backend(), principal.user());
+        let (backend, cipher, repo_uid) = (backend.as_ref(), &ctx.cipher, &self.target.resolved.uid);
+        let ceiling = access::token_ceiling(backend, cipher, principal.token(), repo_uid)
+            .await
+            .map_err(|e| ApiError::internal(&e))?;
+        let needed = Some(Permission::Developer);
+        let is_moderator = ceiling >= needed && {
+            let config = Some(&self.target.config);
+            access::permission_by_config(backend, cipher, user, &self.target.full_name, repo_uid, config)
+                .await
+                .map_err(|e| ApiError::internal(&e))?
+                >= needed
+        };
+        Ok(TimeQuery {
+            uid: Some(user.uid.clone()),
+            is_moderator,
+        })
     }
 
     /// The `actor` of every loopback write this request makes.

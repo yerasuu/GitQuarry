@@ -199,10 +199,12 @@ async fn the_detail_of_the_time_is_only_for_a_developer_and_for_whose_it_is() {
         (&json!("bob"), &json!(1), &json!(30), &json!(DAY), &json!("reading"))
     );
     let carol = fx.token("carol", Permission::Reporter, READS).await.1;
+    let reads = fx.token("dave", Permission::Developer, READS).await.1;
     // Held to its ceiling, whatever its owner may do.
     let capped = fx.token("dave", Permission::Reporter, READS).await.1;
     for (bearer, read) in [
         (&dave, vec![&daves, &bobs]),
+        (&reads, vec![&daves, &bobs]),
         (&bob, vec![&bobs]),
         (&capped, vec![&daves]),
         (&carol, vec![]),

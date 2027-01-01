@@ -160,11 +160,11 @@ pub(in crate::api) async fn timeline(
         .await
         .map_err(|e| tracker_error(&e))?
         .ok_or_else(no_such_issue)?;
-    let events =
-        tracker_client::list_issue_events(gate.link, repo_uid, &gate.viewer, number, &gate.time_reader(&principal))
-            .await
-            .map_err(|e| tracker_error(&e))?
-            .ok_or_else(no_such_issue)?;
+    let reader = gate.time_reader(&ctx, &principal).await?;
+    let events = tracker_client::list_issue_events(gate.link, repo_uid, &gate.viewer, number, &reader)
+        .await
+        .map_err(|e| tracker_error(&e))?
+        .ok_or_else(no_such_issue)?;
     let partial = events.partial;
     let unreadable = comments.unreadable + events.unreadable;
     let entries = merge(comments.items, events.events, gate.reads_merge_requests);

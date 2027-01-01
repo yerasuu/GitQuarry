@@ -107,7 +107,8 @@ pub(in crate::api) async fn list_time(
         })
         .transpose()?
         .unwrap_or(0);
-    let time = tracker_client::issue_time(gate.link, repo_uid, &gate.viewer, number, &gate.time_reader(&principal))
+    let reader = gate.time_reader(&ctx, &principal).await?;
+    let time = tracker_client::issue_time(gate.link, repo_uid, &gate.viewer, number, &reader)
         .await
         .map_err(|e| tracker_error(&e))?
         .ok_or_else(no_such_issue)?;
