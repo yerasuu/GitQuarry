@@ -9,10 +9,10 @@ use gitquarry_core::api;
 use gitquarry_core::api::limits::ApiLimits;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::auth::access;
-use gitquarry_core::auth::domain::pat::{self, Lifetime, Selection};
+use gitquarry_core::auth::domain::pat::{self, Edit, EditOutcome, Lifetime, Selection};
 use gitquarry_core::auth::domain::user as accounts;
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission};
-use gitquarry_core::auth::token_permissions::{Level, Subject};
+use gitquarry_core::auth::token_permissions::{Level, Permissions, Subject};
 use gitquarry_core::config::ApiSection;
 use gitquarry_core::domain::repo;
 use gitquarry_core::storage::entities::{Label, OwnerRef, RepoConfig, Visibility};
@@ -33,6 +33,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 const SETTINGS: &[(Subject, Level)] = &[
     (Subject::Contents, Level::Read),
     (Subject::TrackerSettings, Level::Write),
+];
+
+/// What it takes to change the states, priorities and kinds as well.
+const LISTS: &[(Subject, Level)] = &[
+    (Subject::Contents, Level::Read),
+    (Subject::TrackerSettings, Level::Write),
+    (Subject::Issues, Level::Write),
+    (Subject::ConfidentialIssues, Level::Write),
 ];
 
 struct World {
@@ -157,7 +165,7 @@ async fn call(
 
 impl World {
     async fn token(&self, username: &str) -> String {
-        made(&self.ctx, username, &self.proj.uid, Permission::Owner, SETTINGS, &[])
+        made(&self.ctx, username, &self.proj.uid, Permission::Owner, LISTS, &[])
             .await
             .1
     }
@@ -368,6 +376,87 @@ async fn what_an_issue_has_is_not_dropped() {
     assert_ok(&w.post(&files, "issues", &issue).await);
     let page = w.patch(&mia, "tracker/settings", &json!({ "priorities": [] })).await;
     assert_error(&page, StatusCode::BAD_REQUEST, "invalid_parameter", "defaults");
+}
+
+/// That an entry can't go says that some issue has it, which may be a confidential
+/// one: a token that isn't shown those is refused before, in the same words.
+#[tokio::test]
+async fn a_token_not_shown_every_issue_learns_nothing_of_what_they_have() {
+    let w = world(true).await;
+    let uid = &w.proj.uid;
+    let settings = (Subject::TrackerSettings, Level::Write);
+    let issues = |level| (Subject::Issues, level);
+    let confidential = |level| (Subject::ConfidentialIssues, level);
+    let (read, write) = (Level::Read, Level::Write);
+    let mut short = Vec::new();
+    for held in [
+        &[(Subject::Contents, write), settings][..],
+        &[(Subject::Contents, write), settings, confidential(write)],
+        &[settings, issues(write)],
+        &[settings, issues(write), confidential(read)],
+        &[settings, issues(read), confidential(write)],
+    ] {
+        short.push(made(&w.ctx, "alice", uid, Permission::Owner, held, &[]).await.1);
+    }
+    let alice = w.token("alice").await;
+    let state = |id: &str, terminal: bool| json!({ "id": id, "name": id, "terminal": terminal });
+    let all = json!({
+        "states": [state("open", false), state("qa", false), state("closed", true)],
+        "priorities": [{ "id": "low", "name": "Low" }, { "id": "own", "name": "Own" }],
+        "kinds": [{ "id": "bug", "name": "Bug" }, { "id": "own", "name": "Own" }],
+    });
+    assert_ok(&w.patch(&alice, "tracker/settings", &all).await);
+    let drops = [
+        json!({ "states": [state("open", false), state("closed", true)] }),
+        json!({ "states": [state("open", false), state("qa", true), state("closed", true)] }),
+        json!({ "priorities": [{ "id": "low", "name": "Low" }] }),
+        json!({ "kinds": [] }),
+    ];
+    let others = [
+        all.clone(),
+        json!({ "kinds": [{ "id": "-", "name": "" }] }),
+        json!({ "labels": [], "priorities": all["priorities"] }),
+    ];
+    let before = w.config().await;
+    let answers = async || {
+        let mut answers = Vec::new();
+        for bearer in &short {
+            for body in drops.iter().chain(&others) {
+                for query in ["?dry_run=true", ""] {
+                    let page = w.patch(bearer, &format!("tracker/settings{query}"), body).await;
+                    assert_error(&page, StatusCode::FORBIDDEN, "forbidden", &body.to_string());
+                    assert!(page.body.contains("confidential_issues:write"), "{}", page.body);
+                    answers.push(page.body);
+                }
+            }
+        }
+        answers
+    };
+    let without = answers().await;
+    for body in &drops {
+        assert_ok(&w.patch(&alice, "tracker/settings?dry_run=true", body).await);
+    }
+    let hidden = json!({ "title": "x", "priority": "own", "kind": "own", "confidential": true });
+    let page = w.post(&alice, "issues", &hidden).await;
+    let number = assert_ok(&page)["number"].clone();
+    let moved = json!({ "type": "issue", "number": number });
+    assert_ok(
+        &w.patch(&alice, "board/columns/1", &json!({ "bound_state": "qa" }))
+            .await,
+    );
+    assert_ok(&w.post(&alice, "board/columns/1/cards", &moved).await);
+    for body in &drops {
+        let page = w.patch(&alice, "tracker/settings?dry_run=true", body).await;
+        assert_error(&page, StatusCode::BAD_REQUEST, "invalid_parameter", &body.to_string());
+    }
+    assert_eq!(answers().await, without);
+    assert_eq!(w.config().await, before);
+
+    let label = json!({ "labels": [{ "name": "x", "color": "#ff0000" }] });
+    for bearer in &short {
+        assert_ok(&w.get(bearer, "tracker/settings").await);
+        assert_ok(&w.patch(bearer, "tracker/settings", &label).await);
+    }
 }
 
 /// Issues may have been filed while there was a tracker to file them in.
@@ -925,6 +1014,32 @@ async fn a_change_lands_only_if_it_still_may() {
             assert_eq!(audited, landed, "{path} {loss:?}");
         }
     }
+}
+
+#[tokio::test]
+async fn a_change_to_what_issues_hold_lands_only_if_the_token_is_still_shown_them() {
+    let w = world(true).await;
+    let (token, mia) = made(&w.ctx, "mia", &w.proj.uid, Permission::Owner, LISTS, &[]).await;
+    let (owner, _) = access::get_user(w.ctx.backend().as_ref(), &w.ctx.cipher, "mia")
+        .await
+        .unwrap();
+    let (elsewhere, owner) = (Arc::clone(&w.ctx), owner.unwrap().uid);
+    let losing = async move {
+        let change = Edit {
+            permissions: Some(Permissions {
+                levels: SETTINGS.iter().copied().collect(),
+                ..Permissions::default()
+            }),
+            ..Edit::default()
+        };
+        let edited = pat::edit_confirmed(&elsewhere, &owner, token.as_str(), &change).await;
+        assert!(matches!(edited.unwrap().0, EditOutcome::Edited(_)));
+    };
+    let body = json!({ "kinds": [{ "id": "own", "name": "Own" }] });
+    let page = w.patch_losing(&mia, "tracker/settings", &body, losing).await;
+    assert_error(&page, StatusCode::FORBIDDEN, "forbidden", "no longer shown them");
+    assert!(w.config().await.issue_kinds.is_empty());
+    assert!(w.trail().await.is_empty());
 }
 
 /// A column is only a position: with another one there by the time it is written,

@@ -44,7 +44,8 @@ includes `read`:
     fork:write                                 fork
     settings:write                             description, visibility, archived
     rules:write                                default branch, protections, reviewers, topics
-    tracker_settings:write                     labels, states, priorities, kinds, board columns
+    tracker_settings:write                     labels, board columns; with issues:write and
+                                               confidential_issues:write: states, priorities, kinds
   held where told below
     repo:create                                create empty repos
     packages:read, packages:write              download; publish and delete

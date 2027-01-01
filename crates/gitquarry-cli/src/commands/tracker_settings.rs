@@ -48,6 +48,8 @@ Repeat an option for each entry. Together they replace the whole list, so name w
 too, in order; what isn't given stays as it is. `view` shows the entries as this takes them.
 \"\" alone empties the labels, and puts the priorities or the kinds back on the defaults.
 An id is what the issues hold; a name is free to change. What some issue has isn't dropped.
+--state, --priority and --kind also need issues:write and confidential_issues:write, as that
+can tell of a confidential issue.
 
 Examples:
   gq tracker-settings edit -R team/api --label bug:#d73a4a --label docs:#0075ca

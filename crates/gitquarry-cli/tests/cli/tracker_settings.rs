@@ -4,7 +4,7 @@ use serde_json::json;
 #[tokio::test(flavor = "multi_thread")]
 async fn the_tracker_settings_are_viewed_and_changed() {
     let server = Server::start_tracker().await;
-    let token = server.tracker_settings_token().await;
+    let token = server.tracker_lists_token().await;
     let edit = [
         "tracker-settings",
         "edit",
@@ -55,6 +55,11 @@ async fn the_tracker_settings_are_viewed_and_changed() {
         json!({ "id": "task", "name": "Task", "level": null })
     );
     assert_eq!(after["priorities"], before["priorities"]);
+
+    let only_settings = server.tracker_settings_token().await;
+    let refused = server.gq_as(&only_settings, &[&edit[..], &["--json"]].concat()).await;
+    let error = refused.exits(3).json()["error"]["message"].to_string();
+    assert!(error.contains("confidential_issues:write"), "{error}");
 
     let clear = ["tracker-settings", "edit", "-R", REPO, "--label", "", "--if-match"];
     let stale = [&clear[..], &[before["etag"].as_str().unwrap()]].concat();

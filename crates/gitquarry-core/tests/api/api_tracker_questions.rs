@@ -6,11 +6,15 @@ use crate::api_tracker_confidential::{Fixture, HIDDEN, MISSING, fixture, json};
 
 use axum::http::{Method, StatusCode};
 use gitquarry_core::auth::access;
+use gitquarry_core::auth::domain::user as accounts;
 use gitquarry_core::auth::entities::Permission;
 use gitquarry_core::auth::token_permissions::{Level, Subject};
+use gitquarry_core::domain::repo;
 use gitquarry_core::storage::audit::{self, AuditEntry};
 use gitquarry_core::storage::settings;
+use gitquarry_i18n::Locale;
 use gitquarry_test_support::Page;
+use s3db::Cas;
 use serde_json::{Value, json};
 
 const WRITES: &[(Subject, Level)] = &[(Subject::Issues, Level::Write)];
@@ -46,6 +50,12 @@ async fn ask(fx: &Fixture, bearer: &str, issue: u64, to: &str) -> String {
 /// A reporter's token, whose ceiling can be no higher.
 async fn reporter(fx: &Fixture, name: &str, levels: &[(Subject, Level)]) -> String {
     fx.token(name, Permission::Reporter, levels).await.1
+}
+
+/// Leaves `name` a reporter on the repo: filing an issue through the API takes more.
+async fn lower(fx: &Fixture, name: &str) {
+    let set = repo::set_permission(&fx.ctx, &fx.repo, name, Some(Permission::Reporter), Locale::En).await;
+    assert_eq!(set.unwrap(), Cas::Ok);
 }
 
 /// The entries of the questions, newest first.
@@ -131,6 +141,123 @@ async fn a_reader_answers_what_they_were_asked_and_writes_nothing_else() {
     );
     let detail = newest.detail.unwrap();
     assert!(detail.contains(&to_bob) && !detail.contains("This one"), "{detail}");
+}
+
+/// As on the web, and by the account: somebody who takes the name of one that is
+/// gone asks and withdraws nothing of theirs.
+#[tokio::test]
+async fn an_author_and_an_assignee_ask_and_withdraw_what_they_asked() {
+    let fx = fixture().await;
+    let (_, filer) = fx.token("dave", Permission::Developer, WRITES).await;
+    let page = post(&fx, &filer, "/issues", json!({ "title": "four" })).await;
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+    lower(&fx, "dave").await;
+    let assign = json!({ "assignees": ["carol"] });
+    let page = fx.call_as(&fx.bearer, Method::PATCH, "/issues/1", Some(&assign)).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+
+    let hi = json!({ "to": "alice", "body": "hi" });
+    for (name, own, other) in [("dave", 4, 1), ("carol", 1, 4)] {
+        let bearer = reporter(&fx, name, WRITES).await;
+        let asked = trail(&fx).await.len();
+        let dry = post(
+            &fx,
+            &bearer,
+            &format!("/issues/{own}/questions?dry_run=true"),
+            hi.clone(),
+        )
+        .await;
+        assert_eq!(dry.status, StatusCode::OK, "{name}: {}", dry.body);
+        assert_eq!(trail(&fx).await.len(), asked, "the dry run of {name} wrote");
+        let reads_only = reporter(&fx, name, READS).await;
+        for (bearer, issue) in [(&reads_only, own), (&bearer, other)] {
+            let page = post(&fx, bearer, &format!("/issues/{issue}/questions"), hi.clone()).await;
+            assert_error(&page, StatusCode::FORBIDDEN, "forbidden", name);
+        }
+
+        let theirs = ask(&fx, &bearer, own, "alice").await;
+        let newest = trail(&fx).await.remove(0);
+        assert_eq!(
+            (newest.actor.as_str(), newest.action.as_str()),
+            (name, "issue.question.ask")
+        );
+        let alices = ask(&fx, &fx.bearer, own, "bob").await;
+        for (bearer, id, action, body) in [
+            (&bearer, &alices, "withdraw", json!({})),
+            (&bearer, &theirs, "reassign", json!({ "to": "bob" })),
+            (&reads_only, &theirs, "withdraw", json!({})),
+        ] {
+            let page = post(&fx, bearer, &format!("/issues/{own}/questions/{id}/{action}"), body).await;
+            assert_error(&page, StatusCode::FORBIDDEN, "forbidden", &format!("{name} {action}"));
+        }
+        for dry_run in ["?dry_run=true", ""] {
+            let path = format!("/issues/{own}/questions/{theirs}/withdraw{dry_run}");
+            let page = post(&fx, &bearer, &path, json!({})).await;
+            assert_eq!(page.status, StatusCode::OK, "{name}: {}", page.body);
+            assert_eq!(json(&page)["withdrawn"]["by"], name);
+        }
+
+        fx.store(own, |issue| issue.locked = true).await;
+        let page = post(&fx, &bearer, &format!("/issues/{own}/questions"), hi.clone()).await;
+        assert_error(&page, StatusCode::FORBIDDEN, "forbidden", "a locked issue");
+        fx.store(own, |issue| issue.locked = false).await;
+    }
+
+    let first = reporter(&fx, "dave", WRITES).await;
+    let left = ask(&fx, &first, 4, "alice").await;
+    accounts::delete(&fx.ctx, "dave").await.unwrap();
+    let _ = gitquarry_test_support::account(&fx.ctx, "dave", None).await;
+    lower(&fx, "dave").await;
+    let second = reporter(&fx, "dave", WRITES).await;
+    let before = trail(&fx).await.len();
+    for (path, body) in [
+        ("/issues/4/questions".to_string(), hi),
+        (format!("/issues/4/questions/{left}/withdraw"), json!({})),
+    ] {
+        let page = post(&fx, &second, &path, body).await;
+        assert_error(&page, StatusCode::FORBIDDEN, "forbidden", &path);
+    }
+    assert_eq!(trail(&fx).await.len(), before);
+}
+
+#[tokio::test]
+async fn an_assignee_asks_on_a_hidden_issue_only_with_a_token_that_writes_to_it() {
+    let fx = fixture().await;
+    let (_, full) = fx.token("alice", Permission::Owner, FULL).await;
+    let assign = json!({ "assignees": ["bob"] });
+    let path = format!("/issues/{HIDDEN}");
+    let page = fx.call_as(&full, Method::PATCH, &path, Some(&assign)).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+
+    let bob = reporter(&fx, "bob", FULL).await;
+    let id = ask(&fx, &bob, HIDDEN, "alice").await;
+    let only_reads = &[
+        (Subject::Issues, Level::Write),
+        (Subject::ConfidentialIssues, Level::Read),
+    ];
+    for bearer in [
+        reporter(&fx, "bob", WRITES).await,
+        reporter(&fx, "bob", only_reads).await,
+    ] {
+        for (path, body) in [
+            ("questions".to_string(), json!({ "to": "alice", "body": "hi" })),
+            (format!("questions/{id}/withdraw"), json!({})),
+        ] {
+            for dry_run in ["?dry_run=true", ""] {
+                let send = async |number: u64| {
+                    let path = format!("/issues/{number}/{path}{dry_run}");
+                    let page = post(&fx, &bearer, &path, body.clone()).await;
+                    (page.status, page.body.replace(&number.to_string(), "N"))
+                };
+                let hidden = send(HIDDEN).await;
+                assert_eq!(hidden.0, StatusCode::NOT_FOUND, "{path}: {}", hidden.1);
+                assert_eq!(hidden, send(MISSING).await, "{path}");
+            }
+        }
+    }
+    let path = format!("/issues/{HIDDEN}/questions/{id}/withdraw");
+    let page = post(&fx, &bob, &path, json!({})).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
 }
 
 #[tokio::test]

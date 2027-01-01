@@ -6,7 +6,12 @@
 //! which no older token has, reading them included, and from the token and its owner
 //! both the tier the web asks: `Maintainer` here, `Developer` for a column. A token
 //! confined to paths gets nothing: they are about the whole repo.
+//!
+//! What some issue is in or holds isn't dropped, a confidential one's included, so
+//! changing the states, priorities or kinds also takes being shown every issue
+//! ([`require_every_issue`]).
 
+use super::token_viewer;
 use crate::api::audit;
 use crate::api::auth::{ApiPrincipal, Area};
 use crate::api::error::{ApiError, ErrorCode};
@@ -18,6 +23,7 @@ use crate::auth::entities::Permission;
 use crate::auth::token_permissions::{Level, Subject};
 use crate::domain::tracker_catalogues::{self, CataloguesPatch};
 use crate::storage::entities::{IssueChoice, Label, RepoConfig, WorkflowState};
+use crate::storage::uid::Uid;
 use crate::storage::{Cas, settings};
 use axum::Json;
 use axum::extract::State;
@@ -33,6 +39,31 @@ pub(super) struct Gate {
     pub target: Target,
     permission: Permission,
     op: Operation,
+}
+
+/// Refuses whoever `principal` stands for unless they are shown every confidential
+/// issue of the repo, as for a write: what is refused about a state, a priority or a
+/// kind says that an issue has it. Before anything is asked of the issues, and the
+/// same whatever they are.
+///
+/// # Errors
+///
+/// `forbidden`, or `internal` on storage failures.
+async fn require_every_issue(ctx: &AppContext, principal: &ApiPrincipal, uid: &Uid) -> Result<(), ApiError> {
+    if token_viewer(ctx, principal, uid, Operation::Admin)
+        .await?
+        .sees_confidential()
+    {
+        return Ok(());
+    }
+    Err(ApiError::new(
+        ErrorCode::Forbidden,
+        "changing a repo's states, priorities or kinds needs the `issues:write` and `confidential_issues:write` \
+         permissions too",
+    )
+    .with_hint(
+        "what some issue has can't be dropped, so the answer may tell of a confidential one; labels don't need them",
+    ))
 }
 
 impl Gate {
@@ -74,14 +105,15 @@ impl Gate {
         })
     }
 
-    /// The repo's config now, if the request may still do what it was let in for,
-    /// past every cache. Asked right before each write: checking what is written,
-    /// with calls to the tracker, takes time enough to lose the access.
+    /// The request's principal and the repo's config now, past every cache, if the
+    /// request may still do what it was let in for. Asked right before each write:
+    /// checking what is written, with calls to the tracker, takes time enough to lose
+    /// the access.
     ///
     /// # Errors
     ///
     /// The refusal that access lost has, `internal` on storage failures.
-    pub async fn still_open(&self) -> Result<RepoConfig, ApiError> {
+    pub async fn still_open(&self) -> Result<(ApiPrincipal, RepoConfig), ApiError> {
         let whole_repo = [String::new()];
         let checked = self.principal.check_repo(
             &self.ctx,
@@ -93,7 +125,6 @@ impl Gate {
         REQUEST_BACKEND
             .scope(self.ctx.latest_backend(), checked)
             .await
-            .map(|(_principal, config)| config)
             .map_err(|e| ApiError::internal(&e))
     }
 
@@ -126,7 +157,11 @@ impl Gate {
         if_match: &IfMatch,
         input: UpdateInput,
     ) -> Result<Response, ApiError> {
-        let (ctx, current) = (&self.ctx, &self.target.config);
+        let (ctx, current, uid) = (&self.ctx, &self.target.config, &self.target.resolved.uid);
+        let asks_of_issues = input.states.is_some() || input.priorities.is_some() || input.kinds.is_some();
+        if asks_of_issues {
+            require_every_issue(ctx, &self.principal, uid).await?;
+        }
         if if_match.is_given() {
             if_match.check(&self.settings(headers, current).etag()?)?;
         }
@@ -143,11 +178,16 @@ impl Gate {
             return Ok(Json(self.settings(headers, &config)).into_response());
         }
         if config != *current {
-            self.still_open().await?;
+            let (principal, _config) = self.still_open().await?;
+            if asks_of_issues {
+                REQUEST_BACKEND
+                    .scope(ctx.latest_backend(), require_every_issue(ctx, &principal, uid))
+                    .await?;
+            }
             let backend = ctx.backend();
             let stored = settings::put_repo_config(
                 backend.as_ref(),
-                self.target.resolved.uid.as_str(),
+                uid.as_str(),
                 &config,
                 self.target.config_etag.as_deref(),
                 &ctx.cipher,

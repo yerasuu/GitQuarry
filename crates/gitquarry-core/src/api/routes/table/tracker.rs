@@ -260,12 +260,15 @@ pub(super) fn tracker_routes() -> Vec<Route> {
                 )
                 .doc(
                     "Ask somebody a question on an issue",
-                    "To a person with a role on the repo or the issue's author, who must already see the issue: \
+                    "A developer, the issue's author and its assignees may, and nobody else (`forbidden`); for the \
+                     author and the assignees reading the repo is enough, and so is a ceiling of `reporter` there. \
+                     To a person with a role on the repo or the issue's author, who must already see the issue: \
                      asking gives no access, and anybody else, existing or not, is the same `invalid_parameter`. \
                      An issue has at most 20 open questions, and 500 in all (`limit_reached`). An open question doesn't keep \
-                     the issue from being closed. An archived repo refuses it (`forbidden`).",
+                     the issue from being closed. On a locked issue only a developer asks. An archived repo refuses it \
+                     (`forbidden`).",
                 )
-                .needs(write)
+                .needs(Tracker("issues:write", Reporter))
                 .body(Body::Json("IssueQuestionCreate")),
             ],
         ),
@@ -280,8 +283,8 @@ pub(super) fn tracker_routes() -> Vec<Route> {
                 )
                 .doc(
                     "Answer a question",
-                    "Only the person asked may, a developer included: anyone else is `forbidden`. Unlike every other \
-                     write on the tracker, reading the repo is enough, and so is a ceiling of `reporter` there. Only \
+                    "Only the person asked may, a developer included: anyone else is `forbidden`. Reading the repo \
+                     is enough, and so is a ceiling of `reporter` there. Only \
                      an open question takes an answer, and only one (`edit_conflict` otherwise). On a locked issue \
                      only a developer answers. An archived repo refuses it (`forbidden`).",
                 )
@@ -300,10 +303,11 @@ pub(super) fn tracker_routes() -> Vec<Route> {
                 )
                 .doc(
                     "Withdraw a question",
-                    "Closes an open one without an answer; it stays listed with who withdrew it. An archived repo \
-                     refuses it (`forbidden`).",
+                    "Closes an open one without an answer; it stays listed with who withdrew it. Whoever asked it \
+                     and a developer may, and nobody else (`forbidden`); for whoever asked, reading the repo is \
+                     enough, and so is a ceiling of `reporter` there. An archived repo refuses it (`forbidden`).",
                 )
-                .needs(write),
+                .needs(Tracker("issues:write", Reporter)),
             ],
         ),
         Route::new(
@@ -317,8 +321,9 @@ pub(super) fn tracker_routes() -> Vec<Route> {
                 )
                 .doc(
                     "Pass a question on",
-                    "Puts an open one to somebody else, who must be a person that could be asked. Only the audit log \
-                     keeps who it was put to before. An archived repo refuses it (`forbidden`).",
+                    "Puts an open one to somebody else, who must be a person that could be asked. Only a developer \
+                     may, whoever asked it. Only the audit log keeps who it was put to before. An archived repo refuses \
+                     it (`forbidden`).",
                 )
                 .needs(write)
                 .body(Body::Json("IssueQuestionReassign")),
@@ -544,7 +549,9 @@ pub(super) fn tracker_routes() -> Vec<Route> {
 const UPDATE_SETTINGS: &str = "The lists given, in one write, the rest left as they are; each takes the place of the \
 whole one, so name what is to stay too. An `id` is what the issues hold, a `name` is free to change. A state, priority \
 or kind that some issue has is never dropped, nor a state made to close issues or to stop closing them; without an \
-issue tracker to ask, every one there is counts as held. An empty `priorities` or `kinds` goes back to the defaults. An \
+issue tracker to ask, every one there is counts as held. That holds for confidential issues too, so `states`, \
+`priorities` and `kinds` also take `issues:write` and `confidential_issues:write`, whether or not there are any \
+(`forbidden`); `labels` don't. An empty `priorities` or `kinds` goes back to the defaults. An \
 archived repo takes it too. A change landing between this request's read and its write is `edit_conflict`, never \
 overwritten. A token confined to paths in the repo can't.";
 
