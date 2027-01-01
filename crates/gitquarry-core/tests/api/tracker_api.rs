@@ -159,6 +159,90 @@ async fn with_a_repo_only_people_holding_a_grant_on_it_exist() {
     assert_eq!(json, serde_json::json!({ "exists": false }));
 }
 
+/// Who can read a repo and with what, for each tier, and one answer for all who
+/// can't, whether or not they have an account.
+#[tokio::test]
+async fn a_reader_of_a_repo_is_told_with_what_they_see_there() {
+    use gitquarry_core::auth::entities::Permission;
+    use gitquarry_core::storage::entities::Visibility;
+
+    let server = Server::start().await;
+    let accounts = [
+        ("dev", Some(Permission::Developer)),
+        ("reporter", Some(Permission::Reporter)),
+        ("guest", Some(Permission::Guest)),
+        ("stranger", None),
+    ];
+    let mut uids = std::collections::HashMap::new();
+    for (name, _) in accounts {
+        let user = gitquarry_test_support::account(&server.ctx, name, None).await;
+        uids.insert(name, user.uid);
+    }
+    gitquarry_test_support::user(&server.ctx, "root", true).await;
+    let repo = gitquarry_core::domain::repo::create(&server.ctx, "team/proj", None, None, None, Visibility::Public)
+        .await
+        .unwrap()
+        .unwrap();
+    for (name, permission) in accounts {
+        if permission.is_some() {
+            let _ = gitquarry_core::auth::domain::user::set_repo_perm(
+                &server.ctx,
+                name,
+                "team/proj",
+                permission,
+                gitquarry_i18n::Locale::En,
+            )
+            .await
+            .unwrap();
+        }
+    }
+    let reader = async |name: &str| {
+        let query = [("username", name), ("uid", repo.uid.as_str())];
+        let (status, json) = server.get("/repos/reader", &query).await;
+        assert_eq!(status, StatusCode::OK, "{name}");
+        json["reader"].clone()
+    };
+    for visibility in [Visibility::Public, Visibility::Unlisted, Visibility::Limited] {
+        set_visibility(&server.ctx, &repo, visibility).await;
+        for (name, permission) in accounts {
+            let mut viewer = serde_json::json!({ "uid": uids[name] });
+            if name == "dev" {
+                viewer["sees_confidential"] = true.into();
+            }
+            let expected = serde_json::json!({ "viewer": viewer, "holds_role": permission.is_some() });
+            assert_eq!(reader(name).await, expected, "{name} {visibility:?}");
+        }
+    }
+
+    set_visibility(&server.ctx, &repo, Visibility::Private).await;
+    for name in ["guest", "stranger", "nobody", "", "..", "a/b"] {
+        assert_eq!(reader(name).await, serde_json::Value::Null, "{name:?}");
+    }
+    assert_eq!(reader("reporter").await["viewer"]["uid"], uids["reporter"].as_str());
+    // An administrator opens any repo, and has no say in this one for it.
+    let root = reader("root").await;
+    assert_eq!(root["holds_role"], false);
+    assert!(root["viewer"].get("sees_confidential").is_none(), "{root}");
+}
+
+async fn set_visibility(
+    ctx: &AppContext,
+    repo: &gitquarry_core::app::ResolvedRepo,
+    visibility: storage::entities::Visibility,
+) {
+    let (mut config, etag) = repo.remote.get_repo_config().await.unwrap();
+    config.visibility = visibility;
+    let stored = storage::settings::put_repo_config(
+        ctx.backend().as_ref(),
+        repo.uid.as_str(),
+        &config,
+        etag.as_deref(),
+        &ctx.cipher,
+    )
+    .await;
+    assert_eq!(stored.unwrap(), storage::Cas::Ok);
+}
+
 #[tokio::test]
 async fn user_exists_for_a_user_that_does_not_decrypt_is_a_500() {
     let server = Server::start().await;
@@ -514,6 +598,7 @@ async fn a_deleted_repo_keeps_its_people_and_merge_requests_to_itself() {
     .unwrap();
     let routes = [
         ("/users/exists", ("username", "alice")),
+        ("/repos/reader", ("username", "alice")),
         ("/tracker/merge-request", ("number", "1")),
     ];
     let mut live = Vec::new();

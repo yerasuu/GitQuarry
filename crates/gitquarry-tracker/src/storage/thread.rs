@@ -14,7 +14,7 @@ use s3db_crypto::Cipher;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-fn thread_key(at_nanos: u128) -> String {
+pub(super) fn thread_key(at_nanos: u128) -> String {
     format!("{at_nanos:032}-{:08x}", rand::random::<u32>())
 }
 

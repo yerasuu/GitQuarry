@@ -7,11 +7,11 @@ use super::users::get_user;
 use crate::auth::entities::{Group, Permission, User};
 use crate::crypto::Cipher;
 use crate::storage::Backend;
-use crate::storage::entities::OwnerRef;
+use crate::storage::entities::{OwnerRef, RepoConfig, Visibility};
 use crate::storage::settings::{find_repo_config, resolve_repo_name};
 use crate::storage::uid::Uid;
 use anyhow::Result;
-use gitquarry_wire::tracker::Viewer;
+use gitquarry_wire::tracker::{RepoReader, Viewer};
 
 /// `username`'s effective permission for `repo` (identified by both its
 /// display path, for namespace/group matching, and its stable `repo_uid`,
@@ -258,12 +258,52 @@ pub(crate) async fn permission_by_config(
     repo_uid: &Uid,
     owner: Option<&OwnerRef>,
 ) -> Result<Option<Permission>> {
+    let grant = grant_by_config(backend, cipher, user, repo, repo_uid, owner).await?;
+    Ok(grant.or(user.default_permission))
+}
+
+/// [`permission_by_config`] without the user's `default_permission`, as
+/// [`repo_grant`] tells it.
+async fn grant_by_config(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    user: &User,
+    repo: &str,
+    repo_uid: &Uid,
+    owner: Option<&OwnerRef>,
+) -> Result<Option<Permission>> {
     let chain = match repo.rsplit_once('/') {
         Some((namespace, _slug)) => ancestor_group_chain(backend, cipher, namespace).await?,
         None => Vec::new(),
     };
     let owner = owner.filter(|(OwnerRef::User(uid) | OwnerRef::Group(uid))| !uid.is_empty());
-    Ok(effective_permission(user, &chain, repo, repo_uid, owner))
+    Ok(repo_grant(user, &chain, repo, repo_uid, owner))
+}
+
+/// Who `user` is to the tracker of the repo `repo_uid`, whose config is `config`,
+/// when somebody else names them there. `None` if they can't read the repo.
+///
+/// # Errors
+///
+/// A group in the repo's name can't be read.
+pub(crate) async fn repo_reader(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    user: &User,
+    repo_uid: &Uid,
+    config: &RepoConfig,
+) -> Result<Option<RepoReader>> {
+    let owner = config.owner.as_ref();
+    let grant = grant_by_config(backend, cipher, user, &config.full_name, repo_uid, owner).await?;
+    let permission = grant.or(user.default_permission);
+    let can_read = match config.visibility {
+        Visibility::Public | Visibility::Unlisted | Visibility::Limited => true,
+        Visibility::Private => user.is_admin || permission >= Some(Permission::Reporter),
+    };
+    Ok(can_read.then(|| RepoReader {
+        viewer: Viewer::account(user.uid.clone(), permission >= Some(Permission::Developer)),
+        holds_role: grant.is_some(),
+    }))
 }
 
 /// What tracker may show of the repo `repo_uid` to `user`, signed in on the web:

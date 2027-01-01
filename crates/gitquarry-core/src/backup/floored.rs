@@ -4,7 +4,7 @@
 
 use crate::auth::access;
 use crate::crypto::Cipher;
-use crate::migrations::{CONFIDENTIAL_READER_FLOOR, TOKEN_READER_FLOOR};
+use crate::migrations::{CONFIDENTIAL_READER_FLOOR, QUESTION_READER_FLOOR, TOKEN_READER_FLOOR};
 use crate::storage::REPOS_PREFIX;
 use anyhow::{Context, Result};
 use serde::Deserialize;
@@ -13,6 +13,7 @@ use serde::Deserialize;
 pub(super) enum Floored {
     Token,
     Issue,
+    Question,
 }
 
 /// The part of `gitquarry-tracker`'s issues that says who may see them.
@@ -29,6 +30,8 @@ impl Floored {
             Some(Floored::Token)
         } else if is_issue_key(key) {
             Some(Floored::Issue)
+        } else if tail_in_repo(key).is_some_and(|tail| tail.starts_with("issue-questions/")) {
+            Some(Floored::Question)
         } else {
             None
         }
@@ -49,16 +52,24 @@ impl Floored {
                     .is_ok_and(|issue| issue.confidential)
                     .then_some(CONFIDENTIAL_READER_FLOOR)
             }
+            Floored::Question => {
+                cipher.open(key, sealed).context("decrypting the question")?;
+                Some(QUESTION_READER_FLOOR)
+            }
         })
     }
 }
 
 /// Not so for the comments and events of an issue, which are kept below it.
 fn is_issue_key(key: &str) -> bool {
-    key.strip_prefix(REPOS_PREFIX)
-        .and_then(|rest| rest.strip_prefix('/'))
-        .and_then(|rest| rest.split_once('/'))
-        .and_then(|(_uid, tail)| tail.strip_prefix("issues/"))
+    tail_in_repo(key)
+        .and_then(|tail| tail.strip_prefix("issues/"))
         .and_then(|name| name.strip_suffix(".json"))
         .is_some_and(|number| number.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// What follows `repos/<uid>/`.
+fn tail_in_repo(key: &str) -> Option<&str> {
+    let rest = key.strip_prefix(REPOS_PREFIX)?.strip_prefix('/')?;
+    rest.split_once('/').map(|(_uid, tail)| tail)
 }

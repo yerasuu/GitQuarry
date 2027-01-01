@@ -5,7 +5,7 @@
 //! code, so a key it starts writing elsewhere shows.
 
 use gitquarry_core::app::{AppContext, ResolvedRepo};
-use gitquarry_core::crypto::bootstrap;
+use gitquarry_core::crypto::{CompressionStrategy, bootstrap};
 use gitquarry_core::domain::repo;
 use gitquarry_core::storage::entities::{OwnerRef, RepoConfig, Visibility};
 use gitquarry_core::storage::remote::{ReleaseMeta, TrashCause};
@@ -183,6 +183,11 @@ async fn source(ctx: &AppContext) -> ResolvedRepo {
     issues::delete_issue_comment(backend.as_ref(), cipher, uid, 1, &comments[0].0)
         .await
         .unwrap();
+    // By its key: only the date in it counts, and storing one takes a reader floor.
+    let asked_at = u128::from(now() - 5000) * 1_000_000_000;
+    let question = format!("repos/{uid}/issue-questions/1-{asked_at:032}-0123abcd.json");
+    let sealed = cipher.seal(&question, b"{}", CompressionStrategy::None).unwrap();
+    let _ = backend.put_cas(&question, sealed, None).await.unwrap();
     let milestone = MilestoneMeta {
         number: 1,
         title: SECRET.to_string(),
@@ -255,6 +260,7 @@ async fn an_old_fork_and_template_copy_are_certain_while_their_source_has_the_da
                 "[certain] 1 release trash record(s), also in",
                 "[certain] 1 issue(s), also in",
                 "[certain] 2 issue comment(s), deleted ones included, also in",
+                "[certain] 1 issue question(s), also in",
                 "[certain] 1 milestone(s), also in",
                 "[likely] 1 board, with the same cards",
                 &format!("repos/{uid}/releases/v2/meta.json"),
@@ -266,7 +272,7 @@ async fn an_old_fork_and_template_copy_are_certain_while_their_source_has_the_da
         &text,
         &[
             "2 of 3 repo(s) hold data",
-            "12 certain, 2 likely",
+            "14 certain, 2 likely",
             "Nothing was changed",
         ],
     );
@@ -319,6 +325,7 @@ async fn without_the_source_older_entries_are_likely_and_the_copys_own_are_left_
             "[likely] 1 release trash record(s)",
             "[likely] 1 issue(s)",
             "[likely] 2 issue comment(s)",
+            "[likely] 1 issue question(s)",
             "[likely] 1 milestone(s)",
             "[possible] 1 board, undated",
         ],

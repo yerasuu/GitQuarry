@@ -12,6 +12,7 @@ pub mod issue_events;
 pub mod issues;
 pub mod milestones;
 pub mod query;
+pub mod questions;
 pub mod viewer;
 pub mod workflow;
 
@@ -22,5 +23,6 @@ pub use issue_events::*;
 pub use issues::*;
 pub use milestones::*;
 pub use query::*;
+pub use questions::*;
 pub use viewer::*;
 pub use workflow::*;

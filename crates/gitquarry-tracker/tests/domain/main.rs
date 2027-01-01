@@ -17,6 +17,7 @@ mod domain_issue_index;
 mod domain_issue_levels;
 mod domain_issue_merge_links;
 mod domain_issue_moderation;
+mod domain_issue_questions;
 mod domain_issue_related;
 mod domain_issue_relations;
 mod domain_issue_relations_reach;

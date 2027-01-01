@@ -1,6 +1,6 @@
 //! Shared test fixtures: a `TrackerState` backed by a real `LocalBackend`
 //! plus a tiny in-memory stand-in for `gitquarry-core`'s own
-//! `/_internal/{repos/labels,repos/workflow-states,repos/issue-fields,users/exists,tracker/merge-request}`, limited
+//! `/_internal/{repos/labels,repos/workflow-states,repos/issue-fields,repos/reader,users/exists,tracker/merge-request}`, limited
 //! to what tracker's domain layer actually calls.
 
 use axum::Router;
@@ -9,6 +9,7 @@ use axum::http::StatusCode;
 use axum::routing::get;
 use gitquarry_tracker::core_client::CoreClient;
 use gitquarry_tracker::state::{TrackerState, TrackerTarget};
+use gitquarry_wire::tracker::{RepoReader, RepoReaderResponse};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
@@ -16,6 +17,8 @@ use std::sync::{Arc, Mutex};
 pub struct FakeCore {
     pub labels: Arc<Mutex<HashSet<String>>>,
     pub users: Arc<Mutex<HashSet<String>>>,
+    /// Who can read the repo, by username.
+    pub readers: Arc<Mutex<HashMap<String, RepoReader>>>,
     pub merge_requests: Arc<Mutex<HashSet<u64>>>,
     /// The description of each of `merge_requests` that has one.
     pub merge_request_texts: Arc<Mutex<HashMap<u64, String>>>,
@@ -63,6 +66,14 @@ async fn handler_user_exists(
     axum::Json(serde_json::json!({ "exists": exists }))
 }
 
+async fn handler_reader(
+    State(fake): State<FakeCore>,
+    Query(params): Query<HashMap<String, String>>,
+) -> axum::Json<RepoReaderResponse> {
+    let reader = fake.readers.lock().unwrap().get(&params["username"]).cloned();
+    axum::Json(RepoReaderResponse { reader })
+}
+
 async fn handler_merge_request(
     State(fake): State<FakeCore>,
     Query(params): Query<HashMap<String, String>>,
@@ -101,6 +112,7 @@ pub async fn fake_core() -> (CoreClient, FakeCore) {
         .route("/repos/labels", get(handler_labels))
         .route("/repos/workflow-states", get(handler_workflow_states))
         .route("/repos/issue-fields", get(handler_issue_fields))
+        .route("/repos/reader", get(handler_reader))
         .route("/users/exists", get(handler_user_exists))
         .route("/tracker/merge-request", get(handler_merge_request))
         .route("/tracker/event", axum::routing::post(handler_event))

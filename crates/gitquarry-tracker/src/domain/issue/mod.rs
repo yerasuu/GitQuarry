@@ -28,6 +28,7 @@ mod levels;
 mod mentions;
 mod merge_links;
 mod moderation;
+pub mod questions;
 mod relations;
 mod seen;
 mod workflow;

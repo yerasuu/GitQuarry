@@ -28,6 +28,7 @@ pub(super) enum Kind {
     Issue,
     IssueComment,
     IssueEvent,
+    IssueQuestion,
     Milestone,
     Board,
 }
@@ -40,6 +41,7 @@ impl Kind {
             Kind::Issue => "issue(s)",
             Kind::IssueComment => "issue comment(s), deleted ones included",
             Kind::IssueEvent => "issue event(s)",
+            Kind::IssueQuestion => "issue question(s)",
             Kind::Milestone => "milestone(s)",
             Kind::Board => "board",
         }
@@ -175,7 +177,7 @@ fn trashed(suffix: &str, prefix: &str) -> Option<Entry> {
     })
 }
 
-/// Issue comments and events, each once however many objects it has: s3db
+/// Issue comments, events and questions, each once however many objects it has: s3db
 /// keeps a deleted one under `.history/` and `.deleted/`, which a copy took
 /// too.
 fn threads<'a>(suffixes: impl Iterator<Item = &'a str>, prefix: &str) -> impl Iterator<Item = Entry> {
@@ -193,8 +195,13 @@ fn threads<'a>(suffixes: impl Iterator<Item = &'a str>, prefix: &str) -> impl It
 }
 
 /// `issues/<n>/{comments,events}/[.history/|.deleted/]<unix nanos>-<random>`,
-/// followed by `.json` or, for an archived one, by its version.
+/// followed by `.json` or, for an archived one, by its version, and
+/// `issue-questions/<n>-<unix nanos>-<random>.json`.
 fn thread_entry(suffix: &str) -> Option<(Kind, String, String)> {
+    if let Some(question) = suffix.strip_prefix("issue-questions/") {
+        let (number, name) = question.strip_suffix(".json")?.split_once('-')?;
+        return Some((Kind::IssueQuestion, format!("{number}/{name}"), made_at(name)?));
+    }
     let mut parts = suffix.strip_prefix("issues/")?.split('/');
     let number = parts.next()?;
     let kind = match parts.next()? {
@@ -207,9 +214,14 @@ fn thread_entry(suffix: &str) -> Option<(Kind, String, String)> {
         name = parts.next()?;
     }
     let name = name.strip_suffix(".json").unwrap_or(name);
+    Some((kind, format!("{number}/{name}"), made_at(name)?))
+}
+
+/// When the entry named `<unix nanos>-<random>` was made.
+fn made_at(name: &str) -> Option<String> {
     let nanos: u128 = name.split_once('-')?.0.parse().ok()?;
     let secs = u64::try_from(nanos / 1_000_000_000).ok()?;
-    Some((kind, format!("{number}/{name}"), format_unix_secs(secs)))
+    Some(format_unix_secs(secs))
 }
 
 /// `issues/<n>.json` and `milestones/<n>.json`, not the counters beside them.
