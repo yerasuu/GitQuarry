@@ -489,7 +489,7 @@ msg!(event_kind_changed() { Locale::Es => "cambió el tipo:", Locale::En => "cha
 msg!(event_estimate_changed() { Locale::Es => "cambió la estimación:", Locale::En => "changed the estimate:" });
 msg!(event_time_estimate_changed() { Locale::Es => "cambió el tiempo estimado:", Locale::En => "changed the time estimate:" });
 /// The same in every language: `h` and `min` are symbols, not words.
-pub fn duration(minutes: u32) -> String {
+pub fn duration(minutes: u64) -> String {
     match (minutes / 60, minutes % 60) {
         (0, minutes) => format!("{minutes} min"),
         (hours, 0) => format!("{hours} h"),

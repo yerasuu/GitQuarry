@@ -29,6 +29,7 @@ mod edit;
 mod head;
 mod questions;
 mod relations;
+mod time;
 
 use actions::render_issue_actions;
 pub(in crate::webui::repo) use relations::render_mentioned_in;
@@ -123,6 +124,16 @@ pub async fn render_issue_detail(
         }
     };
     let (partial, unreadable_events) = events.as_ref().map_or((false, 0), |e| (e.partial, e.unreadable));
+    // Secondary to the page too: an entry that can't be read costs this block alone.
+    let time = match tracker_client::issue_time(tracker, &target.uid, &seen_by, number, &reader).await {
+        Ok(Some(time)) => Some(time),
+        Ok(None) => return Err(missing()),
+        Err(err) => {
+            tracing::warn!(target: "gitquarry_webui::webui::repo::issues", repo = %repo_name, issue = number,
+                error = %without_contents(&err), "could not load the time of the issue");
+            None
+        }
+    };
     // Only the forms ask who is looking, and an archived repo gets none.
     let viewer = if config.archived {
         None
@@ -190,6 +201,23 @@ pub async fn render_issue_detail(
     // By uid, as signed: a name passes on once its account is deleted.
     let takes_part = can_moderate_comments
         || writer.is_some_and(|user| issue.participants().any(|signed| signed.is_of(&user.account())));
+    // By uid, as above. Who may log is the tracker's to enforce.
+    let assigned = writer.is_some_and(|user| {
+        let account = user.account();
+        issue.participants().skip(1).any(|signed| signed.is_of(&account))
+    });
+    let time_block = time::Time {
+        time: time.as_ref(),
+        writer,
+        is_moderator: can_moderate_comments,
+        can_log: writer.is_some() && (can_moderate_comments || assigned),
+        number: issue.number,
+        repo_name,
+        csrf_html: &csrf_html,
+        locale,
+    }
+    .render();
+
     let questions = questions::Questions {
         questions: &asked.items,
         unreadable: asked.unreadable,
@@ -222,6 +250,7 @@ pub async fn render_issue_detail(
                 config: &config,
                 choices: &choices,
                 state,
+                time: time_block,
                 milestones: &selectable_milestones,
                 unreadable_milestones,
                 milestone: milestone_title.as_ref(),

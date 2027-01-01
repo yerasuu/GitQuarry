@@ -259,7 +259,11 @@ async fn only_a_developer_is_told_who_changed_the_time_estimate_and_in_their_lan
 
     let reader = Session::login(&app, "reader").await;
     for html in [page(&f.ctx, n).await, reader.get(&app, &uri).await.body] {
-        assert!(!html.contains("time estimate") && !html.contains("carol"), "{html}");
+        // The estimate itself is a field of the sidebar that anybody reads.
+        assert!(
+            !html.contains("changed the time estimate") && !html.contains("45 min") && !html.contains("carol"),
+            "{html}"
+        );
     }
 }
 

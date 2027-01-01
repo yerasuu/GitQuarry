@@ -14,4 +14,5 @@ pub mod refs;
 pub mod releases;
 pub mod stats;
 pub mod summary;
+pub mod time;
 pub mod tree;

@@ -49,20 +49,20 @@ pub(crate) struct AskForm {
 }
 
 /// A signed-in write on a repo that takes it.
-struct Write<'a> {
+pub(super) struct Write<'a> {
     me: User,
-    locale: Locale,
-    repo: ResolvedRepo,
+    pub(super) locale: Locale,
+    pub(super) repo: ResolvedRepo,
     name: String,
-    tracker: &'a TrackerLink,
-    viewer: Viewer,
-    actor: QuestionActor,
+    pub(super) tracker: &'a TrackerLink,
+    pub(super) viewer: Viewer,
+    pub(super) actor: QuestionActor,
     /// The issue's page.
-    page: String,
+    pub(super) page: String,
 }
 
 impl<'a> Write<'a> {
-    async fn open(
+    pub(super) async fn open(
         ctx: &'a AppContext,
         headers: &HeaderMap,
         repo: &str,
@@ -100,7 +100,7 @@ impl<'a> Write<'a> {
         }))
     }
 
-    async fn record(&self, ctx: &AppContext, action: &str, number: u64, detail: &str) {
+    pub(super) async fn record(&self, ctx: &AppContext, action: &str, number: u64, detail: &str) {
         gitquarry_core::storage::audit::record(
             ctx.backend().as_ref(),
             &ctx.cipher,
