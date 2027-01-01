@@ -3593,6 +3593,47 @@ async fn a_comment_the_bucket_keeps_is_not_reported_deleted() {
     assert_eq!(list_comments(&ctx, &target, mr.number).await.unwrap().len(), 1);
 }
 
+/// With a role of their own on the repo, so nothing but the account tells them
+/// apart from who was asked to review.
+#[tokio::test]
+async fn whoever_takes_the_name_of_a_required_reviewer_can_t_approve_in_their_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let target = test_target(&ctx).await;
+    for name in ["carol", "dave"] {
+        reviewer(&ctx, &target, name).await;
+    }
+    let require = async |names: &str| {
+        let (cas, _names) = repo::set_required_reviewers(&ctx, &target, names, Locale::En)
+            .await
+            .unwrap();
+        assert_eq!(cas, Cas::Ok);
+    };
+    require("carol").await;
+    open_mr_requiring_dave(&ctx, &target).await;
+    user::delete(&ctx, "carol").await.unwrap();
+    reviewer(&ctx, &target, "carol").await;
+    for name in ["carol", "dave"] {
+        review_current_head(&ctx, &target, 1, name, ReviewVerdict::Approved, "")
+            .await
+            .unwrap();
+    }
+
+    let refusal = merge_refusal(&ctx, &target).await;
+    assert!(refusal.contains("missing approval from: carol"), "{refusal}");
+    let (config, _etag) = target.remote.get_repo_config().await.unwrap();
+    let without = repo::required_reviewers_without_grant(&ctx, &target.uid, &config).await;
+    assert_eq!(Vec::from_iter(without.unwrap()), ["carol"]);
+    // Changing the rest of the list doesn't accept whoever has the name now.
+    require("carol, dave").await;
+    merge_refusal(&ctx, &target).await;
+
+    require("dave").await;
+    require("carol, dave").await;
+    let merged = merge(&ctx, &target, 1, "bob", MergeStrategy::Merge, Locale::En).await;
+    assert!(matches!(merged.unwrap(), MergeOutcome::Merged(_)));
+}
+
 /// An account that may be the author's can't approve, and one that provably isn't
 /// can, and is then asked to like anybody else.
 #[tokio::test]

@@ -2,7 +2,7 @@
 //! sends lists, where the settings forms save one comma-separated field each.
 
 use super::conf::normalize_topic;
-use super::protection::{can_approve, first_missing};
+use super::protection::{can_approve, first_missing, reviewer_uids};
 use crate::app::{AppContext, ResolvedRepo};
 use crate::auth::access;
 use crate::storage::entities::RepoConfig;
@@ -125,6 +125,7 @@ pub(crate) async fn checked_rules(
                 return Ok(Err(refused(field, invalid_assignee(Locale::DEFAULT, username))));
             }
         }
+        config.required_reviewer_uids = reviewer_uids(ctx, &config, &asked).await?;
         config.required_reviewers = asked;
     }
     Ok(Ok(config))

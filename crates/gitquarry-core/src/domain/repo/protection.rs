@@ -6,7 +6,7 @@ use crate::storage::entities::RepoConfig;
 use crate::storage::uid::Uid;
 use crate::storage::{self, Cas};
 use anyhow::{Result, bail};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub fn parse_csv_field(s: &str) -> BTreeSet<String> {
     s.split(',')
@@ -137,8 +137,56 @@ pub(crate) async fn can_approve(ctx: &AppContext, full_name: &str, uid: &Uid, us
     }
 }
 
+/// The account of each of `names`, for [`RepoConfig::required_reviewer_uids`]
+/// of a `config` about to ask for them. One that `config` already has stays the
+/// account it was: saving the list to change another name doesn't accept whoever
+/// has taken this one.
+///
+/// # Errors
+///
+/// When an account can't be read.
+pub(super) async fn reviewer_uids(
+    ctx: &AppContext,
+    config: &RepoConfig,
+    names: &BTreeSet<String>,
+) -> Result<BTreeMap<String, Uid>> {
+    let mut uids = BTreeMap::new();
+    for name in names {
+        let uid = match config.required_reviewer_uids.get(name) {
+            Some(uid) => Some(uid.clone()),
+            None => access::get_user(ctx.latest_backend().as_ref(), &ctx.cipher, name)
+                .await?
+                .0
+                .map(|user| user.uid),
+        };
+        uids.extend(uid.map(|uid| (name.clone(), uid)));
+    }
+    Ok(uids)
+}
+
+/// The `required_reviewers` of `config` whose name is now another account's
+/// than the one asked for, so that its approval isn't the one required.
+///
+/// # Errors
+///
+/// When an account can't be read.
+pub(crate) async fn replaced_reviewers(ctx: &AppContext, config: &RepoConfig) -> Result<BTreeSet<String>> {
+    let backend = ctx.latest_backend();
+    let mut replaced = BTreeSet::new();
+    for (name, uid) in &config.required_reviewer_uids {
+        if !config.required_reviewers.contains(name) {
+            continue;
+        }
+        let (user, _etag) = access::get_user(backend.as_ref(), &ctx.cipher, name).await?;
+        if user.is_some_and(|user| user.uid != *uid) {
+            replaced.insert(name.clone());
+        }
+    }
+    Ok(replaced)
+}
+
 /// The `required_reviewers` of `config` who hold no grant on the repo `uid`
-/// any more, or only as guests, sorted. They still have to approve before a merge: dropping the
+/// any more, or only as guests, or whose name is now another account's, sorted. They still have to approve before a merge: dropping the
 /// requirement here would let through what the repo's owner asked to have
 /// reviewed. This is for telling whoever can edit the list that an approval by
 /// a name on it doesn't count (on a private repo it can't even be given).
@@ -151,7 +199,7 @@ pub async fn required_reviewers_without_grant(
     uid: &Uid,
     config: &RepoConfig,
 ) -> Result<BTreeSet<String>> {
-    let mut without = BTreeSet::new();
+    let mut without = replaced_reviewers(ctx, config).await?;
     for username in &config.required_reviewers {
         if !can_approve(ctx, &config.full_name, uid, username).await? {
             without.insert(username.clone());
@@ -186,6 +234,7 @@ pub async fn set_required_reviewers(
         }
         required_reviewers.insert(username.to_string());
     }
+    config.required_reviewer_uids = reviewer_uids(ctx, &config, &required_reviewers).await?;
     config.required_reviewers = required_reviewers.clone();
     let cas = storage::settings::put_repo_config(
         ctx.backend().as_ref(),

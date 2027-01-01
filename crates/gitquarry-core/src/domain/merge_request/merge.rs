@@ -340,12 +340,17 @@ struct MissingReviewers {
     approved_without_grant: Vec<String>,
 }
 
-/// Which of `required` still have to approve, by the reviews that count.
-fn missing_required_reviewers(required: BTreeSet<String>, reviews: &CountedReviews) -> MissingReviewers {
+/// Which of `required` still have to approve, by the reviews that count. The
+/// approval of one in `replaced` isn't from the account it was asked of.
+fn missing_required_reviewers(
+    required: BTreeSet<String>,
+    replaced: &BTreeSet<String>,
+    reviews: &CountedReviews,
+) -> MissingReviewers {
     let approved = |summary: &ReviewSummary, name: &String| summary.approved_by.binary_search(name).is_ok();
     let names: Vec<String> = required
         .into_iter()
-        .filter(|name| !approved(&reviews.counted, name))
+        .filter(|name| replaced.contains(name) || !approved(&reviews.counted, name))
         .collect();
     let approved_without_grant = names
         .iter()
@@ -450,6 +455,7 @@ async fn ready(
         ));
     }
 
+    let replaced = crate::domain::repo::replaced_reviewers(ctx, &repo_config).await?;
     let RequiredReviewers {
         names: required,
         codeowners,
@@ -457,7 +463,7 @@ async fn ready(
     let MissingReviewers {
         names: missing,
         mut approved_without_grant,
-    } = missing_required_reviewers(required, &reviews);
+    } = missing_required_reviewers(required, &replaced, &reviews);
     if !missing.is_empty() {
         let mut message = msg::merge_request_missing_required_reviewers(locale, &missing.join(", "));
         let mut without_grant =
