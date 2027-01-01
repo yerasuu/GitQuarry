@@ -109,8 +109,9 @@
 //!   the config itself is written; `storage::remote` before the first pack,
 //!   LFS object or release file; `auth::access` before a token is made or
 //!   edited in the form 0.8.0 would spoil; whoever asks the tracker for a
-//!   confidential issue ([`CONFIDENTIAL_READER_FLOOR`]), which it refuses to
-//!   store below that floor; the server at startup if it serves
+//!   confidential issue ([`CONFIDENTIAL_READER_FLOOR`]) or a question on one
+//!   ([`QUESTION_READER_FLOOR`]), which it refuses to store below that floor;
+//!   the server at startup if it serves
 //!   `[artifacts]`, whose uploads are written by another process), and by migration 3 for such data that
 //!   a build of the 0.7.0 cycle wrote before the floor existed. Raising it
 //!   for any other reason ends the overlap window with the previous release,
@@ -140,7 +141,7 @@
 //! | 2 | 0.6.0, 0.6.1 | migration `repo-permission-index` |
 //! | 3 | 0.7.0, the first release with the reader floor | migration `reader-floor`; enforces `min_reader`; an `Unlisted` write records floor 3 |
 //! | 4 | 0.8.0 | migration `stored-formats`; the first sealed stream (pack, LFS object, release file, package) records floor 4 |
-//! | 5 | 0.9.0 | migration `token-permissions`; the first API token made or edited, or confidential issue, records floor 5 |
+//! | 5 | 0.9.0 | migration `token-permissions`; the first API token made or edited, confidential issue or question on an issue records floor 5 |
 
 pub mod compat;
 pub mod group_members;
@@ -155,7 +156,7 @@ use anyhow::{Context, Result};
 use futures::stream::{self, StreamExt};
 use gitquarry_config::DATA_VERSION;
 pub(crate) use gitquarry_config::DATA_VERSION_KEY;
-pub use gitquarry_config::{CONFIDENTIAL_READER_FLOOR, CURRENT_DATA_VERSION, ReaderFloorError};
+pub use gitquarry_config::{CONFIDENTIAL_READER_FLOOR, CURRENT_DATA_VERSION, QUESTION_READER_FLOOR, ReaderFloorError};
 use gitquarry_wire::time::unix_secs;
 use gitquarry_wire::without_contents;
 use serde::{Deserialize, Serialize};

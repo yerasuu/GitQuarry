@@ -32,8 +32,8 @@ pub use bucket::open_bucket;
 pub use child_env::{NETWORK_ENV, child_command, inherit, inherit_env_sources};
 pub use cli::{Parsed, module_args, parse_args};
 pub use data_version::{
-    CONFIDENTIAL_READER_FLOOR, CURRENT_DATA_VERSION, DATA_VERSION, DATA_VERSION_KEY, ReaderFloorError,
-    open_module_cipher, reader_floor,
+    CONFIDENTIAL_READER_FLOOR, CURRENT_DATA_VERSION, DATA_VERSION, DATA_VERSION_KEY, QUESTION_READER_FLOOR,
+    ReaderFloorError, open_module_cipher, reader_floor,
 };
 pub use overrides::set_cli;
 pub use secret::{Secret, literal_source};

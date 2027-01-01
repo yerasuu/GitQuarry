@@ -15,8 +15,10 @@
 
 use crate::storage::scan::{Entries, Undecodable, is_undecodable, read_entries};
 use crate::storage::thread::{Thread, append_to_thread, list_thread};
-use crate::storage::{CREATE_ATTEMPTS, READ_CONCURRENCY, REPOS_PREFIX, highest_number};
-use anyhow::{Result, bail, ensure};
+use crate::storage::{
+    CREATE_ATTEMPTS, READ_CONCURRENCY, REPOS_PREFIX, highest_number, issue_questions, require_reader_floor,
+};
+use anyhow::{Result, bail};
 use futures::stream::{self, StreamExt, TryStreamExt};
 use gitquarry_config::CONFIDENTIAL_READER_FLOOR;
 use gitquarry_wire::tracker::{CLOSED_STATE_ID, OPEN_STATE_ID, Viewer, WorkflowState};
@@ -314,7 +316,9 @@ pub async fn create_issue(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, iss
             return Ok(());
         }
         tracing::warn!(repo = %uid, number = issue.number, "issue number already taken; moving the counter past them all");
-        let highest = highest_number(&issues_collection(uid), backend).await?;
+        // A question whose issue is gone would otherwise turn up on the new one.
+        let asked = issue_questions::highest_issue(backend, uid).await?;
+        let highest = highest_number(&issues_collection(uid), backend).await?.max(asked);
         issue.number = mint(backend, cipher, uid, highest + 1).await?;
     }
     bail!("issue number collision: {CREATE_ATTEMPTS} numbers in a row were already taken")
@@ -365,12 +369,7 @@ pub async fn put_issue(
     expected_etag: Option<&str>,
 ) -> Result<Cas> {
     if issue.confidential {
-        let floor = gitquarry_config::reader_floor(backend, cipher).await?;
-        ensure!(
-            floor >= CONFIDENTIAL_READER_FLOOR,
-            "refusing to store a confidential issue: the bucket's reader floor is {floor} and has to be \
-             {CONFIDENTIAL_READER_FLOOR} first"
-        );
+        require_reader_floor(backend, cipher, CONFIDENTIAL_READER_FLOOR, "confidential issue").await?;
     }
     issues_collection(uid)
         .put(backend, cipher, &issue.number.to_string(), issue, expected_etag)

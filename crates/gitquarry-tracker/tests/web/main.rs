@@ -8,6 +8,7 @@ mod storage_confidential;
 mod storage_issues;
 mod storage_listing;
 mod storage_milestones;
+mod storage_questions;
 mod web;
 mod web_confidential;
 mod web_confidential_links;

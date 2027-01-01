@@ -7,6 +7,7 @@ pub mod board;
 pub mod issue_events;
 pub mod issue_index;
 pub mod issue_links;
+pub mod issue_questions;
 pub mod issues;
 pub mod milestones;
 pub(crate) mod scan;
@@ -14,6 +15,7 @@ pub mod thread;
 
 use anyhow::{Result, ensure};
 use s3db::{Backend, Collection};
+use s3db_crypto::Cipher;
 
 /// Byte-identical to `gitquarry_core::storage::REPOS_PREFIX` — a fixed
 /// literal, never going to drift, not worth a shared crate for one string
@@ -35,6 +37,17 @@ async fn highest_number(collection: &Collection, backend: &dyn Backend) -> Resul
     let names = collection.list_names(backend).await?;
     let taken = names.iter().filter_map(|name| name.split('/').next()?.parse().ok());
     Ok(taken.max().unwrap_or(0))
+}
+
+/// Refuses to store `what` while a release that knows nothing of it can still
+/// open the bucket. Core has to raise the floor before asking for it.
+async fn require_reader_floor(backend: &dyn Backend, cipher: &Cipher, needed: u32, what: &str) -> Result<()> {
+    let floor = gitquarry_config::reader_floor(backend, cipher).await?;
+    ensure!(
+        floor >= needed,
+        "refusing to store a {what}: the bucket's reader floor is {floor} and has to be {needed} first"
+    );
+    Ok(())
 }
 
 /// Deletes `key` without the archive and tombstone `Collection::delete` leaves.

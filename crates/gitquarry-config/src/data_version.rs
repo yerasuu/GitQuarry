@@ -20,6 +20,12 @@ pub const CURRENT_DATA_VERSION: u32 = 5;
 pub const CONFIDENTIAL_READER_FLOOR: u32 = 5;
 const _: () = assert!(CONFIDENTIAL_READER_FLOOR <= CURRENT_DATA_VERSION);
 
+/// As [`CONFIDENTIAL_READER_FLOOR`], for a question on an issue: 0.8.0 would
+/// leave whoever was asked without knowing of it, and would leave it out of the
+/// snapshots it takes.
+pub const QUESTION_READER_FLOOR: u32 = 5;
+const _: () = assert!(QUESTION_READER_FLOOR <= CURRENT_DATA_VERSION);
+
 /// Deliberately not `.schema.json`, which is `s3db::migrate`'s own
 /// per-collection bookkeeping key — this is the bucket-wide counter, and two
 /// files with the same name meaning different things is exactly the
