@@ -679,9 +679,10 @@ made before it exists has it, and [`gq mcp`](cli.md#mcp-server-gq-mcp) refuses a
 author and its assignees see it, so assigning it gives access and unassigning takes it
 away. `true` in the `POST` files it so; in the `PATCH`, `true` marks it and
 `false` takes the mark off, in the same write as the other fields. Either needs
-`confidential_issues:write`, and is `forbidden` without it. Three things to know before
+`confidential_issues:write`, and is `forbidden` without it. Four things to know before
 changing one:
 
+- Restoring a backup from before the mark leaves the issue confidential ([operations](operations.md)).
 - Marking an issue doesn't call back what was public: whoever read it, a clone of its
   text or a webhook already sent keep it.
 - An author or an assignee whose account is newer than the issue, or whose creation date isn't
