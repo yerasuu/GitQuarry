@@ -17,6 +17,7 @@
 
 use crate::app::AppContext;
 use crate::auth::access;
+use crate::auth::entities::User;
 use crate::domain;
 use crate::storage;
 use crate::storage::uid::Uid;
@@ -29,7 +30,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use gitquarry_wire::ipc::AcceptedTokens;
 use gitquarry_wire::ipc::{json_error, json_response};
+use gitquarry_wire::tracker::{RepoReader, RepoReaderResponse};
 use gitquarry_wire::without_contents;
+use s3db::Entity;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -59,6 +62,7 @@ fn router(ctx: Arc<AppContext>) -> Router {
         .route("/_internal/repos/labels", get(handler_repo_labels))
         .route("/_internal/repos/workflow-states", get(handler_repo_workflow_states))
         .route("/_internal/repos/issue-fields", get(handler_repo_issue_fields))
+        .route("/_internal/repos/reader", get(handler_repo_reader))
         .route("/_internal/users/exists", get(handler_user_exists))
         .route("/_internal/tracker/merge-request", get(handler_tracker_merge_request))
         .route("/_internal/tracker/event", post(handler_tracker_event))
@@ -216,6 +220,39 @@ async fn handler_user_exists(
         Ok(exists) => json_response(StatusCode::OK, &UserExistsResponse { exists }),
         Err(e) => storage_failure("reading the repo's groups", &e),
     }
+}
+
+/// `GET /_internal/repos/reader?uid=&username=` — who tracker may address a
+/// question on an issue to, and whether somebody already asked still sees it.
+/// An account that doesn't exist, one that can't read the repo and any on a
+/// repo that is gone answer alike, so naming people tells nothing of them.
+async fn handler_repo_reader(
+    State(ctx): State<Arc<AppContext>>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let (Some(uid), Some(username)) = (params.get("uid"), params.get("username")) else {
+        return json_error(StatusCode::BAD_REQUEST, "missing ?uid= or ?username=");
+    };
+    match find_reader(&ctx, uid, username).await {
+        Ok(reader) => json_response(StatusCode::OK, &RepoReaderResponse { reader }),
+        Err(e) => storage_failure("reading who can read the repo", &e),
+    }
+}
+
+async fn find_reader(ctx: &AppContext, uid: &str, username: &str) -> Result<Option<RepoReader>> {
+    // No account has such a name, and reading one would fail instead of finding none.
+    if access::validate_username(username).is_err() || User::COLLECTION.key(username).is_err() {
+        return Ok(None);
+    }
+    let backend = ctx.backend();
+    let (Some(user), _etag) = access::get_user(backend.as_ref(), &ctx.cipher, username).await? else {
+        return Ok(None);
+    };
+    let Some(config) = find_live_config(ctx, uid).await? else {
+        return Ok(None);
+    };
+    let uid = Uid::from(uid.to_string());
+    access::repo_reader(backend.as_ref(), &ctx.cipher, &user, &uid, &config).await
 }
 
 /// `GET /_internal/tracker/merge-request?uid=&number=` — `gitquarry-tracker`'s
