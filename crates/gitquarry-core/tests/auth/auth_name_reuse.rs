@@ -130,3 +130,18 @@ async fn whoever_already_took_the_name_does_not_own_the_earlier_repos() {
         Some(Permission::Owner)
     );
 }
+
+async fn owner(repo: &ResolvedRepo) -> Option<OwnerRef> {
+    repo.remote.get_repo_config().await.unwrap().0.owner
+}
+
+#[tokio::test]
+async fn a_repo_made_with_no_owner_gets_whoever_has_its_namespace() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+    let ana = account(&ctx, "ana", None).await;
+    let made = private_repo(&ctx, "ana/proj", None).await;
+    assert_eq!(owner(&made).await, Some(OwnerRef::User(ana.uid)));
+    let of_nobody = private_repo(&ctx, "ghost/proj", None).await;
+    assert_eq!(owner(&of_nobody).await, None);
+}

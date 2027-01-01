@@ -40,9 +40,9 @@ pub fn new_repo_name(namespace: &str, name: &str, locale: gitquarry_i18n::Locale
 /// **The single place a repo is ever created** — used by `/_new` (full
 /// `description`/`visibility` from the form) and by `git::ssh`'s
 /// implicit-create-on-first-push (`description: None`,
-/// `visibility: Visibility::default()`, `owner` resolved from the repo's
-/// own namespace segment via [`resolve_owner_ref`](super::resolve_owner_ref) — `None` only for the
-/// unusual case of a bare repo name with no namespace at all). Before this
+/// `visibility: Visibility::default()`). With no `owner` it is whoever has the
+/// namespace now, so that only a repo in nobody's is stored with none: later on
+/// the name alone can't tell whose it is. Before this
 /// existed, ssh's implicit path called `AppContext::create_repo` directly
 /// and never wrote a `RepoConfig` at all — a repo pushed into existence had
 /// no `.conf/config.json`, so `full_name` came back empty from
@@ -79,6 +79,10 @@ async fn create_counted(
 ) -> Result<Option<ResolvedRepo>> {
     let Some(_held) = ctx.names_in_creation.hold(full_name) else {
         return Ok(None);
+    };
+    let owner = match owner {
+        Some(owner) => Some(owner),
+        None => super::namespace_owner(ctx, full_name).await?,
     };
     let Some(resolved) = ctx.create_repo(full_name).await? else {
         return Ok(None);
