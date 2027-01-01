@@ -339,9 +339,24 @@ async fn linked_fixture(hidden: bool) -> Fixture {
     r
 }
 
-/// `html` without the times the merge request was made at, its commits and the
-/// ids of events.
+/// `html` without the times the merge request was made at, how long ago anything
+/// was, its commits and the ids of events.
 fn undated(html: &str) -> String {
+    let mut parts = html.split("</time>");
+    let last = parts.next_back().unwrap_or_default();
+    // The two repos are made one after the other, so a minute can turn between them.
+    let html: String = parts
+        .map(|part| {
+            match part
+                .rfind("<time ")
+                .and_then(|at| part[at..].find('>').map(|end| at + end + 1))
+            {
+                Some(text) => format!("{}_</time>", &part[..text]),
+                None => format!("{part}</time>"),
+            }
+        })
+        .chain([last.to_string()])
+        .collect();
     let mut out = String::with_capacity(html.len());
     let mut word = String::new();
     for c in html.chars().chain([' ']) {
