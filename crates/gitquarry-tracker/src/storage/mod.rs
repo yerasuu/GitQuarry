@@ -4,17 +4,20 @@
 //! needs a compile-time-literal collection name).
 
 pub mod board;
+pub mod issue_entries;
 pub mod issue_events;
 pub mod issue_index;
 pub mod issue_links;
 pub mod issue_marks;
 pub mod issue_questions;
+pub mod issue_time;
 pub mod issues;
 pub mod milestones;
 pub(crate) mod scan;
 pub mod thread;
 
 use anyhow::{Result, ensure};
+use gitquarry_wire::Uid;
 use s3db::{Backend, Collection};
 use s3db_crypto::Cipher;
 
@@ -22,6 +25,15 @@ use s3db_crypto::Cipher;
 /// literal, never going to drift, not worth a shared crate for one string
 /// (`docs/tracker-binary-split-concept.md`'s own reasoning).
 pub const REPOS_PREFIX: &str = "repos";
+
+/// The highest issue number that something kept apart from its issue is on,
+/// whether or not the issue is still there; `0` for none.
+async fn highest_with_entries(backend: &dyn Backend, uid: &Uid) -> Result<u64> {
+    let asked = issue_questions::list_keys(backend, uid).await?;
+    let logged = issue_time::list_keys(backend, uid).await?;
+    let numbers = asked.iter().chain(&logged).map(|key| key.issue);
+    Ok(numbers.max().unwrap_or(0))
+}
 
 /// Gets in flight at once when a listing reads one object per name. A repo
 /// with thousands of issues would otherwise open thousands of requests to

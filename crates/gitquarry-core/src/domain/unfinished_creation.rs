@@ -41,12 +41,13 @@ const RELEASES: &str = "releases/";
 /// their source, so a fork killed back then left some; but a repo that lost
 /// both its `refs.json` and its config looks the same, and there they are
 /// people's work.
-const PEOPLES_DATA: [&str; 7] = [
+const PEOPLES_DATA: [&str; 8] = [
     "release-trash/",
     "issues/",
     "issue-index/",
     "issue-links/",
     "issue-questions/",
+    "issue-time/",
     "board/",
     "milestones/",
 ];

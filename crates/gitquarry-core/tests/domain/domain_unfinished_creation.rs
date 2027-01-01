@@ -201,6 +201,7 @@ async fn what_holds_issues_boards_milestones_or_trash_is_listed_and_never_delete
         "issue-links/related/1-2.json",
         "issue-links/merge/1-2.json",
         "issue-questions/1-2-3.json",
+        "issue-time/1-2-3.json",
         "board/columns.json",
         "milestones/1.json",
     ] {

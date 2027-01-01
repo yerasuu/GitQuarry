@@ -4,7 +4,7 @@
 
 use crate::auth::access;
 use crate::crypto::Cipher;
-use crate::migrations::{CONFIDENTIAL_READER_FLOOR, QUESTION_READER_FLOOR, TOKEN_READER_FLOOR};
+use crate::migrations::{CONFIDENTIAL_READER_FLOOR, QUESTION_READER_FLOOR, TIME_READER_FLOOR, TOKEN_READER_FLOOR};
 use crate::storage::REPOS_PREFIX;
 use anyhow::{Context, Result};
 use serde::Deserialize;
@@ -14,13 +14,17 @@ pub(super) enum Floored {
     Token,
     Issue,
     Question,
+    Time,
 }
 
-/// The part of `gitquarry-tracker`'s issues that says who may see them.
+/// The part of `gitquarry-tracker`'s issues that an earlier release would give away
+/// or drop.
 #[derive(Deserialize)]
 struct Issue {
     #[serde(default)]
     confidential: bool,
+    #[serde(default)]
+    time_estimate: Option<u32>,
 }
 
 impl Floored {
@@ -32,6 +36,8 @@ impl Floored {
             Some(Floored::Issue)
         } else if tail_in_repo(key).is_some_and(|tail| tail.starts_with("issue-questions/")) {
             Some(Floored::Question)
+        } else if is_time_key(key) {
+            Some(Floored::Time)
         } else {
             None
         }
@@ -48,13 +54,19 @@ impl Floored {
             Floored::Token => access::is_sealed_in_new_form(cipher, key, sealed)?.then_some(TOKEN_READER_FLOOR),
             Floored::Issue => {
                 let plain = cipher.open(key, sealed).context("decrypting the issue")?;
-                rmp_serde::from_slice::<Issue>(&plain)
-                    .is_ok_and(|issue| issue.confidential)
-                    .then_some(CONFIDENTIAL_READER_FLOOR)
+                let issue = rmp_serde::from_slice::<Issue>(&plain).ok();
+                issue.and_then(|issue| {
+                    let marked = issue.confidential.then_some(CONFIDENTIAL_READER_FLOOR);
+                    marked.max(issue.time_estimate.map(|_minutes| TIME_READER_FLOOR))
+                })
             }
             Floored::Question => {
                 cipher.open(key, sealed).context("decrypting the question")?;
                 Some(QUESTION_READER_FLOOR)
+            }
+            Floored::Time => {
+                cipher.open(key, sealed).context("decrypting the time entry")?;
+                Some(TIME_READER_FLOOR)
             }
         })
     }
@@ -66,6 +78,13 @@ fn is_issue_key(key: &str) -> bool {
         .and_then(|tail| tail.strip_prefix("issues/"))
         .and_then(|name| name.strip_suffix(".json"))
         .is_some_and(|number| number.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Not so for what s3db keeps of a deleted entry, which no total counts.
+fn is_time_key(key: &str) -> bool {
+    tail_in_repo(key)
+        .and_then(|tail| tail.strip_prefix("issue-time/"))
+        .is_some_and(|name| !name.starts_with('.'))
 }
 
 /// What follows `repos/<uid>/`.

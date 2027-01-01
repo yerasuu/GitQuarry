@@ -4,13 +4,12 @@
 //! to say ([`super::issues::IssueMeta::visible_to`]): nothing here checks it,
 //! nor does the object hold it.
 
+use crate::storage::issue_entries::{self, EntryKey};
 use crate::storage::scan::{Undecodable, read_entries};
-use crate::storage::thread::thread_key;
 use crate::storage::{REPOS_PREFIX, hard_delete, require_reader_floor};
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use gitquarry_config::QUESTION_READER_FLOOR;
 use gitquarry_wire::Uid;
-use gitquarry_wire::time::unix_nanos;
 use s3db::{Backend, Cas, Collection};
 use s3db_crypto::Cipher;
 use serde::{Deserialize, Serialize};
@@ -59,44 +58,8 @@ pub struct IssueQuestion {
     pub state: QuestionState,
 }
 
-/// Where a question is. The id is only unique within the issue.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub struct QuestionKey {
-    pub issue: u64,
-    id: String,
-}
-
-impl QuestionKey {
-    /// `None` for an `id` that no question gets: it comes from a URL and ends up
-    /// in an object's key.
-    pub fn new(issue: u64, id: &str) -> Option<Self> {
-        let (nanos, random) = id.split_once('-')?;
-        let is_id = nanos.len() == 32
-            && nanos.bytes().all(|b| b.is_ascii_digit())
-            && random.len() == 8
-            && random.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-        is_id.then(|| QuestionKey {
-            issue,
-            id: id.to_string(),
-        })
-    }
-
-    /// Sorts by when the question was asked.
-    pub fn id(&self) -> &str {
-        &self.id
-    }
-
-    /// Names it within the repo, as [`Self::parse`] takes it.
-    pub fn name(&self) -> String {
-        format!("{}-{}", self.issue, self.id)
-    }
-
-    /// `None` for a name [`Self::name`] never gives.
-    pub fn parse(name: &str) -> Option<Self> {
-        let (issue, id) = name.split_once('-')?;
-        QuestionKey::new(issue.parse().ok()?, id).filter(|key| key.name() == name)
-    }
-}
+/// Where a question is.
+pub type QuestionKey = EntryKey;
 
 fn collection(uid: &Uid) -> Collection {
     Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/issue-questions")).without_history()
@@ -105,15 +68,7 @@ fn collection(uid: &Uid) -> Collection {
 /// Where every question of the repo is, each issue's oldest first. Costs one
 /// listing and reads no object.
 pub async fn list_keys(backend: &dyn Backend, uid: &Uid) -> Result<Vec<QuestionKey>> {
-    let names = collection(uid).list_names(backend).await?;
-    Ok(names.iter().filter_map(|name| QuestionKey::parse(name)).collect())
-}
-
-/// The highest issue number that a question is on, whether or not the issue is
-/// still there; `0` for none.
-pub(super) async fn highest_issue(backend: &dyn Backend, uid: &Uid) -> Result<u64> {
-    let keys = list_keys(backend, uid).await?;
-    Ok(keys.iter().map(|key| key.issue).max().unwrap_or(0))
+    issue_entries::list_keys(&collection(uid), backend).await
 }
 
 #[derive(Debug, Default)]
@@ -185,7 +140,7 @@ pub async fn add(
     issue: u64,
     question: &IssueQuestion,
 ) -> Result<QuestionKey> {
-    let key = QuestionKey::new(issue, &thread_key(unix_nanos())).context("a new question got an invalid id")?;
+    let key = EntryKey::generate(issue)?;
     match put(backend, cipher, uid, &key, question, None).await? {
         Cas::Ok => Ok(key),
         Cas::Conflict => bail!("key collision writing an issue question (nanos+random collision, extremely unlikely)"),

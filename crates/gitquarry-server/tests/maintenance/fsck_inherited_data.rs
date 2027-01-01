@@ -7,6 +7,7 @@
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::crypto::{CompressionStrategy, bootstrap};
 use gitquarry_core::domain::repo;
+use gitquarry_core::migrations;
 use gitquarry_core::storage::entities::{OwnerRef, RepoConfig, Visibility};
 use gitquarry_core::storage::remote::{ReleaseMeta, TrashCause};
 use gitquarry_core::storage::uid::Uid;
@@ -14,6 +15,7 @@ use gitquarry_core::storage::{Cas, audit, settings};
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::ctx;
 use gitquarry_tracker::storage::board::{Board, BoardCard, BoardColumn, CardRef, put_board};
+use gitquarry_tracker::storage::issue_time::{self, TimeEntry, TimeKey};
 use gitquarry_tracker::storage::issues::{self, IssueComment, IssueMeta};
 use gitquarry_tracker::storage::milestones::{MilestoneMeta, put_milestone};
 use std::path::{Path, PathBuf};
@@ -189,6 +191,21 @@ async fn source(ctx: &AppContext) -> ResolvedRepo {
     let question = format!("repos/{uid}/issue-questions/1-{asked_at:032}-0123abcd.json");
     let sealed = cipher.seal(&question, b"{}", CompressionStrategy::None).unwrap();
     let _ = backend.put_cas(&question, sealed, None).await.unwrap();
+    migrations::raise_reader_floor(backend.as_ref(), cipher, migrations::TIME_READER_FLOOR)
+        .await
+        .unwrap();
+    for deleted in [false, true] {
+        let key = TimeKey::new(1, &format!("{asked_at:032}-0123abc{}", u8::from(deleted))).unwrap();
+        let entry = TimeEntry {
+            note: SECRET.to_string(),
+            ..TimeEntry::default()
+        };
+        let stored = issue_time::put(backend.as_ref(), cipher, uid, &key, &entry, None).await;
+        assert_eq!(stored.unwrap(), Cas::Ok);
+        if deleted {
+            issue_time::delete(backend.as_ref(), cipher, uid, &key).await.unwrap();
+        }
+    }
     let milestone = MilestoneMeta {
         number: 1,
         title: SECRET.to_string(),
@@ -262,6 +279,7 @@ async fn an_old_fork_and_template_copy_are_certain_while_their_source_has_the_da
                 "[certain] 1 issue(s), also in",
                 "[certain] 2 issue comment(s), deleted ones included, also in",
                 "[certain] 1 issue question(s), also in",
+                "[certain] 2 issue time entry(ies), deleted ones included, also in",
                 "[certain] 1 milestone(s), also in",
                 "[likely] 1 board, with the same cards",
                 &format!("repos/{uid}/releases/v2/meta.json"),
@@ -273,7 +291,7 @@ async fn an_old_fork_and_template_copy_are_certain_while_their_source_has_the_da
         &text,
         &[
             "2 of 3 repo(s) hold data",
-            "14 certain, 2 likely",
+            "18 certain, 2 likely",
             "Nothing was changed",
         ],
     );
@@ -327,6 +345,7 @@ async fn without_the_source_older_entries_are_likely_and_the_copys_own_are_left_
             "[likely] 1 issue(s)",
             "[likely] 2 issue comment(s)",
             "[likely] 1 issue question(s)",
+            "[likely] 2 issue time entry(ies)",
             "[likely] 1 milestone(s)",
             "[possible] 1 board, undated",
         ],
