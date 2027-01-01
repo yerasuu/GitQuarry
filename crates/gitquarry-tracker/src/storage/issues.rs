@@ -16,18 +16,19 @@
 use crate::storage::scan::{Entries, Undecodable, is_undecodable, read_entries};
 use crate::storage::thread::{Thread, append_to_thread, list_thread};
 use crate::storage::{
-    CREATE_ATTEMPTS, READ_CONCURRENCY, REPOS_PREFIX, highest_number, issue_questions, require_reader_floor,
+    CREATE_ATTEMPTS, READ_CONCURRENCY, REPOS_PREFIX, highest_number, issue_marks, issue_questions, require_reader_floor,
 };
 use anyhow::{Result, bail};
 use futures::stream::{self, StreamExt, TryStreamExt};
 use gitquarry_config::CONFIDENTIAL_READER_FLOOR;
+use gitquarry_wire::authorship::Signature;
 use gitquarry_wire::tracker::{CLOSED_STATE_ID, OPEN_STATE_ID, Viewer, WorkflowState};
 use gitquarry_wire::{PartialListing, Uid};
 use s3db::Collection;
 use s3db::{Backend, Cas};
 use s3db_crypto::Cipher;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -76,11 +77,20 @@ pub struct IssueMeta {
     pub status: IssueStatus,
     #[serde(default)]
     pub author: String,
+    /// The account behind [`Self::author`], whose name another can take once it is
+    /// deleted. `None` on an issue filed before this field, or rewritten since by a
+    /// tracker without it: see [`Self::signature`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_uid: Option<Uid>,
     /// Usernames, validated against `access::list_all_users` at edit time
-    /// (`domain::issue::edit`) — never a `Uid`, same free-text-then-validate
-    /// convention every other username field in this codebase follows.
+    /// (`domain::issue::edit`). What an assignee may do is decided by
+    /// [`Self::assignee_uids`].
     #[serde(default)]
     pub assignees: Vec<String>,
+    /// The account behind each of [`Self::assignees`] when it was assigned; one
+    /// is missing as [`Self::author_uid`] is.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub assignee_uids: BTreeMap<String, Uid>,
     /// Label names, validated against the repo's own `RepoConfig.labels`
     /// vocabulary at edit time. A name that no longer resolves (its label
     /// was deleted from the repo since) is just absent from the rendered
@@ -188,6 +198,26 @@ impl IssueMeta {
         !self.confidential || viewer.sees_confidential() || viewer.uid().is_some_and(|uid| self.readers.contains(uid))
     }
 
+    pub fn signature(&self) -> Signature<'_> {
+        Signature {
+            username: &self.author,
+            uid: self.author_uid.as_ref(),
+            at: &self.created_at,
+        }
+    }
+
+    /// Everyone who takes part in the issue: its author and its assignees. When
+    /// an assignee with no uid was assigned isn't stored, only that whoever had
+    /// the name before the issue was filed has it still.
+    pub fn participants(&self) -> impl Iterator<Item = Signature<'_>> {
+        let assignees = self.assignees.iter().map(|username| Signature {
+            username,
+            uid: self.assignee_uids.get(username),
+            at: &self.created_at,
+        });
+        std::iter::once(self.signature()).chain(assignees)
+    }
+
     /// The issues it names as its parent or in a dependency.
     pub fn linked(&self) -> impl Iterator<Item = u64> {
         self.parent.iter().chain(&self.blocks).chain(&self.blocked_by).copied()
@@ -245,10 +275,23 @@ impl IssueMeta {
 pub struct IssueComment {
     #[serde(default)]
     pub author: String,
+    /// As [`IssueMeta::author_uid`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_uid: Option<Uid>,
     #[serde(default)]
     pub body: String,
     #[serde(default)]
     pub created_at: String,
+}
+
+impl IssueComment {
+    pub fn signature(&self) -> Signature<'_> {
+        Signature {
+            username: &self.author,
+            uid: self.author_uid.as_ref(),
+            at: &self.created_at,
+        }
+    }
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -370,6 +413,10 @@ pub async fn put_issue(
 ) -> Result<Cas> {
     if issue.confidential {
         require_reader_floor(backend, cipher, CONFIDENTIAL_READER_FLOOR, "confidential issue").await?;
+        // A new issue was never read as public, so nobody keeps it as one.
+        if expected_etag.is_some() {
+            issue_marks::announce(backend, cipher, uid, issue.number).await?;
+        }
     }
     issues_collection(uid)
         .put(backend, cipher, &issue.number.to_string(), issue, expected_etag)

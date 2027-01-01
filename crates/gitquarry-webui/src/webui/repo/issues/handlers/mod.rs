@@ -102,7 +102,7 @@ async fn require_manage_permission(
             gitquarry_i18n::shared::tracker::issue_not_found(locale, number)
         )));
     };
-    if issue.author == me.username {
+    if issue.signature().is_of(&me.account()) {
         return Ok(());
     }
     let perm =

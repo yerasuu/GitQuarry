@@ -114,7 +114,9 @@ impl Lab {
             number,
             title: "Title".to_string(),
             author: "author".to_string(),
+            author_uid: Some(uid_of("author")),
             assignees: vec!["assignee".to_string()],
+            assignee_uids: [("assignee".to_string(), uid_of("assignee"))].into(),
             confidential,
             readers: vec![uid_of("author"), uid_of("assignee")],
             ..IssueMeta::default()

@@ -1108,3 +1108,25 @@ async fn batch_hrefs_take_the_host_of_the_request_line_without_a_host_header() {
         "{response}"
     );
 }
+
+/// Breaking somebody else's lock takes `force`, and a push over it a warning.
+#[tokio::test]
+async fn whoever_takes_the_name_of_a_lock_s_owner_holds_no_lock() {
+    let server = start().await;
+    json(server.create_lock(PRIVATE, "alice", "a.psd").await).await;
+    user::delete(&server.ctx, "alice").await.unwrap();
+    create_user(&server.ctx, "alice", Permission::Developer).await;
+
+    let verify = server.post(PRIVATE, "locks/verify", Some("alice"), "{}").send().await;
+    let verified = json(verify.unwrap()).await;
+    assert_eq!(verified["ours"].as_array().unwrap().len(), 0, "{verified}");
+    assert_eq!(verified["theirs"][0]["path"], "a.psd", "{verified}");
+    assert_lfs_error(
+        server.unlock(PRIVATE, Some("alice"), "1", "{}").await,
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    assert_eq!(lock_count(&server).await, 1);
+    json(server.unlock(PRIVATE, Some("alice"), "1", r#"{"force":true}"#).await).await;
+    assert_eq!(lock_count(&server).await, 0);
+}

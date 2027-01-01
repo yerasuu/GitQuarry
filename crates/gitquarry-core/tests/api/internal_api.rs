@@ -543,6 +543,45 @@ async fn a_peer_reads_a_review_without_its_author_s_account_id() {
     assert!(!json.to_string().contains(bob.as_str()), "{json}");
 }
 
+/// The same for who opened a merge request and who commented on it.
+#[tokio::test]
+async fn a_peer_reads_no_account_id_of_an_author() {
+    use gitquarry_core::domain::merge_request;
+
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
+    let target = gitquarry_test_support::repo(&ctx, "acme/demo").await;
+    let alice = gitquarry_test_support::account(&ctx, "alice", None).await.uid;
+    let work = gitquarry_test_support::Work::new().await;
+    work.commit(&[("a.txt", "one\n")], "first").await;
+    gitquarry_test_support::git(work.path(), &["switch", "-q", "-c", "feature"]).await;
+    work.commit(&[("a.txt", "two\n")], "second").await;
+    work.push(&target, "refs/heads/main").await;
+
+    let new = serde_json::json!({
+        "repo": "acme/demo", "source_repo": "acme/demo", "source_branch": "feature",
+        "target_branch": "main", "title": "t", "description": "d", "author": "alice",
+    });
+    let body = Bytes::from(serde_json::to_vec(&new).unwrap());
+    let created = body_status(handler_mr_create(State(Arc::clone(&ctx)), body).await).await;
+    let comment = serde_json::json!({ "repo": "acme/demo", "number": 1, "author": "alice", "body": "hi" });
+    let body = Bytes::from(serde_json::to_vec(&comment).unwrap());
+    let commented = body_status(handler_mr_comment(State(Arc::clone(&ctx)), body).await).await;
+    let stored = merge_request::get(&ctx, &target, 1).await.unwrap().unwrap();
+    assert_eq!(stored.author_uid.as_ref(), Some(&alice));
+    let comments = merge_request::list_comments(&ctx, &target, 1).await.unwrap();
+    assert_eq!(comments[0].1.author_uid.as_ref(), Some(&alice));
+
+    let listed = handler_mr_list(State(Arc::clone(&ctx)), query(&[("repo", "acme/demo")])).await;
+    let detail = handler_mr_detail(State(ctx), query(&[("repo", "acme/demo"), ("number", "1")])).await;
+    let answers = [created, commented, body_status(listed).await, body_status(detail).await];
+    for (status, json) in answers {
+        assert_eq!(status, StatusCode::OK, "{json}");
+        assert!(!json.to_string().contains(alice.as_str()), "{json}");
+        assert!(!json.to_string().contains("author_uid"), "{json}");
+    }
+}
+
 /// The reason is shown to the user who asked for the fork; git's own failure
 /// names its command line, the peer's address and this server's paths.
 #[tokio::test]

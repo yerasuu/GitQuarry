@@ -99,13 +99,13 @@ pub(super) async fn require_manage_permission(
             gitquarry_i18n::shared::merge_request::merge_request_not_found(locale, number)
         )));
     };
-    if mr.author == me.username {
+    if mr.signature().is_of(&me.account()) {
         return Ok(mr);
     }
     let perm =
         gitquarry_core::auth::access::effective_permission_for_user(ctx.backend().as_ref(), &ctx.cipher, me, repo_name)
             .await?;
-    if !domain::merge_request::may_manage(&mr.author, &me.username, perm) {
+    if !domain::merge_request::may_manage(&mr, me, perm) {
         return Err(AppError::forbidden(anyhow::anyhow!(
             "{}",
             gitquarry_i18n::shared::repo::write_permission_required(locale)
@@ -297,7 +297,7 @@ async fn async_mr_actions_response(
             gitquarry_i18n::shared::merge_request::merge_request_not_found(locale, number)
         )));
     };
-    let can_manage = super::can_manage(ctx, headers, repo_name, &mr.author).await?;
+    let can_manage = super::can_manage(ctx, headers, repo_name, &mr).await?;
     let can_merge = super::can_merge(ctx, headers, repo_name).await?;
     let is_same_repo = mr.source_repo == resolved.uid;
     let source_branch_protected = if is_same_repo {
@@ -536,17 +536,9 @@ pub(crate) async fn handler_comment_edit_post(
     require_comment(body, locale).map_err(mr_error(&headers, &name, form.number))?;
     validate::validate_text_body(body).map_err(mr_error(&headers, &name, form.number))?;
 
-    let cas = domain::merge_request::edit_comment(
-        &ctx,
-        &resolved,
-        form.number,
-        &form.comment_id,
-        &me.username,
-        body,
-        locale,
-    )
-    .await
-    .map_err(mr_error(&headers, &name, form.number))?;
+    let cas = domain::merge_request::edit_comment(&ctx, &resolved, form.number, &form.comment_id, &me, body, locale)
+        .await
+        .map_err(mr_error(&headers, &name, form.number))?;
     if cas == Cas::Conflict {
         return Err(mr_error(&headers, &name, form.number)(anyhow::anyhow!(
             "{}",
@@ -602,7 +594,7 @@ pub(crate) async fn handler_comment_delete_post(
         &resolved,
         form.number,
         &form.comment_id,
-        &me.username,
+        &me,
         is_moderator,
         locale,
     )

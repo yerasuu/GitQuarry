@@ -5,9 +5,11 @@
 //! Holds no permission decision. Core checks the requester's access to the
 //! repo before every call it makes here, so a revoked grant never gets as
 //! far as a kept listing. For the same reason what is kept is every issue, and
-//! who may see which is settled on each answer ([`Listing::visible_to`]).
+//! who may see which is settled on each answer ([`Listing::visible_to`]), once
+//! [`shows_too_much`] has told that a kept listing still says who that is.
 
 use crate::state::{TrackerState, TrackerTarget};
+use crate::storage::issue_marks;
 use crate::storage::issues::{self, IssueMeta};
 use anyhow::Result;
 use axum::extract::{Query, Request, State};
@@ -24,7 +26,9 @@ use tokio::sync::OnceCell;
 /// How long a listing answers without being read again. Every write through
 /// this process drops the repo's listing, so this only bounds what comes
 /// from elsewhere: another process on the bucket, or a write whose request
-/// was cut off while storage was still applying it.
+/// was cut off while storage was still applying it. Of those, an issue made
+/// confidential or a reader taken off one doesn't wait for it, see
+/// [`shows_too_much`].
 const TTL: Duration = Duration::from_secs(10);
 
 /// Text all kept listings hold together. The newest one stays whatever its
@@ -95,6 +99,44 @@ pub(super) struct IssueListings {
     slots: Mutex<HashMap<Uid, Slot>>,
 }
 
+/// Whether an issue that `kept` shows `viewer` may have been hidden from them
+/// since, or shown to them as public while it is confidential. Costs one listing
+/// of names, and a read of each issue that could be one: those announced in
+/// [`issue_marks`] that `kept` has as public, and the confidential ones `viewer`
+/// sees for being a reader.
+///
+/// Any change to one of those counts, so that text taken out of an issue while it
+/// was confidential isn't shown either once it is public again. An issue made
+/// public, or a reader added, isn't looked for: until [`TTL`] has passed, `kept`
+/// only hides too much.
+///
+/// # Errors
+///
+/// When the bucket can't be listed, or one of those issues can't be read or
+/// decrypted.
+async fn shows_too_much(state: &TrackerState, target: &TrackerTarget, viewer: &Viewer, kept: &Listing) -> Result<bool> {
+    let announced = issue_marks::announced(state.backend.as_ref(), &target.uid).await?;
+    let doubtful = |issue: &&IssueMeta| {
+        if issue.confidential {
+            !viewer.sees_confidential() && issue.visible_to(viewer)
+        } else {
+            announced.contains(&issue.number)
+        }
+    };
+    let (shown, numbers): (Vec<&IssueMeta>, Vec<u64>) = kept
+        .issues
+        .iter()
+        .filter(doubtful)
+        .map(|issue| (issue, issue.number))
+        .unzip();
+    if numbers.is_empty() {
+        return Ok(false);
+    }
+    let now =
+        issues::get_readable_issues_unfiltered(state.backend.as_ref(), &state.cipher, &target.uid, &numbers).await?;
+    Ok(!shown.into_iter().eq(&now.issues))
+}
+
 impl IssueListings {
     /// A panic can't leave the map half-updated: each change to it is one
     /// insert or remove.
@@ -113,14 +155,33 @@ impl IssueListings {
     }
 
     /// Every issue of `target` that can be parsed, newest first, as of some
-    /// moment after the last write that finished before this call.
+    /// moment after the last write of this process that finished before this
+    /// call. Whatever process made an issue confidential, or took a reader off
+    /// one, before this call, `viewer` is not shown more than that leaves them.
     ///
     /// # Errors
     ///
     /// When the bucket can't be listed or an issue can't be read or
     /// decrypted; the next call tries again.
-    pub(super) async fn issues(&self, state: &TrackerState, target: &TrackerTarget) -> Result<Listing> {
-        let slot = self.slot(&target.uid);
+    pub(super) async fn issues(
+        &self,
+        state: &TrackerState,
+        target: &TrackerTarget,
+        viewer: &Viewer,
+    ) -> Result<Listing> {
+        // Only a scan shared with another request is checked again, so going
+        // round takes one more mark made while it ran.
+        loop {
+            let slot = self.slot(&target.uid);
+            let listing = self.load(&slot, state, target).await?;
+            if listing.fresh || !shows_too_much(state, target, viewer, &listing).await? {
+                return Ok(listing);
+            }
+            self.discard(&target.uid, &slot);
+        }
+    }
+
+    async fn load(&self, slot: &Slot, state: &TrackerState, target: &TrackerTarget) -> Result<Listing> {
         let mut fresh = false;
         let loaded = slot
             .get_or_try_init(|| async {
@@ -140,7 +201,7 @@ impl IssueListings {
                 })
             })
             .await?;
-        self.shed(&slot);
+        self.shed(slot);
         Ok(Listing {
             issues: Arc::clone(&loaded.issues),
             unreadable: loaded.unreadable,
@@ -169,6 +230,15 @@ impl IssueListings {
                 slots.remove(&uid);
                 total -= bytes;
             }
+        }
+    }
+
+    /// Drops `stale`, and not the one that another request may have put in its
+    /// place by now.
+    fn discard(&self, uid: &Uid, stale: &Slot) {
+        let mut slots = self.lock();
+        if slots.get(uid).is_some_and(|slot| Arc::ptr_eq(slot, stale)) {
+            slots.remove(uid);
         }
     }
 

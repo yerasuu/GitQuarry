@@ -16,6 +16,7 @@ pub(super) fn issue_summary(issue: IssueMeta, states: &[WorkflowState]) -> Issue
         title: issue.title,
         body: issue.body,
         author: issue.author,
+        author_uid: issue.author_uid,
         assignees: issue.assignees,
         labels: issue.labels,
         milestone: issue.milestone,
@@ -94,6 +95,7 @@ pub(super) fn comment_dto(id: String, comment: IssueComment, version: Option<Str
     IssueCommentDto {
         id,
         author: comment.author,
+        author_uid: comment.author_uid,
         body: comment.body,
         created_at: comment.created_at,
         version,

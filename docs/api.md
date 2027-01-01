@@ -658,8 +658,10 @@ Reading needs `issues:read` and reporter on the repo; every write needs
 owner's permission), so a reporter who files issues in the web UI can't
 through the API. The one exception is [answering a question](#questions-on-an-issue)
 put to the token's owner, which takes `issues:write` and only reporter.
-Editing a comment is its author's alone, a developer's included (`forbidden` otherwise, as the tracker answers it); deleting one
-is its author's or any developer's, as the web UI lets moderators.
+Editing a comment is its author's alone, a developer's included (`forbidden`
+otherwise, as the tracker answers it); deleting one is its author's or any developer's, as the web UI lets moderators. The author
+is the account that wrote it, not whoever has its name now; see
+[Authors and deleted accounts](features.md) for what was written before 0.9.0.
 A confidential issue is `not_found` to a token, and left out of every list, unless
 the token has `confidential_issues` besides `issues`: `read` to see it, `write` to
 change it or comment on it. A write by a token that only reads them is `not_found`
@@ -1074,7 +1076,7 @@ is one segment, so `release/1.2` is sent as `release%2F1.2`.
 | --- | --- |
 | `protected_branches`, `protected_tags` | Names of branches and tags the repo has |
 | `require_signed_commits` | Names of the branches that take only signed commits |
-| `required_reviewers` | Usernames, each with at least reporter on the repo |
+| `required_reviewers` | Usernames, each with at least reporter on the repo. Each asks the account that had the name when it was added; to ask a new account of that name, take it off and add it again |
 | `lfs_max_blob_size` | A size such as `50M`; `""` takes the limit off, shown as `null` |
 | `topics` | Up to 32 lowercase letters, digits and `-` each |
 | `is_template` | Whether new repos can be made from it |

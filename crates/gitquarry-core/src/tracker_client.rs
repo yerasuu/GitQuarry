@@ -8,6 +8,7 @@
 //! on one client, and refusals come back typed.
 
 use crate::app::{AppContext, TrackerLink};
+use crate::auth::entities::User;
 use crate::migrations::{self, CONFIDENTIAL_READER_FLOOR};
 use anyhow::{Context, Result, anyhow};
 use gitquarry_wire::ipc::SignedRequestBuilderExt;
@@ -598,7 +599,7 @@ pub async fn add_issue_comment(
     uid: &Uid,
     viewer: &Viewer,
     number: u64,
-    actor: &str,
+    actor: &User,
     body: &str,
     is_moderator: bool,
 ) -> Result<IssueCommentDto> {
@@ -606,7 +607,8 @@ pub async fn add_issue_comment(
         tracker,
         endpoint(tracker, uid, viewer, &["issues", &number.to_string(), "comments"])?,
         &AddIssueCommentRequest {
-            actor: actor.to_string(),
+            actor: actor.username.clone(),
+            actor_uid: Some(actor.uid.clone()),
             body: body.to_string(),
             is_moderator,
         },
@@ -641,7 +643,7 @@ pub async fn delete_issue_comment(
     viewer: &Viewer,
     number: u64,
     comment_id: &str,
-    actor: &str,
+    actor: &User,
     is_moderator: bool,
 ) -> Result<()> {
     post_empty(
@@ -653,7 +655,8 @@ pub async fn delete_issue_comment(
             &["issues", &number.to_string(), "comments", comment_id, "delete"],
         )?,
         &DeleteIssueCommentRequest {
-            actor: actor.to_string(),
+            actor: actor.username.clone(),
+            actor_uid: Some(actor.uid.clone()),
             is_moderator,
         },
     )

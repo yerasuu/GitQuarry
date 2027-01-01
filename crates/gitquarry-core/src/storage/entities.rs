@@ -469,6 +469,12 @@ pub struct RepoConfig {
     /// `ChangesRequested`, same as before this field existed.
     #[serde(default)]
     pub required_reviewers: std::collections::BTreeSet<String>,
+    /// The account each of [`Self::required_reviewers`] was when it was asked
+    /// for: whoever takes the name of a deleted one can't approve in its place.
+    /// A name missing here was saved before this was stored, and is whoever
+    /// holds it until the list is saved again.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub required_reviewer_uids: std::collections::BTreeMap<String, Uid>,
     /// Marks this repo as available to create new repos *from* — offered
     /// at `/_new` as a "start from this template" option to anyone who can
     /// view it. Unlike `domain::repo::fork`, `domain::repo::create_from_template`

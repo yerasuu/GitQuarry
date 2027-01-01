@@ -241,13 +241,17 @@ async fn only_whoever_sees_every_one_marks_an_issue_or_takes_the_mark_off() {
 async fn marking_lets_in_only_accounts_known_to_be_older_than_the_issue() {
     let r = repos().await;
     let author = person(&r, "alice", Some(BEFORE));
-    let older = person(&r, "older", Some(STAMP));
+    let older = person(&r, "older", Some(BEFORE));
+    // The name may have changed hands within the second the issue was filed.
+    person(&r, "same", Some(STAMP));
     person(&r, "newer", Some(AFTER));
     person(&r, "undated", None);
     for (number, author) in [(4, "alice"), (5, "newer"), (6, "gone")] {
         let issue = IssueMeta {
             author: author.to_string(),
-            assignees: ["older", "newer", "undated", "deleted"].map(str::to_string).to_vec(),
+            assignees: ["older", "same", "newer", "undated", "deleted"]
+                .map(str::to_string)
+                .to_vec(),
             ..public_issue(number)
         };
         put(&r.state, &r.with, &issue).await;

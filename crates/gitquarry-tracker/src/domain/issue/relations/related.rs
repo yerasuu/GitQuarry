@@ -10,7 +10,7 @@ use crate::i18n;
 use crate::state::{TrackerState, TrackerTarget};
 use crate::storage::issue_events::IssueEventKind;
 use crate::storage::issue_links::{self, IssueLink};
-use crate::storage::issues::{self, IssueMeta};
+use crate::storage::issues;
 use anyhow::{Result, bail};
 use gitquarry_i18n::Locale;
 use gitquarry_wire::time::now_stamp;
@@ -177,9 +177,10 @@ pub async fn edit_related(
             bail!(DomainError::Forbidden(i18n::related_forbidden(locale, damaged)));
         }
         let changed = add.iter().chain(&remove).filter_map(|n| seen.get(*n));
-        let out_of_reach = |issue: &&IssueMeta| !may_mirror_onto(issue, edit.actor);
-        if let Some(refused) = std::iter::once(&issue).chain(changed).find(out_of_reach) {
-            bail!(DomainError::Forbidden(i18n::related_forbidden(locale, refused.number)));
+        for issue in std::iter::once(&issue).chain(changed) {
+            if !may_mirror_onto(state, issue, edit.actor, viewer).await? {
+                bail!(DomainError::Forbidden(i18n::related_forbidden(locale, issue.number)));
+            }
         }
     }
     let over = (related.len() + add.len()).saturating_sub(remove.len()) > MAX_RELATED;

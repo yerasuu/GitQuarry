@@ -1,6 +1,7 @@
 //! Questions on issues from core's client through a real `gitquarry-tracker` and
 //! back into core's own accounts and grants, which say who can be asked.
 
+use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::user;
 use gitquarry_core::auth::entities::Permission;
 use gitquarry_core::domain::repo;
@@ -11,8 +12,8 @@ use gitquarry_test_support::{TrackerFixture, account, tracker_fixture};
 use gitquarry_tracker::domain::issue;
 use gitquarry_wire::Uid;
 use gitquarry_wire::tracker::{
-    AnswerQuestionRequest, AskQuestionRequest, MAX_QUESTION_BYTES, QuestionActor, QuestionDto, QuestionStateDto,
-    QuestionsQuery, ReassignQuestionRequest, Viewer, WithdrawQuestionRequest,
+    AnswerQuestionRequest, AskQuestionRequest, CreateIssueRequest, MAX_QUESTION_BYTES, QuestionActor, QuestionDto,
+    QuestionStateDto, QuestionsQuery, ReassignQuestionRequest, Viewer, WithdrawQuestionRequest,
 };
 use reqwest::StatusCode;
 
@@ -197,4 +198,51 @@ async fn the_second_account_of_a_name_has_no_part_in_what_the_first_was_asked() 
     };
     let answered = tracker_client::answer_question(link, uid, &public, (1, &question.id), &answer).await;
     assert_eq!(status(answered), StatusCode::FORBIDDEN);
+}
+
+/// `alice` and `carol`, author and assignee with no role, may ask and, `alice`, be
+/// asked; the next accounts of those names may not.
+#[tokio::test]
+async fn whoever_takes_the_name_of_an_author_or_an_assignee_neither_asks_nor_is_asked() {
+    let (f, dev, _) = fixture().await;
+    let carol = account(&f.ctx, "carol", None).await.uid;
+    grant(&f, "carol", Some(Permission::Reporter)).await;
+    let (alice, _etag) = access::get_user(f.ctx.backend().as_ref(), &f.ctx.cipher, "alice")
+        .await
+        .unwrap();
+    let alice = alice.unwrap().uid;
+    let link = f.ctx.tracker.as_ref().unwrap();
+    let filed = CreateIssueRequest {
+        title: "Filed over the route".to_string(),
+        actor: "alice".to_string(),
+        assignees: vec!["carol".to_string()],
+        ..serde_json::from_value(serde_json::json!({ "title": "", "body": "", "actor": "", "actor_uid": alice }))
+            .unwrap()
+    };
+    let public = Viewer::public();
+    let number = tracker_client::create_issue(link, &f.repo.uid, &public, &filed)
+        .await
+        .unwrap()
+        .number;
+    let ask = async |by: &QuestionActor, to: &str| {
+        let request = AskQuestionRequest {
+            actor: by.clone(),
+            to: to.to_string(),
+            body: "Which one?".to_string(),
+            dry_run: false,
+        };
+        tracker_client::ask_question(&f.ctx, link, &f.repo.uid, &public, number, &request).await
+    };
+    for by in [actor("alice", &alice), actor("carol", &carol)] {
+        ask(&by, "bob").await.unwrap();
+    }
+    ask(&dev, "alice").await.unwrap();
+
+    for name in ["alice", "carol"] {
+        user::delete(&f.ctx, name).await.unwrap();
+        let second = account(&f.ctx, name, None).await.uid;
+        let asked = ask(&actor(name, &second), "bob").await;
+        assert_eq!(status(asked), StatusCode::FORBIDDEN, "{name}");
+        assert_eq!(status(ask(&dev, name).await), StatusCode::BAD_REQUEST, "{name}");
+    }
 }

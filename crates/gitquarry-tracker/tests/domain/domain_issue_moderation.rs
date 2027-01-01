@@ -3,13 +3,14 @@
 //! to comments.
 
 use crate::common;
+use crate::signed;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use common::{test_state, test_target};
 use gitquarry_i18n::Locale;
 use gitquarry_tracker::domain::DomainError;
-use gitquarry_tracker::domain::issue::{self, CommentEdit, Commenter, FlagChange, IssueFlag, MAX_PINNED, events};
+use gitquarry_tracker::domain::issue::{self, CommentEdit, FlagChange, IssueFlag, MAX_PINNED, events};
 use gitquarry_tracker::state::{TrackerState, TrackerTarget};
 use gitquarry_tracker::storage::issue_events::IssueEventKind;
 use gitquarry_wire::tracker::{
@@ -238,7 +239,8 @@ async fn a_pin_past_the_cap_is_refused_naming_the_pinned_ones() {
 #[tokio::test]
 async fn a_locked_issue_refuses_a_reporters_comment_but_takes_a_developers() {
     let dir = tempfile::tempdir().unwrap();
-    let (state, _fake) = test_state(dir.path()).await;
+    let (state, fake) = test_state(dir.path()).await;
+    let (reporter, dev) = (signed::account(&fake, "reporter"), signed::account(&fake, "dev"));
     let target = test_target();
     let number = new_issue(&state, &target).await;
     issue::add_comment(
@@ -275,16 +277,12 @@ async fn a_locked_issue_refuses_a_reporters_comment_but_takes_a_developers() {
     .await
     .unwrap_err();
     assert!(matches!(refusal(&err), DomainError::Forbidden(_)), "{err:#}");
-    let developer = Commenter {
-        username: "dev",
-        is_moderator: true,
-    };
     issue::add_comment_as(
         &state,
         &target,
         &Viewer::public(),
         number,
-        developer,
+        signed::moderator("dev", &dev),
         "still open to us",
         Locale::En,
     )
@@ -296,18 +294,17 @@ async fn a_locked_issue_refuses_a_reporters_comment_but_takes_a_developers() {
     assert_eq!(bodies, ["before the lock", "still open to us"]);
 
     let (id, _) = &comments[0];
-    let edit = |is_moderator| CommentEdit {
+    let edit = || CommentEdit {
         body: "edited",
         expected_version: None,
-        is_moderator,
     };
     let err = issue::edit_comment(
         &state,
         &target,
         &Viewer::public(),
         issue::CommentRef { issue: number, id },
-        "reporter",
-        edit(false),
+        signed::requester("reporter", &reporter),
+        edit(),
         Locale::En,
     )
     .await
@@ -319,8 +316,8 @@ async fn a_locked_issue_refuses_a_reporters_comment_but_takes_a_developers() {
         &target,
         &Viewer::public(),
         issue::CommentRef { issue: number, id },
-        "dev",
-        edit(true),
+        signed::moderator("dev", &dev),
+        edit(),
         Locale::En,
     )
     .await
@@ -342,8 +339,8 @@ async fn a_locked_issue_refuses_a_reporters_comment_but_takes_a_developers() {
         &target,
         &Viewer::public(),
         issue::CommentRef { issue: number, id },
-        "reporter",
-        edit(false),
+        signed::requester("reporter", &reporter),
+        edit(),
         Locale::En,
     )
     .await

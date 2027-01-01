@@ -3,6 +3,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use gitquarry_core::app::TrackerLink;
+use gitquarry_core::auth::entities::User;
 use gitquarry_core::tracker_client::{self, TrackerRefusal};
 use gitquarry_test_support::module_process::free_port;
 use gitquarry_wire::Uid;
@@ -59,6 +60,13 @@ fn link(base_url: String) -> TrackerLink {
         base_url,
         internal_token: TOKEN.to_string(),
         http: gitquarry_wire::ipc::loopback_client().unwrap(),
+    }
+}
+
+fn ann() -> User {
+    User {
+        username: "ann".to_string(),
+        ..User::default()
     }
 }
 
@@ -188,7 +196,7 @@ async fn a_comment_id_is_one_percent_encoded_path_segment() {
         ("ñandú", "%C3%B1and%C3%BA"),
         ("a?b#c", "a%3Fb%23c"),
     ] {
-        tracker_client::delete_issue_comment(&tracker, &uid(), &Viewer::public(), 7, id, "ann", false)
+        tracker_client::delete_issue_comment(&tracker, &uid(), &Viewer::public(), 7, id, &ann(), false)
             .await
             .unwrap();
         assert_eq!(
@@ -202,7 +210,7 @@ async fn a_comment_id_is_one_percent_encoded_path_segment() {
 async fn dot_segments_in_a_comment_id_cannot_climb_out_of_the_comments_path() {
     let (tracker, fake) = tracker_answering(StatusCode::OK, "").await;
     for id in [".", "..", "../../board"] {
-        tracker_client::delete_issue_comment(&tracker, &uid(), &Viewer::public(), 7, id, "ann", false)
+        tracker_client::delete_issue_comment(&tracker, &uid(), &Viewer::public(), 7, id, &ann(), false)
             .await
             .unwrap();
         let target = last_target(&fake);
@@ -292,7 +300,7 @@ async fn a_5xx_is_a_plain_error_not_a_refusal() {
 #[tokio::test]
 async fn a_5xx_with_an_unparsable_body_neither_echoes_it_nor_the_token() {
     let (tracker, _) = tracker_answering(StatusCode::BAD_GATEWAY, "<html>upstream leaked stuff</html>").await;
-    let err = tracker_client::add_issue_comment(&tracker, &uid(), &Viewer::public(), 1, "ann", "hi", false)
+    let err = tracker_client::add_issue_comment(&tracker, &uid(), &Viewer::public(), 1, &ann(), "hi", false)
         .await
         .unwrap_err();
     assert!(err.downcast_ref::<TrackerRefusal>().is_none());

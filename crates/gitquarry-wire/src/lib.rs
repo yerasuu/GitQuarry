@@ -6,11 +6,13 @@
 //! side reaches it only through an explicit IPC call, whose request shape
 //! may live here ([`artifacts`]). [`address`] is shared policy rather than
 //! a DTO: the one list of internal address ranges both core and federation
-//! refuse to dial, which federation can't reach in core.
+//! refuse to dial, which federation can't reach in core. So is [`authorship`], for
+//! core and tracker.
 
 pub mod address;
 pub mod artifacts;
 mod audit;
+pub mod authorship;
 pub mod hex;
 mod instance;
 pub mod ipc;

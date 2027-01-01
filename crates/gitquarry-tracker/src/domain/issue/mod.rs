@@ -13,6 +13,7 @@ use crate::storage::milestones::{self, MilestoneStatus};
 use anyhow::{Context, Result, bail};
 use gitquarry_config::CONFIDENTIAL_READER_FLOOR;
 use gitquarry_i18n::Locale;
+use gitquarry_wire::Uid;
 use gitquarry_wire::time::now_stamp;
 use gitquarry_wire::tracker::{
     IssueFieldIdsInUse, MAX_ISSUE_ASSIGNEES, MAX_ISSUE_ESTIMATE, MAX_ISSUE_LABELS, ParentChange, Viewer, WorkflowState,
@@ -21,6 +22,7 @@ use s3db::Cas;
 use seen::Seen;
 use std::collections::BTreeSet;
 
+mod authors;
 mod change;
 mod comments;
 pub mod events;
@@ -35,10 +37,11 @@ mod seen;
 mod workflow;
 mod write;
 
+pub use authors::Requester;
 pub use change::{IssueChange, change};
 pub use comments::{
-    CommentEdit, CommentRef, Commenter, add_comment, add_comment_as, delete_comment, edit_comment,
-    list_comments_unfiltered, list_readable_comments,
+    CommentEdit, CommentRef, add_comment, add_comment_as, delete_comment, edit_comment, list_comments_unfiltered,
+    list_readable_comments,
 };
 pub use mentions::{MergeRequestMentions, merge_request_mentions};
 pub use merge_links::{
@@ -172,6 +175,7 @@ pub struct NewIssue<'a> {
     pub title: &'a str,
     pub body: &'a str,
     pub author: &'a str,
+    pub author_uid: Option<&'a Uid>,
     pub fields: IssueFields<'a>,
     /// An issue of the same repo, whose kind's level must allow the new one's.
     pub parent: Option<u64>,
@@ -233,6 +237,7 @@ pub async fn create_issue(
     } else {
         Vec::new()
     };
+    let assignee_uids = write::assignee_uids(state, &IssueMeta::default(), &assignees).await?;
     let states = workflow_states(state, target).await?;
     let initial = first_state(&states, false)?;
     let stamp = now_stamp();
@@ -241,11 +246,13 @@ pub async fn create_issue(
         title,
         body: new.body.to_string(),
         author: new.author.to_string(),
+        author_uid: new.author_uid.cloned(),
         parent: new.parent,
         priority,
         kind,
         labels,
         assignees,
+        assignee_uids,
         milestone: new.milestone,
         estimate: new.estimate,
         confidential: new.confidential,

@@ -64,6 +64,7 @@ async fn list_issue_comments_bounds_reads_in_flight_and_keeps_thread_order() {
     for i in 0..MANY {
         let comment = IssueComment {
             author: "alice".to_string(),
+            author_uid: None,
             body: format!("comment {i}"),
             created_at: String::new(),
         };

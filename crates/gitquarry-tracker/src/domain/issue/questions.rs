@@ -6,7 +6,7 @@
 //! An open question doesn't keep the issue from being closed, and asking gives
 //! nobody access to anything.
 
-use super::write;
+use super::{authors, write};
 use crate::domain::{DomainError, validate_text};
 use crate::i18n;
 use crate::state::{TrackerState, TrackerTarget};
@@ -192,17 +192,27 @@ async fn recipient(
     locale: Locale,
 ) -> Result<Person> {
     let reader = state.core.repo_reader(target.uid.as_str(), username).await?;
-    let uid = reader
-        .filter(|reader| reader.holds_role || issue.author == username)
-        .filter(|reader| issue.visible_to(&reader.viewer))
-        .and_then(|reader| reader.viewer.uid().cloned());
-    match uid {
+    let reader = reader.filter(|reader| issue.visible_to(&reader.viewer));
+    let holds_role = reader.as_ref().is_some_and(|reader| reader.holds_role);
+    let uid = reader.and_then(|reader| reader.viewer.uid().cloned());
+    let can_be_asked = holds_role || authors::is_of(state, issue.signature(), username, uid.as_ref()).await?;
+    match uid.filter(|_| can_be_asked) {
         Some(uid) => Ok(Person {
             username: username.to_string(),
             uid,
         }),
         None => bail!(DomainError::Invalid(i18n::question_invalid_recipient(locale, username))),
     }
+}
+
+/// Whether `person` is the issue's author or one of its assignees.
+async fn takes_part(state: &TrackerState, issue: &IssueMeta, person: &Person) -> Result<bool> {
+    for signature in issue.participants() {
+        if authors::is_of(state, signature, &person.username, Some(&person.uid)).await? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 async fn keys_of_issue(state: &TrackerState, target: &TrackerTarget, number: u64) -> Result<Vec<QuestionKey>> {
@@ -247,8 +257,7 @@ async fn asked(
 ) -> Result<Asked> {
     validate_body("question", body)?;
     let issue = find_issue(state, target, viewer, number, locale).await?;
-    let username = &actor.person.username;
-    if !actor.is_moderator && issue.author != *username && !issue.assignees.contains(username) {
+    if !actor.is_moderator && !takes_part(state, &issue, &actor.person).await? {
         bail!(DomainError::Forbidden(i18n::question_ask_forbidden(locale)));
     }
     if issue.locked && !actor.is_moderator {

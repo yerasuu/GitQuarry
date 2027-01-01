@@ -193,6 +193,7 @@ pub(super) async fn create_issue(
         title,
         body: input.body,
         actor: gate.actor(principal).to_string(),
+        actor_uid: Some(principal.user().uid.clone()),
         priority: choice("priority", input.priority)?,
         kind: choice("kind", input.kind)?,
         parent: parent(input.parent)?,

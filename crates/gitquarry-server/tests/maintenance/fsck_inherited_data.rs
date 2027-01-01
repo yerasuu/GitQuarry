@@ -172,6 +172,7 @@ async fn source(ctx: &AppContext) -> ResolvedRepo {
     for _ in 0..2 {
         let comment = IssueComment {
             author: "alice".to_string(),
+            author_uid: None,
             body: SECRET.to_string(),
             created_at: before(),
         };

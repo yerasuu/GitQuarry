@@ -1,4 +1,5 @@
 use crate::common;
+use crate::signed;
 
 use common::{test_state, test_target};
 use gitquarry_tracker::domain::issue::*;
@@ -536,7 +537,9 @@ async fn milestone_counts_track_assignment_status_and_reassignment() {
 #[tokio::test]
 async fn edit_comment_updates_the_body_but_rejects_a_non_author() {
     let dir = tempfile::tempdir().unwrap();
-    let (state, _fake) = test_state(dir.path()).await;
+    let (state, fake) = test_state(dir.path()).await;
+    let alice = signed::account(&fake, "alice");
+    let bob = signed::account(&fake, "bob");
     let target = test_target();
     let issue = create(&state, &target, "Bug", "b", "alice").await.unwrap();
     add_comment(
@@ -561,11 +564,10 @@ async fn edit_comment_updates_the_body_but_rejects_a_non_author() {
                 issue: issue.number,
                 id: comment_id
             },
-            "bob",
+            signed::requester("bob", &bob),
             CommentEdit {
                 body: "hijacked",
                 expected_version: None,
-                is_moderator: false,
             },
             gitquarry_i18n::Locale::En,
         )
@@ -582,11 +584,10 @@ async fn edit_comment_updates_the_body_but_rejects_a_non_author() {
                 issue: issue.number,
                 id: comment_id
             },
-            "alice",
+            signed::requester("alice", &alice),
             CommentEdit {
                 body: "edited",
                 expected_version: None,
-                is_moderator: false,
             },
             gitquarry_i18n::Locale::En,
         )
@@ -601,7 +602,9 @@ async fn edit_comment_updates_the_body_but_rejects_a_non_author() {
 #[tokio::test]
 async fn delete_comment_removes_it_but_rejects_a_non_author() {
     let dir = tempfile::tempdir().unwrap();
-    let (state, _fake) = test_state(dir.path()).await;
+    let (state, fake) = test_state(dir.path()).await;
+    let alice = signed::account(&fake, "alice");
+    let bob = signed::account(&fake, "bob");
     let target = test_target();
     let issue = create(&state, &target, "Bug", "b", "alice").await.unwrap();
     add_comment(
@@ -626,8 +629,7 @@ async fn delete_comment_removes_it_but_rejects_a_non_author() {
                 issue: issue.number,
                 id: comment_id
             },
-            "bob",
-            false,
+            signed::requester("bob", &bob),
             gitquarry_i18n::Locale::En,
         )
         .await
@@ -642,8 +644,7 @@ async fn delete_comment_removes_it_but_rejects_a_non_author() {
             issue: issue.number,
             id: comment_id,
         },
-        "alice",
-        false,
+        signed::requester("alice", &alice),
         gitquarry_i18n::Locale::En,
     )
     .await
@@ -809,7 +810,8 @@ async fn close_referenced_by_merge_request_ignores_a_bang_mention() {
 #[tokio::test]
 async fn delete_comment_allows_a_moderator_to_remove_someone_elses() {
     let dir = tempfile::tempdir().unwrap();
-    let (state, _fake) = test_state(dir.path()).await;
+    let (state, fake) = test_state(dir.path()).await;
+    let bob = signed::account(&fake, "bob");
     let target = test_target();
     let issue = create(&state, &target, "Bug", "b", "alice").await.unwrap();
     add_comment(
@@ -834,8 +836,7 @@ async fn delete_comment_allows_a_moderator_to_remove_someone_elses() {
             issue: issue.number,
             id: comment_id,
         },
-        "bob",
-        true,
+        signed::moderator("bob", &bob),
         gitquarry_i18n::Locale::En,
     )
     .await
@@ -851,7 +852,8 @@ async fn delete_comment_allows_a_moderator_to_remove_someone_elses() {
 #[tokio::test]
 async fn a_body_or_comment_past_64_kib_is_rejected() {
     let dir = tempfile::tempdir().unwrap();
-    let (state, _fake) = test_state(dir.path()).await;
+    let (state, fake) = test_state(dir.path()).await;
+    let alice = signed::account(&fake, "alice");
     let target = test_target();
     let fits = "a".repeat(64 * 1024);
     let too_long = "a".repeat(64 * 1024 + 1);
@@ -889,11 +891,10 @@ async fn a_body_or_comment_past_64_kib_is_rejected() {
                 issue: issue.number,
                 id: &comment_id
             },
-            "alice",
+            signed::requester("alice", &alice),
             CommentEdit {
                 body: &too_long,
                 expected_version: None,
-                is_moderator: false,
             },
             locale,
         )
@@ -1196,11 +1197,12 @@ async fn edit_keeps_a_stored_assignee_who_lost_the_grant() {
 #[tokio::test]
 async fn a_comment_the_bucket_keeps_is_not_reported_deleted() {
     let dir = tempfile::tempdir().unwrap();
-    let (healthy, _fake) = test_state(dir.path()).await;
+    let (healthy, fake) = test_state(dir.path()).await;
     let state = gitquarry_tracker::state::TrackerState {
         backend: gitquarry_test_support::undeletable::Undeletable::over(healthy.backend.clone(), "repos/"),
         ..healthy.as_ref().clone()
     };
+    let alice = signed::account(&fake, "alice");
     let target = test_target();
     let issue = create(&state, &target, "Bug", "b", "alice").await.unwrap();
     add_comment(
@@ -1224,8 +1226,7 @@ async fn a_comment_the_bucket_keeps_is_not_reported_deleted() {
             issue: issue.number,
             id: comment_id,
         },
-        "alice",
-        false,
+        signed::requester("alice", &alice),
         gitquarry_i18n::Locale::En,
     )
     .await;

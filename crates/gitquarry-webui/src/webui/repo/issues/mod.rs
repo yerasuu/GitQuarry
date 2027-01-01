@@ -85,11 +85,16 @@ fn status_badge_class(status: IssueStatus) -> &'static str {
 /// author, or `Developer`+ on the repo — same bar and same "the mutation
 /// handlers re-check this themselves" reasoning as
 /// `pulls::can_manage`.
-async fn can_manage(ctx: &AppContext, headers: &HeaderMap, repo_name: &str, author: &str) -> Result<bool, AppError> {
+async fn can_manage(
+    ctx: &AppContext,
+    headers: &HeaderMap,
+    repo_name: &str,
+    issue: &IssueSummary,
+) -> Result<bool, AppError> {
     let Some(user) = login::current_user(ctx, headers).await else {
         return Ok(false);
     };
-    if user.username == author {
+    if issue.signature().is_of(&user.account()) {
         return Ok(true);
     }
     let perm = gitquarry_core::auth::access::effective_permission_for_user(

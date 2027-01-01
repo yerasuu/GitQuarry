@@ -2,12 +2,15 @@
 //! version included, the way `gitquarry-tracker`'s `CoreClient` calls it.
 
 use gitquarry_core::app::AppContext;
+use gitquarry_core::auth::access;
+use gitquarry_core::auth::domain::user::{self, NewUser};
 use gitquarry_core::auth::entities::User;
 use gitquarry_core::domain::merge_request::{NewMergeRequest, create};
 use gitquarry_core::storage;
 use gitquarry_core::storage::entities::RepoConfig;
 use gitquarry_core::storage::remote::Manifest;
 use gitquarry_core::storage::uid::Uid;
+use gitquarry_i18n::Locale;
 use gitquarry_wire::ipc::{AcceptedTokens, INTERNAL_TOKEN_HEADER, SignedRequestBuilderExt};
 use reqwest::StatusCode;
 use s3db::Entity;
@@ -122,10 +125,23 @@ async fn user_exists_tells_a_real_user_from_a_missing_one() {
 async fn an_account_is_given_by_its_name_with_the_date_it_was_created() {
     let server = Server::start().await;
     let earliest = gitquarry_wire::time::now_stamp();
-    let alice = gitquarry_test_support::account(&server.ctx, "alice", None).await;
+    let alice = NewUser {
+        username: "alice",
+        email: None,
+        pubkey: None,
+        password_plain: None,
+        is_admin: false,
+        repos_field: "",
+        locale: Locale::En,
+    };
+    // The fixture's accounts are dated long ago.
+    let _ = user::create(&server.ctx, alice, &mut Vec::new()).await.unwrap();
+    let (stored, _etag) = access::get_user(server.ctx.backend().as_ref(), &server.ctx.cipher, "alice")
+        .await
+        .unwrap();
     let (status, json) = server.get("/users/account", &[("username", "alice")]).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(json["account"]["uid"], alice.uid.as_str());
+    assert_eq!(json["account"]["uid"], stored.unwrap().uid.as_str());
     let created_at = json["account"]["created_at"].as_str().unwrap();
     assert!(
         (earliest.as_str()..=&gitquarry_wire::time::now_stamp()).contains(&created_at),

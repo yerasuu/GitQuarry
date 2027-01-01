@@ -12,6 +12,7 @@ use super::uid::Uid;
 use super::{Backend, Cas, REPOS_PREFIX};
 use crate::crypto::Cipher;
 use anyhow::{Context, Result, bail};
+use gitquarry_wire::authorship::Signature;
 use s3db::Collection;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -30,8 +31,22 @@ pub struct LfsLock {
     /// `Permission::Developer`, which always resolves to a real credential).
     #[serde(default)]
     pub owner: String,
+    /// The account `owner` named, since the name can be taken again once it is
+    /// deleted. `None` for a lock from before this was stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_uid: Option<Uid>,
     #[serde(default)]
     pub locked_at: String,
+}
+
+impl LfsLock {
+    pub fn signature(&self) -> Signature<'_> {
+        Signature {
+            username: &self.owner,
+            uid: self.owner_uid.as_ref(),
+            at: &self.locked_at,
+        }
+    }
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -173,12 +188,14 @@ pub async fn create_lock(
     uid: &Uid,
     path: String,
     owner: String,
+    owner_uid: Uid,
     locked_at: String,
 ) -> Result<CreatedLock> {
     let mut lock = LfsLock {
         id: 0,
         path,
         owner,
+        owner_uid: Some(owner_uid),
         locked_at,
     };
     store_new(backend, cipher, uid, &mut lock).await?;
