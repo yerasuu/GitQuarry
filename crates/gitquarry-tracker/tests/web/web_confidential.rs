@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use tower::ServiceExt;
 
-const CANARY: &str = "zanahoria";
+pub(crate) const CANARY: &str = "zanahoria";
 pub(crate) const HIDDEN: u64 = 2;
 pub(crate) const STAMP: &str = "2026-01-01T00:00:00Z";
 
@@ -67,7 +67,7 @@ pub(crate) struct Repos {
     /// The same, and a confidential [`HIDDEN`] with a thread.
     pub(crate) with: TrackerTarget,
     /// The hidden one's comment.
-    comment: String,
+    pub(crate) comment: String,
     pub(crate) reader: Viewer,
 }
 
