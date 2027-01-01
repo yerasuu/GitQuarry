@@ -21,6 +21,7 @@ struct RelatedIssue {
     title: String,
     status: Status,
     kind: Option<String>,
+    confidential: bool,
 }
 
 /// Every issue related to one, lowest number first; never paged, since the
@@ -42,6 +43,7 @@ impl From<RelatedIssuesDto> for RelatedIssues {
                     title: issue.title,
                     status: issue.status.into(),
                     kind: issue.kind,
+                    confidential: issue.confidential,
                 })
                 .collect(),
             unreadable: related.unreadable,

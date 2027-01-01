@@ -447,6 +447,40 @@ async fn a_confidential_issue_is_filed_marked_and_shown_as_one() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_issues_another_names_are_marked_when_confidential() {
+    let server = Server::start_tracker().await;
+    let token = confidential_writer(&server).await;
+    server
+        .gq(&["issue", "create", "-R", REPO, "--title", "Typo"])
+        .await
+        .ok();
+    let hidden = file_confidential(&server, &token).await;
+    server
+        .gq_as(&token, &["issue", "related", "add", "-R", REPO, "1", &hidden])
+        .await
+        .ok();
+    server
+        .gq(&[
+            "mr", "create", "-R", REPO, "--source", "feature", "--target", "main", "--title", "Work",
+        ])
+        .await
+        .ok();
+    server
+        .gq_as(&token, &["mr", "issue", "add", "-R", REPO, "1", &hidden])
+        .await
+        .ok();
+    for args in [
+        &["issue", "related", "list", "-R", REPO, "1"][..],
+        &["mr", "issue", "list", "-R", REPO, "1"],
+    ] {
+        let human = server.gq_as(&token, args).await;
+        assert!(human.ok().stdout.contains("open, confidential"), "{}", human.stdout);
+        let listed = server.gq_as(&token, &[args, &["--json"]].concat()).await;
+        assert_eq!(listed.ok().json()["items"][0]["confidential"], true);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn making_an_issue_public_asks_first_and_publishes_only_what_was_read() {
     let server = Server::start_tracker().await;
     let token = confidential_writer(&server).await;

@@ -1,4 +1,4 @@
-use super::{Ctx, insert, names, read_body};
+use super::{Ctx, insert, issue, names, read_body};
 use crate::cli::{BodyArgs, ConfirmArgs, PageArgs, RepoArg, WriteArgs, outcome};
 use crate::client::{Client, RepoName, append_query};
 use crate::error::{Error, Result};
@@ -584,7 +584,7 @@ fn issues_table(body: &Value) -> String {
             };
             vec![
                 format!("#{}", output::field(issue, "number")),
-                output::field(issue, "status"),
+                issue::status_of(issue),
                 origin.to_string(),
                 if issue["closes"].as_bool() == Some(true) {
                     "yes"

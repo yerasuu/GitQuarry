@@ -37,6 +37,7 @@ struct LinkedIssue {
     closes: bool,
     blocked: Option<bool>,
     open_children: Option<usize>,
+    confidential: bool,
 }
 
 impl From<MergeRequestIssueDto> for LinkedIssue {
@@ -52,6 +53,7 @@ impl From<MergeRequestIssueDto> for LinkedIssue {
             closes: entry.closes,
             blocked: around.as_ref().map(|around| around.blocked),
             open_children: around.map(|around| around.total.saturating_sub(around.closed)),
+            confidential: entry.issue.confidential,
         }
     }
 }

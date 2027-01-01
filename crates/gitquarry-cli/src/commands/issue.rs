@@ -603,7 +603,7 @@ fn related_table(body: &Value) -> String {
         .map(|issue| {
             vec![
                 format!("#{}", output::field(issue, "number")),
-                output::field(issue, "status"),
+                status_of(issue),
                 output::field(issue, "kind"),
                 output::field(issue, "title"),
             ]
@@ -721,7 +721,7 @@ fn batch_report(write: &WriteArgs, answer: &Value) -> String {
 
 /// The status, with the confidential mark beside it, where no title or label
 /// can forge it.
-fn status_of(issue: &Value) -> String {
+pub fn status_of(issue: &Value) -> String {
     let status = output::field(issue, "status");
     if issue["confidential"] == true {
         format!("{status}, confidential")

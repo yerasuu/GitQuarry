@@ -136,6 +136,7 @@ pub(super) fn merges() -> Vec<(&'static str, Value)> {
                         "closes": { "type": "boolean", "description": "What its link says or, without one, `by_keyword`." },
                         "blocked": { "type": ["boolean", "null"], "description": "An open issue blocks it; `null` when not known." },
                         "open_children": { "type": ["integer", "null"], "minimum": 0, "description": "`null` when not known." },
+                        "confidential": { "type": "boolean", "description": "Whether only some of those who read the repo's issues may see this one." },
                     })),
                 },
                 "target_branch_closes": { "type": "boolean", "description": "Whether a merge into the target branch closes issues, as the repo is set." },

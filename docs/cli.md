@@ -237,7 +237,8 @@ author and its assignees, and by a token only with `confidential_issues` besides
 `issues`: without it `gq` is told there is no such issue and lists leave it out.
 `issue create --confidential` files one and `issue edit --confidential` marks
 one, both with `confidential_issues:write`. `issue list` and `view` show
-`confidential` beside the status (the `confidential` field in the JSON), and
+`confidential` beside the status (the `confidential` field in the JSON), as
+`issue related list` and `mr issue list` do for each issue they name, and
 `issue list --q is:confidential` keeps only those. `issue edit --public` takes
 the mark off, which publishes the whole history (former titles, comments,
 timeline and questions): it asks first and holds to the version read before
