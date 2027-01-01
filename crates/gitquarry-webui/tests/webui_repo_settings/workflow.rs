@@ -118,6 +118,11 @@ async fn a_state_an_issue_is_in_cannot_be_deleted_until_the_issue_moves() {
     use std::sync::Arc;
     let f = gitquarry_test_support::tracker_fixture(&[]).await;
     gitquarry_test_support::user(&f.ctx, "root", true).await;
+    // What an issue has is only told to whoever is shown them all.
+    let maintainer = Some(gitquarry_core::auth::entities::Permission::Maintainer);
+    let _ = gitquarry_core::domain::repo::set_permission(&f.ctx, &f.repo.uid, "root", maintainer, Locale::En)
+        .await
+        .unwrap();
     let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
     let root = Session::login(&app, "root").await;
     let issue = gitquarry_tracker::domain::issue::create(&f.tracker, &f.target, "Bug", "b", "root")

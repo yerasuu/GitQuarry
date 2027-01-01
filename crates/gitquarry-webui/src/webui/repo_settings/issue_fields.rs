@@ -3,6 +3,7 @@
 use super::{FlashOutcome, RepoConfForm};
 use crate::webui::PreEscaped;
 use crate::webui::{AppError, repo_link, settings_section};
+use gitquarry_core::auth::entities::User;
 use gitquarry_core::domain::issue_fields::{self, IssueField};
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::entities::RepoConfig;
@@ -13,7 +14,7 @@ pub(super) async fn save_issue_field(
     resolved: &gitquarry_core::app::ResolvedRepo,
     name: &str,
     form: &RepoConfForm,
-    actor: &str,
+    me: Option<&User>,
     field: IssueField,
     locale: gitquarry_i18n::Locale,
 ) -> Result<FlashOutcome, AppError> {
@@ -27,9 +28,13 @@ pub(super) async fn save_issue_field(
         IssueField::Kind => (&form.issue_kinds, "repo.set_issue_kinds", t::issue_kinds_saved(locale)),
     };
     let (config, _etag) = resolved.remote.get_repo_config().await?;
-    let in_use = issue_fields::choices_in_use(ctx, resolved, &config, field)
-        .await
-        .map_err(super::tracker_error)?;
+    let in_use = if super::shown_every_issue(ctx, resolved, me).await? {
+        issue_fields::choices_in_use(ctx, resolved, &config, field)
+            .await
+            .map_err(super::tracker_error)?
+    } else {
+        issue_fields::every_choice(&config, field)
+    };
     let (cas, choices) = match issue_fields::set_choices(ctx, resolved, field, raw, &in_use, locale).await {
         Ok(v) => v,
         Err(e) => return Ok(FlashOutcome::Invalid(e.to_string())),
@@ -39,7 +44,7 @@ pub(super) async fn save_issue_field(
             gitquarry_core::storage::audit::record(
                 ctx.backend().as_ref(),
                 &ctx.cipher,
-                actor,
+                me.map_or("", |me| me.username.as_str()),
                 audit_action,
                 name,
                 Some(choices.iter().map(|c| c.id.as_str()).collect::<Vec<_>>().join(", ")),

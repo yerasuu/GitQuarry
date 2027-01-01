@@ -64,6 +64,8 @@ mod workflow;
 use super::{AppError, Flash, repo_link, url_encode};
 use crate::auth::web::reauth;
 pub(crate) use authority::{Authority, hidden_by_deletion, require_repo_authority};
+use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::auth::access;
 use gitquarry_core::auth::entities::{Permission, User};
 use gitquarry_core::storage::remote::Manifest;
 use maud::{Html, html};
@@ -135,6 +137,18 @@ enum FlashOutcome {
     Ok(String),
     Conflict,
     Invalid(String),
+}
+
+/// Whether `me` is shown every confidential issue of the repo, and so may be told
+/// that some issue has a state, a priority or a kind. Changing the settings doesn't
+/// take it: an instance administrator, or the operator before any login exists (no
+/// `me`), may hold no role in the repo.
+async fn shown_every_issue(ctx: &AppContext, resolved: &ResolvedRepo, me: Option<&User>) -> Result<bool, AppError> {
+    let Some(me) = me else {
+        return Ok(false);
+    };
+    let viewer = access::session_viewer(ctx.backend().as_ref(), &ctx.cipher, me, &resolved.uid).await?;
+    Ok(viewer.sees_confidential())
 }
 
 /// A failure to ask the tracker which entries issues use.

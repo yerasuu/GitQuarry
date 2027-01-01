@@ -164,9 +164,15 @@ impl IssueField {
     }
 }
 
-/// Which of the repo's current entries some issue holds, for [`set_choices`].
-/// Without a tracker to ask, every current entry counts as used, for the same
-/// reason as [`super::workflow::states_in_use`].
+/// Every entry `config` has in `field`, for [`set_choices`] when what the issues hold
+/// can't be told, as [`super::workflow::every_state`].
+pub fn every_choice(config: &RepoConfig, field: IssueField) -> BTreeSet<String> {
+    field.effective(config).iter().map(|c| c.id.clone()).collect()
+}
+
+/// Which of the repo's current entries some issue holds, for [`set_choices`]; a
+/// confidential issue counts, and without a tracker to ask all of them do. Both as in
+/// [`super::workflow::states_in_use`], and so is who mustn't be answered by it.
 ///
 /// # Errors
 ///
@@ -187,7 +193,7 @@ pub async fn choices_in_use(
     }
     #[cfg(not(feature = "tracker"))]
     let _ = (ctx, resolved);
-    Ok(field.effective(config).iter().map(|c| c.id.clone()).collect())
+    Ok(every_choice(config, field))
 }
 
 /// Replaces the repo's priorities or kinds in one CAS write (full replace,

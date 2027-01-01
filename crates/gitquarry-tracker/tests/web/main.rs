@@ -21,6 +21,7 @@ mod web_confidential_milestones;
 mod web_confidential_publish;
 mod web_damaged_issues;
 mod web_issue_listing;
+mod web_leak_matrix;
 mod web_questions;
 mod web_router;
 mod web_time;

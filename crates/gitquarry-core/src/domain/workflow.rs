@@ -113,10 +113,23 @@ pub(crate) fn check_states_kept(
     Ok(())
 }
 
+/// Every state of `config`, for [`set_states`] when what the issues are in can't be
+/// told: adding, renaming and reordering stay possible, but nothing that could strand
+/// one is.
+pub fn every_state(config: &RepoConfig) -> BTreeSet<String> {
+    config
+        .effective_workflow_states()
+        .iter()
+        .map(|s| s.id.clone())
+        .collect()
+}
+
 /// Which of the repo's states some issue is in, for [`set_states`]. Without a
-/// tracker to ask, every current state counts as used: issues written while
-/// one was configured are still in the bucket, so adding, renaming and
-/// reordering stay possible but nothing that could strand one is.
+/// tracker to ask it is [`every_state`], since issues written while one was
+/// configured are still in the bucket.
+///
+/// A confidential issue counts, so a save refused for it tells that it exists: a
+/// caller answering someone who isn't shown them all uses [`every_state`] instead.
 ///
 /// # Errors
 ///
@@ -129,11 +142,7 @@ pub async fn states_in_use(ctx: &AppContext, resolved: &ResolvedRepo, config: &R
     }
     #[cfg(not(feature = "tracker"))]
     let _ = (ctx, resolved);
-    Ok(config
-        .effective_workflow_states()
-        .iter()
-        .map(|s| s.id.clone())
-        .collect())
+    Ok(every_state(config))
 }
 
 /// Replaces the repo's workflow in one CAS write (full replace, same shape

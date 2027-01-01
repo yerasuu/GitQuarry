@@ -19,6 +19,7 @@ use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Redirect, Response};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::auth::access;
+use gitquarry_core::auth::entities::User;
 use gitquarry_core::domain::issue_fields::IssueField;
 use gitquarry_core::domain::repo_lookup::NamedRepo;
 use gitquarry_core::validate;
@@ -59,9 +60,10 @@ async fn save_config(
     resolved: &ResolvedRepo,
     name: &str,
     form: &RepoConfForm,
-    actor: &str,
+    me: Option<&User>,
     locale: gitquarry_i18n::Locale,
 ) -> Result<FlashOutcome, AppError> {
+    let actor = me.map_or("", |me| me.username.as_str());
     match form.action.as_str() {
         "set_protected_branches" => {
             super::protected_branches::save_protected_branches(ctx, resolved, name, form, actor, locale).await
@@ -80,12 +82,12 @@ async fn save_config(
             super::close_issues::save_close_issues_on(ctx, resolved, name, form, actor, locale).await
         }
         "set_labels" => super::labels::save_labels(ctx, resolved, name, form, actor, locale).await,
-        "set_workflow_states" => super::workflow::save_workflow(ctx, resolved, name, form, actor, locale).await,
+        "set_workflow_states" => super::workflow::save_workflow(ctx, resolved, name, form, me, locale).await,
         "set_issue_priorities" => {
-            super::issue_fields::save_issue_field(ctx, resolved, name, form, actor, IssueField::Priority, locale).await
+            super::issue_fields::save_issue_field(ctx, resolved, name, form, me, IssueField::Priority, locale).await
         }
         "set_issue_kinds" => {
-            super::issue_fields::save_issue_field(ctx, resolved, name, form, actor, IssueField::Kind, locale).await
+            super::issue_fields::save_issue_field(ctx, resolved, name, form, me, IssueField::Kind, locale).await
         }
         "set_lfs_max_blob_size" => {
             super::lfs_limit::save_lfs_max_blob_size(ctx, resolved, name, form, actor, locale).await
@@ -202,7 +204,7 @@ pub(crate) async fn handler_repo_conf_post(
         | "set_issue_priorities"
         | "set_issue_kinds"
         | "set_lfs_max_blob_size" => {
-            let save = save_config(&ctx, &resolved, &name, &form, actor, locale);
+            let save = save_config(&ctx, &resolved, &name, &form, me.as_ref(), locale);
             ctx.while_allowed(guard, save).await??
         }
         "add_mirror" | "edit_mirror" | "sync_mirror_now" => {
