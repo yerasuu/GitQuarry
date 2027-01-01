@@ -16,6 +16,7 @@ fn sample(number: u64) -> MergeRequestMeta {
         target_branch: "main".to_string(),
         status: MrStatus::Open,
         author: "alice".to_string(),
+        author_uid: None,
         created_at: "2024-01-01T00:00:00Z".to_string(),
         updated_at: "2024-01-01T00:00:00Z".to_string(),
         merged_at: None,

@@ -17,11 +17,13 @@ use crate::webui::{
 };
 use axum::http::HeaderMap;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::auth::entities::User;
 use gitquarry_core::domain;
-use gitquarry_core::storage::merge_requests::{MrReview, MrStatus, ReviewVerdict};
+use gitquarry_core::storage::merge_requests::{MergeRequestMeta, MrReview, MrStatus, ReviewVerdict};
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::merges as t;
 #[cfg(feature = "tracker")]
+use gitquarry_wire::authorship::Whose;
 use gitquarry_wire::without_contents;
 use maud::{Html, html};
 
@@ -241,8 +243,8 @@ fn render_reviews(
     repo_name: &str,
     repo_uid: &gitquarry_core::storage::uid::Uid,
     number: u64,
-    viewer: Option<&str>,
-    mr_author: &str,
+    viewer: Option<&User>,
+    mr: &MergeRequestMeta,
     headers: &HeaderMap,
     locale: Locale,
 ) -> Html {
@@ -252,7 +254,8 @@ fn render_reviews(
         ReviewVerdict::ChangesRequested => split.discounted.changes_requested_by.contains(&review.author),
         ReviewVerdict::Commented => false,
     };
-    let is_own_mr = viewer == Some(mr_author);
+    // As `add_review` decides it, which refuses too an author that can't be told.
+    let is_own_mr = viewer.is_some_and(|viewer| mr.signature().whose(&viewer.account()) != Whose::Others);
 
     html! {
         h4 { (t::reviews_heading(locale)) }
@@ -591,11 +594,16 @@ pub(crate) fn new_merge_form(
 /// or `Developer`+ on the repo — the actual mutation handlers below
 /// re-check this themselves rather than trusting that a form was only ever
 /// shown to someone entitled to submit it.
-async fn can_manage(ctx: &AppContext, headers: &HeaderMap, repo_name: &str, author: &str) -> Result<bool, AppError> {
+async fn can_manage(
+    ctx: &AppContext,
+    headers: &HeaderMap,
+    repo_name: &str,
+    mr: &MergeRequestMeta,
+) -> Result<bool, AppError> {
     let Some(user) = login::current_user(ctx, headers).await else {
         return Ok(false);
     };
-    if user.username == author {
+    if mr.signature().is_of(&user.account()) {
         return Ok(true);
     }
     let perm = gitquarry_core::auth::access::effective_permission_for_user(
@@ -605,7 +613,7 @@ async fn can_manage(ctx: &AppContext, headers: &HeaderMap, repo_name: &str, auth
         repo_name,
     )
     .await?;
-    Ok(domain::merge_request::may_manage(author, &user.username, perm))
+    Ok(domain::merge_request::may_manage(mr, &user, perm))
 }
 
 /// `true` if the current session can merge this MR: `Developer`+ on the
@@ -650,7 +658,7 @@ pub(super) async fn render_merge_detail(
     let repo_uid = &target.uid;
     let (target_config, _etag) = target.remote.get_repo_config().await?;
     let archived = target_config.archived;
-    let can_manage = !archived && can_manage(ctx, headers, repo_name, &mr.author).await?;
+    let can_manage = !archived && can_manage(ctx, headers, repo_name, &mr).await?;
     let can_merge = !archived && can_merge(ctx, headers, repo_name).await?;
     let label_colors: std::collections::HashMap<&str, &str> = target_config
         .labels
@@ -694,7 +702,7 @@ pub(super) async fn render_merge_detail(
     let viewer = if archived {
         None
     } else {
-        login::current_user(ctx, headers).await.map(|u| u.username)
+        login::current_user(ctx, headers).await
     };
     let logged_in = viewer.is_some();
     let diff_view = effective_diff_view(headers);
@@ -735,7 +743,7 @@ pub(super) async fn render_merge_detail(
                 number: mr.number,
                 can_comment: logged_in,
                 active: active_anchor.as_ref(),
-                viewer: viewer.as_deref(),
+                viewer: viewer.as_ref(),
                 can_moderate: can_merge,
                 headers,
                 locale,
@@ -997,7 +1005,7 @@ pub(super) async fn render_merge_detail(
             t::unreadable_mr_thread_warning,
             locale,
         ))
-        (render_reviews(&reviews, unreadable_reviews, &counted, &review_htmls, d.head_sha.as_deref(), repo_name, repo_uid, mr.number, viewer.as_deref(), &mr.author, headers, locale))
+        (render_reviews(&reviews, unreadable_reviews, &counted, &review_htmls, d.head_sha.as_deref(), repo_name, repo_uid, mr.number, viewer.as_ref(), &mr, headers, locale))
 
         h4 { (t::comments_heading(locale)) }
         @if thread.is_empty() && unreadable_comments == 0 {
@@ -1012,7 +1020,7 @@ pub(super) async fn render_merge_detail(
                     }
                 }
                 div class="readme plain" { (PreEscaped(&thread_htmls[i])) }
-                @let is_comment_author = viewer.as_deref() == Some(comment.author.as_str());
+                @let is_comment_author = viewer.as_ref().is_some_and(|viewer| comment.signature().is_of(&viewer.account()));
                 (super::components::comment_edit_delete_controls(
                     "/_merges",
                     repo_name,

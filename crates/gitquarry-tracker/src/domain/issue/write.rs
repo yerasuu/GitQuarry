@@ -12,9 +12,10 @@ use anyhow::{Result, bail};
 use gitquarry_config::CONFIDENTIAL_READER_FLOOR;
 use gitquarry_i18n::Locale;
 use gitquarry_wire::Uid;
+use gitquarry_wire::authorship::{Account, Whose};
 use gitquarry_wire::tracker::Viewer;
 use s3db::Cas;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// An edit whose fields are checked, ready to be written.
 pub(super) struct Edit<'a> {
@@ -54,6 +55,7 @@ pub(super) async fn write(
     } = edit;
     let number = before.number;
     check_may_change(viewer, before, &after, locale)?;
+    after.assignee_uids = assignee_uids(state, before, &after.assignees).await?;
     after.readers = readers(state, before, &after).await?;
     let marked = before.confidential != after.confidential;
     let states = if before.milestone != after.milestone || (marked && after.milestone.is_some()) {
@@ -171,13 +173,36 @@ fn check_may_change(viewer: &Viewer, before: &IssueMeta, after: &IssueMeta, loca
     Ok(())
 }
 
+/// [`IssueMeta::assignee_uids`] once `before` is assigned to `assignees`. A name
+/// that was there already keeps what was stored of it, or nothing: who has it now
+/// may not be who was assigned.
+pub(super) async fn assignee_uids(
+    state: &TrackerState,
+    before: &IssueMeta,
+    assignees: &[String],
+) -> Result<BTreeMap<String, Uid>> {
+    let mut uids = BTreeMap::new();
+    for name in assignees {
+        let uid = if before.assignees.contains(name) {
+            before.assignee_uids.get(name).cloned()
+        } else {
+            state.core.account(name).await?.map(|account| account.uid)
+        };
+        if let Some(uid) = uid.filter(|uid| !uid.is_empty()) {
+            uids.insert(name.clone(), uid);
+        }
+    }
+    Ok(uids)
+}
+
 /// The accounts for [`IssueMeta::readers`] once `before` is `after`.
 ///
 /// A name is not proof of who it was given to: after an account is deleted
 /// anybody may take it. So whoever this very edit assigns is let in, being an
 /// account that exists now and that the actor chose, and the names that were
 /// there already are only if the account is known to be the one meant: one that
-/// was a reader, or, on an issue marked now, one created before the issue.
+/// was a reader, or, on an issue marked now, one that takes part in it by
+/// [`IssueMeta::participants`].
 async fn readers(state: &TrackerState, before: &IssueMeta, after: &IssueMeta) -> Result<Vec<Uid>> {
     if !after.confidential {
         return Ok(Vec::new());
@@ -192,17 +217,21 @@ async fn readers(state: &TrackerState, before: &IssueMeta, after: &IssueMeta) ->
             continue;
         };
         let assigned = after.assignees.contains(name);
-        let older = account.created_at.map(|created_at| created_at <= before.created_at);
+        let account = Account {
+            username: name,
+            uid: &account.uid,
+            created_at: account.created_at.as_deref(),
+        };
         let admitted = if assigned && !before.assignees.contains(name) {
             true
         } else if before.confidential {
             // An author newer than the issue got in by being assigned to it.
-            before.readers.contains(&account.uid) && (assigned || older != Some(false))
+            before.readers.contains(account.uid) && (assigned || before.signature().whose(&account) != Whose::Others)
         } else {
-            older == Some(true)
+            after.participants().any(|signature| signature.is_of(&account))
         };
         if admitted && !account.uid.is_empty() {
-            readers.push(account.uid);
+            readers.push(account.uid.clone());
         }
     }
     Ok(readers)

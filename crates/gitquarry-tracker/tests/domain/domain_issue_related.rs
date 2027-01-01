@@ -3,6 +3,7 @@
 
 use crate::common;
 
+use crate::signed::{self, opened_by};
 use common::{test_state, test_target};
 use gitquarry_i18n::Locale;
 use gitquarry_tracker::domain::DomainError;
@@ -12,10 +13,6 @@ use gitquarry_tracker::storage::issue_events::IssueEventKind;
 use gitquarry_tracker::storage::issue_links::{self, IssueLink};
 use gitquarry_tracker::storage::issues::{IssueMeta, put_issue};
 use gitquarry_wire::tracker::Viewer;
-
-async fn opened_by(state: &TrackerState, target: &TrackerTarget, author: &str) -> u64 {
-    issue::create(state, target, "title", "", author).await.unwrap().number
-}
 
 const DEV: RelatedEdit<'static> = RelatedEdit {
     actor: "dev",
@@ -31,7 +28,7 @@ async fn edit(
     number: u64,
     edit: RelatedEdit<'_>,
 ) -> anyhow::Result<RelatedIssues> {
-    issue::edit_related(state, target, &Viewer::public(), number, edit, Locale::En).await
+    issue::edit_related(state, target, &signed::viewer_of(edit.actor), number, edit, Locale::En).await
 }
 
 fn numbers(related: &RelatedIssues) -> Vec<u64> {

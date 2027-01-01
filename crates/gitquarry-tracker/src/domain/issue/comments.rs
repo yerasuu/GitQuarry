@@ -1,6 +1,7 @@
 //! Comments on an issue: add, list, edit (author-only) and delete
 //! (author-only, with a moderator override the caller resolves).
 
+use super::authors::{Requester, is_of};
 use super::validate_body;
 use crate::domain::{DomainError, check_version};
 use crate::i18n;
@@ -29,19 +30,12 @@ pub async fn add_comment(
     body: &str,
     locale: Locale,
 ) -> Result<(String, IssueComment, Option<String>)> {
-    let commenter = Commenter {
+    let commenter = Requester {
         username: author,
+        uid: None,
         is_moderator: false,
     };
     add_comment_as(state, target, viewer, number, commenter, body, locale).await
-}
-
-/// Who writes a comment, and whether a locked issue still takes it from them.
-#[derive(Debug, Clone, Copy)]
-pub struct Commenter<'a> {
-    pub username: &'a str,
-    /// `Developer` or above on the repo, as the caller resolved it.
-    pub is_moderator: bool,
 }
 
 /// Gives the comment as stored, as [`list_readable_comments`] does. Its version
@@ -58,7 +52,7 @@ pub async fn add_comment_as(
     target: &TrackerTarget,
     viewer: &Viewer,
     number: u64,
-    commenter: Commenter<'_>,
+    commenter: Requester<'_>,
     body: &str,
     locale: Locale,
 ) -> Result<(String, IssueComment, Option<String>)> {
@@ -72,6 +66,7 @@ pub async fn add_comment_as(
     }
     let comment = IssueComment {
         author: commenter.username.to_string(),
+        author_uid: commenter.uid.cloned(),
         body: body.to_string(),
         created_at: now_stamp(),
     };
@@ -131,27 +126,24 @@ pub struct CommentEdit<'a> {
     pub body: &'a str,
     /// The version the edit was made against; `None` skips the check.
     pub expected_version: Option<&'a str>,
-    /// `Developer` or above on the repo, as the caller resolved it: on a
-    /// locked issue only such an author may still edit their comment. It
-    /// never lets anyone edit someone else's.
-    pub is_moderator: bool,
 }
 
 /// `Err` if `at` doesn't exist or `actor` isn't the comment's own
-/// author — author-only, no `Developer`+ override.
+/// author — author-only, no `Developer`+ override: on a locked issue only an
+/// author who is a moderator may still edit theirs.
 ///
 /// # Errors
 ///
 /// [`DomainError::NotFound`] if the issue doesn't exist or `viewer` may not see
 /// it, told before anything about the comment; [`DomainError::Conflict`] when
 /// `edit.expected_version` is set and is not the comment's current version;
-/// [`DomainError::Forbidden`] on a locked issue unless `edit.is_moderator`.
+/// [`DomainError::Forbidden`] on a locked issue unless `actor.is_moderator`.
 pub async fn edit_comment(
     state: &TrackerState,
     target: &TrackerTarget,
     viewer: &Viewer,
     at: CommentRef<'_>,
-    actor: &str,
+    actor: Requester<'_>,
     edit: CommentEdit<'_>,
     locale: Locale,
 ) -> Result<Cas> {
@@ -168,11 +160,11 @@ pub async fn edit_comment(
             "comment {id} not found on task #{number}"
         )));
     };
-    if comment.author != actor {
+    if !is_of(state, comment.signature(), actor.username, actor.uid).await? {
         bail!(DomainError::Forbidden(i18n::not_comment_author(locale)));
     }
     // Whether a damaged one is locked can't be told.
-    if !edit.is_moderator && found.issues.first().is_none_or(|issue| issue.locked) {
+    if !actor.is_moderator && found.issues.first().is_none_or(|issue| issue.locked) {
         bail!(DomainError::Forbidden(i18n::issue_locked(locale)));
     }
     check_version(edit.expected_version, etag.as_deref(), locale)?;
@@ -189,7 +181,7 @@ pub async fn edit_comment(
     .await
 }
 
-/// Same author-only bar as [`edit_comment`] — *unless* `is_moderator` (the
+/// Same author-only bar as [`edit_comment`] — *unless* `actor.is_moderator` (the
 /// caller's own permission check, resolved in `webui` before this is ever
 /// called) — and the same answer for an issue that `viewer` may not see.
 /// Deliberately delete-only: [`edit_comment`] stays strictly
@@ -199,8 +191,7 @@ pub async fn delete_comment(
     target: &TrackerTarget,
     viewer: &Viewer,
     at: CommentRef<'_>,
-    actor: &str,
-    is_moderator: bool,
+    actor: Requester<'_>,
     locale: Locale,
 ) -> Result<()> {
     let CommentRef { issue: number, id } = at;
@@ -214,7 +205,7 @@ pub async fn delete_comment(
             "comment {id} not found on task #{number}"
         )));
     };
-    if comment.author != actor && !is_moderator {
+    if !actor.is_moderator && !is_of(state, comment.signature(), actor.username, actor.uid).await? {
         bail!(DomainError::Forbidden(i18n::not_comment_author(locale)));
     }
     issues::delete_issue_comment(state.backend.as_ref(), &state.cipher, &target.uid, number, id)

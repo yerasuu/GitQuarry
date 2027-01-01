@@ -1945,6 +1945,10 @@ async fn the_domain_refuses_merge_request_changes_on_an_archived_repo() {
         .unwrap();
     let before = stored(&fx, number).await;
     gitquarry_test_support::set_archived(ctx, repo, true).await;
+    let (author, _etag) = gitquarry_core::auth::access::get_user(ctx.backend().as_ref(), &ctx.cipher, "bob")
+        .await
+        .unwrap();
+    let author = author.unwrap();
 
     let new = mrs::NewMergeRequest {
         source_repo: &repo.uid,
@@ -1978,13 +1982,13 @@ async fn the_domain_refuses_merge_request_changes_on_an_archived_repo() {
         ),
         (
             "comment edit",
-            mrs::edit_comment(ctx, repo, number, &id, "bob", "changed", en)
+            mrs::edit_comment(ctx, repo, number, &id, &author, "changed", en)
                 .await
                 .err(),
         ),
         (
             "comment delete",
-            mrs::delete_comment(ctx, repo, number, &id, "bob", false, en)
+            mrs::delete_comment(ctx, repo, number, &id, &author, false, en)
                 .await
                 .err(),
         ),

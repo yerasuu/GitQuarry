@@ -45,17 +45,9 @@ pub(crate) async fn handler_comment_post(
     require_comment(body, locale).map_err(|e| AppError::flash_back(&headers, &back, e))?;
 
     let is_moderator = is_developer(&ctx, &me, &name).await?;
-    tracker_client::add_issue_comment(
-        tracker,
-        &resolved.uid,
-        &viewer,
-        form.number,
-        &me.username,
-        body,
-        is_moderator,
-    )
-    .await
-    .map_err(tracker_client::app_error)?;
+    tracker_client::add_issue_comment(tracker, &resolved.uid, &viewer, form.number, &me, body, is_moderator)
+        .await
+        .map_err(tracker_client::app_error)?;
 
     gitquarry_core::storage::audit::record(
         ctx.backend().as_ref(),
@@ -113,6 +105,7 @@ pub(crate) async fn handler_comment_edit_post(
 
     let req = EditIssueCommentRequest {
         actor: me.username.clone(),
+        actor_uid: Some(me.uid.clone()),
         body: body.to_string(),
         expected_version: tracker_client::expected_version(form.version),
         is_moderator: is_developer(&ctx, &me, &name).await?,
@@ -176,7 +169,7 @@ pub(crate) async fn handler_comment_delete_post(
         &viewer,
         form.number,
         &form.comment_id,
-        &me.username,
+        &me,
         is_moderator,
     )
     .await

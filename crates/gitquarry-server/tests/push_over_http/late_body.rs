@@ -673,12 +673,16 @@ async fn an_lfs_lock_is_judged_when_its_body_is_in() {
 async fn an_lfs_unlock_is_judged_when_its_body_is_in() {
     for loss in LFS_LOSSES {
         let w = world().await;
+        let (alice, _etag) = access::get_user(w.elsewhere.backend().as_ref(), &w.elsewhere.cipher, "alice")
+            .await
+            .unwrap();
         let made = create_lock(
             w.elsewhere.backend().as_ref(),
             &w.elsewhere.cipher,
             &w.proj.uid,
             "a.psd".to_string(),
             "alice".to_string(),
+            alice.unwrap().uid,
             "2026-01-01T00:00:00Z".to_string(),
         )
         .await

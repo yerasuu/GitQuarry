@@ -274,6 +274,17 @@ pub struct User {
     pub created_at: Option<String>,
 }
 
+impl User {
+    /// For telling whether something signed with a username is theirs.
+    pub fn account(&self) -> gitquarry_wire::authorship::Account<'_> {
+        gitquarry_wire::authorship::Account {
+            username: &self.username,
+            uid: &self.uid,
+            created_at: self.created_at.as_deref(),
+        }
+    }
+}
+
 impl std::fmt::Debug for User {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // Exhaustive on purpose: a new field has to be judged here for whether it may be printed.

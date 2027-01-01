@@ -108,8 +108,8 @@ msg!(required_reviewers_prose() {
     Locale::En => "Must approve before an MR can merge, on top of whatever a CODEOWNERS file at the repo root additionally requires for the files it touches.",
 });
 msg!(required_reviewers_without_grant(names: &str) {
-    Locale::Es => "Ya no tienen acceso concedido en este repo, o solo como guests: {names}. Su aprobación se sigue exigiendo y no cuenta mientras no tengan un rol superior; quítalos de la lista para dejar de pedirla.",
-    Locale::En => "No longer have access granted on this repo, or only as guests: {names}. Their approval is still required and doesn't count while they have no higher role; remove them from the list to stop asking for it.",
+    Locale::Es => "Ya no tienen acceso concedido en este repo, o solo como guests: {names}. Su aprobación se sigue exigiendo y no cuenta mientras no tengan un rol superior. Tampoco cuenta la de una cuenta nueva con el nombre de la que pediste. Quítalos de la lista para dejar de pedirla; volver a añadir un nombre se la pide a quien lo tiene ahora.",
+    Locale::En => "No longer have access granted on this repo, or only as guests: {names}. Their approval is still required and doesn't count while they have no higher role. Nor does that of a new account with the name of the one you asked for. Remove them from the list to stop asking for it; adding a name again asks whoever has it now.",
 });
 msg!(required_reviewers_placeholder() { Locale::Es => "alice, bob", Locale::En => "alice, bob" });
 

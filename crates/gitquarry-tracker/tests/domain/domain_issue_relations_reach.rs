@@ -4,23 +4,33 @@
 
 use crate::common;
 
+use crate::signed::{opened_by, viewer_of};
 use common::{test_state, test_target};
 use gitquarry_i18n::Locale;
 use gitquarry_tracker::domain::DomainError;
-use gitquarry_tracker::domain::issue::{self, FlagChange, IssueFlag, RelationsEdit, events};
+use gitquarry_tracker::domain::issue::{self, FlagChange, IssueFlag, RelatedEdit, RelationsEdit, events};
 use gitquarry_tracker::state::{TrackerState, TrackerTarget};
 use gitquarry_tracker::storage::issue_events::IssueEventKind;
 use gitquarry_tracker::storage::issues::IssueMeta;
+use gitquarry_wire::Uid;
 use gitquarry_wire::tracker::Viewer;
 use s3db::Cas;
-
-async fn opened_by(state: &TrackerState, target: &TrackerTarget, author: &str) -> u64 {
-    issue::create(state, target, "title", "", author).await.unwrap().number
-}
 
 async fn link(
     state: &TrackerState,
     target: &TrackerTarget,
+    number: u64,
+    actor: &str,
+    is_moderator: bool,
+    blocks: &[u64],
+) -> anyhow::Result<Cas> {
+    link_as(state, target, &viewer_of(actor), number, actor, is_moderator, blocks).await
+}
+
+async fn link_as(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    viewer: &Viewer,
     number: u64,
     actor: &str,
     is_moderator: bool,
@@ -34,7 +44,7 @@ async fn link(
         blocked_by: &[],
         estimate: None,
     };
-    issue::edit_relations(state, target, &Viewer::public(), number, edit, Locale::En).await
+    issue::edit_relations(state, target, viewer, number, edit, Locale::En).await
 }
 
 async fn stored(state: &TrackerState, target: &TrackerTarget, number: u64) -> IssueMeta {
@@ -177,4 +187,30 @@ async fn below_developer_a_link_onto_someone_elses_issue_is_kept_but_not_removed
     assert_forbidden(link(&state, &target, mine, "reporter", false, &[]).await);
     assert_eq!(stored(&state, &target, mine).await.blocks, [theirs]);
     assert_eq!(stored(&state, &target, theirs).await.blocked_by, [mine]);
+}
+
+/// Editing one's own issue doesn't reach those that somebody else of the same
+/// name had filed.
+#[tokio::test]
+async fn below_developer_an_issue_of_an_earlier_account_of_the_name_is_not_linked() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    let mine = opened_by(&state, &target, "reporter").await;
+    let theirs = opened_by(&state, &target, "reporter").await;
+
+    for viewer in [Viewer::account(Uid::new(), false), Viewer::public()] {
+        assert_forbidden(link_as(&state, &target, &viewer, mine, "reporter", false, &[theirs]).await);
+        let related = RelatedEdit {
+            actor: "reporter",
+            is_moderator: false,
+            add: &[theirs],
+            remove: &[],
+            dry_run: false,
+        };
+        let refused = issue::edit_related(&state, &target, &viewer, mine, related, Locale::En).await;
+        let err = refused.expect_err("it was related");
+        assert!(matches!(err.downcast_ref(), Some(DomainError::Forbidden(_))), "{err:#}");
+    }
+    assert!(stored(&state, &target, theirs).await.blocked_by.is_empty());
 }

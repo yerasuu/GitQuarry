@@ -44,7 +44,7 @@ pub(in crate::domain) use owners::owner_called;
 pub use owners::{
     can_move_out_of, fork_owner, namespace_owner, new_repo_owner, resolve_owner_ref, token_repo_owner, transfer_target,
 };
-pub(crate) use protection::{can_approve, holds_grant};
+pub(crate) use protection::{can_approve, holds_grant, replaced_reviewers};
 pub use protection::{
     parse_csv_field, required_reviewers_without_grant, set_protected_branches, set_protected_tags,
     set_require_signed_commits, set_required_reviewers,

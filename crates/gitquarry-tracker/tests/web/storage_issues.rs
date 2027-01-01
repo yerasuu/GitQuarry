@@ -20,6 +20,8 @@ fn sample(number: u64) -> IssueMeta {
         state: String::new(),
         status: IssueStatus::Open,
         author: "alice".to_string(),
+        author_uid: None,
+        assignee_uids: Default::default(),
         assignees: Vec::new(),
         labels: Vec::new(),
         milestone: None,
@@ -132,6 +134,7 @@ async fn list_issues_skips_the_comment_threads_nested_under_each_issue() {
         .unwrap();
     let comment = IssueComment {
         author: "bob".to_string(),
+        author_uid: None,
         body: "a comment, not an issue".to_string(),
         created_at: "2024-01-01T00:00:00Z".to_string(),
     };
@@ -167,6 +170,7 @@ async fn comments_roundtrip_in_chronological_order() {
     for (author, body) in [("alice", "first"), ("bob", "second"), ("alice", "third")] {
         let comment = IssueComment {
             author: author.to_string(),
+            author_uid: None,
             body: body.to_string(),
             created_at: "2024-01-01T00:00:00Z".to_string(),
         };
@@ -192,6 +196,7 @@ async fn comments_are_scoped_per_issue_number() {
 
     let comment = IssueComment {
         author: "alice".to_string(),
+        author_uid: None,
         body: "on issue 1".to_string(),
         created_at: "2024-01-01T00:00:00Z".to_string(),
     };

@@ -1252,3 +1252,37 @@ async fn a_token_asks_the_tracker_only_for_what_is_public() {
         }
     }
 }
+
+/// With a dry run as with a write, and for a developer, who may delete it.
+#[tokio::test]
+async fn a_comment_is_not_of_whoever_takes_the_name_of_its_author() {
+    let fx = fixture(true).await;
+    let alice = fx.token("alice", &[ApiScope::TrackerWrite]).await;
+    let number = fx.file(&alice, "one", "").await;
+    let dave = fx.token("dave", &[ApiScope::TrackerWrite]).await;
+    let comments = format!("/issues/{number}/comments");
+    let said = fx.post(&comments, &dave, json!({ "body": "first" })).await;
+    assert_eq!(said.status, StatusCode::CREATED, "{}", said.body);
+    let path = format!("{comments}/{}", json(&said)["id"].as_str().unwrap());
+    let edit = async |bearer: &str, query: &str| {
+        fx.patch(&format!("{path}{query}"), bearer, json!({ "body": "mine" }), None)
+            .await
+            .status
+    };
+    for query in ["?dry_run=true", ""] {
+        assert_eq!(edit(&dave, query).await, StatusCode::OK, "{query}");
+    }
+
+    gitquarry_core::auth::domain::user::delete(&fx.ctx, "dave")
+        .await
+        .unwrap();
+    account(&fx.ctx, "dave", None).await;
+    let developer = Some(Permission::Developer);
+    let _ = gitquarry_core::domain::repo::set_permission(&fx.ctx, &fx.repo, "dave", developer, Locale::En)
+        .await
+        .unwrap();
+    let second = fx.token("dave", &[ApiScope::TrackerWrite]).await;
+    for query in ["?dry_run=true", ""] {
+        assert_eq!(edit(&second, query).await, StatusCode::FORBIDDEN, "{query}");
+    }
+}

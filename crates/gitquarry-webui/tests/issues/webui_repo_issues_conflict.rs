@@ -5,6 +5,7 @@
 //! `webui::router` against a real tracker.
 
 use axum::http::StatusCode;
+use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::user;
 use gitquarry_core::auth::entities::Permission;
 use gitquarry_i18n::Locale;
@@ -184,8 +185,10 @@ async fn a_comment_save_after_another_edit_of_it_goes_back_with_a_notice() {
     let edit = issue::CommentEdit {
         body: "from another tab",
         expected_version: None,
-        is_moderator: false,
     };
+    let (alice, _etag) = access::get_user(f.ctx.backend().as_ref(), &f.ctx.cipher, "alice")
+        .await
+        .unwrap();
     let _ = issue::edit_comment(
         &f.tracker,
         &f.target,
@@ -194,7 +197,11 @@ async fn a_comment_save_after_another_edit_of_it_goes_back_with_a_notice() {
             issue: created.number,
             id: &comment_id,
         },
-        "alice",
+        issue::Requester {
+            username: "alice",
+            uid: Some(&alice.unwrap().uid),
+            is_moderator: false,
+        },
         edit,
         Locale::En,
     )

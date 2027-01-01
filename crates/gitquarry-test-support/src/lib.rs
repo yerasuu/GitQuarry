@@ -234,16 +234,40 @@ pub async fn set_archived(ctx: &AppContext, resolved: &ResolvedRepo, archived: b
 /// Creates the account in `ctx`'s bucket as with federation off: the fake one of
 /// most tests can't revoke tokens, and a creation refuses to go on without that.
 async fn create_account(ctx: &AppContext, new_user: NewUser<'_>) -> anyhow::Result<Option<Cas>> {
-    if ctx.federation.is_none() {
-        return user::create(ctx, new_user, &mut Vec::new()).await;
-    }
-    let root = tempfile::tempdir()?;
-    let without_federation = AppContext {
-        backend: Arc::clone(&ctx.backend),
-        cipher: Arc::clone(&ctx.cipher),
-        ..self::ctx(root.path())
+    let username = new_user.username;
+    let created = if ctx.federation.is_none() {
+        user::create(ctx, new_user, &mut Vec::new()).await?
+    } else {
+        let root = tempfile::tempdir()?;
+        let without_federation = AppContext {
+            backend: Arc::clone(&ctx.backend),
+            cipher: Arc::clone(&ctx.cipher),
+            ..self::ctx(root.path())
+        };
+        user::create(&without_federation, new_user, &mut Vec::new()).await?
     };
-    user::create(&without_federation, new_user, &mut Vec::new()).await
+    if created == Some(Cas::Ok) {
+        created_on(ctx, username, Some(LONG_AGO)).await;
+    }
+    Ok(created)
+}
+
+/// When the accounts of the tests were created: a record that only has a name is
+/// theirs if it is newer, and one of the same second as the account is nobody's.
+const LONG_AGO: &str = "2020-01-01T00:00:00Z";
+
+/// Leaves `username` as if created at `date`, or, with `None`, by a release that
+/// didn't record it.
+pub async fn created_on(ctx: &AppContext, username: &str, date: Option<&str>) {
+    use gitquarry_core::auth::access;
+    let backend = ctx.backend();
+    let (stored, etag) = access::get_user(backend.as_ref(), &ctx.cipher, username)
+        .await
+        .expect("reading the test account");
+    let mut account = stored.expect("the test account exists");
+    account.created_at = date.map(str::to_string);
+    let put = access::put_user(backend.as_ref(), &ctx.cipher, &account, etag.as_deref()).await;
+    assert_eq!(put.expect("storing the test account"), Cas::Ok);
 }
 
 /// Writes a mirror's record as given, past the validation that only lets the URL

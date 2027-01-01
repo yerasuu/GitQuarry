@@ -173,6 +173,10 @@ pub(super) async fn handler_issue_create(
         Ok(actor) => actor,
         Err(resp) => return *resp,
     };
+    let actor_uid = match actor_uid_from(req.actor_uid) {
+        Ok(uid) => uid,
+        Err(resp) => return *resp,
+    };
     let states = match issue::workflow_states(&state, &target).await {
         Ok(states) => states,
         Err(e) => return error_response(e),
@@ -181,6 +185,7 @@ pub(super) async fn handler_issue_create(
         title: &req.title,
         body: &req.body,
         author: actor,
+        author_uid: actor_uid.as_ref(),
         fields: issue::IssueFields {
             priority: req.priority.as_deref(),
             kind: req.kind.as_deref(),

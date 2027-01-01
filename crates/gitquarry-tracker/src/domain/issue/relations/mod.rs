@@ -1,6 +1,7 @@
 //! An issue's parent, dependencies and estimate: editing them here, reading
 //! them for an issue page in [`view`].
 
+use super::authors;
 use super::seen::Seen;
 use crate::domain::DomainError;
 use crate::i18n;
@@ -239,8 +240,8 @@ impl Mirror {
 
 /// Whether a caller below `Developer` may have `other`'s mirror list
 /// rewritten by an edit of theirs.
-fn may_mirror_onto(other: &IssueMeta, actor: &str) -> bool {
-    other.author == actor && !other.locked
+async fn may_mirror_onto(state: &TrackerState, other: &IssueMeta, actor: &str, viewer: &Viewer) -> Result<bool> {
+    Ok(!other.locked && authors::is_of(state, other.signature(), actor, viewer.uid()).await?)
 }
 
 /// One link that an edit leaves or takes away.
@@ -264,7 +265,7 @@ async fn check_mirror_reach(
     state: &TrackerState,
     target: &TrackerTarget,
     issue: &IssueMeta,
-    actor: &str,
+    (actor, viewer): (&str, &Viewer),
     pairs: &[Pair],
     by_number: &HashMap<u64, IssueMeta>,
     locale: Locale,
@@ -286,7 +287,7 @@ async fn check_mirror_reach(
         };
         let rewrites = pair.is_mirrored(issue) && pair.mirror.list(other).contains(&issue.number) != pair.linked;
         let changes = pair.one_sided && pair.was_linked != pair.linked;
-        if (rewrites || changes) && !may_mirror_onto(other, actor) {
+        if (rewrites || changes) && !may_mirror_onto(state, other, actor, viewer).await? {
             bail!(DomainError::Forbidden(i18n::relation_other_issue_forbidden(
                 locale, pair.other
             )));
@@ -352,7 +353,7 @@ async fn sync_mirror(
     target: &TrackerTarget,
     issue: &IssueMeta,
     pair: &Pair,
-    restricted_to: Option<&str>,
+    restricted_to: Option<(&str, &Viewer)>,
     locale: Locale,
 ) -> Result<Option<Vec<IssueEventKind>>> {
     let (backend, number) = (state.backend.as_ref(), issue.number);
@@ -364,7 +365,9 @@ async fn sync_mirror(
         if pair.mirror.list(&other).contains(&number) == pair.linked {
             return Ok(None);
         }
-        if restricted_to.is_some_and(|actor| !may_mirror_onto(&other, actor)) {
+        if let Some((actor, viewer)) = restricted_to
+            && !may_mirror_onto(state, &other, actor, viewer).await?
+        {
             bail!(DomainError::Forbidden(i18n::relation_other_issue_forbidden(
                 locale, pair.other
             )));
@@ -652,9 +655,9 @@ pub async fn edit_relations(
     };
     let mut mirror_pairs = pairs(Mirror::BlockedBy, &issue.blocks, edit.blocks);
     mirror_pairs.extend(pairs(Mirror::Blocks, &issue.blocked_by, edit.blocked_by));
-    let restricted_to = (!edit.is_moderator).then_some(edit.actor);
-    if let Some(actor) = restricted_to {
-        check_mirror_reach(state, target, &issue, actor, &mirror_pairs, by_number, locale).await?;
+    let restricted_to = (!edit.is_moderator).then_some((edit.actor, viewer));
+    if let Some(restricted) = restricted_to {
+        check_mirror_reach(state, target, &issue, restricted, &mirror_pairs, by_number, locale).await?;
     }
 
     let stores = |mirror: Mirror, other: u64| match (issue.confidential, secret.contains(&other)) {

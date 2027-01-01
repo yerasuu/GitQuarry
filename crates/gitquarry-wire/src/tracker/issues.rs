@@ -68,6 +68,10 @@ pub struct IssueSummary {
     pub state: String,
     #[serde(default)]
     pub author: String,
+    /// The account behind `author`; `None` on an issue filed before it was stored.
+    /// For [`Self::signature`], never for an answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_uid: Option<Uid>,
     #[serde(default)]
     pub assignees: Vec<String>,
     #[serde(default)]
@@ -311,6 +315,9 @@ pub struct IssueCommentDto {
     pub id: String,
     #[serde(default)]
     pub author: String,
+    /// As [`IssueSummary::author_uid`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_uid: Option<Uid>,
     #[serde(default)]
     pub body: String,
     #[serde(default)]
@@ -321,6 +328,26 @@ pub struct IssueCommentDto {
     pub version: Option<String>,
 }
 
+impl IssueSummary {
+    pub fn signature(&self) -> Signature<'_> {
+        Signature {
+            username: &self.author,
+            uid: self.author_uid.as_ref(),
+            at: &self.created_at,
+        }
+    }
+}
+
+impl IssueCommentDto {
+    pub fn signature(&self) -> Signature<'_> {
+        Signature {
+            username: &self.author,
+            uid: self.author_uid.as_ref(),
+            at: &self.created_at,
+        }
+    }
+}
+
 /// Everything an issue is filed with, in one write: all of it is accepted or
 /// nothing is filed.
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
@@ -328,6 +355,10 @@ pub struct CreateIssueRequest {
     pub title: String,
     pub body: String,
     pub actor: String,
+    /// The account of `actor`, stored as the author's. Not taken from the viewer:
+    /// that of a token without the permission for confidential issues names nobody.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor_uid: Option<Uid>,
     #[serde(default)]
     pub priority: Option<String>,
     #[serde(default)]
@@ -566,6 +597,9 @@ pub struct ReopenIssueRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AddIssueCommentRequest {
     pub actor: String,
+    /// As [`CreateIssueRequest::actor_uid`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor_uid: Option<Uid>,
     pub body: String,
     /// Whether `actor` is `Developer` or above on the repo, which a locked
     /// issue requires; resolved by the caller, as
@@ -578,6 +612,9 @@ pub struct AddIssueCommentRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EditIssueCommentRequest {
     pub actor: String,
+    /// The account of `actor`; without it they are nobody's author.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor_uid: Option<Uid>,
     pub body: String,
     /// As [`EditIssueRequest::expected_version`], against
     /// [`IssueCommentDto::version`].
@@ -592,6 +629,9 @@ pub struct EditIssueCommentRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeleteIssueCommentRequest {
     pub actor: String,
+    /// As [`EditIssueCommentRequest::actor_uid`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor_uid: Option<Uid>,
     /// Same "caller already resolved this" posture every field here has —
     /// `webui`'s own `require_manage_permission` check, not re-derived.
     pub is_moderator: bool,
@@ -630,3 +670,5 @@ pub struct IssueFlagRequest {
 use serde::{Deserialize, Serialize};
 
 use super::workflow::IssueChoice;
+use crate::Uid;
+use crate::authorship::Signature;

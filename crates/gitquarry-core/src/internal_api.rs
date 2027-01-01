@@ -33,7 +33,7 @@ use crate::repo_quota::{self, TooManyRepos};
 use crate::storage;
 use crate::storage::Backend;
 use crate::storage::entities::{OwnerRef, Visibility};
-use crate::storage::merge_requests;
+use crate::storage::merge_requests::{self, MergeRequestMeta, MrComment};
 use crate::storage::remote::{AccessLost, WriteGuard};
 use crate::storage::thread::TailLimit;
 use crate::storage::uid::Uid;
@@ -457,7 +457,12 @@ pub async fn handler_mr_list(
         Err(resp) => return *resp,
     };
     match merge_requests::list_newest_merge_requests(ctx.backend().as_ref(), &ctx.cipher, &target.uid, before).await {
-        Ok(mrs) => mrs.into_response(),
+        Ok(mut mrs) => {
+            for mr in &mut mrs.items {
+                mr.author_uid = None;
+            }
+            mrs.into_response()
+        }
         Err(e) => internal_failure("listing merge requests", &e),
     }
 }
@@ -505,11 +510,18 @@ pub async fn handler_mr_detail(
     json_response(
         StatusCode::OK,
         &MrDetail {
-            mr,
-            unreadable: comments.unreadable + reviews.unreadable,
-            comments: comments.items,
-            comments_omitted: comments.omitted,
             // The peer this ends up at has no use for our account ids.
+            mr: MergeRequestMeta { author_uid: None, ..mr },
+            unreadable: comments.unreadable + reviews.unreadable,
+            comments: comments
+                .items
+                .into_iter()
+                .map(|comment| MrComment {
+                    author_uid: None,
+                    ..comment
+                })
+                .collect(),
+            comments_omitted: comments.omitted,
             reviews: reviews
                 .items
                 .into_iter()
@@ -591,7 +603,7 @@ pub async fn handler_mr_create(State(ctx): State<Arc<AppContext>>, body: Bytes) 
     match merge_request::create(&ctx, &target, new, Locale::DEFAULT).await {
         Ok(mr) => {
             audit_federated(&ctx, &req.author, "merge_request.create", &req.repo, mr.number).await;
-            json_response(StatusCode::OK, &mr)
+            json_response(StatusCode::OK, &MergeRequestMeta { author_uid: None, ..mr })
         }
         Err(e) => merge_request_error("create", &e),
     }

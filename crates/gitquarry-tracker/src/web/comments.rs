@@ -48,11 +48,16 @@ pub(super) async fn handler_issue_comment_add(
         Ok(actor) => actor,
         Err(resp) => return *resp,
     };
-    let commenter = issue::Commenter {
+    let actor_uid = match actor_uid_from(req.actor_uid) {
+        Ok(uid) => uid,
+        Err(resp) => return *resp,
+    };
+    let actor = issue::Requester {
         username: actor,
+        uid: actor_uid.as_ref(),
         is_moderator: req.is_moderator,
     };
-    match issue::add_comment_as(&state, &target, &viewer, number, commenter, &req.body, API_LOCALE).await {
+    match issue::add_comment_as(&state, &target, &viewer, number, actor, &req.body, API_LOCALE).await {
         Ok((id, comment, version)) => Json(comment_dto(id, comment, version)).into_response(),
         Err(e) => error_response(e),
     }
@@ -76,6 +81,15 @@ pub(super) async fn handler_issue_comment_edit(
         Ok(actor) => actor,
         Err(resp) => return *resp,
     };
+    let actor_uid = match actor_uid_from(req.actor_uid) {
+        Ok(uid) => uid,
+        Err(resp) => return *resp,
+    };
+    let actor = issue::Requester {
+        username: actor,
+        uid: actor_uid.as_ref(),
+        is_moderator: req.is_moderator,
+    };
     let expected_version = match validate::validate_version(req.expected_version.as_deref()) {
         Ok(version) => version,
         Err(e) => return json_error(StatusCode::BAD_REQUEST, e.to_string()),
@@ -83,7 +97,6 @@ pub(super) async fn handler_issue_comment_edit(
     let edit = issue::CommentEdit {
         body: &req.body,
         expected_version,
-        is_moderator: req.is_moderator,
     };
     let comment = issue::CommentRef {
         issue: number,
@@ -113,11 +126,20 @@ pub(super) async fn handler_issue_comment_delete(
         Ok(actor) => actor,
         Err(resp) => return *resp,
     };
+    let actor_uid = match actor_uid_from(req.actor_uid) {
+        Ok(uid) => uid,
+        Err(resp) => return *resp,
+    };
+    let actor = issue::Requester {
+        username: actor,
+        uid: actor_uid.as_ref(),
+        is_moderator: req.is_moderator,
+    };
     let comment = issue::CommentRef {
         issue: number,
         id: &comment_id,
     };
-    match issue::delete_comment(&state, &target, &viewer, comment, actor, req.is_moderator, API_LOCALE).await {
+    match issue::delete_comment(&state, &target, &viewer, comment, actor, API_LOCALE).await {
         Ok(()) => StatusCode::OK.into_response(),
         Err(e) => error_response(e),
     }

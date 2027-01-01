@@ -15,6 +15,7 @@
 //! this and plain git-smart-HTTP.
 
 use crate::app::{Locks, ResolvedRepo};
+use crate::auth::entities::User;
 use crate::crypto::Cipher;
 use crate::owner_quota::{OverQuota, Usage};
 use crate::storage::Backend;
@@ -617,7 +618,7 @@ pub(super) async fn create_lock_response(
     backend: &Arc<dyn Backend>,
     cipher: &Arc<Cipher>,
     uid: &Uid,
-    owner: &str,
+    owner: &User,
     body: Bytes,
 ) -> Result<Response> {
     let req: CreateLockRequest = match serde_json::from_slice(&body) {
@@ -643,7 +644,8 @@ pub(super) async fn create_lock_response(
             cipher.as_ref(),
             uid,
             req.path,
-            owner.to_string(),
+            owner.username.clone(),
+            owner.uid.clone(),
             crate::storage::audit::format_unix_secs(unix_secs()),
         )
         .await?
@@ -679,10 +681,12 @@ pub(super) async fn verify_locks_response(
     backend: &Arc<dyn Backend>,
     cipher: &Arc<Cipher>,
     uid: &Uid,
-    actor: Option<&str>,
+    actor: Option<&User>,
 ) -> Result<Response> {
     let locks = lfs_locks::list_locks(backend, cipher, uid).await?;
-    let (ours, theirs): (Vec<&LfsLock>, Vec<&LfsLock>) = locks.iter().partition(|l| actor == Some(l.owner.as_str()));
+    let (ours, theirs): (Vec<&LfsLock>, Vec<&LfsLock>) = locks
+        .iter()
+        .partition(|l| actor.is_some_and(|actor| l.signature().is_of(&actor.account())));
     let body = serde_json::to_vec(&VerifyLocksResponse {
         ours: ours.into_iter().map(LockJson::from).collect(),
         theirs: theirs.into_iter().map(LockJson::from).collect(),
@@ -701,7 +705,7 @@ pub(super) async fn unlock_response(
     cipher: &Arc<Cipher>,
     uid: &Uid,
     id: &str,
-    requester: &str,
+    requester: &User,
     body: Bytes,
 ) -> Result<Response> {
     let Ok(id) = id.parse::<u64>() else {
@@ -723,7 +727,7 @@ pub(super) async fn unlock_response(
     let Some(lock) = lfs_locks::get_lock(backend.as_ref(), cipher.as_ref(), uid, id).await?.0 else {
         return Ok(error_response(StatusCode::NOT_FOUND, "lock doesn't exist"));
     };
-    if lock.owner != requester && !req.force {
+    if !req.force && !lock.signature().is_of(&requester.account()) {
         return Ok(error_response(StatusCode::FORBIDDEN, "locked by another user"));
     }
     lfs_locks::delete_lock(backend.as_ref(), cipher.as_ref(), uid, &lock).await?;

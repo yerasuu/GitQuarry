@@ -314,7 +314,7 @@ pub(super) async fn manageable(
     number: u64,
 ) -> Result<MergeRequestMeta, ApiError> {
     let mr = existing(ctx, gate, number).await?;
-    if mrs::may_manage(&mr.author, &principal.user().username, Some(gate.permission)) {
+    if mrs::may_manage(&mr, principal.user(), Some(gate.permission)) {
         Ok(mr)
     } else {
         Err(ApiError::new(

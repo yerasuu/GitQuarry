@@ -155,6 +155,7 @@ async fn seed_counted(
         pack_bytes,
         lfs_bytes: 0,
         required_reviewers: Default::default(),
+        required_reviewer_uids: Default::default(),
         close_issues_on: Default::default(),
         is_template: false,
         protected_branches: Default::default(),

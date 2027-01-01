@@ -5,6 +5,7 @@ use crate::webui::PreEscaped;
 use crate::webui::repo::components::unreadable_notice;
 use crate::webui::repo::composer;
 use crate::webui::{icons, repo_link};
+use gitquarry_core::auth::entities::User;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::issues as t;
 use gitquarry_wire::tracker::{IssueCommentDto, IssueEventDto, IssueSummary};
@@ -20,7 +21,7 @@ pub(super) struct Activity<'a> {
     pub partial: bool,
     pub unreadable: usize,
     pub comments_only: bool,
-    pub viewer: Option<&'a str>,
+    pub viewer: Option<&'a User>,
     pub can_comment: bool,
     pub can_moderate_comments: bool,
     pub repo_name: &'a str,
@@ -91,7 +92,9 @@ impl Activity<'_> {
 
     fn comment(&self, i: usize, comment: &IssueCommentDto) -> Html {
         let locale = self.locale;
-        let is_author = self.viewer == Some(comment.author.as_str());
+        let is_author = self
+            .viewer
+            .is_some_and(|viewer| comment.signature().is_of(&viewer.account()));
         html! {
             article class="comment" id=(format!("comment-{}", comment.id)) data-keep=(format!("comment-{}", comment.id)) {
                 p class="comment-meta" { strong { (comment.author) } " " (when::time(&comment.created_at, locale)) }

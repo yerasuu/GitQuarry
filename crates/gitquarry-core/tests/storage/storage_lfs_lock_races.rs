@@ -89,9 +89,17 @@ impl Backend for ContentEtags {
 }
 
 async fn lock(bucket: &dyn Backend, cipher: &Cipher, uid: &Uid, owner: &str) -> CreatedLock {
-    lfs_locks::create_lock(bucket, cipher, uid, PATH.into(), owner.into(), String::new())
-        .await
-        .unwrap()
+    lfs_locks::create_lock(
+        bucket,
+        cipher,
+        uid,
+        PATH.into(),
+        owner.into(),
+        Uid::from(owner.to_string()),
+        String::new(),
+    )
+    .await
+    .unwrap()
 }
 
 async fn granted(bucket: &dyn Backend, cipher: &Cipher, uid: &Uid, owner: &str) -> LfsLock {
@@ -163,7 +171,16 @@ async fn an_unlock_whose_record_the_bucket_keeps_is_an_error() {
 }
 
 async fn lock_path(bucket: &dyn Backend, cipher: &Cipher, uid: &Uid, path: &str) -> LfsLock {
-    let made = lfs_locks::create_lock(bucket, cipher, uid, path.into(), "alice".into(), String::new()).await;
+    let made = lfs_locks::create_lock(
+        bucket,
+        cipher,
+        uid,
+        path.into(),
+        "alice".into(),
+        Uid::new(),
+        String::new(),
+    )
+    .await;
     match made.unwrap() {
         CreatedLock::Created(lock) => lock,
         CreatedLock::Held(held) => panic!("{path} is held by lock {}", held.id),

@@ -13,6 +13,7 @@ mod webui_repo_board_ux;
 mod webui_repo_board_workflow;
 mod webui_repo_milestone_detail;
 mod webui_repo_milestones;
+mod webui_rights_by_account;
 mod webui_task_dialog;
 mod webui_tracker_a11y;
 mod webui_tracker_amplification;
