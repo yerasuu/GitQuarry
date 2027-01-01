@@ -766,6 +766,7 @@ async fn visible_repos_lists_the_public_ones_and_those_of_the_token_its_owner_ma
         let config = storage::entities::RepoConfig {
             uid: resolved.uid.clone(),
             full_name: name.to_string(),
+            owner: gitquarry_core::domain::repo::namespace_owner(&ctx, name).await.unwrap(),
             visibility,
             deleted_at: (name == "alice/deleted").then_some(1_700_000_000),
             ..Default::default()
