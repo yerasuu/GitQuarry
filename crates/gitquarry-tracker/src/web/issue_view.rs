@@ -54,6 +54,7 @@ fn cut(listing: &Listing, viewer: &Viewer, states: &[WorkflowState], request: &I
             status: gitquarry_wire::tracker::IssueStatus::Open,
             kind: issue.kind.clone(),
             child: None,
+            confidential: issue.confidential,
         })
         .collect();
 

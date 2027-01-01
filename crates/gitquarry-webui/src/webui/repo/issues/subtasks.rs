@@ -2,7 +2,7 @@
 //! and the two forms that hang one more under it.
 
 use super::fields::{FieldChoices, IssueField};
-use super::status_label;
+use super::{confidential_badge, status_label};
 use crate::webui::flash::kept;
 use crate::webui::{PreEscaped, repo_link, url_encode};
 use gitquarry_i18n::Locale;
@@ -91,6 +91,7 @@ impl Subtasks<'_> {
             li class="subtask" {
                 @if let Some(kind) = &child.kind { (self.choices.badge(IssueField::Kind, kind, locale)) " " }
                 a href=(repo_link(self.repo_name, "issue", "").number(child.number).to_string()) { "#" (child.number) " " (child.title) }
+                (confidential_badge(child.confidential, locale))
                 " (" (status_label(child.status, locale)) ")"
                 @if let Some(around) = around {
                     @if around.total > 0 {

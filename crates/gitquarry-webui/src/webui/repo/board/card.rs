@@ -151,7 +151,7 @@ impl BoardPage<'_> {
             key: Some(("●", t::card_kind_issue(locale), format!("#{number}"))),
             labels: &issue.labels,
             badges: html! {
-                (confidential_badge(issue, locale))
+                (confidential_badge(issue.confidential, locale))
                 (self.data.pending.badge(number, locale))
                 @if let Some(kind) = &issue.kind {
                     (FieldChoices::new(self.config).badge(IssueField::Kind, kind, locale))

@@ -30,6 +30,7 @@ pub struct IssueRef {
     pub title: String,
     pub status: IssueStatus,
     pub kind: Option<String>,
+    pub confidential: bool,
     /// Only in [`IssueRelations::children`] and on the issues of a merge
     /// request.
     pub child: Option<ChildDetail>,
@@ -100,6 +101,7 @@ pub(in crate::domain::issue) fn issue_ref(
         title: issue.title.clone(),
         status: issue.status(states),
         kind: issue.kind.clone(),
+        confidential: issue.confidential,
         child: None,
     })
 }

@@ -237,6 +237,10 @@ pub struct IssueRefDto {
     /// Only in [`IssueRelationsDto::children`]; an older tracker never sends it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub child: Option<IssueChildDto>,
+    /// As [`IssueSummary::confidential`]. An older tracker never sends it,
+    /// which reads as not confidential.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub confidential: bool,
 }
 
 /// What the subtask list of an issue page shows of a child besides its link.

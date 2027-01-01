@@ -19,6 +19,7 @@ fn render_ancestors(issue: &IssueSummary, relations: &IssueRelationsDto, repo_na
                     @for ancestor in &relations.ancestors {
                         li class="breadcrumb-item" {
                             a href=(repo_link(repo_name, "issue", "").number(ancestor.number).to_string()) { "#" (ancestor.number) " " (ancestor.title) }
+                            (confidential_badge(ancestor.confidential, locale))
                         }
                         li class="breadcrumb-sep" aria-hidden="true" { "/" }
                     }
@@ -54,12 +55,12 @@ impl Head<'_> {
                         label class="sr-only" for="issue-edit-title" { (t::title_label(locale)) }
                         input id="issue-edit-title" class="issue-title-input" name="title" form=(EDIT_FORM)
                             value=(kept("edit_title").unwrap_or_else(|| issue.title.clone())) data-shortcut="edit";
-                        (confidential_badge(issue, locale))
+                        (confidential_badge(issue.confidential, locale))
                     } @else {
                         h2 class="tracker-title" {
                             @if let Some(kind) = &issue.kind { (self.choices.badge(IssueField::Kind, kind, locale)) " " }
                             span class="muted" { "#" (issue.number) } " " (issue.title)
-                            (confidential_badge(issue, locale))
+                            (confidential_badge(issue.confidential, locale))
                             @if issue.locked { " " span class="badge warn" id="issue-locked-badge" { (t::locked_badge(locale)) } }
                             @if issue.pinned { " " span class="badge accent" id="issue-pinned-badge" { (t::pinned_badge(locale)) } }
                         }
