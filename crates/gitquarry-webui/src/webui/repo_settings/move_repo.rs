@@ -15,6 +15,7 @@ use gitquarry_core::repo_quota;
 use gitquarry_core::storage::audit;
 use gitquarry_core::storage::entities::OwnerRef;
 use gitquarry_core::storage::remote::{AccessLost, WriteGuard};
+use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::unwritten::Unwritten;
 use gitquarry_core::validate;
 use gitquarry_wire::without_contents;
@@ -31,9 +32,9 @@ use std::sync::Arc;
 /// same friction as deleting it: still the same order of risk even though
 /// it's now cheap, because getting the destination namespace wrong is just
 /// as easy to fat-finger as before. `description`/`visibility` carry over
-/// unchanged; the destination's `RepoConfig.owner` is set to
-/// `new_namespace` regardless of what `owner` said before the move, so it
-/// never disagrees with where the repo now lives.
+/// unchanged; a move to another namespace sets `RepoConfig.owner` to
+/// `new_namespace` whatever it was before, and a rename keeps it
+/// ([`domain::repo::owner_after_rename`]).
 /// A move to another namespace also needs `me` to be allowed to take the
 /// repo out of its current one ([`domain::repo::can_move_out_of`]: the
 /// `Owner` tier the caller already required on the repo is not enough) and
@@ -72,16 +73,15 @@ pub(super) async fn move_repo(
     let new_namespace = form.new_namespace.trim();
     let current_namespace = name.rsplit_once('/').map(|(ns, _)| ns);
     let new_owner = match me {
-        // A rename inside the repo's own namespace keeps its owner, which a
-        // repo-level `Owner` may not manage (a group repo granted to them).
         Some(me) if current_namespace != Some(new_namespace) => {
             let source = current_namespace.unwrap_or(name);
-            if !domain::repo::can_move_out_of(ctx, me, source).await? {
+            if !domain::repo::can_move_out_of(ctx, me, &resolved.uid).await? {
                 return Ok(Err(gitquarry_i18n::shared::repo::move_out_not_allowed(locale, source)));
             }
             domain::repo::transfer_target(ctx, me, new_namespace).await?
         }
-        _ => domain::repo::resolve_owner_ref(ctx, new_namespace).await?,
+        None if current_namespace != Some(new_namespace) => domain::repo::resolve_owner_ref(ctx, new_namespace).await?,
+        Some(_) | None => domain::repo::owner_after_rename(ctx, me, &resolved.uid, new_namespace).await?,
     };
     let Some(new_owner) = new_owner else {
         return Ok(Err(gitquarry_i18n::shared::repo::move_target_not_allowed(
@@ -131,15 +131,7 @@ pub(super) async fn move_repo(
     };
     let guard = match me {
         Some(me) if current_namespace != Some(new_namespace) => {
-            let source = current_namespace.unwrap_or(name);
-            Some(transfer_guard(
-                ctx,
-                headers,
-                me,
-                resolved,
-                (source, new_namespace),
-                &new_owner,
-            ))
+            Some(transfer_guard(ctx, headers, me, resolved, new_namespace, &new_owner))
         }
         _ => resolved.remote.write_guard().cloned(),
     };
@@ -194,30 +186,30 @@ pub(super) async fn move_repo(
     Ok(Ok(moved))
 }
 
-/// `resolved`'s own guard, and that `me` may still take the repo from the first
-/// namespace to the second, held by `new_owner` as when the move was decided.
+/// `resolved`'s own guard, and that `me` may still take the repo out of its
+/// namespace and to the one called `to`, held by `new_owner` as when the move was decided.
 fn transfer_guard(
     ctx: &Arc<AppContext>,
     headers: &HeaderMap,
     me: &User,
     resolved: &ResolvedRepo,
-    (from, to): (&str, &str),
+    to: &str,
     new_owner: &OwnerRef,
 ) -> WriteGuard {
     let about = Arc::new((
         resolved.remote.write_guard().cloned(),
-        from.to_owned(),
+        resolved.uid.clone(),
         to.to_owned(),
         new_owner.clone(),
     ));
     session_guard(ctx, headers, me, move |ctx, me| {
         let about = Arc::clone(&about);
         async move {
-            let (repo_guard, from, to, new_owner) = about.as_ref();
+            let (repo_guard, uid, to, new_owner) = about.as_ref();
             if let Some(repo_guard) = repo_guard {
                 repo_guard.check().await?;
             }
-            if !domain::repo::can_move_out_of(&ctx, &me, from).await?
+            if !domain::repo::can_move_out_of(&ctx, &me, uid).await?
                 || domain::repo::transfer_target(&ctx, &me, to).await?.as_ref() != Some(new_owner)
             {
                 return Err(AccessLost::Permission.into());
@@ -257,7 +249,7 @@ impl MoveTargets {
     pub(crate) async fn for_actor(
         ctx: &AppContext,
         me: Option<&User>,
-        repo_name: &str,
+        (repo_name, uid): (&str, &Uid),
         users: &[User],
         group_names: &[String],
     ) -> anyhow::Result<Self> {
@@ -278,7 +270,7 @@ impl MoveTargets {
                 .filter(|g| g.role_of(&me.uid) >= Some(gitquarry_core::auth::entities::Permission::Owner))
                 .map(|g| g.name)
                 .collect();
-        let may_leave = domain::repo::can_move_out_of(ctx, me, current.unwrap_or(repo_name)).await?;
+        let may_leave = domain::repo::can_move_out_of(ctx, me, uid).await?;
         let managed = |g: &str| {
             Some(g) == current
                 || (may_leave

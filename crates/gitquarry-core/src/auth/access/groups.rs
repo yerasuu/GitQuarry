@@ -48,12 +48,15 @@ pub fn ancestor_group_names(namespace: &str) -> Vec<String> {
 }
 
 /// Every existing group in `namespace`'s chain, outermost first — what
-/// `permissions::effective_permission` walks to resolve inherited
+/// `permissions::repo_grant` walks to resolve inherited
 /// membership. A name in the chain with no group behind it is skipped
 /// rather than failing the lookup: `"alice/proj"`'s namespace is a username,
 /// not a group, and a mid-chain gap can't happen through
 /// `domain::group::create` (which requires the parent to exist) but must not
 /// be fatal if the bucket somehow holds one.
+///
+/// A group outside the innermost one is there only if that one was made in it, by
+/// uid: one that took the name of a deleted group doesn't get its subgroups.
 pub async fn ancestor_group_chain(backend: &dyn Backend, cipher: &Cipher, namespace: &str) -> Result<Vec<Group>> {
     let names = ancestor_group_names(namespace);
     let mut chain = Vec::with_capacity(names.len());
@@ -67,7 +70,8 @@ pub async fn ancestor_group_chain(backend: &dyn Backend, cipher: &Cipher, namesp
             chain.push(group);
         }
     }
-    Ok(chain)
+    let inside = chain.last().map_or(0, |last| linked_groups(&chain, &last.uid).len());
+    Ok(chain.split_off(chain.len() - inside))
 }
 
 /// The group `uid`, which has to be the one called `name`, and those it is
@@ -195,7 +199,7 @@ pub(crate) async fn list_user_group_uids(backend: &dyn Backend, user_uid: &Uid) 
 /// trusted.
 ///
 /// Only *direct* membership: a member of `acme` inherits their tier in
-/// `acme/team` (`permissions::effective_permission` walks the name chain for
+/// `acme/team` (`permissions::repo_grant` walks the name chain for
 /// that), but `acme/team` is not a group they belong to — it shows up under
 /// its parent, the way GitLab lists a subgroup inside the group rather than
 /// beside it.

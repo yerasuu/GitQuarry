@@ -51,7 +51,7 @@ use gitquarry_core::auth::token_permissions::{Level, Subject};
 use gitquarry_core::config::{LocalEngine, LocalParams};
 use gitquarry_core::crypto::Cipher;
 use gitquarry_core::maintenance::repack::KeptObject;
-use gitquarry_core::storage::entities::RepoConfig;
+use gitquarry_core::storage::entities::{OwnerRef, RepoConfig};
 use gitquarry_core::storage::settings;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{Backend, Cas, REPOS_PREFIX};
@@ -190,25 +190,34 @@ pub async fn federation_served_by(ctx: AppContext, app: axum::Router) -> AppCont
     }
 }
 
-/// The live, public repo `full_name`, with its config but no manifest, as one
-/// nothing was pushed to: a test puts its own refs with a create-only write.
-/// `AppContext::create_repo` alone leaves no config, and nothing serves that.
+/// The live, public repo `full_name`, of whoever has its namespace when this is
+/// called, with its config but no manifest, as one nothing was pushed to: a test
+/// puts its own refs with a create-only write. `AppContext::create_repo` alone leaves
+/// no config, and nothing serves that.
 pub async fn repo(ctx: &AppContext, full_name: &str) -> ResolvedRepo {
     let resolved = ctx
         .create_repo(full_name)
         .await
         .expect("claiming the repo's name")
         .expect("the repo's name is free");
-    repo_config(ctx.backend().as_ref(), &ctx.cipher, &resolved.uid, full_name).await;
+    let owner = gitquarry_core::domain::repo::namespace_owner(ctx, full_name)
+        .await
+        .expect("reading the repo's namespace");
+    store_config(ctx.backend().as_ref(), &ctx.cipher, &resolved.uid, full_name, owner).await;
     resolved
 }
 
-/// Stores the default config, a live and public repo's, for one a test built
-/// from a bare `Remote`.
+/// Stores the default config, a live and public repo's with no owner, for one a
+/// test built from a bare `Remote`.
 pub async fn repo_config(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, full_name: &str) {
+    store_config(backend, cipher, uid, full_name, None).await;
+}
+
+async fn store_config(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, full_name: &str, owner: Option<OwnerRef>) {
     let config = RepoConfig {
         uid: uid.clone(),
         full_name: full_name.to_string(),
+        owner,
         ..Default::default()
     };
     let stored = settings::put_repo_config(backend, uid.as_str(), &config, None, cipher)

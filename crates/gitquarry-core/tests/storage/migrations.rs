@@ -2,7 +2,7 @@ use gitquarry_core::auth::access;
 use gitquarry_core::auth::entities::{Group, GroupIndexes, Permission, Team, User, UserIndexes};
 use gitquarry_core::crypto::Cipher;
 use gitquarry_core::migrations;
-use gitquarry_core::storage::entities::RepoConfig;
+use gitquarry_core::storage::entities::{OwnerRef, RepoConfig};
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{Backend, Cas, settings};
 use gitquarry_test_support::{backend, cipher};
@@ -491,23 +491,8 @@ async fn a_scoped_team_never_lowers_what_the_group_already_gives() {
     let cipher = cipher();
     let alice = store_user(&backend, &cipher, "alice").await;
     let web = Uid::new();
-    let config = RepoConfig {
-        uid: web.clone(),
-        full_name: "acme/sites/web".to_string(),
-        ..Default::default()
-    };
-    let _ = settings::put_repo_config(backend.as_ref(), web.as_str(), &config, None, &cipher)
-        .await
-        .unwrap();
-    let claimed =
-        settings::claim_repo_name_self_healing(backend.as_ref(), &cipher, "acme/sites/web", &web, |_| async {
-            Ok(false)
-        })
-        .await
-        .unwrap();
-    assert!(claimed);
-    store_legacy_group(&backend, &cipher, "acme", &[&alice], Vec::new()).await;
-    store_legacy_group(
+    let acme = store_legacy_group(&backend, &cipher, "acme", &[&alice], Vec::new()).await;
+    let sites = store_legacy_group(
         &backend,
         &cipher,
         "acme/sites",
@@ -520,6 +505,32 @@ async fn a_scoped_team_never_lowers_what_the_group_already_gives() {
         }],
     )
     .await;
+    let (stored, etag) = access::get_group(backend.as_ref(), &cipher, "acme/sites")
+        .await
+        .unwrap();
+    let nested = Group {
+        parent: Some(acme.uid),
+        ..stored.unwrap()
+    };
+    let _ = access::put_group(backend.as_ref(), &cipher, &nested, etag.as_deref())
+        .await
+        .unwrap();
+    let config = RepoConfig {
+        uid: web.clone(),
+        full_name: "acme/sites/web".to_string(),
+        owner: Some(OwnerRef::Group(sites.uid)),
+        ..Default::default()
+    };
+    let _ = settings::put_repo_config(backend.as_ref(), web.as_str(), &config, None, &cipher)
+        .await
+        .unwrap();
+    let claimed =
+        settings::claim_repo_name_self_healing(backend.as_ref(), &cipher, "acme/sites/web", &web, |_| async {
+            Ok(false)
+        })
+        .await
+        .unwrap();
+    assert!(claimed);
     let tier = || access::effective_permission_for(backend.as_ref(), &cipher, "alice", "acme/sites/web");
     assert_eq!(tier().await.unwrap(), Some(Permission::Owner));
 

@@ -140,6 +140,10 @@ pub(crate) async fn handler_users_suggest(
         None => Vec::new(),
     };
 
+    let (config, _etag) = resolved.remote.get_repo_config().await?;
+    // The group or account of that name may have taken it from the one the repo is of.
+    let over = access::groups_over(&chain, &name, Some(&config));
+
     // The candidates are gathered even for a caller about to get `[]`, so
     // "not entitled" costs the same as "entitled, nothing matches" and the
     // response time doesn't tell the two apart.
@@ -153,9 +157,9 @@ pub(crate) async fn handler_users_suggest(
     // a grant on this repo, so they are listed just for the callers who may
     // read that member list on `/_group/<path>`. Otherwise a lone per-repo
     // Reporter grant would enumerate the whole group.
-    let sees_group = access::can_see_group(Some(&me), &chain);
+    let sees_group = access::can_see_group(Some(&me), over);
     let mut uids: BTreeSet<Uid> = BTreeSet::new();
-    for group in &chain {
+    for group in over {
         if sees_group {
             uids.extend(group.effective_members().into_keys());
         }
@@ -174,10 +178,16 @@ pub(crate) async fn handler_users_suggest(
     }
     if let Some(namespace) = namespace
         && let Some(owner) = access::get_user(backend.as_ref(), &ctx.cipher, namespace).await?.0
+        && access::owns_by_name(&owner, &name, Some(&config))
     {
         names.insert(owner.username);
     }
-    let entitled = may_list_members(&me, &chain, namespace, &resolved.uid);
+    let entitled = may_list_members(
+        &me,
+        over,
+        access::owns_by_name(&me, &name, Some(&config)),
+        &resolved.uid,
+    );
     let found: Vec<_> = names
         .into_iter()
         .filter(|n| entitled && n.to_lowercase().starts_with(&q))
@@ -188,7 +198,7 @@ pub(crate) async fn handler_users_suggest(
 }
 
 /// Whether `me` may see who holds a grant on the repo `repo_uid`: a global
-/// admin, the owner of its personal namespace, a member of its group chain at
+/// admin, the owner of its personal namespace (`owns`), a member of the groups it belongs to (`chain`) at
 /// any tier, or someone granted at least `Reporter` on the repo itself,
 /// explicitly or through a legacy team scoped to it. This is the right to see
 /// the repo's own grantees; the group's wider member list stays behind the
@@ -197,9 +207,9 @@ pub(crate) async fn handler_users_suggest(
 /// Deliberately not `access::effective_permission_for_user`: that falls back
 /// to `default_permission`, which every account may carry and which says
 /// nothing about belonging to the repo.
-fn may_list_members(me: &User, chain: &[Group], namespace: Option<&str>, repo_uid: &Uid) -> bool {
+fn may_list_members(me: &User, chain: &[Group], owns: bool, repo_uid: &Uid) -> bool {
     me.is_admin
-        || namespace == Some(me.username.as_str())
+        || owns
         || me.repos.get(repo_uid) >= Some(&Permission::Reporter)
         || chain.iter().any(|g| {
             g.role_of(&me.uid).is_some() || g.legacy_repo_role(&me.uid, repo_uid) >= Some(Permission::Reporter)

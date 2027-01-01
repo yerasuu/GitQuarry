@@ -254,8 +254,8 @@ pub async fn claimed_repo_names(backend: &dyn Backend) -> Result<Vec<String>> {
 /// Whether repos are still stored under `namespace`, a top-level name nobody
 /// holds: those of a deleted account or group, soft-deleted ones included.
 /// Whoever took the name would reach them, so nobody may until they are moved
-/// or purged. Always `false` for a subgroup path, whose repos the owners of the
-/// parent group, the only ones who can create it, already own.
+/// or purged. Always `false` for a subgroup path: deleting a subgroup gives its
+/// repos to the group it was in, and another one of its name doesn't get them.
 ///
 /// # Errors
 ///
@@ -289,7 +289,10 @@ pub(crate) async fn claim_has_repo(backend: &dyn Backend, cipher: &Cipher, full_
         return Ok(false);
     };
     match find_repo_config(backend, uid.as_str(), cipher).await? {
-        Some((config, _etag)) => Ok(config.full_name.is_empty() || config.full_name == *full_name),
+        Some((config, _etag)) if config.full_name.is_empty() || config.full_name == *full_name => Ok(true),
+        // A move that lost the new name to another repo left it only this one,
+        // and `domain::repo_name_repair` gives it back to whoever has the namespace.
+        Some((config, _etag)) => Ok(repo_name_claim(backend, cipher, &config.full_name).await? != Some(uid)),
         // A repo that lost its config is still one; a claim that a purge or
         // a failed creation left behind has no manifest either.
         None => {

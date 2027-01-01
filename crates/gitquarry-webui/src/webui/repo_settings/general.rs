@@ -1,6 +1,5 @@
 //! Description/visibility/archived — `<repo>/.conf/config.json`'s own
-//! fields, minus `owner` (always re-derived from the repo's namespace, see
-//! [`save_conf`]'s doc comment).
+//! fields, minus `owner` (see [`save_conf`]'s doc comment).
 
 use super::{FlashOutcome, FormChrome, RepoConfForm};
 use crate::auth::web::reauth;
@@ -12,20 +11,10 @@ use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::entities::{RepoConfig, Visibility};
 use maud::{Html, html};
 
-/// `owner` is always re-derived from `name`'s own namespace segment, never
-/// taken from the form — a repo living at `<namespace>/<local>` belongs to
-/// whoever/whatever `<namespace>` names, full stop. This used to accept an
-/// independent `owner` field (a same-cost "relabel without moving" — no
-/// pack copying, unlike an actual move), but that let `RepoConfig.owner`
-/// disagree with the repo's real namespace: `access::effective_permission`'s
-/// namespace shortcut would still grant the namespace owner implicit
-/// `Owner`-tier access regardless, while [`crate::auth::web::profile`]'s "this
-/// user's repos" listing (which reads `owner` back) would silently show
-/// the repo under someone else instead. Actually changing who a repo
-/// belongs to means moving it to a new namespace — see
-/// [`super::move_repo::move_repo`], which already keeps `owner` and the
-/// namespace in lockstep. Recomputing it here on every save also self-heals
-/// any repo a stale build of this form already mismatched.
+/// `owner` is never taken from the form and stays as stored: giving a repo to
+/// somebody is moving it ([`super::move_repo::move_repo`]). Nor is it read again
+/// from the namespace in `name`, which whoever took the name of a deleted account
+/// has by now, and would get the repo from any edit of its description.
 ///
 /// Changing the visibility takes confirming who does it, and so does
 /// unarchiving, which resumes the mirrors already set up; the rest doesn't.
@@ -38,7 +27,6 @@ pub(super) async fn save_conf(
     actor: &str,
     locale: gitquarry_i18n::Locale,
 ) -> Result<FlashOutcome, AppError> {
-    let new_owner = domain::repo::namespace_owner(ctx, name).await?;
     let visibility = match form.visibility.as_str() {
         "limited" => Visibility::Limited,
         "private" => Visibility::Private,
@@ -65,7 +53,7 @@ pub(super) async fn save_conf(
     };
     let patch = domain::repo::ConfPatch {
         description,
-        owner: new_owner,
+        owner: current.owner.clone(),
         visibility,
         archived,
         is_template,

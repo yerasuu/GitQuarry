@@ -3,6 +3,9 @@
 use crate::instance::Instance;
 use gitquarry_core::crypto::CompressionStrategy;
 use gitquarry_core::storage::audit;
+use gitquarry_core::storage::entities::{OwnerRef, RepoConfig};
+use gitquarry_core::storage::uid::Uid;
+use gitquarry_core::storage::{Cas, settings};
 use gitquarry_test_support::{Work, git};
 use std::collections::BTreeMap;
 
@@ -191,6 +194,48 @@ async fn permissions_are_granted_and_a_repo_is_moved() {
     let (action, target, detail) = entries.last().unwrap();
     assert_eq!((action.as_str(), target.as_str()), ("repo.move", "alice/proj"));
     assert_eq!(detail.as_deref(), Some("bob/tool"));
+}
+
+/// What an operator does with a repo that nothing tells whose it is.
+#[tokio::test]
+async fn a_repo_is_given_to_whoever_has_its_namespace_only_when_told_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = with_alice(dir.path()).await;
+    instance.ok(&["repo", "create", "alice/proj"], "");
+    let ctx = instance.ctx().await;
+    let repo = ctx.resolve_repo("alice/proj").await.unwrap().unwrap();
+    let (config, etag) = repo.remote.get_repo_config().await.unwrap();
+    let alice = config.owner.clone();
+    let deleted = Some(OwnerRef::User(Uid::new()));
+    let left = RepoConfig {
+        owner: deleted.clone(),
+        ..config
+    };
+    let stored = settings::put_repo_config(
+        ctx.backend.as_ref(),
+        repo.uid.as_str(),
+        &left,
+        etag.as_deref(),
+        &ctx.cipher,
+    );
+    assert_eq!(stored.await.unwrap(), Cas::Ok);
+    let owner = async || {
+        let remote = instance.ctx().await.remote_for_uid(&repo.uid);
+        remote.get_repo_config().await.unwrap().0.owner
+    };
+
+    instance.ok(&["repo", "set", "alice/proj", "description", "edited"], "");
+    instance.ok(&["repo", "move", "alice/proj", "alice/tool"], "");
+    assert_eq!(owner().await, deleted);
+
+    instance.ok(&["repo", "move", "alice/tool", "alice/tool"], "");
+    assert_eq!(owner().await, alice);
+    let entries = audited(&instance).await;
+    let (action, target, detail) = entries.last().unwrap();
+    assert_eq!((action.as_str(), target.as_str()), ("repo.set_owner", "alice/tool"));
+    assert_eq!(detail.as_deref(), Some("alice"));
+    let error = instance.refused(&["repo", "move", "alice/tool", "alice/tool"], "");
+    assert!(error.contains("already has that name"), "{error}");
 }
 
 #[tokio::test]

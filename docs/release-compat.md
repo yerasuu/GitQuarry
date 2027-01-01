@@ -112,6 +112,11 @@ locks store the account behind each name. This raises no floor: 0.8.0 ignores it
 goes by the name alone as it always did. What 0.8.0 writes or rewrites loses it, and
 0.9.0 then treats that record as one from before.
 
+From 0.9.0 on, whose a repo is comes from the owner in its config and not from its
+name. Nothing new is stored, so this raises no floor either: 0.8.0 still lets
+in whoever has the namespace, and a repo edited or renamed there on the web is given
+to them, which 0.9.0 then goes by.
+
 A token with `account:write` manages its owner's groups in 0.8.0 and not in
 0.9.0, which reads it as `groups:read` whether or not the migration has run.
 Going back to 0.8.0 while that is still possible gives it that again. Builds

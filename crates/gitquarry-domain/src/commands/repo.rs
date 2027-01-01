@@ -11,7 +11,7 @@ use gitquarry_core::auth::access;
 use gitquarry_core::domain::issue_fields::{self, IssueField};
 use gitquarry_core::domain::repo::{self, ConfPatch};
 use gitquarry_core::domain::workflow;
-use gitquarry_core::storage::entities::{CloseIssuesOn, RepoConfig, Visibility};
+use gitquarry_core::storage::entities::{CloseIssuesOn, OwnerRef, RepoConfig, Visibility};
 use gitquarry_core::storage::{Cas, audit};
 use gitquarry_core::validate;
 use gitquarry_i18n::Locale;
@@ -55,7 +55,9 @@ issue uses; that asks the running gitquarry-tracker, and with none configured
 every entry counts as used.
 
 'move' renames a repo or gives it to another owner. Its old name leads to it
-until another repo takes it.";
+until another repo takes it. Renamed under the same OWNER it stays with the
+account or group it was of; moved to the name it has, it goes to the one called
+OWNER now, as for a repo left by a deleted account.";
 
 fn shape(command: &str) -> Option<Shape> {
     const REPO: &str = "the repo, as OWNER/NAME";
@@ -299,11 +301,20 @@ async fn relocate(ctx: &AppContext, resolved: &ResolvedRepo, name: &str, destina
     let (namespace, local) = destination
         .rsplit_once('/')
         .with_context(|| format!("'{destination}' is not OWNER/NAME"))?;
-    let owner = repo::resolve_owner_ref(ctx, namespace)
+    let holder = repo::resolve_owner_ref(ctx, namespace)
         .await?
         .with_context(|| format!("no account or group is called '{namespace}'"))?;
     let (display_name, new_name) = repo::new_repo_name(namespace, local, Locale::En)?;
-    ensure!(new_name != name, "'{name}' already has that name");
+    if new_name == name {
+        return give(ctx, resolved, name, namespace, holder).await;
+    }
+    let owner = if name.rsplit_once('/').map(|(namespace, _)| namespace) == Some(namespace) {
+        repo::owner_after_rename(ctx, None, &resolved.uid, namespace)
+            .await?
+            .unwrap_or(holder)
+    } else {
+        holder
+    };
     let moved = repo::rename(ctx, resolved, name, &new_name, owner, Some(display_name), Locale::En).await;
     // A move whose names couldn't be settled is a move too.
     let detail = match &moved {
@@ -315,6 +326,19 @@ async fn relocate(ctx: &AppContext, resolved: &ResolvedRepo, name: &str, destina
     }
     let moved = moved?.with_context(|| format!("a repo is already called '{new_name}'"))?;
     println!("'{name}' is now '{moved}'"); // stdout, not tracing, because the outcome is the CLI's answer
+    Ok(())
+}
+
+/// Makes `holder`, who is called `namespace`, the owner of a repo already there.
+async fn give(ctx: &AppContext, resolved: &ResolvedRepo, name: &str, namespace: &str, holder: OwnerRef) -> Result<()> {
+    let (config, etag) = resolved.remote.get_repo_config().await?;
+    ensure!(
+        config.owner.as_ref() != Some(&holder),
+        "'{name}' already has that name and belongs to '{namespace}'"
+    );
+    saved(repo::give_over(ctx, resolved, config, etag.as_deref(), holder).await?)?;
+    audited(ctx, "repo.set_owner", name, Some(namespace.to_string())).await;
+    println!("'{name}' now belongs to '{namespace}'"); // stdout, not tracing, because the outcome is the CLI's answer
     Ok(())
 }
 

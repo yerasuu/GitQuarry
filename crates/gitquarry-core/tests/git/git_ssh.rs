@@ -532,6 +532,30 @@ async fn a_push_under_a_former_name_creates_a_repo_in_the_pusher_s_own_namespace
     assert_eq!(config.visibility, Visibility::Private);
 }
 
+/// Nothing would say whose the repo is, once somebody takes the namespace.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_push_creates_no_repo_in_a_namespace_nobody_has() {
+    if !tools_available() {
+        return;
+    }
+    let server = Server::start_with(|ctx| ctx.push_create = Some(Visibility::Private)).await;
+    let dora = server.add_user("dora", None).await;
+    let backend = server.ctx.backend();
+    let (account, etag) = access::get_user(backend.as_ref(), &server.ctx.cipher, "dora")
+        .await
+        .unwrap();
+    let mut account = account.unwrap();
+    account.default_permission = Some(Permission::Developer);
+    let _ = access::put_user(backend.as_ref(), &server.ctx.cipher, &account, etag.as_deref())
+        .await
+        .unwrap();
+
+    let out = server.exec(&dora, "git-receive-pack '/ghost/proj'").await;
+
+    assert_refused(&out);
+    assert!(server.ctx.resolve_repo("ghost/proj").await.unwrap().is_none());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_push_creates_no_repo_past_the_limit_but_for_an_admin() {
     if !tools_available() {

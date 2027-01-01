@@ -12,9 +12,9 @@ use gitquarry_core::auth::domain;
 use gitquarry_core::auth::domain::pat::{Lifetime, RoleTokens};
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, User};
 use gitquarry_core::auth::token_permissions::{CreateIn, Level, Subject};
-use gitquarry_core::storage::Backend;
-use gitquarry_core::storage::entities::{RepoConfig, Visibility};
+use gitquarry_core::storage::entities::{OwnerRef, RepoConfig, Visibility};
 use gitquarry_core::storage::uid::Uid;
+use gitquarry_core::storage::{Backend, Cas, settings};
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::interrupted::{Before, Interrupted};
 use gitquarry_test_support::{Page, account, send, stored_by_names};
@@ -383,6 +383,53 @@ async fn can_lists_what_the_lower_of_owner_and_token_allows() {
             "`can` matches what PATCH allows: {}",
             patch.body
         );
+    }
+}
+
+/// Editing a repo isn't giving it away: its namespace may be another account's by
+/// now, and the edit somebody else's who was given the repo (#1418, CWE-708).
+#[tokio::test]
+async fn an_edit_leaves_the_owner_of_a_repo_as_it_was() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path());
+    let root = env.admin("root").await;
+    let uid = env.repo("root/proj", Visibility::Private).await;
+    let bearer = env
+        .token(&root.uid, ADMIN, BTreeMap::from([(uid.clone(), Permission::Owner)]))
+        .await;
+    let backend = env.ctx.backend();
+    // The token's owner reaches the repo by a grant, whoever it is of.
+    let (user, etag) = access::get_user(backend.as_ref(), &env.ctx.cipher, "root")
+        .await
+        .unwrap();
+    let mut user = user.unwrap();
+    user.repos.insert(uid.clone(), Permission::Owner);
+    let _ = access::put_user(backend.as_ref(), &env.ctx.cipher, &user, etag.as_deref())
+        .await
+        .unwrap();
+    let remote = env.ctx.remote_for_uid(&uid);
+
+    for owner in [Some(OwnerRef::User(Uid::new())), None] {
+        let (mut config, etag) = remote.get_repo_config().await.unwrap();
+        config.owner.clone_from(&owner);
+        let stored = settings::put_repo_config(
+            backend.as_ref(),
+            uid.as_str(),
+            &config,
+            etag.as_deref(),
+            &env.ctx.cipher,
+        );
+        assert_eq!(stored.await.unwrap(), Cas::Ok);
+
+        let edit = format!(r#"{{"description":"{}"}}"#, owner.is_some());
+        let page = env
+            .call(Method::PATCH, &repo_uri(&uid), &bearer, Some(&edit), None)
+            .await;
+
+        assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+        let config = remote.get_repo_config().await.unwrap().0;
+        assert_eq!(config.description, Some(owner.is_some().to_string()));
+        assert_eq!(config.owner, owner);
     }
 }
 

@@ -2,7 +2,8 @@ use gitquarry_core::auth::access::*;
 use gitquarry_core::auth::entities::{Group, GroupIndexes, Permission, Team, User};
 use gitquarry_core::crypto::Cipher;
 use gitquarry_core::storage::Backend;
-use gitquarry_core::storage::settings::claim_repo_name_self_healing;
+use gitquarry_core::storage::entities::{OwnerRef, RepoConfig};
+use gitquarry_core::storage::settings::{claim_repo_name_self_healing, put_repo_config};
 use gitquarry_core::storage::uid::Uid;
 use std::sync::Arc;
 
@@ -115,11 +116,23 @@ impl Bucket {
         }
     }
 
-    /// Claims `repo` under [`ruid`]`(repo)` first (a no-op when an earlier
-    /// call already did), so explicit grants and scoped legacy teams keyed by
+    /// Stores `repo` under [`ruid`]`(repo)` first, of the group its namespace names
+    /// or else of `user`, so explicit grants and scoped legacy teams keyed by
     /// that uid apply to it.
     async fn permission(&self, user: &User, repo: &str) -> Option<Permission> {
         claim_repo_name_self_healing(&*self.backend, &self.cipher, repo, &ruid(repo), |_| async { Ok(true) })
+            .await
+            .unwrap();
+        let (namespace, _) = repo.rsplit_once('/').unwrap();
+        let (group, _) = get_group(&*self.backend, &self.cipher, namespace).await.unwrap();
+        let owner = group.map_or_else(|| OwnerRef::User(user.uid.clone()), |group| OwnerRef::Group(group.uid));
+        let config = RepoConfig {
+            uid: ruid(repo),
+            full_name: repo.to_string(),
+            owner: Some(owner),
+            ..RepoConfig::default()
+        };
+        let _ = put_repo_config(&*self.backend, &ruid(repo).to_string(), &config, None, &self.cipher)
             .await
             .unwrap();
         effective_permission_for_user(&*self.backend, &self.cipher, user, repo)
@@ -246,7 +259,10 @@ async fn effective_permission_picks_the_highest_of_the_role_and_the_legacy_grant
 async fn effective_permission_inherits_a_role_from_an_ancestor_group() {
     let alice = user_with_repos("alice", &[]);
     let acme = group("acme", &[(&alice, Permission::Developer)]);
-    let team = group("acme/team", &[]);
+    let team = Group {
+        parent: Some(acme.uid.clone()),
+        ..group("acme/team", &[])
+    };
     let bucket = Bucket::with_groups(&[acme, team]).await;
     assert_eq!(
         bucket.permission(&alice, "acme/team/web").await,
@@ -261,7 +277,10 @@ async fn effective_permission_inherits_a_role_from_an_ancestor_group() {
 async fn effective_permission_takes_the_highest_tier_in_the_chain() {
     let alice = user_with_repos("alice", &[]);
     let acme = group("acme", &[(&alice, Permission::Reporter)]);
-    let team = group("acme/team", &[(&alice, Permission::Maintainer)]);
+    let team = Group {
+        parent: Some(acme.uid.clone()),
+        ..group("acme/team", &[(&alice, Permission::Maintainer)])
+    };
     let bucket = Bucket::with_groups(&[acme, team]).await;
     assert_eq!(
         bucket.permission(&alice, "acme/team/web").await,

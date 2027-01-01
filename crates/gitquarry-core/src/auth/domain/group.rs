@@ -13,11 +13,12 @@ use super::claims::mark_attempt;
 use crate::app::AppContext;
 use crate::auth::access;
 use crate::auth::entities::{Group, GroupIndexes, Permission, User};
+use crate::storage::entities::OwnerRef;
 use crate::storage::uid::Uid;
 use crate::storage::{Cas, cas_retry_backoff, is_stored, settings};
 use crate::unwritten::Unwritten;
 use anyhow::{Context, Result, bail};
-use gitquarry_wire::PartialListing;
+use gitquarry_wire::{PartialListing, without_contents};
 use s3db::Entity;
 use s3db::txn::{self, TxnOp};
 use std::collections::{BTreeMap, BTreeSet};
@@ -39,7 +40,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// `parent` nests this group inside an existing one: the stored `name`
 /// becomes `<parent>/<segment>` — a group's name *is* its full path (see
 /// [`Group`]'s doc comment) — and members of `parent` inherit their tier
-/// here (`access::effective_permission`). `None` creates a top-level group.
+/// here (`access::ancestor_group_chain`). `None` creates a top-level group.
 ///
 /// `creator` starts as the group's sole [`Permission::Owner`] member —
 /// without this, a group admin creates comes out with no members at all,
@@ -182,8 +183,10 @@ pub fn full_name(segment: &str, parent: Option<&Group>, locale: gitquarry_i18n::
     Ok(format!("{}/{segment}", parent.name))
 }
 
-/// Deletes the group object, then releases, best-effort, its uid/namespace/
-/// member/child index entries. A no-op if `name` doesn't exist.
+/// Deletes the group object, then gives the repos of a subgroup to the group it was
+/// in, whose members had them through it, and releases, best-effort, its
+/// uid/namespace/member/child index entries. Those of a top-level group stay under
+/// its name with an owner that is gone, for an admin to move. A no-op if `name` doesn't exist.
 ///
 /// `Err` while the group still has subgroups: their own names are paths
 /// under this one (`<name>/<child>`), so freeing this namespace would let a
@@ -229,6 +232,7 @@ pub async fn delete(ctx: &AppContext, name: &str, locale: gitquarry_i18n::Locale
         }
     }
     if let Some(parent_uid) = &group.parent {
+        give_repos(ctx, &group.uid, parent_uid).await;
         access::remove_child_group_index(backend, &ctx.cipher, parent_uid, &group.uid).await;
     }
     // Every member's own "groups I belong to" pointer, including the
@@ -243,6 +247,46 @@ pub async fn delete(ctx: &AppContext, name: &str, locale: gitquarry_i18n::Locale
     settings::try_drop_repo_redirect(backend, name).await;
     access::release_namespace(backend, name).await;
     Ok(())
+}
+
+/// Gives every repo of the group `from`, just deleted, to the group `to`. Its name
+/// stays as it is. One that can't be written is logged, and only admins and whoever
+/// has a grant on it reach it then.
+async fn give_repos(ctx: &AppContext, from: &Uid, to: &Uid) {
+    let (old, new) = (OwnerRef::Group(from.clone()), OwnerRef::Group(to.clone()));
+    let backend = ctx.backend();
+    let repos = match settings::list_owned_repo_uids(backend.as_ref(), &old).await {
+        Ok(repos) => repos,
+        Err(error) => {
+            tracing::warn!(target: "gitquarry::auth", group = %from, error = %without_contents(&error), "couldn't list the repos a deleted group leaves");
+            return;
+        }
+    };
+    for repo in repos {
+        if let Err(error) = give_repo(ctx, &repo, &old, &new).await {
+            tracing::warn!(target: "gitquarry::auth", group = %from, %repo, error = %without_contents(&error), "a deleted group's repo is left with no owner");
+        }
+    }
+}
+
+async fn give_repo(ctx: &AppContext, repo: &Uid, old: &OwnerRef, new: &OwnerRef) -> Result<()> {
+    const MAX_ATTEMPTS: u32 = 5;
+    let backend = ctx.backend.as_ref();
+    for attempt in 1..=MAX_ATTEMPTS {
+        let found = settings::find_repo_config(backend, repo.as_str(), &ctx.cipher).await?;
+        // The index the repo comes from is only a hint.
+        let Some((mut config, etag)) = found.filter(|(config, _etag)| config.owner.as_ref() == Some(old)) else {
+            return Ok(());
+        };
+        config.owner = Some(new.clone());
+        if settings::put_repo_config(backend, repo.as_str(), &config, Some(&etag), &ctx.cipher).await? == Cas::Ok {
+            settings::add_owner_index(backend, &ctx.cipher, new, repo).await;
+            settings::remove_owner_index(backend, &ctx.cipher, old, repo).await;
+            return Ok(());
+        }
+        cas_retry_backoff(attempt).await;
+    }
+    bail!("the repo's config kept changing")
 }
 
 /// `Err`, saying how many, if `group` has subgroups.
@@ -260,7 +304,7 @@ async fn refuse_with_subgroups(ctx: &AppContext, group: &Group, locale: gitquarr
 /// `access::list_groups_for_user` rather than by fetching every group and
 /// testing its member map, which is the whole-bucket scan that index exists
 /// to avoid. Subgroups of a group `me` belongs to are included: membership
-/// is inherited downward (`access::effective_permission`), so a group whose
+/// is inherited downward (`access::ancestor_group_chain`), so a group whose
 /// repos `me` can reach is one `me` can see too.
 ///
 /// # Errors
@@ -372,7 +416,7 @@ pub async fn set_member(
 ///
 /// No existence check, unlike [`set_member`]: if `username` was since
 /// deleted there's no uid left to look up by name, but that's harmless — an
-/// orphaned uid in `members` never matches anyone (`effective_permission`/
+/// orphaned uid in `members` never matches anyone (`effective_permission_for`/
 /// `can_manage_group` re-fetch the live `User` and compare `.uid`), nothing
 /// needs cleaning up. The uid dropped is what [`put_member_change`] takes.
 pub async fn remove_member(ctx: &AppContext, group: &mut Group, username: &str) -> Result<Option<Uid>> {

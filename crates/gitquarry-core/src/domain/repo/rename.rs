@@ -1,5 +1,6 @@
 //! Renaming and transferring a repo, and what a move that only half happened reports.
 
+use super::conf::{ConfPatch, set_conf_over};
 use crate::app::{AppContext, ResolvedRepo};
 use crate::crypto::Cipher;
 use crate::owner_quota::{self, HeldRoom, OverQuota};
@@ -225,6 +226,33 @@ async fn hold_move_room<'a>(
             .into(),
             None => e,
         })
+}
+
+/// Gives the repo to `new_owner` where it is, by a CAS on the `etag` its config,
+/// `current`, was read at. Authorizes nothing, like [`rename`].
+///
+/// # Errors
+///
+/// [`MoveOverQuota`], a repo that is deleted or being purged, or a failed write.
+pub async fn give_over(
+    ctx: &AppContext,
+    resolved: &ResolvedRepo,
+    current: RepoConfig,
+    etag: Option<&str>,
+    new_owner: OwnerRef,
+) -> Result<Cas> {
+    if current.deleted_at.is_some() || current.purge_started_at.is_some() {
+        bail!("repo is deleted and can't be given to anyone; restore it first");
+    }
+    let _room = hold_move_room(ctx, resolved, &current, &new_owner).await?;
+    let patch = ConfPatch {
+        description: current.description.clone(),
+        owner: Some(new_owner),
+        visibility: current.visibility,
+        archived: current.archived,
+        is_template: current.is_template,
+    };
+    Ok(set_conf_over(ctx, resolved, current, etag, patch).await?.0)
 }
 
 /// Undoes a move whose new name, `taken`, went to another repo between its

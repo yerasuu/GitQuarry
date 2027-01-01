@@ -189,6 +189,23 @@ impl Instance {
 
     /// Branch-picking forms only read ref names out of the manifest, so
     /// placeholder shas stand in for pushed commits.
+    /// [`REPO`] with another owner on record, or none, and no date it was made.
+    pub async fn set_owner(&self, owner: Option<gitquarry_core::storage::entities::OwnerRef>) {
+        let repo = self.resolved().await;
+        let (mut config, etag) = repo.remote.get_repo_config().await.unwrap();
+        config.owner = owner;
+        config.created_at = None;
+        let _ = gitquarry_core::storage::settings::put_repo_config(
+            self.ctx.backend().as_ref(),
+            repo.uid.as_str(),
+            &config,
+            etag.as_deref(),
+            &self.ctx.cipher,
+        )
+        .await
+        .unwrap();
+    }
+
     pub async fn set_refs(&self, refs: &[&str], head: Option<&str>) {
         let remote = self.resolved().await.remote;
         let (_, etag) = remote.get_manifest().await.unwrap();

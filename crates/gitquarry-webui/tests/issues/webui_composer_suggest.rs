@@ -293,3 +293,47 @@ async fn a_guest_grant_on_the_repo_is_not_enough() {
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     assert_eq!(json(&page.body), serde_json::json!([]));
 }
+
+/// A group or account that took the name of a deleted one isn't told who was given
+/// the repos left under it, nor are its people offered there (#1418, CWE-708).
+#[tokio::test]
+async fn the_people_of_a_repo_are_not_shown_to_whoever_took_its_namespace() {
+    let (f, app, alice) = logged_in().await;
+    let _ = user::set_repo_perm(&f.ctx, "alice", "team/proj", Some(Permission::Reporter), Locale::En)
+        .await
+        .unwrap();
+    let (mut config, etag) = f.repo.remote.get_repo_config().await.unwrap();
+    config.owner = Some(OwnerRef::Group(gitquarry_core::storage::uid::Uid::new()));
+    let _ = gitquarry_core::storage::settings::put_repo_config(
+        f.ctx.backend().as_ref(),
+        f.repo.uid.as_str(),
+        &config,
+        etag.as_deref(),
+        &f.ctx.cipher,
+    )
+    .await
+    .unwrap();
+    let mallory = gitquarry_test_support::account(&f.ctx, "mallory", None).await;
+    let usurper = gitquarry_core::auth::entities::Group {
+        uid: gitquarry_core::storage::uid::Uid::new(),
+        name: "team".to_string(),
+        members: [(mallory.uid, Permission::Owner)].into(),
+        ..Default::default()
+    };
+    let _ = access::put_group(f.ctx.backend().as_ref(), &f.ctx.cipher, &usurper, None)
+        .await
+        .unwrap();
+    let _ = user::set_password(&f.ctx, "mallory", Some(gitquarry_test_support::PASSWORD), Locale::En)
+        .await
+        .unwrap();
+    let mallory = Session::login(&app, "mallory").await;
+
+    for (session, seen) in [
+        (&mallory, serde_json::json!([])),
+        (&alice, serde_json::json!([{ "username": "alice" }])),
+    ] {
+        let page = session.get(&app, "/_users/suggest?repo=team/proj&q=").await;
+        assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+        assert_eq!(json(&page.body), seen);
+    }
+}

@@ -10,7 +10,7 @@ use crate::app::{AppContext, ResolvedRepo};
 use crate::auth::access;
 use crate::auth::entities::{Permission, User};
 use crate::domain::repo_redirect;
-use crate::storage::entities::{OwnerRef, RepoConfig};
+use crate::storage::entities::RepoConfig;
 use crate::storage::even_reads::EvenReads;
 use crate::storage::settings;
 use crate::storage::uid::Uid;
@@ -223,8 +223,8 @@ impl<'a> RepoLookup<'a> {
     /// As [`Self::judge`].
     pub async fn permission(&mut self, user: &User, repo: &NamedRepo) -> Result<Option<Permission>> {
         let ctx = self.ctx;
-        let (uid, owner) = (&repo.resolved.uid, repo.config.owner.as_ref());
-        self.judge(repo, permission_at(ctx, user, &repo.full_name, uid, owner))
+        let (uid, config) = (&repo.resolved.uid, Some(&repo.config));
+        self.judge(repo, permission_at(ctx, user, &repo.full_name, uid, config))
             .await
     }
 
@@ -309,7 +309,7 @@ async fn permission_at(
     user: &User,
     full_name: &str,
     uid: &Uid,
-    owner: Option<&OwnerRef>,
+    config: Option<&RepoConfig>,
 ) -> Result<Option<Permission>> {
-    access::permission_by_config(ctx.backend().as_ref(), &ctx.cipher, user, full_name, uid, owner).await
+    access::permission_by_config(ctx.backend().as_ref(), &ctx.cipher, user, full_name, uid, config).await
 }
