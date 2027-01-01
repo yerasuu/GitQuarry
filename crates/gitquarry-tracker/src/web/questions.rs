@@ -14,6 +14,7 @@ fn person_dto(person: Person) -> QuestionPersonDto {
 fn question_dto(item: Question) -> QuestionDto {
     QuestionDto {
         recipient_has_access: item.recipient_has_access,
+        reassigned_from: item.reassigned_from.map(person_dto),
         ..stored_dto(item.key.issue, item.key.id(), item.question)
     }
 }
@@ -33,6 +34,7 @@ fn stored_dto(issue: u64, id: &str, question: IssueQuestion) -> QuestionDto {
             QuestionState::Unknown => QuestionStateDto::Unknown,
         },
         recipient_has_access: None,
+        reassigned_from: None,
     }
 }
 

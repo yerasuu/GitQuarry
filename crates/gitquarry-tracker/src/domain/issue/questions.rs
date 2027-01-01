@@ -65,6 +65,8 @@ pub struct Question {
     /// Whether the person asked can still see the issue; `None` unless the
     /// question is open and whoever reads it may be told.
     pub recipient_has_access: Option<bool>,
+    /// Who was asked before, only from the [`reassign`] that changed it.
+    pub reassigned_from: Option<Person>,
 }
 
 /// What can be done to an open question.
@@ -115,6 +117,7 @@ struct Found {
     key: QuestionKey,
     question: IssueQuestion,
     etag: Option<String>,
+    reassigned_from: Option<Person>,
 }
 
 impl Found {
@@ -138,6 +141,7 @@ impl Found {
                     key,
                     question,
                     etag,
+                    reassigned_from: None,
                 });
             }
         }
@@ -166,6 +170,7 @@ impl From<Found> for Question {
             key: found.key,
             question: found.question,
             recipient_has_access: None,
+            reassigned_from: found.reassigned_from,
         }
     }
 }
@@ -331,6 +336,7 @@ pub async fn ask(
         key,
         question,
         recipient_has_access: None,
+        reassigned_from: None,
     })
 }
 
@@ -377,7 +383,10 @@ async fn changed(
                 bail!(DomainError::Forbidden(i18n::question_reassign_forbidden(locale)));
             }
             found.require_open(locale)?;
-            found.question.to = recipient(state, target, &found.issue, to, locale).await?;
+            let to = recipient(state, target, &found.issue, to, locale).await?;
+            if found.question.to != to {
+                found.reassigned_from = Some(std::mem::replace(&mut found.question.to, to));
+            }
         }
     }
     Ok(found)
@@ -460,6 +469,9 @@ pub async fn reassign(
     locale: Locale,
 ) -> Result<Question> {
     let found = changed(state, target, viewer, at, actor, Change::Reassign(to), locale).await?;
+    if found.reassigned_from.is_none() {
+        return Ok(found.into());
+    }
     found.save(state, target, locale).await
 }
 
@@ -492,6 +504,7 @@ pub async fn list(
             key,
             question,
             recipient_has_access: None,
+            reassigned_from: None,
         })
         .collect();
     if query.is_moderator {
@@ -572,6 +585,7 @@ pub async fn list_in_repo(
                 key,
                 question,
                 recipient_has_access: None,
+                reassigned_from: None,
             });
         }
         last = seen.into_iter().last();

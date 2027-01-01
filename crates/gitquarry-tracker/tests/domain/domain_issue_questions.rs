@@ -724,7 +724,14 @@ async fn a_preview_checks_all_that_the_write_does_and_stores_nothing() {
     let answered = changing("bob", Change::Answer("This one")).await.unwrap();
     assert!(matches!(answered.question.state, QuestionState::Answered { .. }));
     let passed = changing("dev", Change::Reassign("carol")).await.unwrap();
-    assert_eq!(passed.question.to.uid, uid_of("carol"));
+    assert_eq!(passed.reassigned_from.unwrap().uid, uid_of("bob"));
+    assert!(
+        changing("dev", Change::Reassign("bob"))
+            .await
+            .unwrap()
+            .reassigned_from
+            .is_none()
+    );
     changing("dev", Change::Withdraw).await.unwrap();
     assert_refused!(changing("dev", Change::Answer("Me")).await, Forbidden, "not asked");
     assert_refused!(changing("bob", Change::Answer(" ")).await, Invalid, "empty");

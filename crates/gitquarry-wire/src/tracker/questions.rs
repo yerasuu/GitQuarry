@@ -101,6 +101,10 @@ pub struct QuestionDto {
     /// on any other, and for whoever isn't told.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recipient_has_access: Option<bool>,
+    /// Who was asked before [`Self::to`], only in the answer to the write that
+    /// passed the question on: nothing keeps it. `None` if that changed nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reassigned_from: Option<QuestionPersonDto>,
 }
 
 /// `GET /_internal/questions`.

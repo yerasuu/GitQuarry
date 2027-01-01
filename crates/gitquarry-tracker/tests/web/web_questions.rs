@@ -120,6 +120,8 @@ async fn a_question_goes_from_asked_to_answered_over_the_routes() {
     assert_eq!(dry.json()["to"]["uid"], json!(carol), "{}", dry.body);
     let passed = post("reassign", json!({ "actor": dev, "to": "carol" })).await;
     assert_eq!(passed.json()["to"]["uid"], json!(carol), "{}", passed.body);
+    // The dry run left it with bob.
+    assert_eq!(passed.json()["reassigned_from"]["uid"], json!(bob), "{}", passed.body);
     let refused = post("answer", json!({ "actor": actor("bob", &bob, false), "body": "me" })).await;
     assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
     let by_carol = json!({ "actor": actor("carol", &carol, false), "body": "me" });

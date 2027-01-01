@@ -96,7 +96,9 @@ async fn asking_raises_the_reader_floor_and_a_whole_exchange_goes_through() {
         dry_run: false,
     };
     let passed = tracker_client::reassign_question(link, uid, &public, (1, &second.id), &pass).await;
-    assert_eq!(passed.unwrap().to.username, "alice");
+    let passed = passed.unwrap();
+    assert_eq!(passed.to.username, "alice");
+    assert_eq!(passed.reassigned_from.unwrap().uid, bob);
     let withdraw = WithdrawQuestionRequest {
         actor: dev,
         dry_run: false,
