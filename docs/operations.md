@@ -148,6 +148,7 @@ shorter than the unready phase; the blue/green compose file has the labels.
 | `gitquarry federation peer list\|add\|remove\|access\|rate-limit\|ban\|unban ...`, `sister request\|end NAME`, `token create\|list\|revoke ...` | What `/_peers` and `/_account/tokens` do; `token create` needs [`--out`, `--copy` or `--show`](#where-a-command-puts-a-secret); `gitquarry federation --help` has the arguments, and [federation-concept.md](federation-concept.md) the meaning |
 | `gitquarry settings show\|footer\|network\|mirrors-cache\|external-mirrors\|oidc\|backup ...` | Show or change what `/_settings` does. Only what is given changes, `''` clears a value, and the OIDC client secret comes from a terminal, stdin or a file. Audited as `settings.<section>` with the names of the fields given |
 | `gitquarry user list\|show\|password\|ssh-key\|gpg-key\|passkey\|2fa\|sessions\|email\|admin\|moderator\|quota\|permission ...` | Manage an account that exists, as `/_users` and the account's own pages do: `gitquarry user --help` has the arguments. `2fa start`, `2fa confirm` and `2fa recovery-codes` need [`--out`, `--copy` or `--show`](#where-a-command-puts-a-secret). A passkey is made by a browser, so it can only be listed and removed. `admin set NAME off` also [revokes](api.md#lifetime) their tokens with any `admin_*` permission or that create repos in any namespace (`repo:admin` included); `admin set NAME on` takes the creation of repos off their older `repo:admin` tokens and keeps the rest. Run either again if it says that some are left |
+| `gitquarry user vouch NAME [--since DATE] [--apply]` / `user vouch --all [--apply --plan-digest DIGEST]` / `user unvouch NAME [--apply]` | Give your word for since when an account from before 0.9.0 has had its name, so that what it wrote since counts as its own again, or take it back. See [Accounts from before 0.9.0](#accounts-from-before-090) |
 | `gitquarry repo create\|show\|set\|permission\|move ...` | Create a repo, also from a template, and change any setting of its settings tab: `gitquarry repo --help` lists them. `repo move` to the name a repo already has gives it to whoever has that namespace now: for a repo left by a deleted account or group, or with no owner on record |
 | `gitquarry webhook list\|add\|edit\|rotate-secret\|remove\|deliveries\|redeliver OWNER/NAME ...` | A repo's webhooks. `add` and `rotate-secret` take `--secret-file`, or generate a secret and need [`--out`, `--copy` or `--show`](#where-a-command-puts-a-secret); a URL that holds a credential can come from `--url-file` |
 | `gitquarry mirror list\|show\|add\|edit\|sync\|delete\|forced\|restore-forced --repo OWNER/NAME ...` | A repo's external mirrors, and what a forced sync overwrote. The forge's token comes from a terminal, stdin or `--token-file` and is never shown |
@@ -490,6 +491,67 @@ hold it, a replica does until its next backup, and so do the older versions of
 the object in a bucket with versioning; restoring such a snapshot brings the key
 back to the account. Its owner should consider the key exposed, revoke it and
 make a new one.
+
+## Accounts from before 0.9.0
+
+An account created before 0.9.0 has no creation date, and what was written
+before 0.9.0 says only the name of its author. A name can be taken again once its
+account is deleted, so nothing tells whether that was written by whoever has the
+name now, and it isn't taken for theirs. Until somebody vouches for the account,
+below developer on the repo:
+
+- it can't edit or close its older issues and merge requests;
+- it can't edit its older comments, at any level;
+- it isn't let in to an older issue of its own, or assigned to it, when that is
+  marked as confidential;
+
+and it doesn't own the repos of its namespace with no owner on record.
+
+If you know since when the account has had its name, say so:
+
+```bash
+gitquarry user vouch --all                            # what the audit trail tells, for every such account
+gitquarry user vouch alice                            # the same for one
+gitquarry user vouch alice --since 2025-03-01         # your own word
+gitquarry user vouch alice --since 2025-03-01 --apply
+gitquarry user unvouch alice --apply
+```
+
+Nothing is written without `--apply`; with `--all` it also takes the
+`--plan-digest` of the list, and refuses if the list is no longer the same.
+
+- **Give the day the account was created, or a later one.** What is from before
+  the date stays as it was, and so does what is from that very second. Too late
+  a date only gives back less. Too early a one gives the account what an earlier
+  owner of the name wrote, and the repos they left with no owner.
+- `DATE` is `YYYY-MM-DD`, taken as the end of that day in UTC, or
+  `YYYY-MM-DDTHH:MM:SSZ`.
+- Without `--since` the date is that of `user.add_user` in the audit trail. The
+  setup wizard leaves no such entry, so the first admin needs `--since`. `--all`
+  lists the accounts that do with `-`, and leaves them as they are.
+- The plan has a `gains-repo` line for each repo the account would own.
+  Look at them before applying. A repo from before 0.7.0 has no date, so it is
+  never gained: [move it](#bulk-repo-management) to whoever should have it.
+
+A date is refused if the bucket shows that the name may have been somebody else's
+then, and the error says from when it can be: after the last time the audit trail
+says an account or group of that name was created or deleted, after a repo of the
+namespace that belongs to another account was made, and after any entry of the
+trail that is damaged. That finds what was recorded and no more: an
+entry that failed to be written, or a trail that starts later than the accounts,
+shows nobody, and the command says when the trail starts.
+
+An account that has its creation date is never changed. Your word is kept apart from it
+(`gitquarry user show NAME` prints both) and, unlike that date, never proves that something
+is *not* the account's: a merge request of its name from before still can't be
+approved by it. Both commands are audited, as `user.vouch` and
+`user.unvouch`, with the date, where it came from and the account's uid.
+
+`unvouch` takes back every right that the word gave. What the account did with
+them stays, and so does its place among the readers of an issue that was marked as
+confidential meanwhile: unassign it, or take the mark off.
+
+A running server follows within 10 seconds.
 
 ## Bulk repo management
 

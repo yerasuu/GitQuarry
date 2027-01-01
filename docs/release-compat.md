@@ -118,6 +118,14 @@ name. Nothing new is stored, so this raises no floor either: 0.8.0 still lets
 in whoever has the namespace, and a repo edited or renamed there on the web is given
 to them, which 0.9.0 then goes by.
 
+From 0.9.0 on an account stores when it was created, and one from before may store
+since when an operator [vouches for it](operations.md#accounts-from-before-090). Neither
+raises the floor: 0.8.0 ignores both, and drops them from an account it writes, as on a
+change of password or a sign-in with a code. The account then counts again as one of
+which nothing is known, which gives it less and nobody more. Vouch for it again once
+no 0.8.0 process is left; a creation date lost that way is not recovered,
+but can be vouched for.
+
 A token with `account:write` manages its owner's groups in 0.8.0 and not in
 0.9.0, which reads it as `groups:read` whether or not the migration has run.
 Going back to 0.8.0 while that is still possible gives it that again. Builds
