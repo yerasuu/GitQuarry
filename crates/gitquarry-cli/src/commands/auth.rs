@@ -40,7 +40,8 @@ What to give it (the names of the permissions on that page):
   releases:write                                      publish releases
   settings:write                                      a repo's settings
   rules:write                                         `gq rules`: default branch, protections, reviewers, topics
-  tracker_settings:write                              `gq tracker-settings` and the columns of `gq board`
+  tracker_settings:write                              `gq tracker-settings` and the columns of `gq board`; with
+                                                      issues:write and confidential_issues:write, all but the labels
   repo:create                                         `gq repo create` in your namespace and groups, no repo needed
   tokens:read, groups:read                            `gq token list`, `gq group list`
 Name each repo or group it needs, up to what those permissions need there.

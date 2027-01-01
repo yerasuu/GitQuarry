@@ -229,6 +229,13 @@ impl Server {
         self.writer_with(Subject::TrackerSettings, Level::Write).await
     }
 
+    /// [`Self::tracker_settings_token`] that is shown every issue, which changing
+    /// all but the labels and the columns takes.
+    pub async fn tracker_lists_token(&self) -> String {
+        let more = [Subject::TrackerSettings, Subject::Issues, Subject::ConfidentialIssues];
+        self.writer_with_all(&more.map(|subject| (subject, Level::Write))).await
+    }
+
     /// [`Self::token_with`] `contents:write` over [`REPO`], that is shown its
     /// confidential issues too, at `level`.
     pub async fn confidential_token(&self, level: Level) -> String {
@@ -236,13 +243,17 @@ impl Server {
     }
 
     async fn writer_with(&self, subject: Subject, level: Level) -> String {
+        self.writer_with_all(&[(subject, level)]).await
+    }
+
+    async fn writer_with_all(&self, more: &[(Subject, Level)]) -> String {
         let repo = self.ctx.resolve_repo(REPO).await.unwrap().unwrap().uid;
         let writer = ApiGrant {
             scopes: [ApiScope::RepoWrite].into(),
             ..ApiGrant::default()
         };
         let mut grant = writer.translated().into_owned();
-        grant.permissions.insert(subject, level);
+        grant.permissions.extend(more.iter().copied());
         self.granted_over("alice", BTreeMap::from([(repo, Permission::Owner)]), grant)
             .await
     }

@@ -83,7 +83,7 @@ answer has them as `permissions`, `{"contents": "write", "issues": "read"}` bein
 | `fork:write` | Forking, with `contents:read` |
 | `settings:write` | The repo's description, making it private and archiving it |
 | `rules:write` | Its [rules and default branch](#rules-and-default-branch), to read and to change |
-| `tracker_settings:write` | The [labels, states, priorities and kinds](#what-issues-can-be) of its issues and the board's columns, to read and to change |
+| `tracker_settings:write` | The [labels, states, priorities and kinds](#what-issues-can-be) of its issues and the board's columns, to read and to change; changing states, priorities or kinds takes `issues:write` and `confidential_issues:write` too |
 | `repo:create` | [Creating repos](#creating-repos) |
 | `packages:read`, `packages:write` | [Packages](#packages) of the owner's namespaces, or of some of them |
 | `profile:read`, `profile:write` | The owner's own account |
@@ -649,7 +649,7 @@ request field can name another one.
 | `POST /_api/v1/repos/{uid}/board/columns/{column}/cards` | Put a card at the end of a column: `{type: "issue"\|"merge_request", number}` or `{type: "note", text}` |
 | `POST /_api/v1/repos/{uid}/board/cards/{card_id}/move` | Move a card `{column, position}` |
 | `DELETE /_api/v1/repos/{uid}/board/cards/{card_id}` | Take a card off the board |
-| `GET`, `PATCH /_api/v1/repos/{uid}/tracker/settings` | Its labels, states, priorities and kinds (`tracker_settings:write`, [below](#what-issues-can-be)) |
+| `GET`, `PATCH /_api/v1/repos/{uid}/tracker/settings` | Its labels, states, priorities and kinds (`tracker_settings:write`, and two more to change all but the labels, [below](#what-issues-can-be)) |
 | `GET`, `POST /_api/v1/repos/{uid}/board/columns` | The board's columns without their cards; add one `{name, bound_state, wip_limit}` (`tracker_settings:write`) |
 | `PATCH`, `DELETE /_api/v1/repos/{uid}/board/columns/{column}` | Change or move one `{name, bound_state, wip_limit, position}`; remove one without cards (`tracker_settings:write`) |
 
@@ -947,6 +947,11 @@ and kinds the repo's issues can have, the defaults where it has none of its own,
 - A state, priority or kind that some issue has can't be dropped, nor such a state
   change its `terminal`: that is `invalid_parameter`, and nothing is written. Without
   `[tracker]` every one there counts as held. A label can go; the issues keep its name.
+- That refusal counts confidential issues, so it could tell of one. A `PATCH` with
+  `states`, `priorities` or `kinds` therefore takes a token that is shown every issue:
+  `issues:write` and `confidential_issues:write` besides `tracker_settings:write`. Without
+  them it is `forbidden`, whether or not the repo has any and even if the list is the one
+  in effect. Reading the lists and changing the labels or the columns don't need them.
 - The columns are answered as a list of `{index, name, bound_state, wip_limit}`, after
   a write too. `bound_state` is the `id` of a state, or `null`; `wip_limit` is 1 to
   999, or `null`, and refuses no card. A column added is the last one; `position` moves

@@ -219,7 +219,7 @@ impl Gate {
             return Ok(Json(after).into_response());
         }
         if !entries.is_empty() {
-            if self.still_open().await?.archived {
+            if self.still_open().await?.1.archived {
                 return Err(repos::archived());
             }
             let expected = stored.into_iter().map(|column| column.fields).collect();

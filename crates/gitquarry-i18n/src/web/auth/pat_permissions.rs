@@ -45,10 +45,10 @@ pub fn sentence(locale: Locale, name: &str) -> String {
             "Changes the default branch, topics, template, LFS, protections, signatures and reviewers. Changing the default branch and taking off or loosening what limits pushes and merges needs an owner ceiling and owning the repo or its group."
         }
         (Locale::Es, "tracker_settings:write") => {
-            "Cambia etiquetas, estados, prioridades, tipos y columnas; también puede quitarlos."
+            "Cambia etiquetas, estados, prioridades, tipos y columnas; también puede quitarlos. Los estados, prioridades y tipos exigen además issues:write y confidential_issues:write."
         },
         (Locale::En, "tracker_settings:write") => {
-            "Changes labels, states, priorities, kinds and columns; can remove them too."
+            "Changes labels, states, priorities, kinds and columns; can remove them too. States, priorities and kinds also need issues:write and confidential_issues:write."
         },
         (Locale::Es, "webhooks:read") => "Lee los webhooks.",
         (Locale::En, "webhooks:read") => "Reads webhooks.",

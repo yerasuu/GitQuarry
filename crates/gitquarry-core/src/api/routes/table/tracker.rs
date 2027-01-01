@@ -547,7 +547,9 @@ pub(super) fn tracker_routes() -> Vec<Route> {
 const UPDATE_SETTINGS: &str = "The lists given, in one write, the rest left as they are; each takes the place of the \
 whole one, so name what is to stay too. An `id` is what the issues hold, a `name` is free to change. A state, priority \
 or kind that some issue has is never dropped, nor a state made to close issues or to stop closing them; without an \
-issue tracker to ask, every one there is counts as held. An empty `priorities` or `kinds` goes back to the defaults. An \
+issue tracker to ask, every one there is counts as held. That holds for confidential issues too, so `states`, \
+`priorities` and `kinds` also take `issues:write` and `confidential_issues:write`, whether or not there are any \
+(`forbidden`); `labels` don't. An empty `priorities` or `kinds` goes back to the defaults. An \
 archived repo takes it too. A change landing between this request's read and its write is `edit_conflict`, never \
 overwritten. A token confined to paths in the repo can't.";
 
