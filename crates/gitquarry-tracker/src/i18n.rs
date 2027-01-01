@@ -319,3 +319,75 @@ gitquarry_i18n::msg!(
         Locale::En => "nothing was saved: task {numbers} is damaged and can't be read, and it may be linked to this one. Until an administrator repairs it, only links to it can be removed",
     }
 );
+
+gitquarry_i18n::msg!(
+    question_not_found(number: u64) {
+        Locale::Es => "no existe esa pregunta en la tarea #{number}",
+        Locale::En => "no such question on task #{number}",
+    }
+);
+
+gitquarry_i18n::msg!(
+    /// One answer for an account that doesn't exist, one with no role on the
+    /// repo and one that can't see the issue.
+    question_invalid_recipient(username: &str) {
+        Locale::Es => "no se puede preguntar a \"{username}\" en esta tarea",
+        Locale::En => "\"{username}\" can't be asked on this task",
+    }
+);
+
+gitquarry_i18n::msg!(
+    question_ask_forbidden() {
+        Locale::Es => "solo pueden preguntar quien abrió la tarea, sus asignados y un developer del repo o superior",
+        Locale::En => "only the task's author, its assignees and a developer of the repo or above can ask on it",
+    }
+);
+
+gitquarry_i18n::msg!(
+    question_answer_forbidden() {
+        Locale::Es => "solo puede contestar la persona a la que se pregunta",
+        Locale::En => "only the person asked can answer",
+    }
+);
+
+gitquarry_i18n::msg!(
+    question_withdraw_forbidden() {
+        Locale::Es => "solo pueden retirar la pregunta quien la hizo y un developer del repo o superior",
+        Locale::En => "only whoever asked and a developer of the repo or above can withdraw the question",
+    }
+);
+
+gitquarry_i18n::msg!(
+    question_reassign_forbidden() {
+        Locale::Es => "solo un developer del repo o superior puede pasar la pregunta a otra persona",
+        Locale::En => "only a developer of the repo or above can pass the question to somebody else",
+    }
+);
+
+gitquarry_i18n::msg!(
+    question_not_open() {
+        Locale::Es => "la pregunta ya está contestada o retirada",
+        Locale::En => "the question was already answered or withdrawn",
+    }
+);
+
+gitquarry_i18n::msg!(
+    question_changed() {
+        Locale::Es => "la pregunta cambió mientras tanto; vuelve a cargarla",
+        Locale::En => "the question changed meanwhile; load it again",
+    }
+);
+
+gitquarry_i18n::msg!(
+    question_too_many_open(max: usize) {
+        Locale::Es => "la tarea ya tiene el máximo de {max} preguntas abiertas",
+        Locale::En => "the task already has the maximum of {max} open questions",
+    }
+);
+
+gitquarry_i18n::msg!(
+    question_too_many(max: usize) {
+        Locale::Es => "la tarea ya tiene el máximo de {max} preguntas, contando las cerradas",
+        Locale::En => "the task already has the maximum of {max} questions, closed ones included",
+    }
+);

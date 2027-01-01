@@ -7,7 +7,8 @@
 //! tracker over loopback (webui today, the API area and the CLI later) sits
 //! on one client, and refusals come back typed.
 
-use crate::app::TrackerLink;
+use crate::app::{AppContext, TrackerLink};
+use crate::migrations;
 use anyhow::{Context, Result, anyhow};
 use gitquarry_wire::ipc::SignedRequestBuilderExt;
 use gitquarry_wire::tracker::*;
@@ -623,6 +624,106 @@ pub async fn delete_issue_comment(
         },
     )
     .await
+}
+
+// ---- questions ----
+
+/// The questions on `number`, oldest first; `None` as in
+/// [`list_issue_comments`].
+pub async fn issue_questions(
+    tracker: &TrackerLink,
+    uid: &Uid,
+    viewer: &Viewer,
+    number: u64,
+    query: &QuestionsQuery,
+) -> Result<Option<PartialListing<QuestionDto>>> {
+    let url = questions_url(
+        tracker,
+        uid,
+        viewer,
+        &["issues", &number.to_string(), "questions"],
+        query,
+    )?;
+    match fetch(tracker, url).await? {
+        Some((resp, url)) => listing(resp, &url).await.map(Some),
+        None => Ok(None),
+    }
+}
+
+/// The questions of the whole repo that `query` narrows down to, newest first,
+/// without those on an issue that `viewer` may not see. Tracker reads every
+/// question of the repo to answer.
+pub async fn repo_questions(
+    tracker: &TrackerLink,
+    uid: &Uid,
+    viewer: &Viewer,
+    query: &QuestionsQuery,
+) -> Result<PartialListing<QuestionDto>> {
+    get_listing(tracker, questions_url(tracker, uid, viewer, &["questions"], query)?).await
+}
+
+fn questions_url(
+    tracker: &TrackerLink,
+    uid: &Uid,
+    viewer: &Viewer,
+    segments: &[&str],
+    query: &QuestionsQuery,
+) -> Result<Url> {
+    let mut url = endpoint(tracker, uid, viewer, segments)?;
+    let query = serde_json::to_string(query).context("encoding which questions a tracker call is for")?;
+    url.query_pairs_mut().append_pair(QUESTIONS_PARAM, &query);
+    Ok(url)
+}
+
+/// Raises the bucket's reader floor first, which the tracker requires to store
+/// a question: 0.8.0 can't open the bucket from then on.
+pub async fn ask_question(
+    ctx: &AppContext,
+    tracker: &TrackerLink,
+    uid: &Uid,
+    viewer: &Viewer,
+    number: u64,
+    req: &AskQuestionRequest,
+) -> Result<QuestionDto> {
+    let url = endpoint(tracker, uid, viewer, &["issues", &number.to_string(), "questions"])?;
+    migrations::raise_reader_floor(ctx.backend().as_ref(), &ctx.cipher, migrations::QUESTION_READER_FLOOR).await?;
+    post(tracker, url, req).await
+}
+
+pub async fn answer_question(
+    tracker: &TrackerLink,
+    uid: &Uid,
+    viewer: &Viewer,
+    (number, id): (u64, &str),
+    req: &AnswerQuestionRequest,
+) -> Result<QuestionDto> {
+    let number = number.to_string();
+    let url = endpoint(tracker, uid, viewer, &["issues", &number, "questions", id, "answer"])?;
+    post(tracker, url, req).await
+}
+
+pub async fn withdraw_question(
+    tracker: &TrackerLink,
+    uid: &Uid,
+    viewer: &Viewer,
+    (number, id): (u64, &str),
+    req: &WithdrawQuestionRequest,
+) -> Result<QuestionDto> {
+    let number = number.to_string();
+    let url = endpoint(tracker, uid, viewer, &["issues", &number, "questions", id, "withdraw"])?;
+    post(tracker, url, req).await
+}
+
+pub async fn reassign_question(
+    tracker: &TrackerLink,
+    uid: &Uid,
+    viewer: &Viewer,
+    (number, id): (u64, &str),
+    req: &ReassignQuestionRequest,
+) -> Result<QuestionDto> {
+    let number = number.to_string();
+    let url = endpoint(tracker, uid, viewer, &["issues", &number, "questions", id, "reassign"])?;
+    post(tracker, url, req).await
 }
 
 // ---- board ----

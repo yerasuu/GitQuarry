@@ -32,7 +32,7 @@ pub(crate) struct Answer {
 impl Answer {
     /// What two repos with the same issues answer alike: versions are the
     /// bucket's, one for each write.
-    fn comparable(&self) -> (StatusCode, Vec<(String, String)>, Value) {
+    pub(crate) fn comparable(&self) -> (StatusCode, Vec<(String, String)>, Value) {
         fn without_versions(value: &mut Value) {
             match value {
                 Value::Object(fields) => {

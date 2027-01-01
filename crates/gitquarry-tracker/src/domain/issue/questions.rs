@@ -1,0 +1,479 @@
+//! Questions on an issue, each put to one person who has to answer it. They are
+//! as visible as their issue: every function here finds the issue for its
+//! viewer first, so one they may not see answers as one that was never filed,
+//! whatever is asked of its questions.
+//!
+//! An open question doesn't keep the issue from being closed, and asking gives
+//! nobody access to anything.
+
+use crate::domain::{DomainError, validate_text};
+use crate::i18n;
+use crate::state::{TrackerState, TrackerTarget};
+use crate::storage::issue_questions::{self, IssueQuestion, Person, QuestionKey, QuestionState};
+use crate::storage::issues::{self, IssueMeta};
+use anyhow::{Result, bail};
+use futures::stream::{self, StreamExt, TryStreamExt};
+use gitquarry_i18n::Locale;
+use gitquarry_wire::PartialListing;
+use gitquarry_wire::time::now_stamp;
+use gitquarry_wire::tracker::{
+    MAX_ISSUE_QUESTIONS, MAX_OPEN_QUESTIONS, MAX_QUESTION_BYTES, QuestionStateFilter, QuestionsQuery, RepoReader,
+    Viewer,
+};
+use gitquarry_wire::without_contents;
+use s3db::Cas;
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+/// Calls to core in flight at once to tell which people still have access.
+const LOOKUPS_AT_ONCE: usize = 8;
+
+/// Who asks, answers, withdraws or reassigns, as the caller resolved them.
+#[derive(Debug, Clone)]
+pub struct Actor {
+    /// By its uid, which a [`Viewer`] can't be asked for: that of a token without
+    /// the permission for confidential issues names nobody.
+    pub person: Person,
+    /// `Developer` or above on the repo.
+    pub is_moderator: bool,
+}
+
+impl Actor {
+    /// Never by an empty uid, which an incomplete record holds too.
+    fn is(&self, person: &Person) -> bool {
+        !person.uid.is_empty() && self.person.uid == person.uid
+    }
+}
+
+/// One question of one issue, by the id a listing gives it.
+#[derive(Debug, Clone, Copy)]
+pub struct QuestionRef<'a> {
+    pub issue: u64,
+    pub id: &'a str,
+}
+
+#[derive(Debug)]
+pub struct Question {
+    pub key: QuestionKey,
+    pub question: IssueQuestion,
+    /// Whether the person asked can still see the issue; `None` unless the
+    /// question is open and whoever reads it may be told.
+    pub recipient_has_access: Option<bool>,
+}
+
+fn validate_body(what: &str, body: &str) -> Result<()> {
+    if body.trim().is_empty() {
+        bail!(DomainError::Invalid(format!("empty {what}")));
+    }
+    validate_text(what, body, MAX_QUESTION_BYTES)
+}
+
+async fn find_issue(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    viewer: &Viewer,
+    number: u64,
+    locale: Locale,
+) -> Result<IssueMeta> {
+    let (issue, _etag) = issues::get_issue(state.backend.as_ref(), &state.cipher, &target.uid, viewer, number).await?;
+    match issue {
+        Some(issue) => Ok(issue),
+        None => bail!(DomainError::NotFound(i18n::issue_not_found(locale, number))),
+    }
+}
+
+/// A question read to be changed.
+struct Found {
+    issue: IssueMeta,
+    key: QuestionKey,
+    question: IssueQuestion,
+    etag: Option<String>,
+}
+
+impl Found {
+    /// # Errors
+    ///
+    /// [`DomainError::NotFound`] for the issue before anything of the question.
+    async fn read(
+        state: &TrackerState,
+        target: &TrackerTarget,
+        viewer: &Viewer,
+        at: QuestionRef<'_>,
+        locale: Locale,
+    ) -> Result<Self> {
+        let issue = find_issue(state, target, viewer, at.issue, locale).await?;
+        if let Some(key) = QuestionKey::new(at.issue, at.id) {
+            let (question, etag) =
+                issue_questions::get(state.backend.as_ref(), &state.cipher, &target.uid, &key).await?;
+            if let Some(question) = question {
+                return Ok(Found {
+                    issue,
+                    key,
+                    question,
+                    etag,
+                });
+            }
+        }
+        bail!(DomainError::NotFound(i18n::question_not_found(locale, at.issue)))
+    }
+
+    fn require_open(&self, locale: Locale) -> Result<()> {
+        if self.question.state != QuestionState::Open {
+            bail!(DomainError::Conflict(i18n::question_not_open(locale)));
+        }
+        Ok(())
+    }
+
+    async fn save(self, state: &TrackerState, target: &TrackerTarget, locale: Locale) -> Result<Question> {
+        let (backend, etag) = (state.backend.as_ref(), self.etag.as_deref());
+        match issue_questions::put(backend, &state.cipher, &target.uid, &self.key, &self.question, etag).await? {
+            Cas::Ok => Ok(self.into()),
+            Cas::Conflict => bail!(DomainError::Conflict(i18n::question_changed(locale))),
+        }
+    }
+}
+
+impl From<Found> for Question {
+    fn from(found: Found) -> Self {
+        Question {
+            key: found.key,
+            question: found.question,
+            recipient_has_access: None,
+        }
+    }
+}
+
+/// The account `username` if it can be asked on `issue`: it already sees it, and
+/// either holds a role on the repo or filed the issue.
+///
+/// # Errors
+///
+/// [`DomainError::Invalid`], the same whatever it falls short of, so that
+/// asking can't be used to find out who has an account or what they may see.
+async fn recipient(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    issue: &IssueMeta,
+    username: &str,
+    locale: Locale,
+) -> Result<Person> {
+    let reader = state.core.repo_reader(target.uid.as_str(), username).await?;
+    let uid = reader
+        .filter(|reader| reader.holds_role || issue.author == username)
+        .filter(|reader| issue.visible_to(&reader.viewer))
+        .and_then(|reader| reader.viewer.uid().cloned());
+    match uid {
+        Some(uid) => Ok(Person {
+            username: username.to_string(),
+            uid,
+        }),
+        None => bail!(DomainError::Invalid(i18n::question_invalid_recipient(locale, username))),
+    }
+}
+
+async fn keys_of_issue(state: &TrackerState, target: &TrackerTarget, number: u64) -> Result<Vec<QuestionKey>> {
+    let mut keys = issue_questions::list_keys(state.backend.as_ref(), &target.uid).await?;
+    keys.retain(|key| key.issue == number);
+    Ok(keys)
+}
+
+/// Whether an issue that has `open` questions open, `total` in all, has more than
+/// it may.
+fn check_limits(open: usize, total: usize, locale: Locale) -> Result<()> {
+    if open > MAX_OPEN_QUESTIONS {
+        bail!(DomainError::LimitReached(i18n::question_too_many_open(
+            locale,
+            MAX_OPEN_QUESTIONS
+        )));
+    }
+    if total > MAX_ISSUE_QUESTIONS {
+        bail!(DomainError::LimitReached(i18n::question_too_many(
+            locale,
+            MAX_ISSUE_QUESTIONS
+        )));
+    }
+    Ok(())
+}
+
+/// Puts a question to `to`, a username, on issue `number`.
+///
+/// The limits hold with others asking at the same time too: whoever finds them
+/// passed after writing takes their own question back, which may refuse more
+/// than one of those that raced for the last place.
+///
+/// # Errors
+///
+/// [`DomainError::NotFound`] for an issue that is missing or that `viewer` may
+/// not see, [`DomainError::Forbidden`] unless `actor` is a moderator, the
+/// issue's author or an assignee, and on a locked issue unless they are a
+/// moderator, [`DomainError::Invalid`] for an empty or too long text or somebody
+/// who can't be asked, [`DomainError::LimitReached`] past
+/// [`MAX_OPEN_QUESTIONS`] or [`MAX_ISSUE_QUESTIONS`].
+pub async fn ask(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    viewer: &Viewer,
+    number: u64,
+    actor: &Actor,
+    (to, body): (&str, &str),
+    locale: Locale,
+) -> Result<Question> {
+    validate_body("question", body)?;
+    let issue = find_issue(state, target, viewer, number, locale).await?;
+    let username = &actor.person.username;
+    if !actor.is_moderator && issue.author != *username && !issue.assignees.contains(username) {
+        bail!(DomainError::Forbidden(i18n::question_ask_forbidden(locale)));
+    }
+    if issue.locked && !actor.is_moderator {
+        bail!(DomainError::Forbidden(i18n::issue_locked(locale)));
+    }
+    let (backend, cipher) = (state.backend.as_ref(), &state.cipher);
+    let before = keys_of_issue(state, target, number).await?;
+    let read = issue_questions::read(backend, cipher, &target.uid, &before).await?;
+    // Whether a damaged one is open can't be told.
+    let open = read.unreadable
+        + read
+            .questions
+            .iter()
+            .filter(|(_key, question)| question.state == QuestionState::Open)
+            .count();
+    check_limits(open + 1, before.len() + 1, locale)?;
+    let question = IssueQuestion {
+        asked_by: actor.person.clone(),
+        to: recipient(state, target, &issue, to, locale).await?,
+        body: body.to_string(),
+        created_at: now_stamp(),
+        state: QuestionState::Open,
+    };
+    let key = issue_questions::add(backend, cipher, &target.uid, number, &question).await?;
+    // The question is stored: an error from here on would have it asked twice.
+    let raced = match keys_of_issue(state, target, number).await {
+        Ok(now) => {
+            let known: BTreeSet<&QuestionKey> = before.iter().collect();
+            let new = now.iter().filter(|key| !known.contains(key)).count();
+            check_limits(open + new, before.len() + new, locale)
+        }
+        Err(e) => {
+            tracing::warn!(target: "gitquarry_tracker::domain::issue", repo = %target.uid, issue = number, error = %without_contents(&e), "couldn't count the questions again after adding one");
+            Ok(())
+        }
+    };
+    if let Err(refusal) = raced {
+        issue_questions::remove(backend, &target.uid, &key).await?;
+        return Err(refusal);
+    }
+    Ok(Question {
+        key,
+        question,
+        recipient_has_access: None,
+    })
+}
+
+/// Answers a question. Of two answers at once, one is stored and the other
+/// refused.
+///
+/// # Errors
+///
+/// [`DomainError::NotFound`] as [`ask`] or for no such question,
+/// [`DomainError::Forbidden`] for anybody but the person asked, a moderator
+/// included, and on a locked issue unless they are a moderator,
+/// [`DomainError::Conflict`] for a question that isn't open or changed
+/// meanwhile, [`DomainError::Invalid`] for an empty or too long text.
+pub async fn answer(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    viewer: &Viewer,
+    at: QuestionRef<'_>,
+    actor: &Actor,
+    body: &str,
+    locale: Locale,
+) -> Result<Question> {
+    validate_body("answer", body)?;
+    let mut found = Found::read(state, target, viewer, at, locale).await?;
+    if !actor.is(&found.question.to) {
+        bail!(DomainError::Forbidden(i18n::question_answer_forbidden(locale)));
+    }
+    found.require_open(locale)?;
+    if found.issue.locked && !actor.is_moderator {
+        bail!(DomainError::Forbidden(i18n::issue_locked(locale)));
+    }
+    found.question.state = QuestionState::Answered {
+        body: body.to_string(),
+        at: now_stamp(),
+    };
+    found.save(state, target, locale).await
+}
+
+/// Takes an open question back, keeping it with who did it.
+///
+/// # Errors
+///
+/// As [`answer`], [`DomainError::Forbidden`] being for whoever neither asked nor
+/// is a moderator. A lock doesn't matter: nothing is said.
+pub async fn withdraw(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    viewer: &Viewer,
+    at: QuestionRef<'_>,
+    actor: &Actor,
+    locale: Locale,
+) -> Result<Question> {
+    let mut found = Found::read(state, target, viewer, at, locale).await?;
+    if !actor.is_moderator && !actor.is(&found.question.asked_by) {
+        bail!(DomainError::Forbidden(i18n::question_withdraw_forbidden(locale)));
+    }
+    found.require_open(locale)?;
+    found.question.state = QuestionState::Withdrawn {
+        by: actor.person.clone(),
+        at: now_stamp(),
+    };
+    found.save(state, target, locale).await
+}
+
+/// Passes an open question to `to`, a username, who has to be somebody that
+/// could be asked.
+///
+/// # Errors
+///
+/// As [`answer`], [`DomainError::Forbidden`] being for whoever isn't a
+/// moderator and [`DomainError::Invalid`] for somebody who can't be asked.
+pub async fn reassign(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    viewer: &Viewer,
+    at: QuestionRef<'_>,
+    actor: &Actor,
+    to: &str,
+    locale: Locale,
+) -> Result<Question> {
+    let mut found = Found::read(state, target, viewer, at, locale).await?;
+    if !actor.is_moderator {
+        bail!(DomainError::Forbidden(i18n::question_reassign_forbidden(locale)));
+    }
+    found.require_open(locale)?;
+    let to = recipient(state, target, &found.issue, to, locale).await?;
+    if found.question.to == to {
+        return Ok(found.into());
+    }
+    found.question.to = to;
+    found.save(state, target, locale).await
+}
+
+/// The questions on issue `number` that `query` asks for, oldest first; `None`
+/// if the issue doesn't exist or `viewer` may not see it. One that can't be
+/// parsed is counted whatever `query` says: nobody can tell what it was.
+///
+/// # Errors
+///
+/// A storage failure or, to tell who has access, a failed call to core.
+pub async fn list(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    viewer: &Viewer,
+    number: u64,
+    query: &QuestionsQuery,
+) -> Result<Option<PartialListing<Question>>> {
+    let (backend, cipher) = (state.backend.as_ref(), &state.cipher);
+    let found = issues::get_readable_issues(backend, cipher, &target.uid, viewer, &[number]).await?;
+    if found.is_empty() {
+        return Ok(None);
+    }
+    let keys = keys_of_issue(state, target, number).await?;
+    listed(state, target, &keys, &found.issues, query).await.map(Some)
+}
+
+/// [`list`] over every issue of the repo, newest first. A question on an issue
+/// that `viewer` may not see is neither given nor counted.
+///
+/// # Errors
+///
+/// As [`list`].
+pub async fn list_in_repo(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    viewer: &Viewer,
+    query: &QuestionsQuery,
+) -> Result<PartialListing<Question>> {
+    let (backend, cipher) = (state.backend.as_ref(), &state.cipher);
+    let mut keys = issue_questions::list_keys(backend, &target.uid).await?;
+    let numbers: BTreeSet<u64> = keys.iter().map(|key| key.issue).collect();
+    let numbers: Vec<u64> = numbers.into_iter().collect();
+    let found = issues::get_readable_issues(backend, cipher, &target.uid, viewer, &numbers).await?;
+    let seen: HashSet<u64> = found.issues.iter().map(|issue| issue.number).collect();
+    keys.retain(|key| seen.contains(&key.issue) || found.unreadable.contains(&key.issue));
+    keys.sort_unstable_by(|one, other| other.id().cmp(one.id()));
+    listed(state, target, &keys, &found.issues, query).await
+}
+
+/// `keys` are of issues whose visibility was settled, `issues` those of them that
+/// could be parsed.
+async fn listed(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    keys: &[QuestionKey],
+    issues: &[IssueMeta],
+    query: &QuestionsQuery,
+) -> Result<PartialListing<Question>> {
+    let read = issue_questions::read(state.backend.as_ref(), &state.cipher, &target.uid, keys).await?;
+    let mut questions: Vec<Question> = read
+        .questions
+        .into_iter()
+        .filter(|(_key, question)| asked_for(question, query))
+        .map(|(key, question)| Question {
+            key,
+            question,
+            recipient_has_access: None,
+        })
+        .collect();
+    if query.is_moderator {
+        tell_access(state, target, issues, &mut questions).await?;
+    }
+    Ok(PartialListing {
+        items: questions,
+        unreadable: read.unreadable,
+    })
+}
+
+fn asked_for(question: &IssueQuestion, query: &QuestionsQuery) -> bool {
+    let state = match question.state {
+        QuestionState::Open => Some(QuestionStateFilter::Open),
+        QuestionState::Answered { .. } => Some(QuestionStateFilter::Answered),
+        QuestionState::Withdrawn { .. } => Some(QuestionStateFilter::Withdrawn),
+        QuestionState::Unknown => None,
+    };
+    query.to.as_ref().is_none_or(|uid| *uid == question.to.uid) && (query.state.is_none() || query.state == state)
+}
+
+/// Sets [`Question::recipient_has_access`] on the open ones; not on those of an
+/// issue missing from `issues`, which doesn't say who sees it.
+async fn tell_access(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    issues: &[IssueMeta],
+    questions: &mut [Question],
+) -> Result<()> {
+    let issues: HashMap<u64, &IssueMeta> = issues.iter().map(|issue| (issue.number, issue)).collect();
+    let asked: BTreeSet<String> = questions
+        .iter()
+        .filter(|item| item.question.state == QuestionState::Open)
+        .map(|item| item.question.to.username.clone())
+        .collect();
+    let readers: HashMap<String, Option<RepoReader>> = stream::iter(asked)
+        .map(|username| async move {
+            let reader = state.core.repo_reader(target.uid.as_str(), &username).await?;
+            anyhow::Ok((username, reader))
+        })
+        .buffer_unordered(LOOKUPS_AT_ONCE)
+        .try_collect()
+        .await?;
+    for item in questions {
+        let (Some(issue), QuestionState::Open) = (issues.get(&item.key.issue), &item.question.state) else {
+            continue;
+        };
+        let to = &item.question.to;
+        let reader = readers.get(&to.username).and_then(Option::as_ref);
+        // Under the same name there may be somebody else by now.
+        item.recipient_has_access =
+            Some(reader.is_some_and(|reader| reader.viewer.uid() == Some(&to.uid) && issue.visible_to(&reader.viewer)));
+    }
+    Ok(())
+}

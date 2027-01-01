@@ -17,6 +17,7 @@ mod issues;
 mod listing;
 mod milestones;
 mod push;
+mod questions;
 
 use crate::core_client::CoreUnavailable;
 use crate::domain::{DomainError, issue, milestone};
@@ -161,6 +162,23 @@ pub fn router(state: Arc<TrackerState>) -> Router {
             "/_internal/issues/{number}/comments/{comment_id}/delete",
             post(comments::handler_issue_comment_delete),
         )
+        .route(
+            "/_internal/issues/{number}/questions",
+            get(questions::handler_issue_questions).post(questions::handler_question_ask),
+        )
+        .route(
+            "/_internal/issues/{number}/questions/{id}/answer",
+            post(questions::handler_question_answer),
+        )
+        .route(
+            "/_internal/issues/{number}/questions/{id}/withdraw",
+            post(questions::handler_question_withdraw),
+        )
+        .route(
+            "/_internal/issues/{number}/questions/{id}/reassign",
+            post(questions::handler_question_reassign),
+        )
+        .route("/_internal/questions", get(questions::handler_repo_questions))
         .route(
             "/_internal/merge-requests/{number}/mentions",
             get(issues::handler_merge_request_mentions),

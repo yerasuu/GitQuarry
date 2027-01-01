@@ -7,7 +7,7 @@
 use anyhow::{Context, Result, bail};
 use gitquarry_wire::MergeRequestMeta;
 use gitquarry_wire::ipc::SignedRequestBuilderExt;
-use gitquarry_wire::tracker::{IssueFieldChoices, RepoLabelColor, WorkflowState};
+use gitquarry_wire::tracker::{IssueFieldChoices, RepoLabelColor, RepoReader, RepoReaderResponse, WorkflowState};
 use serde::Deserialize;
 
 #[derive(Clone)]
@@ -164,6 +164,26 @@ impl CoreClient {
             .await
             .with_context(|| CoreUnavailable(format!("core's response from {url} wasn't valid JSON")))?;
         Ok(body.exists)
+    }
+
+    /// `GET /_internal/repos/reader?uid=&username=` — `username` as they are now
+    /// on the repo `uid`, `None` if there is no such account or it can't read
+    /// the repo.
+    pub async fn repo_reader(&self, uid: &str, username: &str) -> Result<Option<RepoReader>> {
+        let url = self.url("/repos/reader", &[("uid", uid), ("username", username)])?;
+        let resp = self
+            .get_request(&url)
+            .send()
+            .await
+            .with_context(|| CoreUnavailable(format!("couldn't reach core at {url}")))?;
+        if !resp.status().is_success() {
+            bail!(CoreUnavailable(format!("core at {url} returned {}", resp.status())));
+        }
+        let body: RepoReaderResponse = resp
+            .json()
+            .await
+            .with_context(|| CoreUnavailable(format!("core's response from {url} wasn't valid JSON")))?;
+        Ok(body.reader)
     }
 
     /// `GET /_internal/tracker/merge-request?uid=&number=` — used both by

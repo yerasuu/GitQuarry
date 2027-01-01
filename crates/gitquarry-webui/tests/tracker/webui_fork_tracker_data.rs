@@ -9,16 +9,24 @@ use gitquarry_core::domain::repo;
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::entities::{OwnerRef, RepoConfig};
 use gitquarry_core::storage::settings::put_repo_config;
+use gitquarry_core::tracker_client::ask_question;
 use gitquarry_i18n::Locale;
-use gitquarry_test_support::{TrackerFixture, blank_board, tracker_fixture};
+use gitquarry_test_support::{TrackerFixture, account, blank_board, tracker_fixture};
 use gitquarry_tracker::domain::{board, issue, milestone};
 use gitquarry_tracker::state::TrackerTarget;
 use gitquarry_tracker::storage::board::CardRef;
 use gitquarry_tracker::storage::issue_index;
-use gitquarry_wire::tracker::Viewer;
+use gitquarry_wire::tracker::{AskQuestionRequest, QuestionActor, Viewer};
 use std::collections::BTreeSet;
 
-const TRACKER_DIRS: [&str; 5] = ["board", "issue-index", "issue-links", "issues", "milestones"];
+const TRACKER_DIRS: [&str; 6] = [
+    "board",
+    "issue-index",
+    "issue-links",
+    "issue-questions",
+    "issues",
+    "milestones",
+];
 
 async fn fixture_with_tracker_data() -> TrackerFixture {
     let f = tracker_fixture(&[("README.md", "hi\n")]).await;
@@ -90,6 +98,20 @@ async fn fixture_with_tracker_data() -> TrackerFixture {
     )
     .await
     .unwrap();
+    let alice = account(&f.ctx, "alice", None).await;
+    let question = AskQuestionRequest {
+        actor: QuestionActor {
+            username: "alice".to_string(),
+            uid: alice.uid,
+            is_moderator: true,
+        },
+        to: "alice".to_string(),
+        body: "is the key still in use?".to_string(),
+    };
+    let link = f.ctx.tracker.as_ref().unwrap();
+    ask_question(&f.ctx, link, &f.target.uid, &Viewer::public(), filed.number, &question)
+        .await
+        .unwrap();
     // The issue's own links may leave nothing in the index; this marker is there
     // once a view has rebuilt it.
     issue_index::set_built(f.tracker.backend.as_ref(), &f.tracker.cipher, &f.target.uid, true)
