@@ -7,13 +7,19 @@
 //!   for would count as done ([`migrations::restore_data_version`]).
 //! - The counters that number a repo's issues, merge requests, milestones and
 //!   LFS locks: the old one would give out numbers already taken.
+//! - The signing epoch: with the old one, the verdicts on commit signatures that a
+//!   later key change had voided would count again.
+//! - The signature counter of a passkey: with the old one, a copy of the
+//!   authenticator could use the counts that were already spent.
 //!
 //! The same goes for what a user record holds of this kind
 //! ([`super::restore_users`]).
 
+use crate::auth::entities::Passkey;
 use crate::backup::restore_issues::decode_map;
 use crate::crypto::Cipher;
 use crate::migrations::{self, DataVersion};
+use crate::storage::commit_sig::{SIGNING_EPOCH_KEY, SigningEpoch};
 use crate::storage::{Backend, Cas, REPOS_PREFIX, get_json, put_json};
 use anyhow::{Context, Result, bail};
 use s3db::Entity;
@@ -52,7 +58,9 @@ pub(super) fn is_record<T: Entity>(key: &str) -> bool {
 
 /// Whether the object at `live_key` has to be restored with [`restore`].
 pub(super) fn applies_to(live_key: &str) -> bool {
-    live_key == migrations::DATA_VERSION_KEY || is_counter(live_key)
+    matches!(live_key, migrations::DATA_VERSION_KEY | SIGNING_EPOCH_KEY)
+        || is_counter(live_key)
+        || is_record::<Passkey>(live_key)
 }
 
 /// The epoch to restore where the backup has `held`, so that nothing stamped with
@@ -79,12 +87,27 @@ pub(super) struct Sealed<'a> {
 ///
 /// # Errors
 ///
-/// Either copy can't be read, or the live one kept changing. Nothing was written
-/// then.
+/// The backup's copy can't be read, or the live one, if it is a data version or a
+/// counter, or the live one kept changing. Nothing was written then.
 pub(super) async fn restore(backup: Sealed<'_>, backup_key: &str, live: Sealed<'_>, live_key: &str) -> Result<()> {
     if live_key == migrations::DATA_VERSION_KEY {
         let held = read::<DataVersion>(backup, backup_key).await?;
         return migrations::restore_data_version(live.backend, live.cipher, held).await;
+    }
+    if live_key == SIGNING_EPOCH_KEY {
+        let held = read::<SigningEpoch>(backup, backup_key).await?;
+        return replace(live, live_key, |now: Option<SigningEpoch>| SigningEpoch {
+            epoch: epoch_after(held.epoch, now.map(|now| now.epoch)),
+        })
+        .await;
+    }
+    if is_record::<Passkey>(live_key) {
+        let held = read::<Passkey>(backup, backup_key).await?;
+        return replace(live, live_key, |now: Option<Passkey>| Passkey {
+            sign_count: held.sign_count.max(now.map_or(0, |now| now.sign_count)),
+            ..held.clone()
+        })
+        .await;
     }
     let held = read::<Counter>(backup, backup_key).await?;
     for _ in 0..3 {
@@ -97,6 +120,25 @@ pub(super) async fn restore(backup: Sealed<'_>, backup_key: &str, live: Sealed<'
         let written = put_json(live.backend, live_key, &held, etag.as_deref(), live.cipher)
             .await
             .context("writing the live counter")?;
+        if written == Cas::Ok {
+            return Ok(());
+        }
+    }
+    bail!("too many write conflicts restoring it (gave up after 3 attempts)")
+}
+
+/// Writes what `settled` makes of the live object, which it gets as `None` if there
+/// is none or it can't be read, at the etag it was judged at.
+async fn replace<T: DeserializeOwned + Serialize>(
+    live: Sealed<'_>,
+    live_key: &str,
+    settled: impl Fn(Option<T>) -> T,
+) -> Result<()> {
+    for _ in 0..3 {
+        let (now, etag) = live_copy(live, live_key).await?;
+        let written = put_json(live.backend, live_key, &settled(now), etag.as_deref(), live.cipher)
+            .await
+            .context("writing the live object")?;
         if written == Cas::Ok {
             return Ok(());
         }

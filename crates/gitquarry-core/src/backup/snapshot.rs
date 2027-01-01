@@ -49,6 +49,7 @@ use crate::backup::restore_repo::{Mode, REFS_CHANGED, idx_of_pack, overwrite};
 use crate::backup::restore_users;
 use crate::crypto::{Cipher, CompressionStrategy};
 use crate::migrations;
+use crate::storage::commit_sig;
 use crate::storage::remote::{MANIFEST_SUFFIX, PACK_CATALOG_SUFFIX, PackCatalog};
 use crate::storage::uid::Uid;
 use crate::storage::{Backend, Cas, get_json, put_json, settings};
@@ -715,6 +716,7 @@ pub async fn restore(
     let mut issues: Option<(String, RestoredIssues)> = None;
     let deleted_index = settings::deleted_index_prefix();
     let mut present = 0;
+    let mut users_restored = false;
     let mut keys = KeyPages::new(Arc::clone(snapshot), &prefix);
     while let Some((snapshot_key, size)) = keys.next().await? {
         let Some(live_key) = snapshot_key.strip_prefix(&prefix) else {
@@ -797,6 +799,7 @@ pub async fn restore(
         if restore_users::is_user(live_key) {
             match restore_users::restore(&avatars, live_key, &mut report.avatars, &mut report.failures).await {
                 Ok(()) => {
+                    users_restored = true;
                     report.restored += 1;
                     report.bytes += size;
                 }
@@ -930,6 +933,11 @@ pub async fn restore(
                 report.failures.push(format!("{live_key}: {}", without_contents(&e)));
             }
         }
+    }
+    if users_restored && !dry_run {
+        // Their keys and emails may be others than the cached verdicts on commit
+        // signatures were reached with.
+        commit_sig::bump_signing_epoch(dest, dest_cipher).await;
     }
     blobs.settle(&mut report.blobs, &mut report.failures).await;
     if present < report.manifest.objects {

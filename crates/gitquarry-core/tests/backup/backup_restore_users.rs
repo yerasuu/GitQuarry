@@ -1,19 +1,22 @@
 //! What an account ended or spent since the backup stays so once its record is
-//! restored: its sessions and its one-time codes.
+//! restored: its sessions, its one-time codes, the count of its passkeys, and the
+//! verdicts on commit signatures its keys gave.
 
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::user::{self, revoke_sessions};
-use gitquarry_core::auth::entities::User;
+use gitquarry_core::auth::entities::{Passkey, User};
 use gitquarry_core::backup::inventory::Class;
 use gitquarry_core::backup::report::{BackupRun, Trigger};
 use gitquarry_core::backup::restore_repo::Mode;
 use gitquarry_core::backup::snapshot::{self, RestoreReport};
+use gitquarry_core::storage::commit_sig::{bump_signing_epoch, signing_epoch};
 use gitquarry_core::storage::{Backend, Cas, put_json};
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::interrupted::{Before, Interrupted};
 use gitquarry_test_support::{account, ctx};
 use gitquarry_wire::time::unix_secs;
+use s3db::Entity;
 use std::sync::Arc;
 
 const ALICE: &str = ".conf/users/alice.json";
@@ -236,4 +239,60 @@ async fn a_code_used_since_the_backup_stays_used() {
 
     assert!(!user::record_totp_step(&instance.ctx, "alice", step).await.unwrap());
     assert!(user::record_totp_step(&instance.ctx, "alice", step + 1).await.unwrap());
+}
+
+#[tokio::test]
+async fn a_passkey_keeps_its_count_and_one_that_is_gone_gets_the_backups() {
+    for (now, expected) in [(Some(9), 9), (Some(3), 5), (None, 5)] {
+        let instance = Instance::backed_up(0).await;
+        let (backend, cipher) = (instance.ctx.backend(), &instance.ctx.cipher);
+        let key = Passkey::COLLECTION.key("k1").unwrap();
+        let passkey = |sign_count, label: &str| Passkey {
+            key: "k1".to_string(),
+            sign_count,
+            label: label.to_string(),
+            ..Passkey::default()
+        };
+        let held = passkey(5, "old").put(backend.as_ref(), cipher, None).await;
+        assert_eq!(held.unwrap(), Cas::Ok);
+        instance.capture().await;
+        let (_, etag) = backend.get(&key).await.unwrap();
+        if let Some(count) = now {
+            let stored = passkey(count, "new")
+                .put(backend.as_ref(), cipher, etag.as_deref())
+                .await;
+            assert_eq!(stored.unwrap(), Cas::Ok);
+        } else {
+            let _ = backend.delete(&key).await.unwrap();
+        }
+
+        instance.restore(Mode::Apply).await;
+
+        let (restored, _etag) = Passkey::get(backend.as_ref(), cipher, "k1").await.unwrap();
+        let restored = restored.unwrap();
+        assert_eq!(
+            (restored.sign_count, restored.label.as_str()),
+            (expected, "old"),
+            "{now:?}"
+        );
+    }
+}
+
+/// A verdict is cached under the epoch it was reached in, with the keys of then.
+#[tokio::test]
+async fn no_cached_verdict_on_a_signature_outlives_the_restore() {
+    let instance = Instance::backed_up(0).await;
+    let (backend, cipher) = (instance.ctx.backend(), &instance.ctx.cipher);
+    bump_signing_epoch(backend.as_ref(), cipher).await;
+    instance.capture().await;
+    for _ in 0..3 {
+        bump_signing_epoch(backend.as_ref(), cipher).await;
+    }
+    let now = signing_epoch(backend.as_ref(), cipher).await.unwrap();
+
+    instance.restore(Mode::DryRun).await;
+    assert_eq!(signing_epoch(backend.as_ref(), cipher).await.unwrap(), now);
+    instance.restore(Mode::Apply).await;
+
+    assert_eq!(signing_epoch(backend.as_ref(), cipher).await.unwrap(), now + 1);
 }
