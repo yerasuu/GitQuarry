@@ -7,6 +7,7 @@ mod backup_instance_credentials;
 mod backup_inventory;
 mod backup_never_back;
 mod backup_prune;
+mod backup_questions;
 mod backup_replica;
 mod backup_replica_floor;
 mod backup_report;

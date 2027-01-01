@@ -123,6 +123,7 @@ async fn a_repo_in_full_use_is_reported_clean_and_a_stray_object_is_not() {
         "issue-index/state/state.json",
         "issue-links/related/1-2.json",
         "issue-links/merge/1-2.json",
+        "issue-questions/1-2-3.json",
         "board/board.json",
         "milestones/1.json",
     ];

@@ -941,9 +941,10 @@ pub(crate) async fn verify_one(
 /// a failure for this key; nothing is written for it.
 ///
 /// A stream raises the live bucket's reader floor first, as an upload does, and
-/// so does an access token in the form that needs it or a confidential issue: the
-/// snapshot may have captured the floor before the record that raised it. Neither
-/// the floor nor a counter goes back to the snapshot's ([`never_back`]).
+/// so does an access token in the form that needs it, a confidential issue or a
+/// question on one: the snapshot may have captured the floor before the record that
+/// raised it. Neither the floor nor a counter goes back to the snapshot's
+/// ([`never_back`]).
 pub(crate) async fn restore_one(
     snapshot: &dyn Backend,
     snapshot_cipher: &Cipher,
