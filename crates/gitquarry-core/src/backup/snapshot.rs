@@ -624,7 +624,8 @@ pub struct RestoreReport {
 /// ([`RestoreReport::deletions`]): with the snapshot's own `deleted_at`,
 /// `mirror::deleted_repo_sweep` could purge it right after the restore.
 ///
-/// An issue that is confidential now stays so, for those who may read it now
+/// An issue that is confidential now, or in the replica if the live bucket has none,
+/// stays so, for those who may read it now
 /// ([`RestoreReport::issues`], [`super::restore_issues`]), and a repo shows itself to
 /// nobody that it is closed to now ([`RestoreReport::visibilities`],
 /// [`super::restore_config`]).
@@ -702,7 +703,12 @@ pub async fn restore(
         backend: dest,
         cipher: dest_cipher,
     };
-    let may_be_confidential = restore_issues::may_hold_confidential(live).await;
+    let replica = Sealed {
+        backend: snapshot.as_ref(),
+        cipher: dest_cipher,
+    };
+    let may_be_confidential =
+        restore_issues::may_hold_confidential(live).await || restore_issues::may_hold_confidential(replica).await;
     // The repo whose issues were restored last.
     let mut issues: Option<(String, RestoredIssues)> = None;
     let deleted_index = settings::deleted_index_prefix();

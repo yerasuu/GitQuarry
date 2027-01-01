@@ -308,16 +308,18 @@ pub async fn restore_repo(
         backend: live.as_ref(),
         cipher,
     };
-    let may_be_confidential = restore_issues::may_hold_confidential(to).await;
+    let replica = Sealed {
+        backend: backup.as_ref(),
+        cipher,
+    };
+    let may_be_confidential =
+        restore_issues::may_hold_confidential(to).await || restore_issues::may_hold_confidential(replica).await;
     if !dry_run {
         inherit_reader_floor(backup.as_ref(), live.as_ref(), cipher).await?;
     }
 
     let packs = Packs {
-        backup: Sealed {
-            backend: backup.as_ref(),
-            cipher,
-        },
+        backup: replica,
         backup_prefix: "",
         live: to,
         uid: uid.as_str(),
@@ -389,10 +391,7 @@ pub async fn restore_repo(
     let from_snapshot = !source_prefix.is_empty();
     let source_prefix = source_prefix.as_str();
     let of_config = ConfigRestore {
-        backup: Sealed {
-            backend: backup.as_ref(),
-            cipher,
-        },
+        backup: replica,
         prefix: source_prefix,
         live: to,
         // `undelete` takes it off once the rest is there.

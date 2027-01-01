@@ -257,9 +257,11 @@ restore list each issue that was public in the backup, and these:
   it is public now: they aren't restored, as they may be from when it was
   confidential. Nor are those of an issue that fails to restore.
 
-Totals of a restored milestone leave out the issues that stay confidential. This looks at the live
-bucket only: a repo that was purged, or a bucket that never had it, gets its issues as the
-backup has them, so a mark made after that backup is lost. Mark them again before giving anybody access.
+Totals of a restored milestone leave out the issues that stay confidential. If the live bucket no
+longer has an issue, as in a purged repo, the replica's copy counts as the current one, so a mark made
+after the snapshot but before the last backup run is kept. One made after that run is lost, and so is any
+mark newer than the snapshot with the destination `self`, which has no replica: mark those issues again
+before giving anybody access.
 
 The replica never stores an object that doesn't decrypt: the run ends as partial
 naming it, and copies it once the live one is good again. While a pack is
