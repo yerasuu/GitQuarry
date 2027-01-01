@@ -7,6 +7,7 @@ mod publish_history;
 mod publish_inbound;
 mod publish_inverse;
 mod publish_preview;
+mod publish_restore;
 mod publish_run;
 
 use gitquarry_core::app::AppContext;

@@ -22,7 +22,7 @@ use crate::migrations::{self, DataVersion};
 use crate::storage::commit_sig::{SIGNING_EPOCH_KEY, SigningEpoch};
 use crate::storage::{Backend, Cas, REPOS_PREFIX, get_json, put_json};
 use anyhow::{Context, Result, bail};
-use s3db::Entity;
+use s3db::{Collection, Entity};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -50,9 +50,14 @@ fn is_counter(key: &str) -> bool {
 /// Whether `key` holds a `T`, and not its collection's own bookkeeping, such as
 /// `.deleted/`.
 pub(super) fn is_record<T: Entity>(key: &str) -> bool {
+    is_record_of(&T::COLLECTION, key)
+}
+
+/// [`is_record`] for a collection whose type is another crate's.
+pub(super) fn is_record_of(collection: &Collection, key: &str) -> bool {
     key.rsplit_once('/')
         .and_then(|(_collection, name)| name.strip_suffix(".json"))
-        .and_then(|name| T::COLLECTION.key(name).ok())
+        .and_then(|name| collection.key(name).ok())
         .is_some_and(|own| own == key)
 }
 

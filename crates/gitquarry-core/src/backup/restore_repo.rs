@@ -48,8 +48,10 @@ use crate::backup::pager::KeyPages;
 use crate::backup::replica::DEFAULT_CONCURRENCY;
 use crate::backup::restore_config::{ConfigRestore, Deletion, RestoredVisibility};
 use crate::backup::restore_issues::{self, IssueRestore, RestoredIssue};
+use crate::backup::restore_mirrors::{self, RestoredMirror};
 use crate::backup::restore_packs::{self, PACK_WITHOUT_IDX, Packs, Reuse};
 use crate::backup::restore_redirects::{self, Held};
+use crate::backup::stricter::StricterRestore;
 use crate::backup::{restore_blobs, restore_missing, snapshot};
 use crate::crypto::Cipher;
 use crate::migrations;
@@ -168,6 +170,9 @@ pub struct RepoRestoreReport {
     pub issues: Vec<RestoredIssue>,
     /// Set if the backup would have left the repo more open than it is now.
     pub visibility: Option<RestoredVisibility>,
+    /// The publish mirrors that don't come back as the backup has them, so as not to
+    /// publish more than they do now, and what becomes of each.
+    pub mirrors: Vec<RestoredMirror>,
 }
 
 /// The keys of one repo, built once from its uid.
@@ -205,7 +210,8 @@ impl RepoKeys {
 /// Overwrites the repo's live objects, except an LFS object that is live and
 /// intact, who may read an issue that is confidential now
 /// ([`RepoRestoreReport::issues`]) and whom the repo is closed to
-/// ([`RepoRestoreReport::visibility`]), and only if its live refs are the backup's or in
+/// ([`RepoRestoreReport::visibility`]) and a publish mirror that publishes less now
+/// ([`RepoRestoreReport::mirrors`]), and only if its live refs are the backup's or in
 /// [`Mode::ApplyOverRefs`]. The packs come back under new names, unless the live
 /// ones are intact and the live refs are the backup's; those of the live repo
 /// that the restored refs don't need stay until the next repack.
@@ -302,6 +308,7 @@ pub async fn restore_repo(
         redirect_failures: Vec::new(),
         issues: Vec::new(),
         visibility: None,
+        mirrors: Vec::new(),
     };
 
     let to = Sealed {
@@ -422,6 +429,12 @@ pub async fn restore_repo(
     report.failures.append(&mut issues.failures);
     report.issues.append(&mut issues.issues);
     let (issues, of_repo, repo_prefix) = (&issues, &of_repo, keys.prefix.as_str());
+    let of_mirrors = &StricterRestore {
+        backup: replica,
+        prefix: source_prefix,
+        live: to,
+        dry_run,
+    };
     let config_key = keys.config.as_str();
     let mut entities = std::pin::pin!(
         keys_under(backup, &format!("{source_prefix}{}", keys.prefix))
@@ -440,10 +453,17 @@ pub async fn restore_repo(
             })
             .map_ok(|(key, live_key, size)| async move {
                 let dest = (!dry_run).then_some(live.as_ref());
+                if restore_mirrors::is_mirror(&live_key) {
+                    let (outcome, mirror) = match restore_mirrors::restore(of_mirrors, &live_key).await {
+                        Ok(mirror) => (Ok(size), mirror),
+                        Err(e) => (Err(e), None),
+                    };
+                    return Ok((live_key, outcome, mirror));
+                }
                 let miscounted = live_key.strip_prefix(repo_prefix).filter(|tail| issues.miscounts(tail));
                 if let (Some(tail), Some(_)) = (miscounted, dest) {
                     let outcome = of_repo.restore_milestone(tail, issues).await;
-                    return Ok((live_key, outcome));
+                    return Ok((live_key, outcome, None));
                 }
                 let outcome = match (from_snapshot, dest) {
                     (true, Some(live)) => {
@@ -456,11 +476,12 @@ pub async fn restore_repo(
                     }
                     (false, dest) => copy_raw(backup.as_ref(), dest, cipher, &live_key, size).await,
                 };
-                Ok::<_, anyhow::Error>((live_key, outcome))
+                Ok::<_, anyhow::Error>((live_key, outcome, None))
             })
             .try_buffer_unordered(DEFAULT_CONCURRENCY)
     );
-    while let Some((live_key, outcome)) = entities.try_next().await? {
+    while let Some((live_key, outcome, mirror)) = entities.try_next().await? {
+        report.mirrors.extend(mirror);
         match outcome {
             Ok(_) => report.entity_objects += 1,
             Err(e) => report.failures.push(format!("{live_key}: {}", without_contents(&e))),
