@@ -23,6 +23,7 @@ use gitquarry_core::backup::deletion::{DeletionOutcome, RestoredDeletion};
 use gitquarry_core::backup::dest::{self, Dest, Resolved, Source};
 use gitquarry_core::backup::restore_avatars::{AvatarOutcome, RestoredAvatar};
 use gitquarry_core::backup::restore_blobs::BlobReport;
+use gitquarry_core::backup::restore_config::RestoredVisibility;
 use gitquarry_core::backup::restore_issues::{IssueOutcome, RestoredIssue};
 use gitquarry_core::backup::restore_refs::{ChangedRepo, ReposDiffer};
 use gitquarry_core::backup::restore_repo::{self, EntitySource, Mode, RefsDiffer, RepoRestoreReport};
@@ -52,8 +53,10 @@ the live bucket gets them from the replica at the same destination; the ones
 it doesn't hold are listed. So does a user whose avatar in the snapshot is no
 longer there; without it in the replica they keep the one they have now, if any.
 An issue that is confidential now stays so, with its assignees and for those who
-can read it now, even if the backup has it from when it was public; the ones the
-backup would have published are listed.
+can read it now, even if the backup has it from when it was public; if it is gone,
+as in a purged repo, the replica's copy tells whether it was. The ones the
+backup would have published are listed. Nor does a repo show itself to anybody it
+is closed to now: one that is private stays private, and is listed.
 Dry-run unless --apply is passed.
 
 --apply is refused, with nothing written, if the branches, tags or default
@@ -304,6 +307,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         warn_missing_blobs(&report.blobs);
         list_avatars(&report.avatars);
         list_deletions(&report.deletions);
+        list_visibilities(&report.visibilities);
         list_issues(&report.issues);
         if !report.failures.is_empty() {
             warn!("objects that would fail ({}):", report.failures.len());
@@ -332,6 +336,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
     warn_missing_blobs(&report.blobs);
     list_avatars(&report.avatars);
     list_deletions(&report.deletions);
+    list_visibilities(&report.visibilities);
     list_issues(&report.issues);
     if !report.failures.is_empty() {
         warn!("failures ({}):", report.failures.len());
@@ -432,12 +437,41 @@ fn list_avatars(avatars: &[RestoredAvatar]) {
 }
 
 /// Said of a dry run too, which finds the same.
+fn list_visibilities(repos: &[RestoredVisibility]) {
+    if repos.is_empty() {
+        return;
+    }
+    warn!(
+        "repos that the backup would have left more open than they are now, or than the replica has them if they are \
+         gone ({}):",
+        repos.len()
+    );
+    for RestoredVisibility {
+        repo,
+        name,
+        backup,
+        now,
+        restored,
+    } in repos
+    {
+        match now {
+            Some(now) => warn!("  - {name} ({repo}): {now} now and {backup} in the backup: restored as {restored}"),
+            None => warn!(
+                "  - {name} ({repo}): its config can't be read now, and it is {backup} in the backup: restored as \
+                 {restored}; change it if it was more open"
+            ),
+        }
+    }
+}
+
+/// Said of a dry run too, which finds the same.
 fn list_issues(issues: &[RestoredIssue]) {
     if issues.is_empty() {
         return;
     }
     warn!(
-        "issues that the backup could have published, and what becomes of each ({}):",
+        "issues that the backup could have published, and what becomes of each, as they are now or, if they are gone, \
+         as the replica has them ({}):",
         issues.len()
     );
     for RestoredIssue { repo, number, outcome } in issues {
@@ -606,6 +640,7 @@ async fn run_repo(
     if report.undeleted {
         info!("the backed-up config marks repo {uid} as deleted; the restore clears that so it serves again");
     }
+    list_visibilities(report.visibility.as_slice());
     list_issues(&report.issues);
     if mode == Mode::DryRun {
         info!(

@@ -172,8 +172,8 @@ shorter than the unready phase; the blue/green compose file has the labels.
 | `gitquarry rotate internal-token --out FILE` | Write a new 256-bit module `internal_token` (URL-safe base64) to FILE, created 0600 and never overwritten, and print the three phases that roll it out with `internal_token_previous` ([secret-rotation.md](secret-rotation.md)). Never prints the token or edits a config; exit 0 written, 1 not written, 2 bad arguments |
 | `gitquarry release-compat <tag-changelog/vX.Y.Z.md>` | Print `rolling` or `stop-the-world` as a release declares it; exit 0 valid, 1 invalid, 2 unreadable |
 | `gitquarry backup [--dest DEST] [--minimal \| --with-derived] [--snapshot-blobs] [--raise-replica-floor]` | Replicate the bucket and snapshot its config to the backup destination. Refused if it would shut an older release out of the replica there, unless `--raise-replica-floor` is given ([Upgrades and compatibility](#upgrades-and-compatibility)) |
-| `gitquarry restore --list` / `restore <snapshot-id> [--apply [--overwrite-refs \| --keep-refs]]` | List snapshots, or write one back over the live data. If the snapshot holds git data, `--apply` is refused, with nothing written, while the branches, tags or default branch of any live repo aren't the snapshot's, and lists those repos; `--overwrite-refs` restores all the same and undoes what was pushed, moved or deleted since, and `--keep-refs` leaves the git data of those repos as it is and restores everything else. An issue that is confidential now stays so |
-| `gitquarry restore --repo UID [<snapshot-id>] [--apply [--overwrite-refs]]` | Bring one repo back from the replica and a snapshot. `--apply` is refused, with nothing written, if the live repo's branches, tags or default branch aren't the backup's; `--overwrite-refs` restores all the same and undoes what was pushed, moved or deleted since. An issue that is confidential now stays so |
+| `gitquarry restore --list` / `restore <snapshot-id> [--apply [--overwrite-refs \| --keep-refs]]` | List snapshots, or write one back over the live data. If the snapshot holds git data, `--apply` is refused, with nothing written, while the branches, tags or default branch of any live repo aren't the snapshot's, and lists those repos; `--overwrite-refs` restores all the same and undoes what was pushed, moved or deleted since, and `--keep-refs` leaves the git data of those repos as it is and restores everything else. An issue that is confidential now stays so, and a repo isn't more open than it is now |
+| `gitquarry restore --repo UID [<snapshot-id>] [--apply [--overwrite-refs]]` | Bring one repo back from the replica and a snapshot. `--apply` is refused, with nothing written, if the live repo's branches, tags or default branch aren't the backup's; `--overwrite-refs` restores all the same and undoes what was pushed, moved or deleted since. An issue that is confidential now stays so, and the repo isn't more open than it is now |
 | `gitquarry recreate-repo-config <uid> [--name NAMESPACE/NAME] [--apply]` | Give a repo whose `config.json` is missing (`gitquarry fsck` lists them by uid) a new one: private and with no owner. Refs, packs and the rest are not touched, unlike `restore --repo`, which also takes the refs back to the backup. Refuses a repo that has a config or doesn't exist (no `refs.json`). The name comes from the name index; `--name` is for a repo the index has no name for. Protected branches and tags, required reviewers, archived state, fork link and deletion mark of the lost config are gone: set them again. Grants of the repo itself live on users and groups, so accounts with one still reach the repo; the output lists them. Nobody reaches it for having its namespace, until `gitquarry repo move NAME NAME` gives it to them. Without `--apply` nothing is written; audited as `repo.recreate_config` |
 | `gitquarry backfill-repo-index [--apply]` | One-time backfill for repos predating the owner/visibility indexes. Exit 1 if an entry could not be written (run it again) or a user's record can't be parsed, whose permissions then go unchecked. A record that can't be decrypted stops it before it writes |
 
@@ -236,6 +236,14 @@ comes back too, and the command warns of it. Creating a repo under the name ends
 it. A redirect of the backup that can't be read makes the command end with an
 error, with the rest of the repo restored.
 
+A restored repo never shows itself to anybody it is closed to now: of its visibility in the
+backup and the one it has, the stricter stays (between `limited` and `unlisted`, which each hide
+what the other shows, that is `private`). If its config is gone, as after a purge, the
+replica's copy counts as the current one. If that config can't be read, the repo comes back private.
+The dry run and the restore list the repos that don't get the backup's visibility. A repo that was closed
+and then purged before any backup ran, or with the destination `self`, which has no replica, gets the
+visibility of the backup restored: check it before giving anybody access.
+
 An issue that is confidential now stays so, whatever the backup says: its text goes
 back, and who can read it and is assigned to it stays as it is now. The dry run and the
 restore list each issue that was public in the backup, and these:
@@ -249,9 +257,11 @@ restore list each issue that was public in the backup, and these:
   it is public now: they aren't restored, as they may be from when it was
   confidential. Nor are those of an issue that fails to restore.
 
-Totals of a restored milestone leave out the issues that stay confidential. This looks at the live
-bucket only: a repo that was purged, or a bucket that never had it, gets its issues as the
-backup has them, so a mark made after that backup is lost. Mark them again before giving anybody access.
+Totals of a restored milestone leave out the issues that stay confidential. If the live bucket no
+longer has an issue, as in a purged repo, the replica's copy counts as the current one, so a mark made
+after the snapshot but before the last backup run is kept. One made after that run is lost, and so is any
+mark newer than the snapshot with the destination `self`, which has no replica: mark those issues again
+before giving anybody access.
 
 The replica never stores an object that doesn't decrypt: the run ends as partial
 naming it, and copies it once the live one is good again. While a pack is

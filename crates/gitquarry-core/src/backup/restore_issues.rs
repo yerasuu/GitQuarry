@@ -1,6 +1,8 @@
 //! Keeps a restore from publishing an issue that is confidential now: an older
 //! backup may hold it from when it was public, or hold another issue under its
-//! number. Who may read it stays as it is, whatever else goes back.
+//! number. Who may read it stays as it is, whatever else goes back. If the live
+//! bucket has no such issue, as after a purge, the replica's copy counts as the live
+//! one: a snapshot may be older than the mark that the replica still has.
 //!
 //! The issues of a repo go back before anything else that tells of them, all at
 //! once: their comments, events and questions are as visible as the issue, so
@@ -11,6 +13,9 @@
 //! What another public issue says of it (a dependency, a mention, an event) goes
 //! back as it was: `gitquarry-tracker` leaves that out of every answer to whoever
 //! may not see the issue it names.
+//!
+//! `gitquarry-tracker` keeps an index of what the issues of a repo say of each other,
+//! which no backup carries. It is marked as behind, and the tracker builds it again.
 //!
 //! Records are patched as the map they are stored as, so that a field this crate
 //! knows nothing of survives.
@@ -26,6 +31,7 @@ use crate::storage::uid::Uid;
 use crate::storage::{Backend, Cas, REPOS_PREFIX, get_json, put_json};
 use anyhow::{Context, Result, bail};
 use futures::stream::{self, StreamExt};
+use gitquarry_wire::time::unix_millis;
 use gitquarry_wire::tracker::{CLOSED_STATE_ID, OPEN_STATE_ID};
 use gitquarry_wire::without_contents;
 use s3db::Entity;
@@ -35,7 +41,8 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use tokio::sync::OnceCell;
 
-/// An issue that a restore didn't simply write back.
+/// An issue that a restore didn't simply write back. What its outcome says of the
+/// live one, or of now, is of the replica's copy if the live bucket has none.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RestoredIssue {
     pub repo: Uid,
@@ -145,13 +152,13 @@ impl Issue {
 }
 
 /// `None` unless `plain` is one map and nothing else, as s3db takes it.
-fn decode_map(plain: &[u8]) -> Option<Map<String, Value>> {
+pub(super) fn decode_map(plain: &[u8]) -> Option<Map<String, Value>> {
     let mut rest = plain;
     let map = Map::deserialize(&mut rmp_serde::Deserializer::new(&mut rest)).ok()?;
     rest.is_empty().then_some(map)
 }
 
-/// The live version of an issue.
+/// The live version of an issue, or the replica's.
 enum Live {
     Missing,
     Public,
@@ -175,8 +182,8 @@ pub(super) struct IssueRestore<'a> {
     pub(super) prefix: &'a str,
     pub(super) live: Sealed<'a>,
     pub(super) uid: &'a str,
-    /// [`may_hold_confidential`] of the live bucket, before the restore wrote
-    /// anything.
+    /// [`may_hold_confidential`] of the live bucket or the replica, before the
+    /// restore wrote anything.
     pub(super) may_be_confidential: bool,
     pub(super) dry_run: bool,
 }
@@ -271,6 +278,10 @@ impl IssueRestore<'_> {
         let mut done = RestoredIssues::default();
         let mut miscounted = Vec::new();
         let floor = OnceCell::new();
+        let indexed = !self.dry_run && !held.is_empty();
+        if indexed {
+            self.distrust_index(&mut done).await;
+        }
         {
             let floor = &floor;
             let mut settled = std::pin::pin!(
@@ -295,8 +306,13 @@ impl IssueRestore<'_> {
                 }
             }
         }
+        if indexed {
+            // Again, as a tracker takes the first one for abandoned some minutes after
+            // it was made, builds the index and trusts it, maybe with issues to come.
+            self.distrust_index(&mut done).await;
+        }
         for &number in threads.difference(&held) {
-            match self.live_issue(number).await {
+            match self.stored(self.live, number).await {
                 Ok((Live::Public, _etag)) => {
                     done.withheld.insert(number);
                     done.tell(self.uid, number, Some(IssueOutcome::ThreadLeftOut));
@@ -332,19 +348,43 @@ impl IssueRestore<'_> {
         format!("{REPOS_PREFIX}/{}/issues/{number}.json", self.uid)
     }
 
-    /// The live issue and its etag.
+    /// The live issue and its etag, or else the replica's, with no etag.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::stored`].
+    async fn latest(&self, number: u64) -> Result<(Live, Option<String>)> {
+        let (live, etag) = self.stored(self.live, number).await?;
+        // Without a prefix the replica's is the one being restored.
+        if !matches!(live, Live::Missing) || self.prefix.is_empty() {
+            return Ok((live, etag));
+        }
+        // It holds the live bucket's own ciphertext.
+        let replica = Sealed {
+            backend: self.backup.as_ref(),
+            cipher: self.live.cipher,
+        };
+        let (replicated, _etag) = self.stored(replica, number).await.context("looking at the replica")?;
+        Ok((replicated, None))
+    }
+
+    /// The issue that `bucket` has at its live key, and its etag.
     ///
     /// # Errors
     ///
     /// The bucket failed. One that is there and doesn't open isn't an error, but
     /// [`Live::Unreadable`]: the restore is what mends it.
-    async fn live_issue(&self, number: u64) -> Result<(Live, Option<String>)> {
+    async fn stored(&self, bucket: Sealed<'_>, number: u64) -> Result<(Live, Option<String>)> {
         let key = self.issue_key(number);
-        let (sealed, etag) = self.live.backend.get(&key).await.context("reading the live issue")?;
+        let (sealed, etag) = bucket
+            .backend
+            .get(&key)
+            .await
+            .context("reading the issue as it is now")?;
         if etag.is_none() {
             return Ok((Live::Missing, None));
         }
-        let opened = self.live.cipher.open(&key, &sealed).ok();
+        let opened = bucket.cipher.open(&key, &sealed).ok();
         let live = match opened.and_then(|plain| Issue::decode(number, &plain)) {
             Some(issue) if issue.known.confidential => Live::Confidential(issue),
             None if self.may_be_confidential => Live::Unreadable,
@@ -371,7 +411,7 @@ impl IssueRestore<'_> {
         let held = Issue::decode(number, &plain);
         for _ in 0..3 {
             // Judged again at each etag: it may be marked while this runs.
-            let (live, etag) = self.live_issue(number).await?;
+            let (live, etag) = self.latest(number).await?;
             let (hidden, outcome) = match (&held, &live) {
                 (_, Live::Missing | Live::Public) => (None, None),
                 (Some(held), Live::Confidential(live)) if held.is(live) => {
@@ -439,6 +479,33 @@ impl IssueRestore<'_> {
             .await
             .context("announcing a confidential issue")?;
         Ok(())
+    }
+
+    /// Keeps a tracker from answering by the repo's issue index, as
+    /// `gitquarry-tracker`'s `storage::issue_index::mark_pending` does for its own
+    /// writes, under the same name. This one is never taken out here: a tracker may be
+    /// building the index from the issues as they were, and only once the mark is old
+    /// does one build it from those restored.
+    ///
+    /// A failure goes to [`RestoredIssues::failures`].
+    async fn distrust_index(&self, done: &mut RestoredIssues) {
+        /// Only its name is ever read.
+        #[derive(Serialize)]
+        struct Marker {}
+
+        let state = format!("{REPOS_PREFIX}/{}/issue-index/state", self.uid);
+        let key = format!(
+            "{state}/pending-{:020}-{:08x}.json",
+            unix_millis(),
+            rand::random::<u32>()
+        );
+        // A conflict means that one just like it is there.
+        if let Err(e) = put_json(self.live.backend, &key, &Marker {}, None, self.live.cipher).await {
+            done.failures.push(format!(
+                "{key}: {}; an issue may not list the others that name it",
+                without_contents(&e)
+            ));
+        }
     }
 
     /// Adds what the backup's milestones count of `issues`, which were public there:

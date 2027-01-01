@@ -46,6 +46,7 @@ use crate::backup::inventory::{self, Class};
 use crate::backup::never_back::{self, Sealed};
 use crate::backup::pager::KeyPages;
 use crate::backup::replica::DEFAULT_CONCURRENCY;
+use crate::backup::restore_config::{ConfigRestore, Deletion, RestoredVisibility};
 use crate::backup::restore_issues::{self, IssueRestore, RestoredIssue};
 use crate::backup::restore_packs::{self, PACK_WITHOUT_IDX, Packs, Reuse};
 use crate::backup::restore_redirects::{self, Held};
@@ -165,6 +166,8 @@ pub struct RepoRestoreReport {
     /// The issues that are or may be confidential now and that the backup would have
     /// published, and what becomes of each.
     pub issues: Vec<RestoredIssue>,
+    /// Set if the backup would have left the repo more open than it is now.
+    pub visibility: Option<RestoredVisibility>,
 }
 
 /// The keys of one repo, built once from its uid.
@@ -200,8 +203,9 @@ impl RepoKeys {
 ///
 /// The caller must have validated `uid` (`validate::validate_repo_uid`).
 /// Overwrites the repo's live objects, except an LFS object that is live and
-/// intact and who may read an issue that is confidential now
-/// ([`RepoRestoreReport::issues`]), and only if its live refs are the backup's or in
+/// intact, who may read an issue that is confidential now
+/// ([`RepoRestoreReport::issues`]) and whom the repo is closed to
+/// ([`RepoRestoreReport::visibility`]), and only if its live refs are the backup's or in
 /// [`Mode::ApplyOverRefs`]. The packs come back under new names, unless the live
 /// ones are intact and the live refs are the backup's; those of the live repo
 /// that the restored refs don't need stay until the next repack.
@@ -297,22 +301,25 @@ pub async fn restore_repo(
         redirects: Vec::new(),
         redirect_failures: Vec::new(),
         issues: Vec::new(),
+        visibility: None,
     };
 
     let to = Sealed {
         backend: live.as_ref(),
         cipher,
     };
-    let may_be_confidential = restore_issues::may_hold_confidential(to).await;
+    let replica = Sealed {
+        backend: backup.as_ref(),
+        cipher,
+    };
+    let may_be_confidential =
+        restore_issues::may_hold_confidential(to).await || restore_issues::may_hold_confidential(replica).await;
     if !dry_run {
         inherit_reader_floor(backup.as_ref(), live.as_ref(), cipher).await?;
     }
 
     let packs = Packs {
-        backup: Sealed {
-            backend: backup.as_ref(),
-            cipher,
-        },
+        backup: replica,
         backup_prefix: "",
         live: to,
         uid: uid.as_str(),
@@ -383,6 +390,24 @@ pub async fn restore_repo(
 
     let from_snapshot = !source_prefix.is_empty();
     let source_prefix = source_prefix.as_str();
+    let of_config = ConfigRestore {
+        backup: replica,
+        prefix: source_prefix,
+        live: to,
+        // `undelete` takes it off once the rest is there.
+        deletion: Deletion::Keep,
+        dry_run,
+    };
+    // Before what the repo may have held while it was more closed.
+    match of_config.restore(uid).await {
+        Ok(config) => {
+            report.entity_objects += 1;
+            report.visibility = config.visibility;
+        }
+        Err(e) => report
+            .failures
+            .push(format!("{}: {}", keys.config, without_contents(&e))),
+    }
     let of_repo = IssueRestore {
         backup,
         cipher,
@@ -397,13 +422,14 @@ pub async fn restore_repo(
     report.failures.append(&mut issues.failures);
     report.issues.append(&mut issues.issues);
     let (issues, of_repo, repo_prefix) = (&issues, &of_repo, keys.prefix.as_str());
+    let config_key = keys.config.as_str();
     let mut entities = std::pin::pin!(
         keys_under(backup, &format!("{source_prefix}{}", keys.prefix))
             .chain(keys_under(backup, &format!("{source_prefix}{}", keys.mirrors_index)))
             .try_filter_map(|(key, size)| {
                 let live_key = key
                     .strip_prefix(source_prefix)
-                    .filter(|live_key| inventory::classify(live_key) == Class::Entities)
+                    .filter(|live_key| inventory::classify(live_key) == Class::Entities && *live_key != config_key)
                     .filter(|live_key| {
                         !live_key
                             .strip_prefix(repo_prefix)

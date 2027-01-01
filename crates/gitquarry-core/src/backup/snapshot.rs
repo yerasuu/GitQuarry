@@ -32,7 +32,7 @@
 //! the cost of history, and it's why this is pointed at the small mutable set
 //! rather than at everything.
 
-use crate::backup::deletion::{self, RestoredDeletion};
+use crate::backup::deletion::RestoredDeletion;
 use crate::backup::floored::Floored;
 use crate::backup::heads::{self, Broken, Copied, Destination};
 use crate::backup::inventory::{self, Class, Selection, is_package_version};
@@ -41,6 +41,7 @@ use crate::backup::pager::{KeyPages, PAGE_SIZE};
 use crate::backup::report::BackupRun;
 use crate::backup::restore_avatars::{self, AvatarRestore, RestoredAvatar};
 use crate::backup::restore_blobs::{BlobReport, BlobRestore, stored};
+use crate::backup::restore_config::{ConfigRestore, Deletion, RestoredVisibility};
 use crate::backup::restore_issues::{self, IssueRestore, RestoredIssue, RestoredIssues};
 use crate::backup::restore_packs::{self, PACK_WITHOUT_IDX, Packs};
 use crate::backup::restore_refs::{ChangedRepo, LiveRefs, ReposDiffer, repo_key};
@@ -582,6 +583,9 @@ pub struct RestoreReport {
     /// The issues that are or may be confidential now and that the snapshot would
     /// have published, and what becomes of each.
     pub issues: Vec<RestoredIssue>,
+    /// The repos that the snapshot would have left more open than they are now, and
+    /// what becomes of each.
+    pub visibilities: Vec<RestoredVisibility>,
 }
 
 /// Writes snapshot `id` back over the live data at `dest`, re-sealed under
@@ -620,8 +624,11 @@ pub struct RestoreReport {
 /// ([`RestoreReport::deletions`]): with the snapshot's own `deleted_at`,
 /// `mirror::deleted_repo_sweep` could purge it right after the restore.
 ///
-/// An issue that is confidential now stays so, for those who may read it now
-/// ([`RestoreReport::issues`], [`super::restore_issues`]).
+/// An issue that is confidential now, or in the replica if the live bucket has none,
+/// stays so, for those who may read it now
+/// ([`RestoreReport::issues`], [`super::restore_issues`]), and a repo shows itself to
+/// nobody that it is closed to now ([`RestoreReport::visibilities`],
+/// [`super::restore_config`]).
 ///
 /// # Errors
 ///
@@ -696,7 +703,12 @@ pub async fn restore(
         backend: dest,
         cipher: dest_cipher,
     };
-    let may_be_confidential = restore_issues::may_hold_confidential(live).await;
+    let replica = Sealed {
+        backend: snapshot.as_ref(),
+        cipher: dest_cipher,
+    };
+    let may_be_confidential =
+        restore_issues::may_hold_confidential(live).await || restore_issues::may_hold_confidential(replica).await;
     // The repo whose issues were restored last.
     let mut issues: Option<(String, RestoredIssues)> = None;
     let deleted_index = settings::deleted_index_prefix();
@@ -799,29 +811,26 @@ pub async fn restore(
         }
         if let Some((uid, ".conf/config.json")) = repo {
             let uid = Uid::from(uid.to_string());
-            let settled = deletion::restore_config(
-                snapshot.as_ref(),
-                snapshot_cipher,
-                &snapshot_key,
-                dest,
-                dest_cipher,
-                &uid,
+            let config = ConfigRestore {
+                backup: Sealed {
+                    backend: snapshot.as_ref(),
+                    cipher: snapshot_cipher,
+                },
+                prefix: &prefix,
+                live,
+                deletion: Deletion::Settle,
                 dry_run,
-            )
-            .await;
-            match settled {
-                Ok(None) => {}
-                Ok(Some(deletion)) => {
+            };
+            match config.restore(&uid).await {
+                Ok(config) => {
                     report.restored += 1;
                     report.bytes += size;
-                    report.deletions.push(deletion);
-                    continue;
+                    report.deletions.extend(config.deletion);
+                    report.visibilities.extend(config.visibility);
                 }
-                Err(e) => {
-                    report.failures.push(format!("{live_key}: {}", without_contents(&e)));
-                    continue;
-                }
+                Err(e) => report.failures.push(format!("{live_key}: {}", without_contents(&e))),
             }
+            continue;
         }
         if let Some((uid, _file)) = repo
             && restore_packs::is_repo_pack(live_key)

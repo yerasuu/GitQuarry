@@ -12,7 +12,7 @@ use gitquarry_core::backup::snapshot;
 use gitquarry_core::migrations::{self, CONFIDENTIAL_READER_FLOOR, QUESTION_READER_FLOOR, STREAM_READER_FLOOR};
 use gitquarry_core::storage::entities::RepoConfig;
 use gitquarry_core::storage::uid::Uid;
-use gitquarry_core::storage::{Backend, Cas, put_json, settings};
+use gitquarry_core::storage::{Backend, Cas, list_all_keys, put_json, settings};
 use gitquarry_test_support::interrupted::{Before, Interrupted};
 use gitquarry_test_support::{backend, cipher};
 use gitquarry_tracker::storage::issue_questions::{self, IssueQuestion, QuestionKey};
@@ -104,19 +104,27 @@ impl Bucket {
 
     /// Replaces the stored issue with something that isn't one, sealed or not.
     async fn damage(&self, number: u64, sealed: bool) {
-        let key = self.issue_key(number);
-        let (_, etag) = self.live.get(&key).await.unwrap();
-        let etag = etag.as_deref();
-        let written = if sealed {
-            put_json(self.live.as_ref(), &key, &["not", "an issue"], etag, &cipher()).await
-        } else {
-            self.live.put_cas(&key, b"garbage".to_vec(), etag).await
-        };
-        assert_eq!(written.unwrap(), Cas::Ok);
+        damage(&self.live, &self.issue_key(number), sealed).await;
     }
 
     fn issue_key(&self, number: u64) -> String {
         format!("repos/{}/issues/{number}.json", self.repo)
+    }
+
+    /// Brings the replica up to date. The snapshot beside it stays as it is.
+    async fn replicate(&self, backup: &Arc<dyn Backend>) {
+        let mut run = BackupRun::starting("test", Trigger::Cli);
+        let (everything, keep) = (Selection::default(), ReplicaFloor::Keep);
+        replica::sync(&self.live, &cipher(), backup, everything, 2, keep, &mut run)
+            .await
+            .unwrap();
+        assert_eq!(run.failures_total, 0, "{run:?}");
+    }
+
+    async fn purge(&self) {
+        let keys = list_all_keys(self.live.as_ref(), &format!("repos/{}/", self.repo)).await;
+        let keys = keys.unwrap();
+        assert_eq!(self.live.delete_many(&keys).await.unwrap().confirmed, keys.len());
     }
 
     /// A replica, and a snapshot `s1` beside it if `path` takes one.
@@ -142,6 +150,17 @@ impl Bucket {
     async fn restore(&self, backup: &Arc<dyn Backend>, path: Path, mode: Mode) -> Told {
         restore(&self.live, &self.repo, backup, path, mode).await
     }
+}
+
+async fn damage(bucket: &Arc<dyn Backend>, key: &str, sealed: bool) {
+    let (_, etag) = bucket.get(key).await.unwrap();
+    let etag = etag.as_deref();
+    let written = if sealed {
+        put_json(bucket.as_ref(), key, &["not", "an issue"], etag, &cipher()).await
+    } else {
+        bucket.put_cas(key, b"garbage".to_vec(), etag).await
+    };
+    assert_eq!(written.unwrap(), Cas::Ok);
 }
 
 async fn store(live: &Arc<dyn Backend>, repo: &Uid, issue: &IssueMeta) {
@@ -535,4 +554,71 @@ async fn a_bucket_without_the_repo_gets_its_issues_as_they_were() {
     assert_eq!(fresh.issue(1).await, public(1));
     assert_eq!(fresh.issue(2).await, hidden);
     assert_eq!(fresh.comments(1).await, ["hello"]);
+}
+
+/// The snapshot is older than the mark, and only the replica still has it.
+#[tokio::test]
+async fn an_issue_of_a_purged_repo_stays_confidential_if_the_replica_has_it_so() {
+    for path in [Path::Snapshot, Path::RepoFromSnapshot] {
+        let bucket = Bucket::new(CONFIDENTIAL_READER_FLOOR).await;
+        for number in 1..=5 {
+            bucket.put(&public(number)).await;
+        }
+        let (_dir, backup) = bucket.back_up(path).await;
+        let reader = Uid::new();
+        let other = IssueMeta {
+            author: "dave".to_string(),
+            ..public(2)
+        };
+        for issue in [public(1), other] {
+            bucket.put(&marked(&issue, &reader)).await;
+        }
+        bucket.replicate(&backup).await;
+        damage(&backup, &bucket.issue_key(3), true).await;
+        damage(&backup, &bucket.issue_key(4), false).await;
+        bucket.purge().await;
+        let expected = [
+            (1, KeptConfidential),
+            (2, OtherIssue),
+            (3, LiveUnreadable),
+            (4, LiveUnreadable),
+        ];
+
+        for mode in [Mode::DryRun, Mode::Apply] {
+            let told = bucket.restore(&backup, path, mode).await;
+
+            assert!(told.failures.is_empty(), "{path:?}: {:?}", told.failures);
+            assert_eq!(told.issues, expected, "{path:?}, {mode:?}");
+        }
+
+        let kept = IssueMeta {
+            title: public(1).title,
+            ..marked(&public(1), &reader)
+        };
+        assert_eq!(bucket.issue(1).await, kept, "{path:?}");
+        for number in 2..=4 {
+            let issue = bucket.issue(number).await;
+            assert!(issue.confidential && issue.readers.is_empty(), "{path:?}: {issue:?}");
+        }
+        assert_eq!(bucket.issue(5).await, public(5), "{path:?}");
+    }
+}
+
+/// The mark was taken off after the replica was made.
+#[tokio::test]
+async fn the_live_issue_counts_before_the_replicas() {
+    for path in [Path::Snapshot, Path::RepoFromSnapshot] {
+        let bucket = Bucket::new(CONFIDENTIAL_READER_FLOOR).await;
+        bucket.put(&public(1)).await;
+        let (_dir, backup) = bucket.back_up(path).await;
+        bucket.put(&marked(&public(1), &Uid::new())).await;
+        bucket.replicate(&backup).await;
+        bucket.put(&public(1)).await;
+
+        let told = bucket.restore(&backup, path, Mode::Apply).await;
+
+        assert!(told.failures.is_empty(), "{path:?}: {:?}", told.failures);
+        assert_eq!(told.issues, [], "{path:?}");
+        assert_eq!(bucket.issue(1).await, public(1), "{path:?}");
+    }
 }
