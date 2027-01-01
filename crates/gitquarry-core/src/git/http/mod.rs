@@ -462,8 +462,7 @@ async fn handle(
                 if let Some(refused) = refuse_late_lfs_write(ctx, &caller, &resolved.uid).await? {
                     return Ok(refused);
                 }
-                let owner = caller.username();
-                crate::git::lfs::create_lock_response(&backend, &ctx.cipher, &resolved.uid, owner, body).await
+                crate::git::lfs::create_lock_response(&backend, &ctx.cipher, &resolved.uid, caller.user(), body).await
             } else {
                 let query = req.uri().query().unwrap_or("");
                 crate::git::lfs::list_locks_response(&backend, &ctx.cipher, &resolved.uid, query).await
@@ -484,7 +483,7 @@ async fn handle(
                 Authz::Allowed(caller) => caller,
                 Authz::Denied(reason) => return Ok(crate::git::lfs::denial_response(reason)),
             };
-            let actor = caller.as_ref().map(Caller::username);
+            let actor = caller.as_ref().map(Caller::user);
             let backend = ctx.backend();
             crate::git::lfs::verify_locks_response(&backend, &ctx.cipher, &resolved.uid, actor).await
         }
@@ -513,8 +512,7 @@ async fn handle(
             if let Some(refused) = refuse_late_lfs_write(ctx, &caller, &resolved.uid).await? {
                 return Ok(refused);
             }
-            let requester = caller.username();
-            crate::git::lfs::unlock_response(&backend, &ctx.cipher, &resolved.uid, id, requester, body).await
+            crate::git::lfs::unlock_response(&backend, &ctx.cipher, &resolved.uid, id, caller.user(), body).await
         }
     }
 }
