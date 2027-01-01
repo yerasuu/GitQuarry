@@ -109,7 +109,11 @@ fn keeps(request: &IssueViewRequest, words: &[String], issue: &IssueMeta) -> boo
         Some(IssueValueFilter::Unset) => held.is_none(),
         Some(IssueValueFilter::Is(id)) => held == Some(id),
     };
-    (!request.confidential || issue.confidential)
+    request
+        .numbers
+        .as_ref()
+        .is_none_or(|numbers| numbers.contains(&issue.number))
+        && (!request.confidential || issue.confidential)
         && request.labels.iter().all(|label| issue.labels.contains(label))
         && (!request.no_label || issue.labels.is_empty())
         && match &request.assignee {

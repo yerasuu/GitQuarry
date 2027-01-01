@@ -3,7 +3,7 @@
 use super::state_name;
 use crate::webui::PreEscaped;
 use crate::webui::repo::components::label_pill;
-use crate::webui::repo::issues::{FieldChoices, IssueField, confidential_badge};
+use crate::webui::repo::issues::{FieldChoices, IssueField, PendingQuestions, confidential_badge};
 use crate::webui::{identicon, repo_link};
 use gitquarry_core::storage::entities::RepoConfig;
 use gitquarry_core::storage::merge_requests::MergeRequestMeta;
@@ -34,6 +34,7 @@ pub(super) struct CardData {
     pub(super) issues: HashMap<u64, IssueSummary>,
     pub(super) unreadable_issues: usize,
     pub(super) merge_requests: HashMap<u64, MrCard>,
+    pub(super) pending: PendingQuestions,
 }
 
 /// What a card can be searched and filtered by.
@@ -151,6 +152,7 @@ impl BoardPage<'_> {
             labels: &issue.labels,
             badges: html! {
                 (confidential_badge(issue, locale))
+                (self.data.pending.badge(number, locale))
                 @if let Some(kind) = &issue.kind {
                     (FieldChoices::new(self.config).badge(IssueField::Kind, kind, locale))
                 }

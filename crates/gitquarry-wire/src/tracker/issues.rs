@@ -170,6 +170,9 @@ pub struct IssueViewRequest {
     /// Any of these numbers.
     pub milestone: Option<IssueValueFilter<Vec<u64>>>,
     pub author: Option<String>,
+    /// Keeps only these numbers, among those the viewer may see.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub numbers: Option<Vec<u64>>,
     /// Keeps the confidential ones among those the viewer may see.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub confidential: bool,

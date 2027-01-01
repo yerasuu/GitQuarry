@@ -29,6 +29,7 @@ mod fields;
 mod linked_merges;
 mod list;
 mod new;
+mod pending;
 mod saved_filters;
 mod shortcuts;
 mod sidebar;
@@ -42,6 +43,7 @@ pub(in crate::webui::repo) use dialog::TaskDialog;
 pub use list::{IssueListQuery, render_issues_list};
 pub(in crate::webui::repo) use new::default_kind_under;
 pub use new::{NewIssueDraft, NewIssuePage, open_milestones, render_new_issue_form};
+pub(in crate::webui::repo) use pending::PendingQuestions;
 
 fn tracker_unavailable(locale: Locale) -> AppError {
     AppError::service_unavailable(anyhow::anyhow!(

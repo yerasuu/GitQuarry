@@ -3,7 +3,9 @@
 
 use super::TaskDialog;
 use super::fields::{FieldChoices, IssueField};
+use super::pending::PendingQuestions;
 use super::{can_moderate_comments, tracker_unavailable};
+use crate::auth::web::login;
 use crate::webui::PreEscaped;
 use crate::webui::repo::components::unreadable_notice;
 use crate::webui::{AppError, csrf_field, repo_link, tracker_client, url_encode};
@@ -13,6 +15,7 @@ use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::issues as t;
 use gitquarry_i18n::web::repo::milestones as milestones_t;
+use gitquarry_i18n::web::repo::questions as questions_t;
 use gitquarry_wire::tracker::{IssueStatus, MilestoneStatus};
 use maud::{Html, html};
 pub use query::IssueListQuery;
@@ -78,7 +81,22 @@ pub async fn render_issues_list(
     let (milestones, unreadable_milestones) = (listed.items, listed.unreadable);
     let (config, _etag) = target.remote.get_repo_config().await?;
     let choices = FieldChoices::new(&config);
-    let request = query.request(&milestones, choices.list(IssueField::Priority));
+    let mut request = query.request(&milestones, choices.list(IssueField::Priority));
+    let reader = login::current_user(ctx, headers).await;
+    let pending = PendingQuestions::read(tracker, &target.uid, &viewer, reader.as_ref()).await?;
+    // Asked for on their own: among everybody's, the reader's may be past the
+    // pages that are read.
+    let mut asked_partial = false;
+    if query.asked_me {
+        request.numbers = Some(match &reader {
+            Some(reader) => {
+                let mine = PendingQuestions::put_to(tracker, &target.uid, &viewer, reader).await?;
+                asked_partial = mine.partial;
+                mine.issues()
+            }
+            None => Vec::new(),
+        });
+    }
     let view = tracker_client::issue_view(tracker, &target.uid, &viewer, &request).await?;
     let counts = [view.open, view.closed, view.open + view.closed];
     let total = match request.status {
@@ -129,6 +147,7 @@ pub async fn render_issues_list(
         avatars: &avatars,
         issues: shown,
         empty_hint: &no_matches_hint,
+        pending: &pending,
         locale,
     };
 
@@ -157,6 +176,12 @@ pub async fn render_issues_list(
             p id="issue-query-error" class="flash flash-err" role="alert" { (error) }
         }
         (toolbar.actions())
+        @if query.asked_me && query.q_error.is_none() {
+            p id="issue-asked-filter" class="muted" { (questions_t::filter_for_me_active(locale)) }
+        }
+        @if pending.partial || asked_partial {
+            p class="muted" id="questions-partial" { (questions_t::partial_notice(locale)) }
+        }
         @if query.filtered() && query.q_error.is_none() {
             p id="issue-active-filter" class="muted" {
                 (t::active_filter(locale, &query.active_filter())) " "

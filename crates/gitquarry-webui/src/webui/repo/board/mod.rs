@@ -15,7 +15,7 @@
 
 use crate::auth::web::login;
 use crate::webui::repo::components::unreadable_notice;
-use crate::webui::repo::issues::TaskDialog;
+use crate::webui::repo::issues::{PendingQuestions, TaskDialog};
 use crate::webui::{AppError, csrf_field, tracker_client, url_encode};
 use axum::http::HeaderMap;
 use card::{BoardPage, CardData, MrCard};
@@ -115,8 +115,9 @@ pub async fn render_board(
     let (config, _etag) = target.remote.get_repo_config().await?;
     let states = config.effective_workflow_states();
     let can_manage = can_manage(ctx, headers, repo_name).await?;
-    let me = login::current_user(ctx, headers).await.map(|user| user.username);
-    let filter = BoardFilter::from_params(params, me.as_deref(), locale)?;
+    let reader = login::current_user(ctx, headers).await;
+    let me = reader.as_ref().map(|user| user.username.as_str());
+    let filter = BoardFilter::from_params(params, me, locale)?;
     let numbers: Vec<u64> = board
         .columns
         .iter()
@@ -136,11 +137,18 @@ pub async fn render_board(
         (by_number, listed.unreadable)
     };
 
+    let pending = if numbers.is_empty() {
+        PendingQuestions::default()
+    } else {
+        PendingQuestions::read(tracker, &target.uid, &viewer, reader.as_ref()).await?
+    };
+
     let merge_requests = read_merge_requests(ctx, target, &board).await;
     let data = CardData {
         issues,
         unreadable_issues,
         merge_requests,
+        pending,
     };
     let avatars = gitquarry_core::auth::access::avatar_content_types(
         &ctx.backend(),
@@ -207,6 +215,7 @@ pub async fn render_board(
             gitquarry_i18n::web::repo::milestones::unreadable_milestones_warning,
             locale,
         ))
+        (page.data.pending.notice(locale))
         @if board.columns.is_empty() {
             div class="empty-state" { div class="empty-state-title" { (t::no_columns_hint(locale)) } }
         }

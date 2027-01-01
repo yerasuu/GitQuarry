@@ -1,6 +1,6 @@
 #![cfg(feature = "tracker")]
 //! Asking, answering, withdrawing and passing on a question from the issue page,
-//! with plain forms and links alone.
+//! and where the open ones show, with plain forms and links alone.
 
 use axum::Router;
 use axum::http::{StatusCode, header};
@@ -10,8 +10,8 @@ use gitquarry_core::storage::audit;
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::questions as t;
-use gitquarry_test_support::{Page, Session, TrackerFixture, tracker_fixture};
-use gitquarry_tracker::domain::issue;
+use gitquarry_test_support::{Page, Session, TrackerFixture, blank_board, tracker_fixture};
+use gitquarry_tracker::domain::{board, issue};
 use std::sync::Arc;
 
 const SCRIPT: &str = "<script>alert('zanahoria')</script>";
@@ -301,4 +301,65 @@ async fn whoever_moderates_is_told_that_the_person_asked_lost_access() {
         .unwrap();
     assert!(s.page(&s.dev).await.contains(&badge));
     assert!(!s.page(&s.rita).await.contains(&badge));
+}
+
+#[tokio::test]
+async fn open_questions_mark_the_list_and_the_board_and_filter_the_list() {
+    let s = setup().await;
+    blank_board(&s.f.ctx, &s.f.target.uid).await;
+    let _ = board::add_column(&s.f.tracker, &s.f.target, "Backlog").await.unwrap();
+    issue::create(&s.f.tracker, &s.f.target, "Quiet", "", "rita")
+        .await
+        .unwrap();
+    let card = [
+        ("repo", "team/proj"),
+        ("column", "0"),
+        ("column_name", "Backlog"),
+        ("kind", "issue"),
+        ("value", "1"),
+    ];
+    let placed = s.dev.post(&s.app, "/_board/add_card", &card).await;
+    assert_eq!(placed.status, StatusCode::SEE_OTHER, "{}", placed.body);
+
+    let mine = t::for_you_badge(Locale::En);
+    let pending = t::pending_badge(Locale::En, 1);
+    let quiet = s.get(&s.bob, "view=issues").await.body;
+    assert!(!quiet.contains(&pending) && !quiet.contains(&mine), "{quiet}");
+    let empty = s.get(&s.bob, "view=issues&asked=me").await.body;
+    assert!(!empty.contains(">Title<") && !empty.contains(">Quiet<"), "{empty}");
+
+    let id = s.ask(&s.dev, "bob", "which?").await;
+    for view in ["view=issues", "view=board"] {
+        let bobs = s.get(&s.bob, view).await.body;
+        assert!(bobs.contains(&mine) && !bobs.contains(&pending), "{view}: {bobs}");
+        let ritas = s.get(&s.rita, view).await.body;
+        assert!(ritas.contains(&pending) && !ritas.contains(&mine), "{view}: {ritas}");
+        let anonymous = Session::get_as(&s.app, &format!("/team/proj?{view}"), None).await;
+        assert!(anonymous.body.contains(&pending), "{view}: {}", anonymous.body);
+        assert_eq!(anonymous.headers[header::CACHE_CONTROL], "no-store", "{view}");
+    }
+
+    let filtered = s.get(&s.bob, "view=issues&asked=me").await.body;
+    assert!(
+        filtered.contains(">Title<") && !filtered.contains(">Quiet<"),
+        "{filtered}"
+    );
+    assert!(filtered.contains(r#"name="asked" value="me""#), "{filtered}");
+    assert!(filtered.contains(&t::filter_for_me_active(Locale::En)), "{filtered}");
+    let ritas = s.get(&s.rita, "view=issues&asked=me").await.body;
+    assert!(!ritas.contains(">Title<"), "{ritas}");
+    let anonymous = Session::get_as(&s.app, "/team/proj?view=issues&asked=me", None).await;
+    assert!(
+        anonymous.body.contains(r#"id="issue-query-error""#),
+        "{}",
+        anonymous.body
+    );
+    assert!(!anonymous.body.contains(">Title<"), "{}", anonymous.body);
+
+    let answered = s
+        .post(&s.bob, "answer", &[("question_id", &id), ("body", "this")])
+        .await;
+    assert_eq!(answered.status, StatusCode::SEE_OTHER, "{}", answered.body);
+    let after = s.get(&s.bob, "view=issues").await.body;
+    assert!(!after.contains(&mine) && !after.contains(&pending), "{after}");
 }

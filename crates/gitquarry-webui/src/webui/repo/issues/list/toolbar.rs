@@ -8,6 +8,7 @@ use crate::webui::url_encode;
 use gitquarry_core::storage::entities::RepoConfig;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::issues as t;
+use gitquarry_i18n::web::repo::questions as questions_t;
 use gitquarry_wire::tracker::{AssigneeFilter, MilestoneSummaryDto};
 use maud::{Html, html};
 
@@ -50,6 +51,9 @@ impl Toolbar<'_> {
             form method="get" action=(format!("/{}", url_encode(self.repo_name))) class="issue-filters" {
                 input type="hidden" name="view" value="issues";
                 input type="hidden" name="status" value=(query.status);
+                @if query.asked_me {
+                    input type="hidden" name="asked" value="me";
+                }
                 input id="issue-query" data-shortcut="search" name="q" size="32" value=(query.q) aria-label=(t::query_input_label(locale))
                     placeholder=(t::query_placeholder(locale)) aria-invalid=[query.q_error.as_ref().map(|_| "true")]
                     aria-describedby=[query.q_error.as_ref().map(|_| "issue-query-error")];
@@ -107,6 +111,7 @@ impl Toolbar<'_> {
         let created_link = query
             .with_author((!created).then(|| me.to_owned()))
             .link(repo_name, query.status, 1);
+        let asked_link = query.with_asked_me(!query.asked_me).link(repo_name, query.status, 1);
         html! {
             div class="issue-actions-row" {
                 p id="issue-quick-filters" class="quick-filters" aria-label=(t::quick_filters_label(locale)) {
@@ -115,6 +120,9 @@ impl Toolbar<'_> {
                     " "
                     a id="quick-created-by-me" class=(if created { "btn active" } else { "btn secondary" })
                         aria-pressed=(created) href=(created_link) { (t::quick_created_by_me(locale)) }
+                    " "
+                    a id="quick-asked-me" class=(if query.asked_me { "btn active" } else { "btn secondary" })
+                        aria-pressed=(query.asked_me) href=(asked_link) { (questions_t::quick_for_me(locale)) }
                 }
                 a class="btn issue-new-link" data-task-new="" href=(format!("/{}?view=new_issue", url_encode(repo_name))) { (t::new_issue_button(locale)) }
             }
