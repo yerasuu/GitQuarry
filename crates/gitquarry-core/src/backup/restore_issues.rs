@@ -5,7 +5,7 @@
 //! one: a snapshot may be older than the mark that the replica still has.
 //!
 //! The issues of a repo go back before anything else that tells of them, all at
-//! once: their comments, events and questions are as visible as the issue, so
+//! once: their comments, events, questions and logged time are as visible as the issue, so
 //! one restored sooner, or whose issue then failed, could be read by anybody.
 //! Nor can a milestone go back with totals that count an issue which is
 //! confidential now, as they are answered to anybody.
@@ -20,12 +20,13 @@
 //! Records are patched as the map they are stored as, so that a field this crate
 //! knows nothing of survives.
 
+use crate::backup::floored;
 use crate::backup::never_back::Sealed;
 use crate::backup::pager::KeyPages;
 use crate::backup::replica::DEFAULT_CONCURRENCY;
 use crate::backup::restore_repo::overwrite;
 use crate::crypto::{Cipher, CompressionStrategy};
-use crate::migrations::{self, CONFIDENTIAL_READER_FLOOR};
+use crate::migrations::{self, CONFIDENTIAL_READER_FLOOR, ISSUE_READER_FLOOR};
 use crate::storage::entities::{RepoConfig, WorkflowState};
 use crate::storage::uid::Uid;
 use crate::storage::{Backend, Cas, REPOS_PREFIX, get_json, put_json};
@@ -65,7 +66,7 @@ pub enum IssueOutcome {
     /// The backup's one can't be parsed, and the live one is or may be
     /// confidential: not restored.
     BackupUnreadable,
-    /// The backup has comments, events or questions of the issue but not the issue
+    /// The backup has comments, events, questions or time of the issue but not the issue
     /// itself, so nothing says whether they were confidential. The live one is
     /// public, so they weren't restored.
     ThreadLeftOut,
@@ -256,11 +257,14 @@ fn milestone_number(tail: &str) -> Option<u64> {
     numbered(tail, "milestones/")
 }
 
-/// The issue that the comment, event or question at `tail` is on.
+/// The issue that the comment, event, question or time entry at `tail` is on.
 fn thread_number(tail: &str) -> Option<u64> {
     let (number, _) = match tail.strip_prefix("issues/") {
         Some(name) => name.split_once('/')?,
-        None => tail.strip_prefix("issue-questions/")?.split_once('-')?,
+        None => ["issue-questions/", "issue-time/"]
+            .iter()
+            .find_map(|collection| tail.strip_prefix(collection))?
+            .split_once('-')?,
     };
     number.parse().ok()
 }
@@ -327,11 +331,11 @@ impl IssueRestore<'_> {
     }
 
     /// The numbers of the issues that the backup has, and of those it has a comment,
-    /// an event or a question on.
+    /// an event, a question or time on.
     async fn list(&self) -> Result<(BTreeSet<u64>, BTreeSet<u64>)> {
         let (mut issues, mut threads) = (BTreeSet::new(), BTreeSet::new());
         let repo = format!("{}{REPOS_PREFIX}/{}/", self.prefix, self.uid);
-        for collection in ["issues/", "issue-questions/"] {
+        for collection in ["issues/", "issue-questions/", "issue-time/"] {
             let mut keys = KeyPages::new(Arc::clone(self.backup), &format!("{repo}{collection}"));
             while let Some((key, _size)) = keys.next().await? {
                 let Some(tail) = key.strip_prefix(&repo) else {
@@ -431,28 +435,29 @@ impl IssueRestore<'_> {
             let was_public = held.as_ref().is_some_and(|held| !held.known.confidential);
             let published = hidden.is_some() && was_public;
             let confidential = hidden.is_some() || held.as_ref().is_some_and(|held| held.known.confidential);
+            let restored = hidden.as_ref().unwrap_or(&plain);
+            let needs_floor = confidential || floored::issue_needs(restored).is_some();
             let resealed = self
                 .live
                 .cipher
-                .seal(&live_key, hidden.as_ref().unwrap_or(&plain), CompressionStrategy::None)
+                .seal(&live_key, restored, CompressionStrategy::None)
                 .context("re-encrypting the issue")?;
             let settled = Settled {
                 written: Some(resealed.len() as u64),
                 outcome,
             };
             if !self.dry_run {
-                if confidential {
+                if needs_floor {
+                    // The backup may have taken its floor before the issue that raised it.
                     // Once for all of them, as raising it at the same time from
                     // each would have them fail each other's writes.
                     floor
                         .get_or_try_init(|| {
-                            migrations::raise_reader_floor(
-                                self.live.backend,
-                                self.live.cipher,
-                                CONFIDENTIAL_READER_FLOOR,
-                            )
+                            migrations::raise_reader_floor(self.live.backend, self.live.cipher, ISSUE_READER_FLOOR)
                         })
                         .await?;
+                }
+                if confidential {
                     self.announce(number).await?;
                 }
                 let written = self.live.backend.put_cas(&live_key, resealed, etag.as_deref()).await;
@@ -591,7 +596,7 @@ impl RestoredIssues {
         self.withheld.insert(number);
         let error = without_contents(error);
         self.failures.push(if has_thread {
-            format!("{key}: {error}; its comments, history and questions weren't restored either")
+            format!("{key}: {error}; its comments, history, questions and time weren't restored either")
         } else {
             format!("{key}: {error}")
         });

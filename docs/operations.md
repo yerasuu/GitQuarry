@@ -253,7 +253,7 @@ restore list each issue that was public in the backup, and these:
   damaged and may be confidential. It comes back confidential, and only the repo's developers can read it.
   Take the mark off if it can be public.
 - The backup's copy is damaged, and the live issue is or may be confidential: the live one stays.
-- The backup has comments, history or questions of an issue but not the issue itself, and
+- The backup has comments, history, questions or logged time of an issue but not the issue itself, and
   it is public now: they aren't restored, as they may be from when it was
   confidential. Nor are those of an issue that fails to restore.
 

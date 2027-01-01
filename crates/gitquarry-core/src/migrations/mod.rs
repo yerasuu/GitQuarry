@@ -184,6 +184,13 @@ const _: () = assert!(STREAM_READER_FLOOR <= CURRENT_DATA_VERSION);
 pub const TOKEN_READER_FLOOR: u32 = 5;
 const _: () = assert!(TOKEN_READER_FLOOR <= CURRENT_DATA_VERSION);
 
+/// What the bucket needs before it holds whatever an issue may be stored with.
+pub(crate) const ISSUE_READER_FLOOR: u32 = if CONFIDENTIAL_READER_FLOOR > TIME_READER_FLOOR {
+    CONFIDENTIAL_READER_FLOOR
+} else {
+    TIME_READER_FLOOR
+};
+
 const STORED_FORMATS: u32 = 4;
 
 /// Migrations up to this one have nothing to do on a bucket that

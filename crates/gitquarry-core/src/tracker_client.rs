@@ -9,7 +9,7 @@
 
 use crate::app::{AppContext, TrackerLink};
 use crate::auth::entities::User;
-use crate::migrations::{self, CONFIDENTIAL_READER_FLOOR, TIME_READER_FLOOR};
+use crate::migrations::{self, ISSUE_READER_FLOOR, TIME_READER_FLOOR};
 use anyhow::{Context, Result, anyhow};
 use gitquarry_wire::ipc::SignedRequestBuilderExt;
 use gitquarry_wire::tracker::*;
@@ -163,13 +163,6 @@ impl TrackerRefusal {
         self.code == Some(TrackerErrorCode::LimitReached)
     }
 }
-
-/// What the bucket needs before it holds whatever an issue may be stored with.
-const ISSUE_READER_FLOOR: u32 = if CONFIDENTIAL_READER_FLOOR > TIME_READER_FLOOR {
-    CONFIDENTIAL_READER_FLOOR
-} else {
-    TIME_READER_FLOOR
-};
 
 /// Sends a write that may make an issue confidential or give it a time estimate
 /// ([`IssueFieldChange::SetTimeEstimate`]), raising the bucket's reader

@@ -276,7 +276,11 @@ impl<'a> Process<'a> {
     }
 
     async fn change(&self, issue: u64, op: &str, value: Value) {
-        let body = json!({ "actor": "carol", "change": { "op": op, "value": value } });
+        // Publishing an issue needs the version that whoever does it was shown.
+        let shown = self.send(&format!("issues/{issue}"), &developer(), None).await;
+        let body = json!({
+            "actor": "carol", "change": { "op": op, "value": value }, "confirmed_version": shown["version"],
+        });
         let route = format!("issues/{issue}/change");
         assert_eq!(self.send(&route, &developer(), Some(body)).await, true, "{route} {op}");
     }

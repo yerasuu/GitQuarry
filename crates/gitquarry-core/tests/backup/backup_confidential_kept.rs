@@ -9,13 +9,16 @@ use gitquarry_core::backup::restore_issues::IssueOutcome::{self, *};
 use gitquarry_core::backup::restore_issues::RestoredIssue;
 use gitquarry_core::backup::restore_repo::{Mode, restore_repo};
 use gitquarry_core::backup::snapshot;
-use gitquarry_core::migrations::{self, CONFIDENTIAL_READER_FLOOR, QUESTION_READER_FLOOR, STREAM_READER_FLOOR};
+use gitquarry_core::migrations::{
+    self, CONFIDENTIAL_READER_FLOOR, QUESTION_READER_FLOOR, STREAM_READER_FLOOR, TIME_READER_FLOOR,
+};
 use gitquarry_core::storage::entities::RepoConfig;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{Backend, Cas, list_all_keys, put_json, settings};
 use gitquarry_test_support::interrupted::{Before, Interrupted};
 use gitquarry_test_support::{backend, cipher};
 use gitquarry_tracker::storage::issue_questions::{self, IssueQuestion, QuestionKey};
+use gitquarry_tracker::storage::issue_time::{self, TimeEntry, TimeKey};
 use gitquarry_tracker::storage::issues::{
     IssueComment, IssueMeta, IssueStatus, add_issue_comment, get_issue_unfiltered, list_issue_comments, put_issue,
 };
@@ -93,7 +96,11 @@ impl Bucket {
     }
 
     async fn drop_thread(&self, number: u64) {
-        let prefixes = [format!("issues/{number}/"), format!("issue-questions/{number}-")];
+        let prefixes = [
+            format!("issues/{number}/"),
+            format!("issue-questions/{number}-"),
+            format!("issue-time/{number}-"),
+        ];
         for prefix in prefixes {
             let prefix = format!("repos/{}/{prefix}", self.repo);
             for (key, _size) in self.live.list_prefix(&prefix).await.unwrap() {
@@ -422,7 +429,12 @@ async fn a_restored_milestone_doesnt_count_an_issue_that_stays_confidential() {
 /// A bucket where a confidential issue 1 had a secret in its thread, backed up by
 /// then. It was taken out before the issue was made public.
 async fn cleaned_and_published(path: Path) -> (Bucket, tempfile::TempDir, Arc<dyn Backend>) {
-    let bucket = Bucket::new(QUESTION_READER_FLOOR.max(CONFIDENTIAL_READER_FLOOR)).await;
+    let bucket = Bucket::new(
+        QUESTION_READER_FLOOR
+            .max(CONFIDENTIAL_READER_FLOOR)
+            .max(TIME_READER_FLOOR),
+    )
+    .await;
     bucket.put(&marked(&public(1), &Uid::new())).await;
     bucket.comment(1, "the token is 1234").await;
     let question = IssueQuestion {
@@ -430,6 +442,14 @@ async fn cleaned_and_published(path: Path) -> (Bucket, tempfile::TempDir, Arc<dy
         ..IssueQuestion::default()
     };
     issue_questions::add(bucket.live.as_ref(), &cipher(), &bucket.repo, 1, &question)
+        .await
+        .unwrap();
+    let entry = TimeEntry {
+        minutes: 90,
+        note: "rotated 1234".to_string(),
+        ..TimeEntry::default()
+    };
+    issue_time::add(bucket.live.as_ref(), &cipher(), &bucket.repo, 1, &entry)
         .await
         .unwrap();
     let (dir, backup) = bucket.back_up(path).await;
@@ -442,6 +462,10 @@ async fn questions(bucket: &Bucket) -> Vec<QuestionKey> {
     issue_questions::list_keys(bucket.live.as_ref(), &bucket.repo)
         .await
         .unwrap()
+}
+
+async fn time(bucket: &Bucket) -> Vec<TimeKey> {
+    issue_time::list_keys(bucket.live.as_ref(), &bucket.repo).await.unwrap()
 }
 
 #[tokio::test]
@@ -460,6 +484,7 @@ async fn nothing_said_on_an_issue_that_failed_to_restore_is_published() {
         assert_eq!(bucket.issue(1).await, public(1), "{path:?}");
         assert!(bucket.comments(1).await.is_empty(), "{path:?}");
         assert!(questions(&bucket).await.is_empty(), "{path:?}");
+        assert!(time(&bucket).await.is_empty(), "{path:?}");
     }
 }
 
@@ -476,6 +501,7 @@ async fn nothing_said_on_an_issue_that_the_backup_lacks_is_published() {
         assert_eq!(told.issues, [(1, ThreadLeftOut)], "{path:?}");
         assert!(bucket.comments(1).await.is_empty(), "{path:?}");
         assert!(questions(&bucket).await.is_empty(), "{path:?}");
+        assert!(time(&bucket).await.is_empty(), "{path:?}");
     }
 }
 
@@ -484,7 +510,7 @@ async fn nothing_said_on_an_issue_that_the_backup_lacks_is_published() {
 async fn an_issue_is_confidential_before_its_thread_comes_back() {
     for path in PATHS {
         let (bucket, _dir, backup) = cleaned_and_published(path).await;
-        for collection in ["issues/1/", "issue-questions/"] {
+        for collection in ["issues/1/", "issue-questions/", "issue-time/"] {
             bucket.drop_thread(1).await;
             bucket.put(&public(1)).await;
             let (live, repo) = (Arc::clone(&bucket.live), bucket.repo.clone());
@@ -503,6 +529,7 @@ async fn an_issue_is_confidential_before_its_thread_comes_back() {
             assert!(watched.happened().await, "{path:?}");
             assert_eq!(bucket.comments(1).await, ["the token is 1234"], "{path:?}");
             assert_eq!(questions(&bucket).await.len(), 1, "{path:?}");
+            assert_eq!(time(&bucket).await.len(), 1, "{path:?}");
         }
     }
 }
