@@ -18,6 +18,7 @@ mod backup_restore_deletion;
 mod backup_restore_packs;
 mod backup_restore_refs;
 mod backup_restore_repo;
+mod backup_restore_visibility;
 mod backup_schedule;
 mod backup_schedule_lease;
 mod backup_snapshot;

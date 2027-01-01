@@ -145,7 +145,7 @@ impl Issue {
 }
 
 /// `None` unless `plain` is one map and nothing else, as s3db takes it.
-fn decode_map(plain: &[u8]) -> Option<Map<String, Value>> {
+pub(super) fn decode_map(plain: &[u8]) -> Option<Map<String, Value>> {
     let mut rest = plain;
     let map = Map::deserialize(&mut rmp_serde::Deserializer::new(&mut rest)).ok()?;
     rest.is_empty().then_some(map)

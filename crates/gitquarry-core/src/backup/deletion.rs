@@ -10,8 +10,8 @@ use crate::backup::report::BackupRun;
 use crate::crypto::Cipher;
 use crate::storage::entities::RepoConfig;
 use crate::storage::uid::Uid;
-use crate::storage::{Backend, Cas, get_json, is_stored, settings};
-use anyhow::{Context, Result, bail};
+use crate::storage::{Backend, is_stored, settings};
+use anyhow::{Context, Result};
 use gitquarry_wire::time::unix_secs;
 use gitquarry_wire::without_contents;
 use std::sync::Arc;
@@ -45,70 +45,16 @@ fn deleted_now(config: RepoConfig) -> RepoConfig {
     }
 }
 
-/// Restores the config of repo `uid` from `snapshot_key` if the snapshot holds
-/// the repo as deleted, settling its deletion against the live bucket. `None`
-/// when it doesn't: nothing was written, and the caller restores it as any
-/// other object. With `dry_run` it only reads.
-///
-/// # Errors
-///
-/// Either config can't be read, or the live one kept changing. Nothing was
-/// written then.
-pub(crate) async fn restore_config(
-    snapshot: &dyn Backend,
-    snapshot_cipher: &Cipher,
-    snapshot_key: &str,
-    live: &dyn Backend,
-    live_cipher: &Cipher,
-    uid: &Uid,
-    dry_run: bool,
-) -> Result<Option<RestoredDeletion>> {
-    let (held, _etag) = get_json::<RepoConfig>(snapshot, snapshot_key, snapshot_cipher)
-        .await
-        .context("reading the snapshot's repo config")?;
-    if held.deleted_at.is_none() {
-        return Ok(None);
+/// `held`, which the backup has as deleted, as `outcome` leaves it.
+pub(super) fn settled(held: RepoConfig, outcome: DeletionOutcome) -> RepoConfig {
+    match outcome {
+        DeletionOutcome::KeptLive => RepoConfig {
+            deleted_at: None,
+            purge_started_at: None,
+            ..held
+        },
+        DeletionOutcome::GraceRestarted => deleted_now(held),
     }
-    let name = held.full_name.clone();
-    for _ in 0..3 {
-        let current = settings::find_repo_config(live, uid.as_str(), live_cipher)
-            .await
-            .context("reading the live repo config")?;
-        let live_now = current
-            .as_ref()
-            .is_some_and(|(config, _etag)| config.deleted_at.is_none());
-        let etag = current.map(|(_config, etag)| etag);
-        let (outcome, config) = if live_now {
-            let undeleted = RepoConfig {
-                deleted_at: None,
-                purge_started_at: None,
-                ..held.clone()
-            };
-            (DeletionOutcome::KeptLive, undeleted)
-        } else {
-            (DeletionOutcome::GraceRestarted, deleted_now(held.clone()))
-        };
-        if !dry_run {
-            // At the etag just judged: a repo undeleted meanwhile is judged again.
-            let cas = settings::put_repo_config(live, uid.as_str(), &config, etag.as_deref(), live_cipher)
-                .await
-                .context("writing the live repo config")?;
-            if cas == Cas::Conflict {
-                continue;
-            }
-            if outcome == DeletionOutcome::GraceRestarted {
-                settings::index_deleted(live, live_cipher, uid)
-                    .await
-                    .context("listing the repo for its purge: it stays deleted, run the restore again")?;
-            }
-        }
-        return Ok(Some(RestoredDeletion {
-            uid: uid.clone(),
-            name,
-            outcome,
-        }));
-    }
-    bail!("too many write conflicts restoring it (gave up after 3 attempts)")
 }
 
 /// Takes off the replica's deleted-repo index each repo that isn't on the

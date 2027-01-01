@@ -387,3 +387,49 @@ async fn the_issues_that_a_restore_keeps_confidential_are_named() {
     let found = get_issue_unfiltered(ctx.backend().as_ref(), &ctx.cipher, &uid, 5).await;
     assert!(found.unwrap().0.unwrap().confidential);
 }
+
+#[tokio::test]
+async fn a_repo_that_a_restore_keeps_private_is_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = write_config(dir.path());
+    let replica = dir.path().join("replica");
+    std::fs::create_dir(&replica).unwrap();
+    let dest = format!("path:{}", replica.display());
+    let uid = {
+        let ctx = instance(dir.path()).await;
+        let made = repo::create(&ctx, "alice/proj", None, None, None, Visibility::Public).await;
+        made.unwrap().unwrap().uid
+    };
+    let out = gitquarry(&config, &["backup", "--dest", &dest]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let id = {
+        let ctx = instance(dir.path()).await;
+        let live = ctx.backend();
+        let (mut stored, etag) = settings::get_repo_config(live.as_ref(), uid.as_str(), &ctx.cipher)
+            .await
+            .unwrap();
+        stored.visibility = Visibility::Private;
+        let _ = settings::put_repo_config(live.as_ref(), uid.as_str(), &stored, etag.as_deref(), &ctx.cipher)
+            .await
+            .unwrap();
+        let backup = gitquarry_test_support::backend(&replica);
+        snapshot::list(&backup, &ctx.cipher).await.unwrap()[0].id.clone()
+    };
+
+    for which in [&["--repo", uid.as_str()][..], &[id.as_str()]] {
+        for apply in [&[][..], &["--apply"]] {
+            let args = [&["restore", "--from", &dest][..], which, apply].concat();
+            let out = gitquarry(&config, &args);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{args:?}: {stderr}");
+            let line = format!("alice/proj ({uid}): private now and public in the backup: restored as private");
+            assert!(stderr.contains(&line), "{args:?}: {stderr}");
+        }
+    }
+
+    let ctx = instance(dir.path()).await;
+    let (stored, _etag) = settings::get_repo_config(ctx.backend().as_ref(), uid.as_str(), &ctx.cipher)
+        .await
+        .unwrap();
+    assert_eq!(stored.visibility, Visibility::Private);
+}
