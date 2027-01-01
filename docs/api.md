@@ -679,6 +679,8 @@ changing one:
 - Taking the mark off shows the whole issue, its comments and its timeline included, former titles too.
 
 A confidential issue sends no [webhook](webhooks.md) for anything done to it.
+Every answer of the API says `Cache-Control: no-store`, so none is kept by a
+cache on the way.
 
 An issue's `locked` and `pinned` are read-only here, set by a developer
 from the web UI: while `locked`, only developers may comment or edit a

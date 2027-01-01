@@ -363,3 +363,18 @@ async fn only_a_request_that_is_carried_out_raises_the_reader_floor() {
     assert_eq!(json(&filed)["number"], 4, "{}", filed.body);
     assert_eq!(floor().await, CONFIDENTIAL_READER_FLOOR);
 }
+
+#[tokio::test]
+async fn no_answer_is_left_in_a_cache() {
+    let fx = fixture().await;
+    let bearer = token(&fx, "alice", FULL).await;
+    let marked = patch(&fx, &bearer, "/issues/1", json!({ "confidential": true })).await;
+    let paths = ["/issues", "/issues/1", "/issues/1/timeline", "/issues/9", "/board"];
+    let mut pages = vec![("PATCH", marked)];
+    for path in paths {
+        pages.push((path, get(&fx, &bearer, path).await));
+    }
+    for (path, page) in pages {
+        assert_eq!(page.headers["cache-control"], "no-store", "{path}: {}", page.body);
+    }
+}
