@@ -14,7 +14,11 @@ pub(super) async fn handler_board_get(
         Ok(t) => t,
         Err(resp) => return *resp,
     };
-    match domain_board::get(&state, &target).await {
+    let viewer = match viewer_from(&params) {
+        Ok(viewer) => viewer,
+        Err(resp) => return *resp,
+    };
+    match domain_board::get(&state, &target, &viewer).await {
         Ok((board, _etag)) => Json(board_dto(board)).into_response(),
         Err(e) => error_response(e),
     }
@@ -44,7 +48,11 @@ pub(super) async fn handler_board_replace_columns(
         Ok(t) => t,
         Err(resp) => return *resp,
     };
-    match domain_board::replace_columns(&state, &target, &req.expected, req.columns, API_LOCALE).await {
+    let viewer = match viewer_from(&params) {
+        Ok(viewer) => viewer,
+        Err(resp) => return *resp,
+    };
+    match domain_board::replace_columns(&state, &target, &viewer, &req.expected, req.columns, API_LOCALE).await {
         Ok(cas) => Json(cas == s3db::Cas::Ok).into_response(),
         Err(e) => error_response(e),
     }
@@ -120,7 +128,11 @@ pub(super) async fn handler_board_remove_column(
         Ok(t) => t,
         Err(resp) => return *resp,
     };
-    match domain_board::remove_column(&state, &target, column_index, API_LOCALE).await {
+    let viewer = match viewer_from(&params) {
+        Ok(viewer) => viewer,
+        Err(resp) => return *resp,
+    };
+    match domain_board::remove_column(&state, &target, &viewer, column_index, API_LOCALE).await {
         Ok(cas) => Json(cas == s3db::Cas::Ok).into_response(),
         Err(e) => error_response(e),
     }
@@ -136,6 +148,10 @@ pub(super) async fn handler_board_add_card(
         Ok(t) => t,
         Err(resp) => return *resp,
     };
+    let viewer = match viewer_from(&params) {
+        Ok(viewer) => viewer,
+        Err(resp) => return *resp,
+    };
     let actor = match actor_from(&req.actor) {
         Ok(actor) => actor,
         Err(resp) => return *resp,
@@ -143,6 +159,7 @@ pub(super) async fn handler_board_add_card(
     match domain_board::add_card(
         &state,
         &target,
+        &viewer,
         column_index,
         card_ref_from(req.card),
         actor,
@@ -172,6 +189,10 @@ pub(super) async fn handler_board_move_card(
         Ok(t) => t,
         Err(resp) => return *resp,
     };
+    let viewer = match viewer_from(&params) {
+        Ok(viewer) => viewer,
+        Err(resp) => return *resp,
+    };
     let actor = match actor_from(&req.actor) {
         Ok(actor) => actor,
         Err(resp) => return *resp,
@@ -179,9 +200,12 @@ pub(super) async fn handler_board_move_card(
     match domain_board::move_card_to_position(
         &state,
         &target,
+        &viewer,
         card_id,
-        req.to_column_index,
-        req.to_position,
+        domain_board::CardPlace {
+            column: req.to_column_index,
+            position: req.to_position,
+        },
         actor,
         API_LOCALE,
     )
@@ -209,9 +233,13 @@ pub(super) async fn handler_board_reorder_card(
         Ok(t) => t,
         Err(resp) => return *resp,
     };
+    let viewer = match viewer_from(&params) {
+        Ok(viewer) => viewer,
+        Err(resp) => return *resp,
+    };
     let result = match direction {
-        ReorderDirection::Up => domain_board::move_card_up(&state, &target, card_id, API_LOCALE).await,
-        ReorderDirection::Down => domain_board::move_card_down(&state, &target, card_id, API_LOCALE).await,
+        ReorderDirection::Up => domain_board::move_card_up(&state, &target, &viewer, card_id, API_LOCALE).await,
+        ReorderDirection::Down => domain_board::move_card_down(&state, &target, &viewer, card_id, API_LOCALE).await,
     };
     match result {
         Ok(cas) => Json(cas == s3db::Cas::Ok).into_response(),
@@ -228,7 +256,11 @@ pub(super) async fn handler_board_remove_card(
         Ok(t) => t,
         Err(resp) => return *resp,
     };
-    match domain_board::remove_card(&state, &target, card_id, API_LOCALE).await {
+    let viewer = match viewer_from(&params) {
+        Ok(viewer) => viewer,
+        Err(resp) => return *resp,
+    };
+    match domain_board::remove_card(&state, &target, &viewer, card_id, API_LOCALE).await {
         Ok(cas) => Json(cas == s3db::Cas::Ok).into_response(),
         Err(e) => error_response(e),
     }

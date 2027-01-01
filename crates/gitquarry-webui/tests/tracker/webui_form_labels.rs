@@ -13,6 +13,7 @@ use gitquarry_i18n::Locale;
 use gitquarry_test_support::{PASSWORD, Session, git, post_form, tracker_fixture, user};
 use gitquarry_tracker::domain::{board, issue, milestone};
 use gitquarry_tracker::storage::board::CardRef;
+use gitquarry_wire::tracker::Viewer;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -105,9 +106,17 @@ async fn every_label_on_every_page_names_one_control() {
     issue::create(&f.tracker, &f.target, "Plan", "body", "root")
         .await
         .unwrap();
-    board::add_card(&f.tracker, &f.target, 0, CardRef::Note("n".into()), "root", Locale::En)
-        .await
-        .unwrap();
+    board::add_card(
+        &f.tracker,
+        &f.target,
+        &Viewer::public(),
+        0,
+        CardRef::Note("n".into()),
+        "root",
+        Locale::En,
+    )
+    .await
+    .unwrap();
 
     // The passkey forms are only drawn once there is a public URL to tie them to.
     let (mut settings, etag) = storage::settings::get_settings(ctx.backend().as_ref(), &ctx.cipher)

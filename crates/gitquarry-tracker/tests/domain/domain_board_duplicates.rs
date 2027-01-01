@@ -9,6 +9,7 @@ use gitquarry_tracker::domain::DomainError;
 use gitquarry_tracker::domain::board::*;
 use gitquarry_tracker::domain::issue;
 use gitquarry_tracker::storage::board::{self, Board, BoardCard, BoardColumn, CardRef};
+use gitquarry_wire::tracker::Viewer;
 
 fn is_invalid(err: &anyhow::Error) -> bool {
     matches!(err.downcast_ref::<DomainError>(), Some(DomainError::Invalid(_)))
@@ -26,18 +27,34 @@ async fn the_same_issue_is_refused_on_the_same_board_in_any_column() {
         .await
         .unwrap()
         .number;
-    add_card(&state, &target, 0, CardRef::Issue(number), "alice", Locale::En)
-        .await
-        .unwrap();
+    add_card(
+        &state,
+        &target,
+        &Viewer::public(),
+        0,
+        CardRef::Issue(number),
+        "alice",
+        Locale::En,
+    )
+    .await
+    .unwrap();
 
     for column in [0, 1] {
-        let err = add_card(&state, &target, column, CardRef::Issue(number), "alice", Locale::En)
-            .await
-            .unwrap_err();
+        let err = add_card(
+            &state,
+            &target,
+            &Viewer::public(),
+            column,
+            CardRef::Issue(number),
+            "alice",
+            Locale::En,
+        )
+        .await
+        .unwrap_err();
         assert!(is_invalid(&err), "{err:#}");
         assert!(err.to_string().contains("already on the board"), "{err:#}");
     }
-    let (board, _etag) = get(&state, &target).await.unwrap();
+    let (board, _etag) = get(&state, &target, &Viewer::public()).await.unwrap();
     assert_eq!(board.columns.iter().map(|c| c.cards.len()).sum::<usize>(), 1);
     assert_eq!(board.next_card_id, 1);
 }
@@ -50,17 +67,41 @@ async fn the_same_merge_request_is_refused_but_another_is_not() {
     blank_board(&state, &target).await;
     fake.merge_requests.lock().unwrap().extend([7, 8]);
     let _ = add_column(&state, &target, "todo").await.unwrap();
-    add_card(&state, &target, 0, CardRef::MergeRequest(7), "alice", Locale::En)
-        .await
-        .unwrap();
+    add_card(
+        &state,
+        &target,
+        &Viewer::public(),
+        0,
+        CardRef::MergeRequest(7),
+        "alice",
+        Locale::En,
+    )
+    .await
+    .unwrap();
 
-    let err = add_card(&state, &target, 0, CardRef::MergeRequest(7), "alice", Locale::En)
-        .await
-        .unwrap_err();
+    let err = add_card(
+        &state,
+        &target,
+        &Viewer::public(),
+        0,
+        CardRef::MergeRequest(7),
+        "alice",
+        Locale::En,
+    )
+    .await
+    .unwrap_err();
     assert!(is_invalid(&err), "{err:#}");
-    add_card(&state, &target, 0, CardRef::MergeRequest(8), "alice", Locale::En)
-        .await
-        .unwrap();
+    add_card(
+        &state,
+        &target,
+        &Viewer::public(),
+        0,
+        CardRef::MergeRequest(8),
+        "alice",
+        Locale::En,
+    )
+    .await
+    .unwrap();
 }
 
 /// An issue and an MR with the same number are different things.
@@ -76,12 +117,28 @@ async fn an_issue_and_a_merge_request_with_one_number_do_not_clash() {
         .number;
     fake.merge_requests.lock().unwrap().insert(number);
     let _ = add_column(&state, &target, "todo").await.unwrap();
-    add_card(&state, &target, 0, CardRef::Issue(number), "alice", Locale::En)
-        .await
-        .unwrap();
-    add_card(&state, &target, 0, CardRef::MergeRequest(number), "alice", Locale::En)
-        .await
-        .unwrap();
+    add_card(
+        &state,
+        &target,
+        &Viewer::public(),
+        0,
+        CardRef::Issue(number),
+        "alice",
+        Locale::En,
+    )
+    .await
+    .unwrap();
+    add_card(
+        &state,
+        &target,
+        &Viewer::public(),
+        0,
+        CardRef::MergeRequest(number),
+        "alice",
+        Locale::En,
+    )
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -95,6 +152,7 @@ async fn notes_are_not_deduplicated() {
         add_card(
             &state,
             &target,
+            &Viewer::public(),
             0,
             CardRef::Note("same".to_string()),
             "alice",
@@ -103,7 +161,12 @@ async fn notes_are_not_deduplicated() {
         .await
         .unwrap();
     }
-    assert_eq!(get(&state, &target).await.unwrap().0.columns[0].cards.len(), 2);
+    assert_eq!(
+        get(&state, &target, &Viewer::public()).await.unwrap().0.columns[0]
+            .cards
+            .len(),
+        2
+    );
 }
 
 #[tokio::test]
@@ -131,11 +194,18 @@ async fn duplicates_stored_before_the_rule_still_load_and_move() {
         .await
         .unwrap();
 
-    let (board, _etag) = get(&state, &target).await.unwrap();
+    let (board, _etag) = get(&state, &target, &Viewer::public()).await.unwrap();
     assert_eq!(board.columns.iter().map(|c| c.cards.len()).sum::<usize>(), 2);
-    move_card_to_column(&state, &target, 0, 1, "alice", Locale::En)
+    move_card_to_column(&state, &target, &Viewer::public(), 0, 1, "alice", Locale::En)
         .await
         .unwrap();
-    let _ = remove_card(&state, &target, 1, Locale::En).await.unwrap();
-    assert_eq!(get(&state, &target).await.unwrap().0.columns[1].cards.len(), 1);
+    let _ = remove_card(&state, &target, &Viewer::public(), 1, Locale::En)
+        .await
+        .unwrap();
+    assert_eq!(
+        get(&state, &target, &Viewer::public()).await.unwrap().0.columns[1]
+            .cards
+            .len(),
+        1
+    );
 }

@@ -114,6 +114,27 @@ impl<'a> Seen<'a> {
     }
 }
 
+/// Those of `numbers` that are there and of which an answer to `viewer` may not
+/// say even that. One that can't be parsed is among them, as it may be
+/// confidential; a number that names no issue isn't. Reads nothing for whoever
+/// sees every issue.
+pub(in crate::domain) async fn hidden_from(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    viewer: &Viewer,
+    numbers: impl IntoIterator<Item = u64>,
+) -> Result<BTreeSet<u64>> {
+    if viewer.sees_confidential() {
+        return Ok(BTreeSet::new());
+    }
+    let mut seen = Seen::new(state, target, viewer);
+    seen.read(numbers).await?;
+    let unseen = seen.read.values().filter(|issue| !issue.visible_to(viewer));
+    let mut hidden: BTreeSet<u64> = unseen.map(|issue| issue.number).collect();
+    hidden.append(&mut seen.damaged);
+    Ok(hidden)
+}
+
 /// An opaque token of what `issue` says, links already cleared for whoever gets
 /// it. Not the storage etag: a link to an issue they may not see also changes
 /// that one, and would tell of it.

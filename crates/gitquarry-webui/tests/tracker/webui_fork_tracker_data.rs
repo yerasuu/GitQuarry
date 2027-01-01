@@ -103,6 +103,7 @@ async fn fixture_with_tracker_data() -> TrackerFixture {
     board::add_card(
         &f.tracker,
         &f.target,
+        &Viewer::public(),
         0,
         CardRef::Note("call the client".to_string()),
         "alice",
@@ -141,7 +142,7 @@ async fn assert_empty_tracker(f: &TrackerFixture, copy: &ResolvedRepo) {
             .is_empty()
     );
     assert!(milestone::list(&f.tracker, &target).await.unwrap().items.is_empty());
-    let (copied, etag) = board::get(&f.tracker, &target).await.unwrap();
+    let (copied, etag) = board::get(&f.tracker, &target, &Viewer::public()).await.unwrap();
     assert!(etag.is_none(), "the copy has no stored board");
     assert!(copied.columns.iter().all(|column| column.cards.is_empty()));
     // Not only empty: usable, and numbered from the start.

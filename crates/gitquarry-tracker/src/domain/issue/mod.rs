@@ -47,7 +47,7 @@ pub use relations::{
     ChildAround, ChildDetail, IssueRef, IssueRefs, IssueRelations, RelatedEdit, RelatedIssues, RelationsEdit,
     edit_related, edit_relations, related, relations,
 };
-pub(super) use workflow::transition_unfiltered;
+pub(super) use seen::hidden_from;
 pub use workflow::{close, close_referenced_by_merge_request, reopen, transition};
 
 /// Duplicated from `gitquarry_core::validate::validate_issue_title` — a

@@ -12,6 +12,11 @@
 //! A card moves to another column, to an exact position, or swaps with its
 //! neighbor within its column.
 //!
+//! What reads or changes cards takes the [`Viewer`] it is for. The card of an
+//! issue they may not see is no card to them: it can't be named, is in no
+//! count, and a position or a neighbor is one of the cards they see ([`Hidden`]).
+//! It stays stored where it was, among the ones that did move.
+//!
 //! `CardRef::MergeRequest` cards are validated against `state.core.mr_summary`
 //! — this is the one place tracker code depends on core's merge-request
 //! domain, now over the loopback instead of a direct in-process call.
@@ -21,9 +26,11 @@ use crate::domain::{DomainError, validate_line, validate_text};
 use crate::i18n;
 use crate::state::{TrackerState, TrackerTarget};
 use crate::storage::board::{self, Board, BoardCard, BoardColumn, CardRef};
+use crate::storage::issues::{self, IssueMeta};
 use anyhow::{Result, bail};
-use gitquarry_wire::tracker::{BoardColumnFields, PlacedBoardColumn};
+use gitquarry_wire::tracker::{BoardColumnFields, PlacedBoardColumn, ReorderDirection, Viewer};
 use s3db::Cas;
+use std::collections::BTreeSet;
 
 /// A column header is one short line across a narrow board column.
 const MAX_COLUMN_NAME_BYTES: usize = 64;
@@ -39,7 +46,8 @@ const MAX_NOTE_BYTES: usize = 2 * 1024;
 /// more than anyone uses.
 const MAX_COLUMNS: usize = 16;
 
-/// Boards past this belong in issues and milestones.
+/// Boards past this belong in issues and milestones. Only the cards that whoever
+/// adds one sees are counted, since a refusal below it would tell of the others.
 const MAX_CARDS: usize = 200;
 
 /// Most text all the notes of a board hold together. `s3db` refuses an object
@@ -51,8 +59,43 @@ const MAX_ALL_NOTES_BYTES: usize = 240 * 1024;
 /// one: a column can never hold more than [`MAX_CARDS`] anyway.
 const MAX_WIP_LIMIT: u32 = 999;
 
-pub async fn get(state: &TrackerState, target: &TrackerTarget) -> Result<(Board, Option<String>)> {
-    board::get_board(state.backend.as_ref(), &state.cipher, &target.uid).await
+/// The issues whose cards a viewer isn't told of.
+struct Hidden(BTreeSet<u64>);
+
+impl Hidden {
+    fn shows(&self, card: &BoardCard) -> bool {
+        match &card.card {
+            CardRef::Issue(number) => !self.0.contains(number),
+            CardRef::MergeRequest(_) | CardRef::Note(_) => true,
+        }
+    }
+}
+
+/// The whole board as stored, for a change to be made to, with its etag and what
+/// `viewer` may not be told of it.
+async fn load(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    viewer: &Viewer,
+) -> Result<(Board, Hidden, Option<String>)> {
+    let (board, etag) = board::get_board(state.backend.as_ref(), &state.cipher, &target.uid).await?;
+    let issues = board.columns.iter().flat_map(|column| &column.cards);
+    let issues = issues.filter_map(|card| match card.card {
+        CardRef::Issue(number) => Some(number),
+        CardRef::MergeRequest(_) | CardRef::Note(_) => None,
+    });
+    let hidden = issue::hidden_from(state, target, viewer, issues).await?;
+    Ok((board, Hidden(hidden), etag))
+}
+
+/// The board as `viewer` may see it. Never to be written back: it lacks the cards
+/// they aren't told of.
+pub async fn get(state: &TrackerState, target: &TrackerTarget, viewer: &Viewer) -> Result<(Board, Option<String>)> {
+    let (mut board, hidden, etag) = load(state, target, viewer).await?;
+    for column in &mut board.columns {
+        column.cards.retain(|card| hidden.shows(card));
+    }
+    Ok((board, etag))
 }
 
 pub async fn add_column(state: &TrackerState, target: &TrackerTarget, name: &str) -> Result<Cas> {
@@ -212,24 +255,71 @@ fn fields_of(column: &BoardColumn) -> BoardColumnFields {
     }
 }
 
+/// Leaves the cards of `gone`, the columns taken off a board, to those that stay.
+/// Whoever takes one off sees no card in it, so a refusal would tell them of one:
+/// each goes to the end of the nearest column. `was` has the position each of
+/// `columns` had before, `None` for a new one, and `gone` the ones it had.
+///
+/// With no column left the cards go with theirs. Only an issue's card can be
+/// hidden, and the issue stays as it is, while a note, the only copy of its text,
+/// never is.
+///
+/// # Errors
+///
+/// [`DomainError::Invalid`] if one of `gone` has a card that isn't hidden.
+fn leave_cards(
+    target: &TrackerTarget,
+    hidden: &Hidden,
+    columns: &mut [BoardColumn],
+    was: &[Option<usize>],
+    gone: Vec<(usize, BoardColumn)>,
+    locale: gitquarry_i18n::Locale,
+) -> Result<()> {
+    if gone
+        .iter()
+        .flat_map(|(_, column)| &column.cards)
+        .any(|card| hidden.shows(card))
+    {
+        bail!(DomainError::Invalid(i18n::board_column_not_empty(locale)));
+    }
+    for (at, mut column) in gone.into_iter().filter(|(_, column)| !column.cards.is_empty()) {
+        let nearest = columns
+            .iter_mut()
+            .zip(was)
+            .min_by_key(|(_, was)| was.map_or(usize::MAX, |was| was.abs_diff(at)));
+        match nearest {
+            Some((heir, _)) => heir.cards.append(&mut column.cards),
+            None => tracing::info!(
+                target: "gitquarry_tracker::board",
+                repo = %target.uid,
+                cards = column.cards.len(),
+                "took the last column off a board with the cards of issues that whoever did it may not see"
+            ),
+        }
+    }
+    Ok(())
+}
+
 /// Makes `columns` the board's columns in one write, each with the cards of the
 /// one it was. What a column already was is not checked again, so one bound to a
-/// state since deleted doesn't keep the others from changing.
+/// state since deleted doesn't keep the others from changing. The cards that
+/// `viewer` may not see in one left out go to the nearest one that stays.
 ///
 /// # Errors
 ///
 /// [`DomainError::Conflict`] if the board's columns are not `expected`;
-/// [`DomainError::Invalid`] for a column left out that has cards, one named
+/// [`DomainError::Invalid`] for a column left out with cards they see, one named
 /// twice, too many, or a name, state or limit that can't be; a failed read or
 /// write.
 pub async fn replace_columns(
     state: &TrackerState,
     target: &TrackerTarget,
+    viewer: &Viewer,
     expected: &[BoardColumnFields],
     columns: Vec<PlacedBoardColumn>,
     locale: gitquarry_i18n::Locale,
 ) -> Result<Cas> {
-    let (mut board, etag) = board::get_board(state.backend.as_ref(), &state.cipher, &target.uid).await?;
+    let (mut board, hidden, etag) = load(state, target, viewer).await?;
     if !board.columns.iter().map(fields_of).eq(expected.iter().cloned()) {
         bail!(DomainError::Conflict(i18n::edit_conflict(locale)));
     }
@@ -237,6 +327,7 @@ pub async fn replace_columns(
         bail!(DomainError::Invalid(format!("too many columns (max {MAX_COLUMNS})")));
     }
     let mut left: Vec<Option<BoardColumn>> = board.columns.drain(..).map(Some).collect();
+    let was: Vec<Option<usize>> = columns.iter().map(|column| column.from).collect();
     for PlacedBoardColumn { from, fields } in columns {
         let was = match from {
             Some(at) => {
@@ -269,9 +360,9 @@ pub async fn replace_columns(
             wip_limit: fields.wip_limit,
         });
     }
-    if left.iter().flatten().any(|column| !column.cards.is_empty()) {
-        bail!(DomainError::Invalid(i18n::board_column_not_empty(locale)));
-    }
+    let gone = left.into_iter().enumerate();
+    let gone = gone.filter_map(|(at, column)| Some((at, column?))).collect();
+    leave_cards(target, &hidden, &mut board.columns, &was, gone, locale)?;
     board::put_board(
         state.backend.as_ref(),
         &state.cipher,
@@ -282,22 +373,27 @@ pub async fn replace_columns(
     .await
 }
 
-/// Refuses a non-empty column — see [`crate::storage::board::CardRef`]'s own
-/// doc comment on why a `Note` card can't just be discarded silently.
+/// Refuses a column with a card that `viewer` sees — see
+/// [`crate::storage::board::CardRef`]'s own doc comment on why a `Note` card
+/// can't just be discarded silently. The cards they don't see go to the nearest
+/// column.
 pub async fn remove_column(
     state: &TrackerState,
     target: &TrackerTarget,
+    viewer: &Viewer,
     column_index: usize,
     locale: gitquarry_i18n::Locale,
 ) -> Result<Cas> {
-    let (mut board, etag) = board::get_board(state.backend.as_ref(), &state.cipher, &target.uid).await?;
-    let Some(column) = board.columns.get(column_index) else {
+    let (mut board, hidden, etag) = load(state, target, viewer).await?;
+    if column_index >= board.columns.len() {
         bail!(DomainError::NotFound(i18n::board_column_not_found(locale)));
-    };
-    if !column.cards.is_empty() {
-        bail!(DomainError::Invalid(i18n::board_column_not_empty(locale)));
     }
-    board.columns.remove(column_index);
+    let gone = vec![(column_index, board.columns.remove(column_index))];
+    let was: Vec<Option<usize>> = (0..=board.columns.len())
+        .filter(|at| *at != column_index)
+        .map(Some)
+        .collect();
+    leave_cards(target, &hidden, &mut board.columns, &was, gone, locale)?;
     board::put_board(
         state.backend.as_ref(),
         &state.cipher,
@@ -310,7 +406,8 @@ pub async fn remove_column(
 
 /// `Issue`/`MergeRequest` cards must point at a real, existing issue/MR in
 /// this same repo (checked here, not left to the caller) — a dangling
-/// number would otherwise render as a permanently broken link. An `Issue`
+/// number would otherwise render as a permanently broken link. An issue that
+/// `viewer` may not see is refused as one that doesn't exist. An `Issue`
 /// or `MergeRequest` already on the board, in any column, is refused:
 /// that card is moved, not added again. `Note` cards are freeform text and
 /// never compared. A board that already holds duplicates still loads and
@@ -319,6 +416,7 @@ pub async fn remove_column(
 pub async fn add_card(
     state: &TrackerState,
     target: &TrackerTarget,
+    viewer: &Viewer,
     column_index: usize,
     card: CardRef,
     actor: &str,
@@ -326,7 +424,7 @@ pub async fn add_card(
 ) -> Result<CardMove> {
     match &card {
         CardRef::Issue(number) => {
-            if issue::get_unfiltered(state, target, *number).await?.is_none() {
+            if find_issue(state, target, viewer, *number).await?.is_none() {
                 bail!(DomainError::Invalid(i18n::board_card_target_not_found(locale)));
             }
         }
@@ -340,8 +438,9 @@ pub async fn add_card(
         }
         CardRef::Note(text) => validate_text("note", text, MAX_NOTE_BYTES)?,
     }
-    let (mut board, etag) = board::get_board(state.backend.as_ref(), &state.cipher, &target.uid).await?;
-    if board.columns.iter().map(|c| c.cards.len()).sum::<usize>() >= MAX_CARDS {
+    let (mut board, hidden, etag) = load(state, target, viewer).await?;
+    let seen = board.columns.iter().flat_map(|c| &c.cards).filter(|c| hidden.shows(c));
+    if seen.count() >= MAX_CARDS {
         bail!(DomainError::Invalid(format!(
             "too many cards on the board (max {MAX_CARDS})"
         )));
@@ -366,7 +465,7 @@ pub async fn add_card(
     let Some(column) = board.columns.get_mut(column_index) else {
         bail!(DomainError::NotFound(i18n::board_column_not_found(locale)));
     };
-    let (cas, transition) = follow_bound_state(state, target, column, &card, actor, locale).await?;
+    let (cas, transition) = follow_bound_state(state, target, viewer, column, &card, actor, locale).await?;
     if cas != Cas::Ok {
         return Ok(CardMove { cas, transition });
     }
@@ -384,9 +483,20 @@ pub async fn add_card(
     Ok(CardMove { cas, transition })
 }
 
-fn locate_card(board: &Board, card_id: u64) -> Option<(usize, usize)> {
+async fn find_issue(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    viewer: &Viewer,
+    number: u64,
+) -> Result<Option<IssueMeta>> {
+    let (issue, _etag) = issues::get_issue(state.backend.as_ref(), &state.cipher, &target.uid, viewer, number).await?;
+    Ok(issue)
+}
+
+/// The column and place of `card_id`, `None` too for one that is `hidden`.
+fn locate_card(board: &Board, hidden: &Hidden, card_id: u64) -> Option<(usize, usize)> {
     for (ci, column) in board.columns.iter().enumerate() {
-        if let Some(pi) = column.cards.iter().position(|c| c.id == card_id) {
+        if let Some(pi) = column.cards.iter().position(|c| c.id == card_id && hidden.shows(c)) {
             return Some((ci, pi));
         }
     }
@@ -423,6 +533,7 @@ pub struct CardMove {
 async fn follow_bound_state(
     state: &TrackerState,
     target: &TrackerTarget,
+    viewer: &Viewer,
     column: &BoardColumn,
     card: &CardRef,
     actor: &str,
@@ -435,13 +546,13 @@ async fn follow_bound_state(
     if !states.iter().any(|s| s.id == bound) {
         return Ok((Cas::Ok, None));
     }
-    let Some(current) = issue::get_unfiltered(state, target, *number).await? else {
+    let Some(current) = find_issue(state, target, viewer, *number).await? else {
         bail!(DomainError::NotFound(i18n::issue_not_found(locale, *number)));
     };
     if current.state_id() == bound {
         return Ok((Cas::Ok, None));
     }
-    let cas = issue::transition_unfiltered(state, target, *number, bound, actor, locale).await?;
+    let cas = issue::transition(state, target, viewer, *number, bound, actor, locale).await?;
     let transition = (cas == Cas::Ok).then(|| IssueTransition {
         number: *number,
         state: bound.to_string(),
@@ -454,39 +565,53 @@ async fn follow_bound_state(
 pub async fn move_card_to_column(
     state: &TrackerState,
     target: &TrackerTarget,
+    viewer: &Viewer,
     card_id: u64,
     to_column_index: usize,
     actor: &str,
     locale: gitquarry_i18n::Locale,
 ) -> Result<CardMove> {
-    move_card_to_position(state, target, card_id, to_column_index, None, actor, locale).await
+    let to = CardPlace {
+        column: to_column_index,
+        position: None,
+    };
+    move_card_to_position(state, target, viewer, card_id, to, actor, locale).await
 }
 
-/// Moves `card_id` to `position` in `to_column_index`'s list, counted after
-/// the card has been taken out of its old place (so the same column works as
-/// a reorder); `None` or a position past the end appends. An `Issue` card
+/// Where a card is moved to.
+#[derive(Debug, Clone, Copy)]
+pub struct CardPlace {
+    pub column: usize,
+    /// Counted over the cards that whoever moves it sees, once it has been taken
+    /// out of its old place (so the same column works as a reorder); `None` or
+    /// one past the end appends.
+    pub position: Option<usize>,
+}
+
+/// Moves `card_id` to `to`. An `Issue` card
 /// moved into a bound column transitions its issue first, even when it only
 /// moves within that column (a no-op then, the issue is already there); if
 /// that fails the card stays put and the error is returned.
 pub async fn move_card_to_position(
     state: &TrackerState,
     target: &TrackerTarget,
+    viewer: &Viewer,
     card_id: u64,
-    to_column_index: usize,
-    position: Option<usize>,
+    to: CardPlace,
     actor: &str,
     locale: gitquarry_i18n::Locale,
 ) -> Result<CardMove> {
-    let (mut board, etag) = board::get_board(state.backend.as_ref(), &state.cipher, &target.uid).await?;
-    let Some((from_column, from_pos)) = locate_card(&board, card_id) else {
+    let (mut board, hidden, etag) = load(state, target, viewer).await?;
+    let Some((from_column, from_pos)) = locate_card(&board, &hidden, card_id) else {
         bail!(DomainError::NotFound(i18n::board_card_not_found(locale)));
     };
-    let Some(to_column) = board.columns.get(to_column_index) else {
+    let Some(to_column) = board.columns.get(to.column) else {
         bail!(DomainError::NotFound(i18n::board_column_not_found(locale)));
     };
     let (cas, transition) = follow_bound_state(
         state,
         target,
+        viewer,
         to_column,
         &board.columns[from_column].cards[from_pos].card,
         actor,
@@ -497,8 +622,9 @@ pub async fn move_card_to_position(
         return Ok(CardMove { cas, transition });
     }
     let card = board.columns[from_column].cards.remove(from_pos);
-    let cards = &mut board.columns[to_column_index].cards;
-    let at = position.map_or(cards.len(), |p| p.min(cards.len()));
+    let cards = &mut board.columns[to.column].cards;
+    let mut seen = cards.iter().enumerate().filter(|(_, card)| hidden.shows(card));
+    let at = to.position.and_then(|p| seen.nth(p)).map_or(cards.len(), |(at, _)| at);
     cards.insert(at, card);
     let cas = board::put_board(
         state.backend.as_ref(),
@@ -511,21 +637,28 @@ pub async fn move_card_to_position(
     Ok(CardMove { cas, transition })
 }
 
-/// Swaps `card_id` with its neighbor one position earlier (`up`) or later
-/// (`down`) within its own column — a no-op (not an error) at either end.
+/// Swaps `card_id` with its neighbor one position earlier (`Up`) or later
+/// (`Down`) within its own column, of the cards that `viewer` sees — a no-op (not
+/// an error) at either end.
 async fn swap_within_column(
     state: &TrackerState,
     target: &TrackerTarget,
+    viewer: &Viewer,
     card_id: u64,
-    delta: isize,
+    direction: ReorderDirection,
     locale: gitquarry_i18n::Locale,
 ) -> Result<Cas> {
-    let (mut board, etag) = board::get_board(state.backend.as_ref(), &state.cipher, &target.uid).await?;
-    let Some((column_index, pos)) = locate_card(&board, card_id) else {
+    let (mut board, hidden, etag) = load(state, target, viewer).await?;
+    let Some((column_index, pos)) = locate_card(&board, &hidden, card_id) else {
         bail!(DomainError::NotFound(i18n::board_card_not_found(locale)));
     };
     let cards = &mut board.columns[column_index].cards;
-    let Some(new_pos) = pos.checked_add_signed(delta).filter(|&p| p < cards.len()) else {
+    let mut seen = cards.iter().enumerate().filter(|(_, card)| hidden.shows(card));
+    let neighbor = match direction {
+        ReorderDirection::Up => seen.rfind(|(at, _)| *at < pos),
+        ReorderDirection::Down => seen.find(|(at, _)| *at > pos),
+    };
+    let Some((new_pos, _)) = neighbor else {
         return Ok(Cas::Ok);
     };
     cards.swap(pos, new_pos);
@@ -542,29 +675,32 @@ async fn swap_within_column(
 pub async fn move_card_up(
     state: &TrackerState,
     target: &TrackerTarget,
+    viewer: &Viewer,
     card_id: u64,
     locale: gitquarry_i18n::Locale,
 ) -> Result<Cas> {
-    swap_within_column(state, target, card_id, -1, locale).await
+    swap_within_column(state, target, viewer, card_id, ReorderDirection::Up, locale).await
 }
 
 pub async fn move_card_down(
     state: &TrackerState,
     target: &TrackerTarget,
+    viewer: &Viewer,
     card_id: u64,
     locale: gitquarry_i18n::Locale,
 ) -> Result<Cas> {
-    swap_within_column(state, target, card_id, 1, locale).await
+    swap_within_column(state, target, viewer, card_id, ReorderDirection::Down, locale).await
 }
 
 pub async fn remove_card(
     state: &TrackerState,
     target: &TrackerTarget,
+    viewer: &Viewer,
     card_id: u64,
     locale: gitquarry_i18n::Locale,
 ) -> Result<Cas> {
-    let (mut board, etag) = board::get_board(state.backend.as_ref(), &state.cipher, &target.uid).await?;
-    let Some((column_index, pos)) = locate_card(&board, card_id) else {
+    let (mut board, hidden, etag) = load(state, target, viewer).await?;
+    let Some((column_index, pos)) = locate_card(&board, &hidden, card_id) else {
         bail!(DomainError::NotFound(i18n::board_card_not_found(locale)));
     };
     board.columns[column_index].cards.remove(pos);

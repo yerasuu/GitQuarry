@@ -9,6 +9,7 @@ use gitquarry_i18n::Locale;
 use gitquarry_test_support::{Page, Session, TrackerFixture, blank_board, post_form, tracker_fixture};
 use gitquarry_tracker::domain::{board, issue};
 use gitquarry_tracker::storage::board::CardRef;
+use gitquarry_wire::tracker::Viewer;
 use s3db::Collection;
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -70,7 +71,7 @@ fn from_dialog<'a>(title: &'a str, index: &'a str, name: &'a str) -> [(&'a str, 
 }
 
 async fn cards_of(f: &TrackerFixture, column: usize) -> Vec<CardRef> {
-    let (stored, _etag) = board::get(&f.tracker, &f.target).await.unwrap();
+    let (stored, _etag) = board::get(&f.tracker, &f.target, &Viewer::public()).await.unwrap();
     stored.columns[column].cards.iter().map(|c| c.card.clone()).collect()
 }
 
@@ -285,7 +286,7 @@ async fn a_task_that_cannot_be_placed_is_reported_as_created_once() {
     // Fills the board, so that only the card is refused.
     for n in 0..200 {
         let note = CardRef::Note(format!("note {n}"));
-        let _ = board::add_card(&f.tracker, &f.target, 0, note, "dev", Locale::En)
+        let _ = board::add_card(&f.tracker, &f.target, &Viewer::public(), 0, note, "dev", Locale::En)
             .await
             .unwrap();
     }

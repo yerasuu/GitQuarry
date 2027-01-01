@@ -78,30 +78,6 @@ pub async fn transition(
     actor: &str,
     locale: Locale,
 ) -> Result<Cas> {
-    transition_for(state, target, Some(viewer), number, to_state, actor, locale).await
-}
-
-/// [`transition`] whoever asks, for the board, whose cards don't know a viewer.
-pub(in crate::domain) async fn transition_unfiltered(
-    state: &TrackerState,
-    target: &TrackerTarget,
-    number: u64,
-    to_state: &str,
-    actor: &str,
-    locale: Locale,
-) -> Result<Cas> {
-    transition_for(state, target, None, number, to_state, actor, locale).await
-}
-
-async fn transition_for(
-    state: &TrackerState,
-    target: &TrackerTarget,
-    viewer: Option<&Viewer>,
-    number: u64,
-    to_state: &str,
-    actor: &str,
-    locale: Locale,
-) -> Result<Cas> {
     let states = workflow_states(state, target).await?;
     let Some(to) = states.iter().find(|s| s.id == to_state) else {
         bail!(DomainError::Invalid(i18n::unknown_workflow_state(locale, to_state)));
@@ -109,7 +85,7 @@ async fn transition_for(
     move_to(&Move {
         state,
         target,
-        viewer,
+        viewer: Some(viewer),
         number,
         states: &states,
         to,

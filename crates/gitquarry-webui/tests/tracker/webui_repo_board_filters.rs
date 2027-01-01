@@ -24,12 +24,20 @@ async fn mixed_board(f: &TrackerFixture) -> (axum::Router, Session) {
             .await
             .unwrap()
             .number;
-        board::add_card(&f.tracker, &f.target, 0, CardRef::Issue(number), "alice", Locale::En)
-            .await
-            .unwrap();
+        board::add_card(
+            &f.tracker,
+            &f.target,
+            &Viewer::public(),
+            0,
+            CardRef::Issue(number),
+            "alice",
+            Locale::En,
+        )
+        .await
+        .unwrap();
     }
     let note = CardRef::Note("buy milk".into());
-    board::add_card(&f.tracker, &f.target, 0, note, "alice", Locale::En)
+    board::add_card(&f.tracker, &f.target, &Viewer::public(), 0, note, "alice", Locale::En)
         .await
         .unwrap();
     gitquarry_test_support::user(&f.ctx, "dev", false).await;
@@ -169,6 +177,7 @@ async fn a_merge_request_card_is_found_by_its_title_and_its_assignee() {
     board::add_card(
         &f.tracker,
         &f.target,
+        &Viewer::public(),
         0,
         CardRef::MergeRequest(number),
         "alice",

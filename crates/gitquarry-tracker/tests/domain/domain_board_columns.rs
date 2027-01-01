@@ -9,10 +9,10 @@ use gitquarry_tracker::domain::DomainError;
 use gitquarry_tracker::domain::board::*;
 use gitquarry_tracker::state::{TrackerState, TrackerTarget};
 use gitquarry_tracker::storage::board::CardRef;
-use gitquarry_wire::tracker::{BoardColumnFields, PlacedBoardColumn};
+use gitquarry_wire::tracker::{BoardColumnFields, PlacedBoardColumn, Viewer};
 
 async fn names(state: &TrackerState, target: &TrackerTarget) -> Vec<String> {
-    get(state, target)
+    get(state, target, &Viewer::public())
         .await
         .unwrap()
         .0
@@ -79,15 +79,23 @@ async fn cards_and_settings_travel_with_their_column() {
     let (state, _fake) = test_state(dir.path()).await;
     let target = test_target();
     three(&state, &target).await;
-    add_card(&state, &target, 0, CardRef::Note("n".to_string()), "alice", Locale::En)
-        .await
-        .unwrap();
+    add_card(
+        &state,
+        &target,
+        &Viewer::public(),
+        0,
+        CardRef::Note("n".to_string()),
+        "alice",
+        Locale::En,
+    )
+    .await
+    .unwrap();
     let _ = set_column_settings(&state, &target, 0, None, Some(3), Locale::En)
         .await
         .unwrap();
 
     let _ = move_column_down(&state, &target, 0, Locale::En).await.unwrap();
-    let (board, _etag) = get(&state, &target).await.unwrap();
+    let (board, _etag) = get(&state, &target, &Viewer::public()).await.unwrap();
     assert_eq!(board.columns[1].name, "a");
     assert_eq!(board.columns[1].wip_limit, Some(3));
     assert_eq!(board.columns[1].cards.len(), 1);
@@ -100,14 +108,22 @@ async fn a_column_renames_and_keeps_its_cards() {
     let (state, _fake) = test_state(dir.path()).await;
     let target = test_target();
     three(&state, &target).await;
-    add_card(&state, &target, 1, CardRef::Note("n".to_string()), "alice", Locale::En)
-        .await
-        .unwrap();
+    add_card(
+        &state,
+        &target,
+        &Viewer::public(),
+        1,
+        CardRef::Note("n".to_string()),
+        "alice",
+        Locale::En,
+    )
+    .await
+    .unwrap();
 
     let _ = rename_column(&state, &target, 1, " renamed ", Locale::En)
         .await
         .unwrap();
-    let (board, _etag) = get(&state, &target).await.unwrap();
+    let (board, _etag) = get(&state, &target, &Viewer::public()).await.unwrap();
     assert_eq!(board.columns[1].name, "renamed");
     assert_eq!(board.columns[1].cards.len(), 1);
 }
@@ -133,18 +149,26 @@ async fn columns_are_replaced_in_one_write_and_keep_their_cards() {
     let (state, _fake) = test_state(dir.path()).await;
     let target = test_target();
     three(&state, &target).await;
-    add_card(&state, &target, 2, CardRef::Note("n".to_string()), "alice", Locale::En)
-        .await
-        .unwrap();
+    add_card(
+        &state,
+        &target,
+        &Viewer::public(),
+        2,
+        CardRef::Note("n".to_string()),
+        "alice",
+        Locale::En,
+    )
+    .await
+    .unwrap();
     let seen = ["a", "b", "c"].map(column);
 
     let columns = vec![placed(2, "moved"), placed(0, "a"), placed(None, "new")];
-    let cas = replace_columns(&state, &target, &seen, columns, Locale::En)
+    let cas = replace_columns(&state, &target, &Viewer::public(), &seen, columns, Locale::En)
         .await
         .unwrap();
     assert_eq!(cas, s3db::Cas::Ok);
     assert_eq!(names(&state, &target).await, ["moved", "a", "new"]);
-    let (board, _etag) = get(&state, &target).await.unwrap();
+    let (board, _etag) = get(&state, &target, &Viewer::public()).await.unwrap();
     assert_eq!(board.columns[0].cards.len(), 1);
 }
 
@@ -154,9 +178,17 @@ async fn a_replacement_that_can_not_be_changes_nothing() {
     let (state, _fake) = test_state(dir.path()).await;
     let target = test_target();
     three(&state, &target).await;
-    add_card(&state, &target, 2, CardRef::Note("n".to_string()), "alice", Locale::En)
-        .await
-        .unwrap();
+    add_card(
+        &state,
+        &target,
+        &Viewer::public(),
+        2,
+        CardRef::Note("n".to_string()),
+        "alice",
+        Locale::En,
+    )
+    .await
+    .unwrap();
     let seen = ["a", "b", "c"].map(column);
     let settings = |bound_state: Option<&str>, wip_limit: Option<u32>| PlacedBoardColumn {
         from: Some(2),
@@ -179,16 +211,23 @@ async fn a_replacement_that_can_not_be_changes_nothing() {
             (0..17).map(|at| placed((at == 0).then_some(2), "x")).collect(),
         ),
     ] {
-        let err = replace_columns(&state, &target, &seen, columns, Locale::En)
+        let err = replace_columns(&state, &target, &Viewer::public(), &seen, columns, Locale::En)
             .await
             .unwrap_err();
         let is_refusal = matches!(err.downcast_ref::<DomainError>(), Some(DomainError::Invalid(_)));
         assert!(is_refusal, "{what}: {err:#}");
     }
     let stale = ["a", "b"].map(column);
-    let err = replace_columns(&state, &target, &stale, vec![placed(0, "x")], Locale::En)
-        .await
-        .unwrap_err();
+    let err = replace_columns(
+        &state,
+        &target,
+        &Viewer::public(),
+        &stale,
+        vec![placed(0, "x")],
+        Locale::En,
+    )
+    .await
+    .unwrap_err();
     let is_conflict = matches!(err.downcast_ref::<DomainError>(), Some(DomainError::Conflict(_)));
     assert!(is_conflict, "{err:#}");
     assert_eq!(names(&state, &target).await, ["a", "b", "c"]);

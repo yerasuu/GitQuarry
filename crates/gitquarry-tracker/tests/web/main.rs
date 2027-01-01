@@ -10,6 +10,7 @@ mod storage_listing;
 mod storage_milestones;
 mod web;
 mod web_confidential;
+mod web_confidential_board;
 mod web_confidential_links;
 mod web_confidential_milestones;
 mod web_damaged_issues;

@@ -34,7 +34,9 @@ fn board_collection(target: &TrackerTarget) -> Collection {
 }
 
 async fn bound_state_of(state: &TrackerState, target: &TrackerTarget, column: usize) -> Option<String> {
-    get(state, target).await.unwrap().0.columns[column].bound_state.clone()
+    get(state, target, &Viewer::public()).await.unwrap().0.columns[column]
+        .bound_state
+        .clone()
 }
 
 #[tokio::test]
@@ -110,15 +112,20 @@ async fn a_board_stored_before_column_settings_still_loads_and_moves_cards() {
         .await
         .unwrap();
 
-    let (board, _etag) = get(&state, &target).await.unwrap();
+    let (board, _etag) = get(&state, &target, &Viewer::public()).await.unwrap();
     assert_eq!(board.columns.len(), 2);
     assert!(board.columns.iter().all(|c| c.bound_state.is_none()));
     assert_eq!(board.columns[0].cards[0].card, CardRef::Note("write docs".to_string()));
 
-    move_card_to_column(&state, &target, 0, 1, "alice", Locale::En)
+    move_card_to_column(&state, &target, &Viewer::public(), 0, 1, "alice", Locale::En)
         .await
         .unwrap();
-    assert_eq!(get(&state, &target).await.unwrap().0.columns[1].cards.len(), 1);
+    assert_eq!(
+        get(&state, &target, &Viewer::public()).await.unwrap().0.columns[1]
+            .cards
+            .len(),
+        1
+    );
 }
 
 /// What an older tracker binary reads back: an unbound column is stored
@@ -155,7 +162,7 @@ async fn state_of(state: &TrackerState, target: &TrackerTarget, number: u64) -> 
 }
 
 async fn column_of(state: &TrackerState, target: &TrackerTarget, card_id: u64) -> usize {
-    let (board, _etag) = get(state, target).await.unwrap();
+    let (board, _etag) = get(state, target, &Viewer::public()).await.unwrap();
     board
         .columns
         .iter()
@@ -177,9 +184,17 @@ async fn bound_board(state: &TrackerState, target: &TrackerTarget) -> u64 {
         .await
         .unwrap();
     let number = issue::create(state, target, "Bug", "b", "alice").await.unwrap().number;
-    add_card(state, target, 0, CardRef::Issue(number), "alice", Locale::En)
-        .await
-        .unwrap();
+    add_card(
+        state,
+        target,
+        &Viewer::public(),
+        0,
+        CardRef::Issue(number),
+        "alice",
+        Locale::En,
+    )
+    .await
+    .unwrap();
     number
 }
 
@@ -210,7 +225,7 @@ async fn moving_an_issue_card_into_a_bound_column_transitions_the_issue() {
     assert_eq!(state_of(&state, &target, number).await, "todo");
 
     assert_eq!(
-        move_card_to_column(&state, &target, 0, 1, "alice", Locale::En)
+        move_card_to_column(&state, &target, &Viewer::public(), 0, 1, "alice", Locale::En)
             .await
             .unwrap()
             .cas,
@@ -219,7 +234,7 @@ async fn moving_an_issue_card_into_a_bound_column_transitions_the_issue() {
     assert_eq!(column_of(&state, &target, 0).await, 1);
     assert_eq!(state_of(&state, &target, number).await, "doing");
 
-    move_card_to_column(&state, &target, 0, 2, "alice", Locale::En)
+    move_card_to_column(&state, &target, &Viewer::public(), 0, 2, "alice", Locale::En)
         .await
         .unwrap();
     let closed = issue::get_unfiltered(&state, &target, number).await.unwrap().unwrap();
@@ -236,11 +251,11 @@ async fn moving_into_an_unbound_column_leaves_the_issue_alone() {
     set_workflow(&fake, WORKFLOW);
     let target = test_target();
     let number = bound_board(&state, &target).await;
-    move_card_to_column(&state, &target, 0, 1, "alice", Locale::En)
+    move_card_to_column(&state, &target, &Viewer::public(), 0, 1, "alice", Locale::En)
         .await
         .unwrap();
 
-    move_card_to_column(&state, &target, 0, 0, "alice", Locale::En)
+    move_card_to_column(&state, &target, &Viewer::public(), 0, 0, "alice", Locale::En)
         .await
         .unwrap();
     assert_eq!(column_of(&state, &target, 0).await, 0);
@@ -258,7 +273,7 @@ async fn an_issue_already_in_the_bound_state_just_moves() {
         .await
         .unwrap();
 
-    move_card_to_column(&state, &target, 0, 1, "alice", Locale::En)
+    move_card_to_column(&state, &target, &Viewer::public(), 0, 1, "alice", Locale::En)
         .await
         .unwrap();
     assert_eq!(column_of(&state, &target, 0).await, 1);
@@ -275,6 +290,7 @@ async fn a_note_card_moves_into_a_bound_column_untouched() {
     add_card(
         &state,
         &target,
+        &Viewer::public(),
         0,
         CardRef::Note("ship it".to_string()),
         "alice",
@@ -283,7 +299,7 @@ async fn a_note_card_moves_into_a_bound_column_untouched() {
     .await
     .unwrap();
 
-    move_card_to_column(&state, &target, 1, 2, "alice", Locale::En)
+    move_card_to_column(&state, &target, &Viewer::public(), 1, 2, "alice", Locale::En)
         .await
         .unwrap();
     assert_eq!(column_of(&state, &target, 1).await, 2);
@@ -302,9 +318,17 @@ async fn adding_an_issue_card_to_a_bound_column_transitions_the_issue() {
         .unwrap()
         .number;
 
-    add_card(&state, &target, 1, CardRef::Issue(other), "alice", Locale::En)
-        .await
-        .unwrap();
+    add_card(
+        &state,
+        &target,
+        &Viewer::public(),
+        1,
+        CardRef::Issue(other),
+        "alice",
+        Locale::En,
+    )
+    .await
+    .unwrap();
     assert_eq!(state_of(&state, &target, other).await, "doing");
 }
 
@@ -322,7 +346,7 @@ async fn a_refused_transition_leaves_the_card_where_it_was() {
     let _ = set_column_settings(&state, &target, 1, Some("doing"), None, Locale::En)
         .await
         .unwrap();
-    let (mut board, etag) = get(&state, &target).await.unwrap();
+    let (mut board, etag) = get(&state, &target, &Viewer::public()).await.unwrap();
     board.columns[0].cards.push(BoardCard {
         id: 0,
         card: CardRef::Issue(999),
@@ -338,7 +362,7 @@ async fn a_refused_transition_leaves_the_card_where_it_was() {
     .await
     .unwrap();
 
-    let err = move_card_to_column(&state, &target, 0, 1, "alice", Locale::En)
+    let err = move_card_to_column(&state, &target, &Viewer::public(), 0, 1, "alice", Locale::En)
         .await
         .unwrap_err();
     assert!(
@@ -357,7 +381,7 @@ async fn a_column_bound_to_a_deleted_state_acts_unbound() {
     let number = bound_board(&state, &target).await;
     set_workflow(&fake, &[("todo", false), ("done", true)]);
 
-    move_card_to_column(&state, &target, 0, 1, "alice", Locale::En)
+    move_card_to_column(&state, &target, &Viewer::public(), 0, 1, "alice", Locale::En)
         .await
         .unwrap();
     assert_eq!(column_of(&state, &target, 0).await, 1);
@@ -384,11 +408,17 @@ async fn a_wip_limit_outside_one_to_999_is_rejected() {
     let _ = set_column_settings(&state, &target, 0, None, Some(999), Locale::En)
         .await
         .unwrap();
-    assert_eq!(get(&state, &target).await.unwrap().0.columns[0].wip_limit, Some(999));
+    assert_eq!(
+        get(&state, &target, &Viewer::public()).await.unwrap().0.columns[0].wip_limit,
+        Some(999)
+    );
     let _ = set_column_settings(&state, &target, 0, None, None, Locale::En)
         .await
         .unwrap();
-    assert_eq!(get(&state, &target).await.unwrap().0.columns[0].wip_limit, None);
+    assert_eq!(
+        get(&state, &target, &Viewer::public()).await.unwrap().0.columns[0].wip_limit,
+        None
+    );
 }
 
 #[tokio::test]
@@ -403,20 +433,41 @@ async fn a_wip_limit_never_refuses_a_card() {
         .await
         .unwrap();
     for text in ["a", "b"] {
-        add_card(&state, &target, 0, CardRef::Note(text.to_string()), "alice", Locale::En)
-            .await
-            .unwrap();
+        add_card(
+            &state,
+            &target,
+            &Viewer::public(),
+            0,
+            CardRef::Note(text.to_string()),
+            "alice",
+            Locale::En,
+        )
+        .await
+        .unwrap();
     }
-    add_card(&state, &target, 1, CardRef::Note("c".to_string()), "alice", Locale::En)
+    add_card(
+        &state,
+        &target,
+        &Viewer::public(),
+        1,
+        CardRef::Note("c".to_string()),
+        "alice",
+        Locale::En,
+    )
+    .await
+    .unwrap();
+    move_card_to_column(&state, &target, &Viewer::public(), 0, 1, "alice", Locale::En)
         .await
         .unwrap();
-    move_card_to_column(&state, &target, 0, 1, "alice", Locale::En)
+    move_card_to_column(&state, &target, &Viewer::public(), 1, 1, "alice", Locale::En)
         .await
         .unwrap();
-    move_card_to_column(&state, &target, 1, 1, "alice", Locale::En)
-        .await
-        .unwrap();
-    assert_eq!(get(&state, &target).await.unwrap().0.columns[1].cards.len(), 3);
+    assert_eq!(
+        get(&state, &target, &Viewer::public()).await.unwrap().0.columns[1]
+            .cards
+            .len(),
+        3
+    );
 }
 
 #[tokio::test]
@@ -427,7 +478,7 @@ async fn a_move_reports_the_transition_it_caused_and_only_that() {
     let target = test_target();
     let number = bound_board(&state, &target).await;
 
-    let moved = move_card_to_column(&state, &target, 0, 1, "alice", Locale::En)
+    let moved = move_card_to_column(&state, &target, &Viewer::public(), 0, 1, "alice", Locale::En)
         .await
         .unwrap();
     assert_eq!(
@@ -440,11 +491,11 @@ async fn a_move_reports_the_transition_it_caused_and_only_that() {
 
     // Back to the unbound column, then into the bound one with the issue
     // already in its state: the card moves, the issue doesn't.
-    let back = move_card_to_column(&state, &target, 0, 0, "alice", Locale::En)
+    let back = move_card_to_column(&state, &target, &Viewer::public(), 0, 0, "alice", Locale::En)
         .await
         .unwrap();
     assert_eq!(back.transition, None);
-    let again = move_card_to_column(&state, &target, 0, 1, "alice", Locale::En)
+    let again = move_card_to_column(&state, &target, &Viewer::public(), 0, 1, "alice", Locale::En)
         .await
         .unwrap();
     assert_eq!(again.transition, None);
@@ -460,6 +511,7 @@ async fn moving_a_note_into_a_bound_column_reports_no_transition() {
     add_card(
         &state,
         &target,
+        &Viewer::public(),
         0,
         CardRef::Note("ship it".to_string()),
         "alice",
@@ -468,7 +520,7 @@ async fn moving_a_note_into_a_bound_column_reports_no_transition() {
     .await
     .unwrap();
 
-    let moved = move_card_to_column(&state, &target, 1, 1, "alice", Locale::En)
+    let moved = move_card_to_column(&state, &target, &Viewer::public(), 1, 1, "alice", Locale::En)
         .await
         .unwrap();
     assert_eq!(moved.transition, None);
@@ -490,9 +542,17 @@ async fn adding_an_issue_card_reports_the_transition_it_caused_and_only_that() {
         .unwrap()
         .number;
 
-    let added = add_card(&state, &target, 1, CardRef::Issue(other), "alice", Locale::En)
-        .await
-        .unwrap();
+    let added = add_card(
+        &state,
+        &target,
+        &Viewer::public(),
+        1,
+        CardRef::Issue(other),
+        "alice",
+        Locale::En,
+    )
+    .await
+    .unwrap();
     assert_eq!(
         added.transition,
         Some(IssueTransition {
@@ -501,14 +561,23 @@ async fn adding_an_issue_card_reports_the_transition_it_caused_and_only_that() {
         })
     );
 
-    let plain = add_card(&state, &target, 0, CardRef::Issue(unbound), "alice", Locale::En)
-        .await
-        .unwrap();
+    let plain = add_card(
+        &state,
+        &target,
+        &Viewer::public(),
+        0,
+        CardRef::Issue(unbound),
+        "alice",
+        Locale::En,
+    )
+    .await
+    .unwrap();
     assert_eq!(plain.transition, None);
 
     let note = add_card(
         &state,
         &target,
+        &Viewer::public(),
         1,
         CardRef::Note("ship it".to_string()),
         "alice",
@@ -534,9 +603,17 @@ async fn adding_an_issue_already_in_the_bound_state_reports_no_transition() {
         .await
         .unwrap();
 
-    let added = add_card(&state, &target, 1, CardRef::Issue(other), "alice", Locale::En)
-        .await
-        .unwrap();
+    let added = add_card(
+        &state,
+        &target,
+        &Viewer::public(),
+        1,
+        CardRef::Issue(other),
+        "alice",
+        Locale::En,
+    )
+    .await
+    .unwrap();
     assert_eq!(added.transition, None);
 }
 
@@ -549,17 +626,25 @@ async fn on_a_new_board_done_closes_the_issue_and_moving_it_back_reopens_it() {
         .await
         .unwrap()
         .number;
-    add_card(&state, &target, 0, CardRef::Issue(number), "alice", Locale::En)
-        .await
-        .unwrap();
+    add_card(
+        &state,
+        &target,
+        &Viewer::public(),
+        0,
+        CardRef::Issue(number),
+        "alice",
+        Locale::En,
+    )
+    .await
+    .unwrap();
     assert_eq!(state_of(&state, &target, number).await, "open");
 
-    move_card_to_column(&state, &target, 0, 3, "alice", Locale::En)
+    move_card_to_column(&state, &target, &Viewer::public(), 0, 3, "alice", Locale::En)
         .await
         .unwrap();
     assert_eq!(state_of(&state, &target, number).await, "closed");
 
-    move_card_to_column(&state, &target, 0, 2, "alice", Locale::En)
+    move_card_to_column(&state, &target, &Viewer::public(), 0, 2, "alice", Locale::En)
         .await
         .unwrap();
     assert_eq!(column_of(&state, &target, 0).await, 2);
