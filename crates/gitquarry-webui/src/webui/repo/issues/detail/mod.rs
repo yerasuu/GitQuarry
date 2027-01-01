@@ -17,7 +17,7 @@ use axum::http::HeaderMap;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::issues as t;
-use gitquarry_wire::tracker::MilestoneStatus;
+use gitquarry_wire::tracker::{MilestoneStatus, QuestionsQuery};
 use gitquarry_wire::without_contents;
 use maud::html;
 use std::collections::HashMap;
@@ -27,6 +27,7 @@ mod activity;
 pub(super) mod confidential;
 mod edit;
 mod head;
+mod questions;
 mod relations;
 
 use actions::render_issue_actions;
@@ -97,6 +98,14 @@ pub async fn render_issue_detail(
         .await?
         .ok_or_else(missing)?;
     let (comments, unreadable_comments) = (listed.items, listed.unreadable);
+    let query = QuestionsQuery {
+        is_moderator: can_moderate_comments,
+        ..QuestionsQuery::default()
+    };
+    let asked = tracker_client::issue_questions(tracker, &target.uid, &seen_by, number, &query)
+        .await
+        .map_err(tracker_client::app_error)?
+        .ok_or_else(missing)?;
     // History is secondary to the page: a tracker that cannot answer it
     // must not take the comments down with it.
     let events = match tracker_client::list_issue_events(tracker, &target.uid, &seen_by, number).await {
@@ -167,6 +176,23 @@ pub async fn render_issue_detail(
         submit: logged_in,
     };
 
+    let writer = viewer.as_ref().filter(|_| !config.archived);
+    // By uid, as signed: a name passes on once its account is deleted.
+    let takes_part = can_moderate_comments
+        || writer.is_some_and(|user| issue.participants().any(|signed| signed.is_of(&user.account())));
+    let questions = questions::Questions {
+        questions: &asked.items,
+        unreadable: asked.unreadable,
+        writer,
+        is_moderator: can_moderate_comments,
+        locked: issue.locked,
+        takes_part,
+        number: issue.number,
+        repo_name,
+        csrf_html: &csrf_html,
+        locale,
+    };
+
     Ok(html! {
         div class="issue-layout" data-issue=(issue.number) data-repo=(repo_name) data-saved=(t::saved_notice(locale)) {
             (head::Head {
@@ -219,6 +245,7 @@ pub async fn render_issue_detail(
                     .render())
                     (relations::render_section(&issue, &relations, can_manage, repo_name, &csrf_html, locale))
                     (merges)
+                    (questions.render())
                     (activity::Activity {
                         issue: &issue,
                         comments: &comments,
@@ -227,6 +254,7 @@ pub async fn render_issue_detail(
                         partial,
                         unreadable: unreadable_comments + unreadable_events,
                         comments_only: view.comments_only,
+                        questions: &questions,
                         viewer: viewer.as_ref(),
                         can_comment,
                         can_moderate_comments,

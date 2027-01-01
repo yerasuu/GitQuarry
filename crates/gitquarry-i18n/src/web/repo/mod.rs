@@ -9,6 +9,7 @@ pub mod issues;
 pub mod log;
 pub mod merges;
 pub mod milestones;
+pub mod questions;
 pub mod refs;
 pub mod releases;
 pub mod stats;

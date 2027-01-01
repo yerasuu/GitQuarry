@@ -4,12 +4,41 @@ use super::when;
 use crate::webui::{repo_link, url_encode};
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::issues as t;
-use gitquarry_wire::tracker::{IssueCommentDto, IssueEventDto, IssueEventKindDto};
+use gitquarry_wire::tracker::{IssueCommentDto, IssueEventDto, IssueEventKindDto, QuestionDto};
 use maud::{Html, html};
 
 pub(super) enum Entry<'a> {
     Comment(usize, &'a IssueCommentDto),
     Event(&'a IssueEventDto),
+    Question(&'a QuestionDto),
+}
+
+impl Entry<'_> {
+    fn id(&self) -> &str {
+        match self {
+            Entry::Comment(_, comment) => &comment.id,
+            Entry::Event(event) => &event.id,
+            Entry::Question(question) => &question.id,
+        }
+    }
+}
+
+/// `entries` with each of `questions`, oldest first, where it was asked: their
+/// ids come from the clock the comments' do.
+pub(super) fn with_questions<'a>(
+    entries: Vec<Entry<'a>>,
+    questions: impl Iterator<Item = &'a QuestionDto>,
+) -> Vec<Entry<'a>> {
+    let mut questions = questions.peekable();
+    let mut merged = Vec::with_capacity(entries.len());
+    for entry in entries {
+        while let Some(question) = questions.next_if(|question| question.id.as_str() < entry.id()) {
+            merged.push(Entry::Question(question));
+        }
+        merged.push(entry);
+    }
+    merged.extend(questions.map(Entry::Question));
+    merged
 }
 
 /// Both threads are sorted by their key, which is chronological and drawn
@@ -145,6 +174,7 @@ fn user_link(user: &str) -> Html {
 pub(super) enum Group<'a> {
     Comment(usize, &'a IssueCommentDto),
     Events(Vec<&'a IssueEventDto>),
+    Question(&'a QuestionDto),
 }
 
 pub(super) fn group<'a>(entries: Vec<Entry<'a>>) -> Vec<Group<'a>> {
@@ -154,6 +184,7 @@ pub(super) fn group<'a>(entries: Vec<Entry<'a>>) -> Vec<Group<'a>> {
             (Entry::Event(event), Some(Group::Events(run))) => run.push(event),
             (Entry::Event(event), _) => groups.push(Group::Events(vec![event])),
             (Entry::Comment(i, comment), _) => groups.push(Group::Comment(i, comment)),
+            (Entry::Question(question), _) => groups.push(Group::Question(question)),
         }
     }
     groups

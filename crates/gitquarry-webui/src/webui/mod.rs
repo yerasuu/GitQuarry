@@ -279,6 +279,22 @@ fn tracker_routes(router: Router<Arc<AppContext>>, ctx: &Arc<AppContext>) -> Rou
             axum::routing::post(repo::issues::handler_filter_delete_post),
         )
         .route(
+            "/_issues/questions/ask",
+            axum::routing::post(repo::issues::handler_question_ask_post),
+        )
+        .route(
+            "/_issues/questions/answer",
+            axum::routing::post(repo::issues::handler_question_answer_post),
+        )
+        .route(
+            "/_issues/questions/withdraw",
+            axum::routing::post(repo::issues::handler_question_withdraw_post),
+        )
+        .route(
+            "/_issues/questions/reassign",
+            axum::routing::post(repo::issues::handler_question_reassign_post),
+        )
+        .route(
             "/_issues/comment",
             axum::routing::post(repo::issues::handler_comment_post),
         )

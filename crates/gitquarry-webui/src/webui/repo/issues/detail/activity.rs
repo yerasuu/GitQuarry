@@ -1,6 +1,7 @@
 //! Comments and history on one thread, with a comment box at its end.
 
 use super::super::{timeline, when};
+use super::questions::Questions;
 use crate::webui::PreEscaped;
 use crate::webui::repo::components::unreadable_notice;
 use crate::webui::repo::composer;
@@ -8,7 +9,7 @@ use crate::webui::{icons, repo_link};
 use gitquarry_core::auth::entities::User;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::issues as t;
-use gitquarry_wire::tracker::{IssueCommentDto, IssueEventDto, IssueSummary};
+use gitquarry_wire::tracker::{IssueCommentDto, IssueEventDto, IssueSummary, QuestionStateDto};
 use maud::{Html, html};
 
 pub(super) struct Activity<'a> {
@@ -21,6 +22,8 @@ pub(super) struct Activity<'a> {
     pub partial: bool,
     pub unreadable: usize,
     pub comments_only: bool,
+    /// The closed ones are entries of the thread.
+    pub questions: &'a Questions<'a>,
     pub viewer: Option<&'a User>,
     pub can_comment: bool,
     pub can_moderate_comments: bool,
@@ -45,6 +48,12 @@ impl Activity<'_> {
         } else {
             self.events.unwrap_or_default()
         };
+        let closed = self
+            .questions
+            .questions
+            .iter()
+            .filter(|question| question.state != QuestionStateDto::Open);
+        let entries = timeline::with_questions(timeline::merge(self.comments, events), closed);
         html! {
             section id="issue-activity" {
                 div class="activity-head" {
@@ -68,10 +77,11 @@ impl Activity<'_> {
                         p class="muted" id="issue-events-partial" { (t::events_partial_hint(locale)) }
                     }
                 }
-                @for entry in timeline::group(timeline::merge(self.comments, events)) {
+                @for entry in timeline::group(entries) {
                     @match entry {
                         timeline::Group::Events(run) => (timeline::render_events(&run, self.repo_name, locale)),
                         timeline::Group::Comment(i, comment) => (self.comment(i, comment)),
+                        timeline::Group::Question(question) => (self.questions.closed(question)),
                     }
                 }
                 @if !self.can_comment {
