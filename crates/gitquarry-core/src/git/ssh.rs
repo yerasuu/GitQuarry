@@ -14,7 +14,7 @@ use crate::crypto::Cipher;
 use crate::domain;
 use crate::domain::repo_lookup::{Asker, Named, RepoLookup};
 use crate::mirror::{Commands, PushCommands, resync_after_push, spawn_git_subcommand};
-use crate::storage::entities::Visibility;
+use crate::storage::entities::{OwnerRef, Visibility};
 use crate::storage::uid::Uid;
 use crate::storage::{Backend, Cas};
 use crate::validate;
@@ -276,11 +276,12 @@ struct AskedRepo {
 enum Found {
     /// A repo the user may read, with their permission on it.
     Repo(Uid, Permission),
-    /// None, and the push creates it with this visibility. For a name a repo
+    /// None, and the push creates it for this owner, which only a name with no
+    /// namespace lacks, and with this visibility. For a name a repo
     /// moved from, never more open than that repo, deleted since or not: the push
     /// may come from a clone whose remote was never updated, and a private repo's
     /// contents must not end up in a public one.
-    ToCreate(Visibility),
+    ToCreate(Option<OwnerRef>, Visibility),
 }
 
 /// `permission` if it lets its holder know that the repo is there.
@@ -427,12 +428,19 @@ impl ConnHandler {
             let nothing = Uid::default();
             let permission =
                 access::permission_by_config(backend.as_ref(), &self.ctx.cipher, user, &name, &nothing, None).await?;
-            if permission >= Some(required_permission(git_subcmd)) {
+            let allowed = permission >= Some(required_permission(git_subcmd));
+            let owner = match name.rsplit_once('/').filter(|_| allowed) {
+                Some((namespace, _)) => domain::repo::resolve_owner_ref(&self.ctx, namespace).await?,
+                None => None,
+            };
+            // A `default_permission` reaches any name, one in nobody's namespace
+            // included, and nothing would say whose a repo there is.
+            if allowed && (owner.is_some() || !name.contains('/')) {
                 let former = domain::repo_redirect::visibility_of_former(&self.ctx, &name).await?;
                 let visibility = former.map_or(configured, |former| configured.strictest(former));
                 return Ok(AskedRepo {
                     name,
-                    found: Found::ToCreate(visibility),
+                    found: Found::ToCreate(owner, visibility),
                 });
             }
         }
@@ -497,11 +505,7 @@ impl ConnHandler {
             // showing up as a blank row on `/`/`/_profile/<user>`, since
             // those list by `RepoConfig::full_name`, which nothing used to
             // write for this path.
-            Found::ToCreate(visibility) => {
-                let owner = match name.rsplit_once('/') {
-                    Some((namespace, _)) => domain::repo::resolve_owner_ref(&self.ctx, namespace).await?,
-                    None => None,
-                };
+            Found::ToCreate(owner, visibility) => {
                 let created = domain::repo::create(&self.ctx, &name, None, owner, None, visibility);
                 crate::repo_quota::exempt_if(is_admin, created)
                     .await?
