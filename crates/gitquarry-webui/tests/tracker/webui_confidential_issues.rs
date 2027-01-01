@@ -204,7 +204,8 @@ async fn forms_answer_as_for_a_number_that_was_never_filed() {
     };
     let before = stored().await;
     let comment = r.comment.as_str();
-    let forms: [(&str, &[(&str, &str)]); 19] = [
+    let question = "00000000000000000000000000000001-0000abcd";
+    let forms: [(&str, &[(&str, &str)]); 23] = [
         ("/_issues/edit", &[("title", "x"), ("body", "x")]),
         ("/_issues/task", &[("index", "0")]),
         ("/_issues/field", &[("field", "labels")]),
@@ -222,6 +223,13 @@ async fn forms_answer_as_for_a_number_that_was_never_filed() {
         ("/_issues/confidential", &[("enabled", "1")]),
         ("/_issues/comment", &[("body", "x")]),
         ("/_issues/comment", &[("body", "")]),
+        ("/_issues/questions/ask", &[("to", "carol"), ("body", "x")]),
+        ("/_issues/questions/answer", &[("question_id", question), ("body", "x")]),
+        ("/_issues/questions/withdraw", &[("question_id", question)]),
+        (
+            "/_issues/questions/reassign",
+            &[("question_id", question), ("to", "carol")],
+        ),
         ("/_issues/comment/edit", &[("comment_id", comment), ("body", "x")]),
         ("/_issues/comment/delete", &[("comment_id", comment)]),
     ];

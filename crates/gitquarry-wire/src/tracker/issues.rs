@@ -74,6 +74,10 @@ pub struct IssueSummary {
     pub author_uid: Option<Uid>,
     #[serde(default)]
     pub assignees: Vec<String>,
+    /// As [`Self::author_uid`], for each of [`Self::assignees`] whose account is
+    /// known. For [`Self::participants`], never for an answer.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub assignee_uids: BTreeMap<String, Uid>,
     #[serde(default)]
     pub labels: Vec<String>,
     #[serde(default)]
@@ -166,6 +170,9 @@ pub struct IssueViewRequest {
     /// Any of these numbers.
     pub milestone: Option<IssueValueFilter<Vec<u64>>>,
     pub author: Option<String>,
+    /// Keeps only these numbers, among those the viewer may see.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub numbers: Option<Vec<u64>>,
     /// Keeps the confidential ones among those the viewer may see.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub confidential: bool,
@@ -329,6 +336,17 @@ pub struct IssueCommentDto {
 }
 
 impl IssueSummary {
+    /// Its author and assignees, as signed: what [`Signature::is_of`] takes to
+    /// say whether an account takes part.
+    pub fn participants(&self) -> impl Iterator<Item = Signature<'_>> {
+        let assignees = self.assignees.iter().map(|username| Signature {
+            username,
+            uid: self.assignee_uids.get(username),
+            at: &self.created_at,
+        });
+        std::iter::once(self.signature()).chain(assignees)
+    }
+
     pub fn signature(&self) -> Signature<'_> {
         Signature {
             username: &self.author,
@@ -668,6 +686,7 @@ pub struct IssueFlagRequest {
 }
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 use super::workflow::IssueChoice;
 use crate::Uid;

@@ -18,6 +18,7 @@ pub(super) fn issue_summary(issue: IssueMeta, states: &[WorkflowState]) -> Issue
         author: issue.author,
         author_uid: issue.author_uid,
         assignees: issue.assignees,
+        assignee_uids: issue.assignee_uids,
         labels: issue.labels,
         milestone: issue.milestone,
         parent: issue.parent,

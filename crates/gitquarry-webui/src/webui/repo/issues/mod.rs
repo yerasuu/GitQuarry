@@ -29,6 +29,7 @@ mod fields;
 mod linked_merges;
 mod list;
 mod new;
+mod pending;
 mod saved_filters;
 mod shortcuts;
 mod sidebar;
@@ -42,6 +43,7 @@ pub(in crate::webui::repo) use dialog::TaskDialog;
 pub use list::{IssueListQuery, render_issues_list};
 pub(in crate::webui::repo) use new::default_kind_under;
 pub use new::{NewIssueDraft, NewIssuePage, open_milestones, render_new_issue_form};
+pub(in crate::webui::repo) use pending::PendingQuestions;
 
 fn tracker_unavailable(locale: Locale) -> AppError {
     AppError::service_unavailable(anyhow::anyhow!(
@@ -149,7 +151,8 @@ pub(crate) use handlers::{
     handler_bulk_post, handler_close_post, handler_comment_delete_post, handler_comment_edit_post,
     handler_comment_post, handler_confidential_post, handler_create_post, handler_edit_post, handler_field_post,
     handler_filter_delete_post, handler_filter_save_post, handler_issues_suggest, handler_link_add_post,
-    handler_link_remove_post, handler_lock_post, handler_pin_post, handler_preview_post, handler_reopen_post,
+    handler_link_remove_post, handler_lock_post, handler_pin_post, handler_preview_post, handler_question_answer_post,
+    handler_question_ask_post, handler_question_reassign_post, handler_question_withdraw_post, handler_reopen_post,
     handler_subtask_add_post, handler_subtask_create_post, handler_task_post, handler_transition_post,
     handler_users_suggest,
 };

@@ -77,6 +77,9 @@ details.dropdown.issue-more summary::after { content: none; }
 .comment-body { grid-column: 1 / -1; min-width: 0; border-top: 1px solid var(--border); background: var(--bg);
                 margin: 0 -0.6rem; padding: 0 0.6rem; border-radius: 0 0 var(--radius) var(--radius); }
 .comment:has(> .comment-edit[open]) > .comment-body { display: none; }
+.question .comment-meta { grid-column: 1 / -1; }
+.question-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+#content .question textarea, #content .question-ask textarea { width: 100%; max-width: none; box-sizing: border-box; }
 .issue-event, .event-run { color: var(--muted); font-size: var(--fs-sm); border-left: 2px solid var(--border);
                            margin-left: 0.6rem; padding-left: 0.8rem; }
 .issue-event p { margin: 0.2rem 0; }

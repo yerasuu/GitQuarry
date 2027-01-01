@@ -85,6 +85,8 @@ pub struct IssueListQuery {
     /// The `sort` parameter alone, which links carry; `sort` also takes `q`'s.
     sort_param: IssueSort,
     pub(super) me: Option<String>,
+    /// Only the issues with an open question put to the reader.
+    pub(super) asked_me: bool,
     /// 1-based. A page past the last shows the last one.
     page: usize,
 }
@@ -186,7 +188,8 @@ impl IssueListQuery {
                 sort_param
             }
         };
-        if q_error.is_none() && effective.assignee == Some(AssigneeFilter::Me) && me.is_none() {
+        let asked_me = param("asked") == Some("me");
+        if q_error.is_none() && (asked_me || effective.assignee == Some(AssigneeFilter::Me)) && me.is_none() {
             q_error = Some(t::query_me_needs_login(locale));
         }
 
@@ -205,6 +208,7 @@ impl IssueListQuery {
             sort,
             sort_param,
             me: me.map(str::to_owned),
+            asked_me,
             page,
         })
     }
@@ -225,6 +229,7 @@ impl IssueListQuery {
             ("label", self.label.as_deref()),
             ("assignee", self.assignee.as_deref()),
             ("author", self.author.as_deref()),
+            ("asked", self.asked_me.then_some("me")),
         ] {
             if let Some(value) = value {
                 url.push_str(&format!("&{key}={}", url_encode(value)));
@@ -247,6 +252,7 @@ impl IssueListQuery {
     /// Whether anything besides the status tab narrows the list.
     pub(super) fn filtered(&self) -> bool {
         self.q_error.is_some()
+            || self.asked_me
             || self.effective != IssueQuery::default()
             || self.priority.is_some()
             || self.kind.is_some()
@@ -262,6 +268,12 @@ impl IssueListQuery {
         let mut other = self.clone();
         other.parsed.assignee = assignee;
         other.assignee = None;
+        other
+    }
+
+    pub(super) fn with_asked_me(&self, asked_me: bool) -> Self {
+        let mut other = self.clone();
+        other.asked_me = asked_me;
         other
     }
 
@@ -341,6 +353,7 @@ impl IssueListQuery {
             assignee,
             milestone,
             author: q.author.clone(),
+            numbers: None,
             confidential: q.confidential,
             priority: choice(&self.priority),
             kind: choice(&self.kind),

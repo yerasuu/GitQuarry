@@ -20,6 +20,7 @@ mod field;
 mod filters;
 mod moderation;
 mod preview;
+mod questions;
 mod relations;
 mod status;
 mod subtasks;
@@ -35,6 +36,10 @@ pub(crate) use field::handler_field_post;
 pub(crate) use filters::{handler_filter_delete_post, handler_filter_save_post};
 pub(crate) use moderation::{handler_lock_post, handler_pin_post};
 pub(crate) use preview::handler_preview_post;
+pub(crate) use questions::{
+    handler_question_answer_post, handler_question_ask_post, handler_question_reassign_post,
+    handler_question_withdraw_post,
+};
 pub(super) use relations::LinkKind;
 pub(in crate::webui::repo) use relations::parse_issue_numbers;
 pub(crate) use relations::{handler_link_add_post, handler_link_remove_post};

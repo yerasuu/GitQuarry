@@ -6,6 +6,7 @@ mod webui_confidential_marks;
 mod webui_damaged_records;
 mod webui_fork_tracker_data;
 mod webui_form_labels;
+mod webui_questions;
 mod webui_repo_board;
 mod webui_repo_board_columns;
 mod webui_repo_board_filters;

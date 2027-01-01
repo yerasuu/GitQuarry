@@ -120,7 +120,8 @@ async fn board_reads_its_issue_cards_in_one_call_whatever_their_number() {
     let one = tracker_calls_for_a_board_of(1).await;
     let many = tracker_calls_for_a_board_of(40).await;
     assert_eq!(one, many, "one card: {one} calls, forty cards: {many} calls");
-    assert!(many <= 3, "{many} tracker calls for one board render");
+    // The cards' issues, the board, the milestones and the open questions.
+    assert!(many <= 4, "{many} tracker calls for one board render");
 }
 
 #[tokio::test]
