@@ -828,9 +828,10 @@ pub async fn list_milestones(
     get_listing(tracker, endpoint(tracker, uid, viewer, &["milestones"])?).await
 }
 
-/// [`list_milestones`] with the stored issue counters recomputed from the
-/// issues first. That can make tracker read every issue of the repo, so only
-/// the milestone pages ask for it, not every view that just needs the titles.
+/// [`list_milestones`] with the issue counters recomputed from the issues that
+/// `viewer` may see: the stored ones only count the public ones. That can make
+/// tracker read every issue of the repo, so only what shows the counters asks for
+/// it, not every view that just needs the titles.
 pub async fn list_milestones_reconciled(
     tracker: &TrackerLink,
     uid: &Uid,
@@ -852,6 +853,18 @@ pub async fn get_milestone(
         endpoint(tracker, uid, viewer, &["milestones", &number.to_string()])?,
     )
     .await
+}
+
+/// [`get_milestone`] with its counters as in [`list_milestones_reconciled`].
+pub async fn get_milestone_reconciled(
+    tracker: &TrackerLink,
+    uid: &Uid,
+    viewer: &Viewer,
+    number: u64,
+) -> Result<Option<MilestoneSummaryDto>> {
+    let mut url = endpoint(tracker, uid, viewer, &["milestones", &number.to_string()])?;
+    url.query_pairs_mut().append_pair("reconcile", "1");
+    get(tracker, url).await
 }
 
 pub async fn create_milestone(
