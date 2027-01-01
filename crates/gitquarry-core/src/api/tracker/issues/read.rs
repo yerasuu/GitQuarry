@@ -1,11 +1,11 @@
 use super::preview::config;
-use super::{IssueNumber, answer};
+use super::{IssueNumber, answer, no_such_issue};
 use crate::api::auth::ApiPrincipal;
 use crate::api::cursor::{self, Page, PageRequest, PartialPage};
 use crate::api::error::{ApiError, ErrorCode};
 use crate::api::repos::RepoUid;
 use crate::api::resource::Operation;
-use crate::api::tracker::{Gate, tracker_error};
+use crate::api::tracker::{Gate, tracker_error, wants_time};
 use crate::app::AppContext;
 use crate::tracker_client;
 use axum::Json;
@@ -14,7 +14,7 @@ use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use gitquarry_wire::tracker::{
     AssigneeFilter, IssueQuery, IssueStatus, IssueValueFilter, IssueViewRequest, IssueViewSort, MilestoneFilter,
-    MilestoneSummaryDto, QuerySort, StateFilter,
+    MilestoneSummaryDto, QuerySort, StateFilter, TimeQuery,
 };
 use serde::Serialize;
 use std::sync::Arc;
@@ -199,11 +199,26 @@ pub(in crate::api) async fn view(
     uid: RepoUid,
     number: IssueNumber,
     headers: HeaderMap,
+    uri: Uri,
 ) -> Result<Response, ApiError> {
+    let with_time = wants_time(&uri)?;
     let gate = Gate::open(&ctx, &principal, uid, Operation::Read).await?;
-    let mut issue = gate.existing(number.get()?).await?;
+    let number = number.get()?;
+    let mut issue = gate.existing(number).await?;
     let version = issue.version.take();
-    answer(StatusCode::OK, &gate.issue(&headers, issue), version.as_deref())
+    let time = if with_time {
+        // The totals alone, which are the same for whoever sees the issue.
+        let reader = TimeQuery::default();
+        let time = tracker_client::issue_time(gate.link, &gate.target.resolved.uid, &gate.viewer, number, &reader)
+            .await
+            .map_err(|e| tracker_error(&e))?
+            .ok_or_else(no_such_issue)?;
+        Some(time)
+    } else {
+        None
+    };
+    let body = gate.issue_with_time(&headers, issue, time.as_ref());
+    answer(StatusCode::OK, &body, version.as_deref())
 }
 
 /// One of the repo's issue kinds. `level` is its place in the hierarchy, 1 the

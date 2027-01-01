@@ -971,6 +971,15 @@ An entry is `{id, issue, user, minutes, day, note, created_at, edited_at}`. `unr
 counts the damaged ones of the issue, which `time_spent` lacks too. Logging time leaves
 nothing on the timeline, which would tell everybody who worked and when.
 
+`GET` of an issue with `?time=true` answers `time_spent` too, and that of a milestone the
+sums of its issues: `time_spent`, `time_estimate` and `issues_without_time_estimate`, how
+many have nothing for their time to be compared with. Only the issues the token may see
+count, confidential ones included if it may, and nothing tells that there are others.
+`time_partial` is `true` when something damaged is missing from a sum, or may be. Without
+the parameter, in lists and in what a write answers, all of them are `null`, as adding them
+up takes reading every entry; `time_estimate` of an issue is always there. The time logged
+doesn't change an `ETag`.
+
 The time of an issue is as visible as the issue. On a confidential one that the token
 doesn't see, each of these requests answers as for a number that was never filed, and to
 write there a token needs `confidential_issues:write` too. An archived repo takes none of

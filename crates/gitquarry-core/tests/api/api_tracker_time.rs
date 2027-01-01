@@ -434,3 +434,84 @@ async fn whoever_takes_the_name_of_a_deleted_account_gets_none_of_its_time() {
         .await;
     assert_error(&page, StatusCode::FORBIDDEN, "forbidden", "not who it is assigned to");
 }
+
+#[tokio::test]
+async fn an_issue_tells_its_total_to_whoever_asks_for_it() {
+    let fx = fixture().await;
+    logged(&fx).await;
+    let carol = fx.token("carol", Permission::Reporter, READS).await.1;
+    let time = |issue: &Value| (issue["time_spent"].clone(), issue["time_partial"].clone());
+    let untold = (Value::Null, Value::Null);
+    let asked = get(&fx, &carol, "/issues/1?time=true").await;
+    assert_eq!(time(&asked), (json!(120), json!(false)));
+    assert!(!asked.to_string().contains("pairing"), "{asked}");
+    for query in ["", "?time=false"] {
+        let issue = get(&fx, &carol, &format!("/issues/1{query}")).await;
+        assert_eq!(time(&issue), untold, "{query}");
+    }
+    let listed = get(&fx, &carol, "/issues").await;
+    assert!(listed["items"].as_array().unwrap().iter().all(|i| time(i) == untold));
+    for path in ["/issues/1?time=yes", "/milestones/1?time="] {
+        let page = fx.call_as(&carol, Method::GET, path, None).await;
+        assert_error(&page, StatusCode::BAD_REQUEST, "invalid_parameter", path);
+    }
+    let page = fx.hidden_as_missing(Method::GET, "/issues/N?time=true", None).await;
+    assert_error(&page, StatusCode::NOT_FOUND, "not_found", "a hidden issue");
+}
+
+#[tokio::test]
+async fn logging_time_leaves_the_etag_of_an_issue_as_it_was() {
+    let fx = fixture().await;
+    let tag = async |path| {
+        let page = fx.call_as(&fx.bearer, Method::GET, path, None).await;
+        page.headers["etag"].clone()
+    };
+    let before = tag("/issues/1").await;
+    log(&fx, &fx.bearer, &spent(5, "")).await;
+    assert_eq!(tag("/issues/1?time=true").await, before);
+    assert_eq!(tag("/issues/1").await, before);
+}
+
+#[tokio::test]
+async fn a_milestone_adds_up_only_the_issues_that_the_token_may_see() {
+    let fx = fixture().await;
+    let title = json!({ "title": "v1" });
+    let page = fx.call_as(&fx.bearer, Method::POST, "/milestones", Some(&title)).await;
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+    let levels = [
+        (Subject::Issues, Level::Write),
+        (Subject::ConfidentialIssues, Level::Write),
+    ];
+    let all = fx.token("dave", Permission::Developer, &levels).await.1;
+    for (number, change) in [
+        (1, json!({ "milestone": 1, "time_estimate": 60 })),
+        (2, json!({ "milestone": 1, "time_estimate": 500 })),
+        (3, json!({ "milestone": 1 })),
+    ] {
+        let page = patch(&fx, &all, &format!("/issues/{number}"), change).await;
+        assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+        let path = format!("/issues/{number}/time");
+        let page = fx.call_as(&all, Method::POST, &path, Some(&spent(10, ""))).await;
+        assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+    }
+    let without = fx.token("dave", Permission::Developer, READS).await.1;
+    let time = |milestone: &Value| {
+        [
+            "time_spent",
+            "time_estimate",
+            "issues_without_time_estimate",
+            "time_partial",
+        ]
+        .map(|key| milestone[key].clone())
+    };
+    for (bearer, sums) in [(&all, [30, 560, 1]), (&without, [20, 60, 1])] {
+        let asked = get(&fx, bearer, "/milestones/1?time=true").await;
+        let [spent, estimate, lacking] = sums.map(Value::from);
+        assert_eq!(time(&asked), [spent, estimate, lacking, json!(false)]);
+        let plain = get(&fx, bearer, "/milestones/1").await;
+        assert_eq!(time(&plain), [Value::Null, Value::Null, Value::Null, Value::Null]);
+        assert_eq!(asked["open_issues"], plain["open_issues"]);
+    }
+    let page = fx.call_as(&without, Method::GET, "/milestones/9?time=true", None).await;
+    assert_error(&page, StatusCode::NOT_FOUND, "not_found", "no such milestone");
+}

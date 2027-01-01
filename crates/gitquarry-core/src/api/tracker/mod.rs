@@ -67,6 +67,7 @@ use crate::storage::uid::Uid;
 use crate::tracker_client::{self, TrackerRefusal};
 use axum::Json;
 use axum::extract::State;
+use axum::http::Uri;
 use gitquarry_wire::tracker::{TimeQuery, TrackerErrorCode, Viewer};
 use reqwest::StatusCode;
 use serde::Serialize;
@@ -185,6 +186,33 @@ pub(in crate::api) async fn token_viewer(
             .await
             .map_err(|e| ApiError::internal(&e)),
     }
+}
+
+/// Whether the answer is asked for the time logged, by `?time=true`. It is left out by
+/// default, as adding it up takes reading every entry, and a damaged one or a failure
+/// there must not cost the read of an issue or a milestone that didn't ask.
+///
+/// # Errors
+///
+/// `invalid_parameter` for anything but a boolean.
+fn wants_time(uri: &Uri) -> Result<bool, ApiError> {
+    let mut wanted = false;
+    for (key, value) in form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes()) {
+        if key != "time" {
+            continue;
+        }
+        wanted = match value.as_ref() {
+            "true" | "1" => true,
+            "false" | "0" => false,
+            _ => {
+                return Err(ApiError::new(
+                    ErrorCode::InvalidParameter,
+                    "`time` must be `true` or `false`",
+                ));
+            }
+        };
+    }
+    Ok(wanted)
 }
 
 /// A repo whose tracker the request may use, and how to reach it.
