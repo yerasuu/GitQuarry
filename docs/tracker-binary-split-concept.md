@@ -98,6 +98,10 @@ since it was written:
   its number in `repos/<uid>/issue-index/marked/` (`storage/issue_marks.rs`), and a kept listing is only answered from
   after listing those names and reading again the issues that are there and that it has as public, plus the
   confidential ones the viewer reads for being its author or assignee. If any of them changed, it reads every issue again.
+- A write of a question carries who makes it with their uid, apart from the `Viewer`, which names nobody for a token
+  that may not see confidential issues. `GET /_internal/questions` gives pages of at most 100 and reads about a
+  thousand questions for one: where a page ends is never decided by a question its viewer may not see. With `dry_run` a
+  write is checked and not stored. Asking goes through the same `reader_floor` refusal as a confidential issue.
 - The merge push (core to tracker, `POST /_internal/tracker/merge-request-merged`, a
   `MergeRequestMergedNotification { repo_uid, mr_number, actor, title, description }`, `actor`
   being who merged) is sent only when core decided the merge closes issues (`closes_issues` in

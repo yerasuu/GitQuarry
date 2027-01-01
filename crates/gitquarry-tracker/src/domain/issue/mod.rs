@@ -11,6 +11,7 @@ use crate::state::{TrackerState, TrackerTarget};
 use crate::storage::issues::{self, FoundIssues, IssueMeta, IssueStatus};
 use crate::storage::milestones::{self, MilestoneStatus};
 use anyhow::{Context, Result, bail};
+use gitquarry_config::CONFIDENTIAL_READER_FLOOR;
 use gitquarry_i18n::Locale;
 use gitquarry_wire::Uid;
 use gitquarry_wire::time::now_stamp;
@@ -265,7 +266,7 @@ pub async fn create_issue(
     }
     issue.set_state(initial);
     if issue.confidential {
-        write::require_reader_floor(state).await?;
+        write::require_reader_floor(state, CONFIDENTIAL_READER_FLOOR, "confidential issue").await?;
     }
     // An issue that names no other one needs no entry: a reader takes a
     // missing entry as empty facts.

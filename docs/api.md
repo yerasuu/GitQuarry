@@ -638,6 +638,10 @@ request field can name another one.
 | `GET /_api/v1/repos/{uid}/issues/{number}/timeline` | Its comments and events merged, oldest first; each entry is `{kind: "comment"\|"event", id, created_at, actor}` plus `body`, `etag` or the event's `type` and fields (`unknown` for a type this server can't name; merge requests' as below); `partial` is `true` when the tracker left older events out, and `unreadable` counts the damaged comments and events left out (see the lists below) |
 | `GET`, `POST /_api/v1/repos/{uid}/issues/{number}/related` | The issues related to it, `{items: [{number, title, status, kind}], unreadable}`, at most 50 and never paged; relate it to others and take such links away `{add, remove}` (numbers of the same repo, each once; one already so is left alone), answering the list afterwards |
 | `GET /_api/v1/repos/{uid}/issues/{number}/merges` | The merge requests linked to it, `{items: [{number, title, status, closes}], unreadable}`, newest first, at most 50 and never paged; needs `merge_requests:read` too |
+| `GET`, `POST /_api/v1/repos/{uid}/issues/{number}/questions` | The [questions](#questions-on-an-issue) on it, oldest first (`?state=`, `?to=me`); ask one person `{to, body}` |
+| `POST /_api/v1/repos/{uid}/issues/{number}/questions/{question_id}/answer` | Answer a question put to you `{body}`; a reporter may |
+| `POST /_api/v1/repos/{uid}/issues/{number}/questions/{question_id}/{withdraw,reassign}` | Withdraw an open question; pass it on to somebody else `{to}` |
+| `GET /_api/v1/repos/{uid}/questions` | The questions on every issue the token sees, newest first (`?state=`, `?to=me`) |
 | `GET`, `POST /_api/v1/repos/{uid}/milestones` | List milestones (`?status=open\|closed\|all`, `open` when absent); open one `{title, description, due_date, start_date}` |
 | `GET`, `PATCH /_api/v1/repos/{uid}/milestones/{number}` | One milestone; edit its title, description and dates |
 | `POST /_api/v1/repos/{uid}/milestones/{number}/{close,reopen}` | Close or reopen it |
@@ -652,9 +656,10 @@ request field can name another one.
 Reading needs `issues:read` and reporter on the repo; every write needs
 `issues:write` and developer (the lower of the token's ceiling and its
 owner's permission), so a reporter who files issues in the web UI can't
-through the API. Editing a comment is its author's alone, a developer's
-included (`forbidden` otherwise, as the tracker answers it); deleting one
-is its author's or any developer's, as the web UI lets moderators. The author
+through the API. The one exception is [answering a question](#questions-on-an-issue)
+put to the token's owner, which takes `issues:write` and only reporter.
+Editing a comment is its author's alone, a developer's included (`forbidden`
+otherwise, as the tracker answers it); deleting one is its author's or any developer's, as the web UI lets moderators. The author
 is the account that wrote it, not whoever has its name now; see
 [Authors and deleted accounts](features.md) for what was written before 0.9.0.
 A confidential issue is `not_found` to a token, and left out of every list, unless
@@ -853,8 +858,58 @@ issues that the token sees, so two tokens can read different ones.
 Without `[tracker]`, or when `gitquarry-tracker` doesn't answer, every
 tracker endpoint is `tracker_unavailable` (503), after the token and the
 repo are checked. A refusal from the tracker keeps its meaning:
-`invalid_parameter`, `not_found`, `forbidden`, or `edit_conflict` when
-the issue changed since it was read.
+`invalid_parameter`, `not_found`, `forbidden`, `edit_conflict` when
+the issue changed since it was read, or `limit_reached` when it has no room for
+one more.
+
+### Questions on an issue
+
+A question is put to one person, who has to answer it. To ask two people, ask twice.
+
+- **Asking** takes a developer, as every other write. `to` is the username of somebody with a role
+  on the repo, or of the issue's author, who must already see the issue: asking
+  gives nobody access. Anybody else is the same `invalid_parameter`, whether or
+  not the account exists. An issue has at most 20 open questions and 500 in
+  all, `limit_reached` past either.
+- **Answering** is for the person asked and nobody else, a developer
+  included (`forbidden`). It takes `issues:write`, and is the one write on the
+  tracker for which reporter on the repo, and a token's ceiling of `reporter`, are
+  enough. An issue's author with no role on a public repo can be asked too, but no
+  token of theirs reaches the repo, as for everything else here. The account
+  decides and not its name: whoever takes the username of a deleted account can't
+  answer what the first one was asked. On a locked issue only a developer answers.
+- **Withdrawing** and **passing on** take a developer. A withdrawn question stays
+  listed, with who withdrew it. One passed on shows only whom it is put to now; who it
+  was put to before is in the audit log.
+
+Only an open question can be answered, withdrawn or passed on: when it is no longer
+open, or another write got there first, the answer is `edit_conflict`. An open
+question doesn't keep its issue from being closed. An archived repo takes none of
+these writes (`forbidden`), and still lists its questions. Texts are at most 8 KiB.
+
+A question is `{id, issue, asked_by, to, body, created_at, state, answer,
+withdrawn, recipient_has_access}`. `state` is `open`, `answered`, `withdrawn`, or
+`unknown` for one this server can't name; `answer` is `{body, created_at}` or `null`,
+`withdrawn` is `{by, at}` or `null`. `recipient_has_access` says whether the person
+asked can still see the issue: only in the lists, for an open question, and to a token
+with `issues:write` and developer on the repo; otherwise it is `null`.
+
+Both lists take `state` (`open`, `answered`, `withdrawn` or `all`, the one when absent)
+and `to=me`, the questions put to the token's owner. A page of a repo's looks at a
+bounded number of questions, so with a filter it may hold fewer than `limit`, or none,
+and still have a `next_cursor`; keep going until it is `null`.
+
+A question is as visible as its issue. On a confidential issue that the token doesn't
+see, every one of these requests answers as for a number that was never filed, and the
+repo's list leaves its questions out and doesn't count them. To answer one there, a token needs
+`confidential_issues:write` too.
+
+Writes are audited as `issue.question.ask`, `issue.question.answer`,
+`issue.question.withdraw` and `issue.question.reassign`, with the question's id and
+the people named, never a text. They take `dry_run` and `Idempotency-Key` as every write does.
+The first question asked on an instance is one of the things after which
+[0.8.0 can't be started again](release-compat.md) on its bucket; a refused one or a dry run
+is not.
 
 ### What issues can be
 
@@ -1147,7 +1202,7 @@ when `gitquarry-artifacts` does.
 |---|---|---|
 | `unauthenticated` | 401 | No bearer credential was sent. |
 | `invalid_token` | 401 | Malformed, unknown, revoked or expired token, or its owner is gone. |
-| `forbidden` | 403 | The token's permissions, ceiling, paths or owner's permission don't allow it, or the repo is archived and the request changes its code, releases or merge requests. |
+| `forbidden` | 403 | The token's permissions, ceiling, paths or owner's permission don't allow it, or the repo is archived and the request changes its code, releases, merge requests or questions on issues. |
 | `not_found` | 404 | No such endpoint, repo, revision, path, merge request, release, package, user, group or token for this token. |
 | `method_not_allowed` | 405 | The endpoint doesn't take that method. |
 | `invalid_cursor` | 400 | A `cursor` this server did not issue for this listing. |
@@ -1164,6 +1219,7 @@ when `gitquarry-artifacts` does.
 | `merge_blocked` | 409 | A gate refuses the merge for now. |
 | `merge_conflict` | 409 | The merge would conflict; nothing written. |
 | `token_scope_full` | 409 | Adding the repos passes the most repos one token may name. |
+| `limit_reached` | 409 | The issue already has the most of these it may have, such as open questions; nothing written. |
 | `rate_limited` | 429 | Over the rate limit, or a fork over the limit of copies at once; `Retry-After` says when to retry. |
 | `internal` | 500 | Server-side failure; details only in the server log. |
 | `artifacts_unreachable` | 502 | `/_packages/*` or `/_api/v1/packages` couldn't reach `gitquarry-artifacts`, or it failed. |
@@ -1215,10 +1271,11 @@ answer, the room shared between them. When that is fewer than its
 `.../reviews` lists them all; a page of long ones ends before `limit` and has a
 `next_cursor`. `approved_by` and `changes_requested_by` count every review.
 
-The lists of users, groups, merge requests, issues, milestones, the comments of an issue or a merge request and a merge request's reviews also answer `unreadable`:
+The lists of users, groups, merge requests, issues, milestones, the questions and comments of an issue, the comments of a merge request and a merge request's reviews also answer `unreadable`:
 how many stored records are missing from the list because they are damaged and
 can't be parsed. Above 0 the list is incomplete, on every page and whatever the
-filters, since nothing is known about what is missing; the server's log names
+filters, since nothing is known about what is missing (a repo's list of questions
+counts only those it met looking for that page); the server's log names
 each one. An issue list whose `q` names a milestone by title counts damaged
 milestones too, since one of them may be the one meant. A record that can't be
 decrypted, or a bucket that can't be read, fails the whole list instead. A

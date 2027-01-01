@@ -5,12 +5,14 @@ use super::{
 use crate::domain::issue_fields::MAX_ISSUE_CHOICES;
 use crate::domain::tracker_catalogues::{MAX_LABEL_NAME_LEN, MAX_LABELS};
 use crate::domain::workflow::MAX_WORKFLOW_STATES;
+use gitquarry_wire::tracker::MAX_QUESTION_BYTES;
 use serde_json::{Value, json};
 
 pub(super) fn tracker() -> Vec<(&'static str, Value)> {
     let number = json!({ "type": "integer", "minimum": 1 });
     let numbers = json!({ "type": "array", "items": number });
     let number_or_null = or_null(number);
+    let question_text = json!({ "type": "string", "minLength": 1, "maxLength": MAX_QUESTION_BYTES });
     let issue = enveloped(json!({
         "number": { "type": ["integer", "null"], "minimum": 1, "description": "`null` only in a dry run of a create." },
         "title": text(),
@@ -219,6 +221,43 @@ pub(super) fn tracker() -> Vec<(&'static str, Value)> {
                 },
                 "unreadable": unreadable(),
             })),
+        ),
+        (
+            "IssueQuestion",
+            object(json!({
+                "id": { "type": ["string", "null"], "description": "Unique within the issue; `null` only in the dry run of asking." },
+                "issue": { "type": "integer", "minimum": 1 },
+                "asked_by": text(),
+                "to": { "type": "string", "description": "The username of the person asked, as it was then. The account decides who answers: whoever takes the name later can't." },
+                "body": text(),
+                "created_at": time(),
+                "state": { "type": "string", "enum": ["open", "answered", "withdrawn", "unknown"], "description": "`unknown` is one a newer tracker records." },
+                "answer": or_null(object(json!({ "body": text(), "created_at": time() }))),
+                "withdrawn": or_null(object(json!({ "by": text(), "at": time() }))),
+                "recipient_has_access": { "type": ["boolean", "null"], "description": "Whether the person asked can still see the issue. Only in a list, on an open question, to a token that may write there as a developer; `null` otherwise." },
+            })),
+        ),
+        ("IssueQuestionPage", partial_page(reference("IssueQuestion"))),
+        (
+            "IssueQuestionCreate",
+            input(
+                &["to", "body"],
+                json!({
+                    "to": { "type": "string", "description": "The username of the one person asked." },
+                    "body": question_text,
+                }),
+            ),
+        ),
+        (
+            "IssueQuestionAnswer",
+            input(&["body"], json!({ "body": question_text })),
+        ),
+        (
+            "IssueQuestionReassign",
+            input(
+                &["to"],
+                json!({ "to": { "type": "string", "description": "The username of the person asked from now on." } }),
+            ),
         ),
         (
             "IssueMergeRequests",

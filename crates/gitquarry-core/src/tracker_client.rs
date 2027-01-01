@@ -164,16 +164,26 @@ impl TrackerRefusal {
     }
 }
 
-/// Sends a write that may make an issue confidential. If all that tracker has
-/// against it is the bucket's reader floor, raises the floor and sends it again.
-/// Raising it ends the way back to the releases that would show the issue to
-/// anyone, so a request refused for anything else leaves the floor as it was.
+/// Sends a write that may make an issue confidential, raising the bucket's reader
+/// floor for it if it has to, see [`above_floor`].
 ///
 /// # Errors
 ///
 /// As `send`, or the floor couldn't be raised.
 pub async fn admitting_confidential<T, F: Future<Output = Result<T>>>(
     ctx: &AppContext,
+    send: impl Fn() -> F,
+) -> Result<T> {
+    above_floor(ctx, CONFIDENTIAL_READER_FLOOR, send).await
+}
+
+/// Sends a write and, if all that tracker has against it is the bucket's reader
+/// floor, raises the floor to `needed` and sends it again. Raising it ends the way
+/// back to the releases below it, so a request refused for anything else leaves the
+/// floor as it was.
+async fn above_floor<T, F: Future<Output = Result<T>>>(
+    ctx: &AppContext,
+    needed: u32,
     send: impl Fn() -> F,
 ) -> Result<T> {
     let sent = send().await;
@@ -184,7 +194,7 @@ pub async fn admitting_confidential<T, F: Future<Output = Result<T>>>(
     if !sent.as_ref().is_err_and(needs_floor) {
         return sent;
     }
-    migrations::raise_reader_floor(ctx.backend().as_ref(), &ctx.cipher, CONFIDENTIAL_READER_FLOOR).await?;
+    migrations::raise_reader_floor(ctx.backend().as_ref(), &ctx.cipher, needed).await?;
     send().await
 }
 
@@ -677,16 +687,17 @@ pub async fn issue_questions(
     }
 }
 
-/// The questions of the whole repo that `query` narrows down to, newest first,
-/// without those on an issue that `viewer` may not see. Tracker reads every
-/// question of the repo to answer.
+/// One page of the questions of the whole repo that `query` narrows down to, newest
+/// first, without those on an issue that `viewer` may not see. Tracker reads a
+/// bounded number of them, so a page may come short of its limit and have a next
+/// one.
 pub async fn repo_questions(
     tracker: &TrackerLink,
     uid: &Uid,
     viewer: &Viewer,
     query: &QuestionsQuery,
-) -> Result<PartialListing<QuestionDto>> {
-    get_listing(tracker, questions_url(tracker, uid, viewer, &["questions"], query)?).await
+) -> Result<QuestionPageDto> {
+    get_existing(tracker, questions_url(tracker, uid, viewer, &["questions"], query)?).await
 }
 
 fn questions_url(
@@ -702,8 +713,8 @@ fn questions_url(
     Ok(url)
 }
 
-/// Raises the bucket's reader floor first, which the tracker requires to store
-/// a question: 0.8.0 can't open the bucket from then on.
+/// The first question stored raises the bucket's reader floor, for good: 0.8.0 can't
+/// open it from then on. A refused one or a dry run doesn't, see [`above_floor`].
 pub async fn ask_question(
     ctx: &AppContext,
     tracker: &TrackerLink,
@@ -713,8 +724,8 @@ pub async fn ask_question(
     req: &AskQuestionRequest,
 ) -> Result<QuestionDto> {
     let url = endpoint(tracker, uid, viewer, &["issues", &number.to_string(), "questions"])?;
-    migrations::raise_reader_floor(ctx.backend().as_ref(), &ctx.cipher, migrations::QUESTION_READER_FLOOR).await?;
-    post(tracker, url, req).await
+    let send = || post(tracker, url.clone(), req);
+    above_floor(ctx, migrations::QUESTION_READER_FLOOR, send).await
 }
 
 pub async fn answer_question(

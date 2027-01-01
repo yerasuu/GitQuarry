@@ -71,6 +71,9 @@ pub enum ErrorCode {
     /// Adding the repos would take the token past the most repos one token
     /// may name; nothing was added.
     TokenScopeFull,
+    /// The write would take an issue past a fixed cap, such as its open
+    /// questions; nothing was written. Something has to go first.
+    LimitReached,
     /// `/_packages/*` or `/_api/v1/packages` on an instance without
     /// `[artifacts]`.
     ArtifactsUnavailable,
@@ -86,7 +89,7 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// Every code, in the order the docs/api.md table lists them.
-    pub const ALL: [ErrorCode; 24] = [
+    pub const ALL: [ErrorCode; 25] = [
         ErrorCode::Unauthenticated,
         ErrorCode::InvalidToken,
         ErrorCode::Forbidden,
@@ -107,6 +110,7 @@ impl ErrorCode {
         ErrorCode::MergeBlocked,
         ErrorCode::MergeConflict,
         ErrorCode::TokenScopeFull,
+        ErrorCode::LimitReached,
         ErrorCode::ArtifactsUnavailable,
         ErrorCode::ArtifactsUnreachable,
         ErrorCode::TrackerUnavailable,
@@ -135,6 +139,7 @@ impl ErrorCode {
             ErrorCode::MergeBlocked => "merge_blocked",
             ErrorCode::MergeConflict => "merge_conflict",
             ErrorCode::TokenScopeFull => "token_scope_full",
+            ErrorCode::LimitReached => "limit_reached",
             ErrorCode::ArtifactsUnavailable => "artifacts_unavailable",
             ErrorCode::ArtifactsUnreachable => "artifacts_unreachable",
             ErrorCode::TrackerUnavailable => "tracker_unavailable",
@@ -160,7 +165,8 @@ impl ErrorCode {
             | ErrorCode::StaleHead
             | ErrorCode::MergeBlocked
             | ErrorCode::MergeConflict
-            | ErrorCode::TokenScopeFull => StatusCode::CONFLICT,
+            | ErrorCode::TokenScopeFull
+            | ErrorCode::LimitReached => StatusCode::CONFLICT,
             ErrorCode::PreconditionFailed => StatusCode::PRECONDITION_FAILED,
             ErrorCode::RateLimited => StatusCode::TOO_MANY_REQUESTS,
             ErrorCode::ArtifactsUnavailable | ErrorCode::TrackerUnavailable => StatusCode::SERVICE_UNAVAILABLE,
@@ -200,6 +206,7 @@ impl ErrorCode {
             }
             ErrorCode::MergeConflict => "The merge would conflict; nothing was written.",
             ErrorCode::TokenScopeFull => "Adding the repos would pass the most repos one token may name.",
+            ErrorCode::LimitReached => "The issue already has the most of these it may have; nothing was written.",
             ErrorCode::ArtifactsUnavailable => "A package request on an instance without `[artifacts]`.",
             ErrorCode::ArtifactsUnreachable => "The package registry didn't answer or stalled.",
             ErrorCode::TrackerUnavailable => "The issue tracker isn't configured, or didn't answer core.",
@@ -239,6 +246,7 @@ impl ErrorCode {
                 "merge the target branch into the source, resolve the conflicts, push and retry"
             }
             ErrorCode::TokenScopeFull => "use another token for the rest of the repos",
+            ErrorCode::LimitReached => "close or take away one of those there, then retry",
             ErrorCode::ArtifactsUnavailable => "an operator enables it with an `[artifacts]` section in gitquarry.toml",
             ErrorCode::ArtifactsUnreachable => {
                 "retry later; if it persists, an operator should check gitquarry-artifacts"

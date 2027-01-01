@@ -15,6 +15,9 @@ pub const MAX_ISSUE_QUESTIONS: usize = 500;
 /// Bytes of a question, and of its answer.
 pub const MAX_QUESTION_BYTES: usize = 8 * 1024;
 
+/// The most questions one page of a repo's may have.
+pub const MAX_QUESTIONS_PAGE: usize = 100;
+
 /// The query parameter that carries a [`QuestionsQuery`], as JSON.
 pub const QUESTIONS_PARAM: &str = "questions";
 
@@ -30,6 +33,14 @@ pub struct QuestionsQuery {
     /// it: only they are told [`QuestionDto::recipient_has_access`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_moderator: bool,
+    /// The most to give, [`MAX_QUESTIONS_PAGE`] if `None`. Only for the questions
+    /// of a whole repo: an issue's are given whole, as [`MAX_ISSUE_QUESTIONS`]
+    /// bounds them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+    /// [`QuestionPageDto::next`] of the page before, as `limit`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,7 +82,7 @@ pub enum QuestionStateDto {
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuestionDto {
-    /// Unique within the issue.
+    /// Unique within the issue; empty only in the dry run of asking.
     #[serde(default)]
     pub id: String,
     #[serde(default)]
@@ -90,6 +101,25 @@ pub struct QuestionDto {
     /// on any other, and for whoever isn't told.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recipient_has_access: Option<bool>,
+    /// Who was asked before [`Self::to`], only in the answer to the write that
+    /// passed the question on: nothing keeps it. `None` if that changed nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reassigned_from: Option<QuestionPersonDto>,
+}
+
+/// `GET /_internal/questions`.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionPageDto {
+    #[serde(default)]
+    pub items: Vec<QuestionDto>,
+    /// Where the next page starts, `None` on the last one. A page may hold fewer
+    /// than asked for, none even, and not be the last.
+    #[serde(default)]
+    pub next: Option<String>,
+    /// Those that can't be parsed among the ones read for this page, which two
+    /// pages may both have read.
+    #[serde(default)]
+    pub unreadable: usize,
 }
 
 /// Who writes, as core resolved them. The uid comes apart from the [`Viewer`],
@@ -110,6 +140,10 @@ pub struct AskQuestionRequest {
     /// The username of the one person asked.
     pub to: String,
     pub body: String,
+    /// Answers what the write would leave, having checked all that it does,
+    /// without storing it.
+    #[serde(default)]
+    pub dry_run: bool,
 }
 
 /// `POST /_internal/issues/{number}/questions/{id}/answer`.
@@ -117,12 +151,20 @@ pub struct AskQuestionRequest {
 pub struct AnswerQuestionRequest {
     pub actor: QuestionActor,
     pub body: String,
+    /// Answers what the write would leave, having checked all that it does,
+    /// without storing it.
+    #[serde(default)]
+    pub dry_run: bool,
 }
 
 /// `POST /_internal/issues/{number}/questions/{id}/withdraw`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WithdrawQuestionRequest {
     pub actor: QuestionActor,
+    /// Answers what the write would leave, having checked all that it does,
+    /// without storing it.
+    #[serde(default)]
+    pub dry_run: bool,
 }
 
 /// `POST /_internal/issues/{number}/questions/{id}/reassign`.
@@ -130,6 +172,10 @@ pub struct WithdrawQuestionRequest {
 pub struct ReassignQuestionRequest {
     pub actor: QuestionActor,
     pub to: String,
+    /// Answers what the write would leave, having checked all that it does,
+    /// without storing it.
+    #[serde(default)]
+    pub dry_run: bool,
 }
 
 /// The answer of core's `GET /_internal/repos/reader`.

@@ -6,7 +6,7 @@
 //! An open question doesn't keep the issue from being closed, and asking gives
 //! nobody access to anything.
 
-use super::authors;
+use super::{authors, write};
 use crate::domain::{DomainError, validate_text};
 use crate::i18n;
 use crate::state::{TrackerState, TrackerTarget};
@@ -14,19 +14,27 @@ use crate::storage::issue_questions::{self, IssueQuestion, Person, QuestionKey, 
 use crate::storage::issues::{self, IssueMeta};
 use anyhow::{Result, bail};
 use futures::stream::{self, StreamExt, TryStreamExt};
+use gitquarry_config::QUESTION_READER_FLOOR;
 use gitquarry_i18n::Locale;
 use gitquarry_wire::PartialListing;
 use gitquarry_wire::time::now_stamp;
 use gitquarry_wire::tracker::{
-    MAX_ISSUE_QUESTIONS, MAX_OPEN_QUESTIONS, MAX_QUESTION_BYTES, QuestionStateFilter, QuestionsQuery, RepoReader,
-    Viewer,
+    MAX_ISSUE_QUESTIONS, MAX_OPEN_QUESTIONS, MAX_QUESTION_BYTES, MAX_QUESTIONS_PAGE, QuestionStateFilter,
+    QuestionsQuery, RepoReader, Viewer,
 };
 use gitquarry_wire::without_contents;
 use s3db::Cas;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 
 /// Calls to core in flight at once to tell which people still have access.
 const LOOKUPS_AT_ONCE: usize = 8;
+
+/// Questions read at once to fill a page of a repo's.
+const SCAN_STEP: usize = 100;
+
+/// Questions read for one page of a repo's before it is given as it is, so that a
+/// narrow query costs no more than this whatever the repo holds.
+const MAX_SCANNED: usize = 1000;
 
 /// Who asks, answers, withdraws or reassigns, as the caller resolved them.
 #[derive(Debug, Clone)]
@@ -59,6 +67,29 @@ pub struct Question {
     /// Whether the person asked can still see the issue; `None` unless the
     /// question is open and whoever reads it may be told.
     pub recipient_has_access: Option<bool>,
+    /// Who was asked before, only from the [`reassign`] that changed it.
+    pub reassigned_from: Option<Person>,
+}
+
+/// What can be done to an open question.
+#[derive(Debug, Clone, Copy)]
+pub enum Change<'a> {
+    /// See [`answer`].
+    Answer(&'a str),
+    /// See [`withdraw`].
+    Withdraw,
+    /// See [`reassign`].
+    Reassign(&'a str),
+}
+
+/// One page of a repo's questions.
+#[derive(Debug)]
+pub struct QuestionPage {
+    pub items: Vec<Question>,
+    /// What [`QuestionsQuery::after`] takes for the next one, `None` on the last.
+    pub next: Option<String>,
+    /// Those among the ones read for this page that can't be parsed.
+    pub unreadable: usize,
 }
 
 fn validate_body(what: &str, body: &str) -> Result<()> {
@@ -88,6 +119,7 @@ struct Found {
     key: QuestionKey,
     question: IssueQuestion,
     etag: Option<String>,
+    reassigned_from: Option<Person>,
 }
 
 impl Found {
@@ -111,6 +143,7 @@ impl Found {
                     key,
                     question,
                     etag,
+                    reassigned_from: None,
                 });
             }
         }
@@ -139,6 +172,7 @@ impl From<Found> for Question {
             key: found.key,
             question: found.question,
             recipient_has_access: None,
+            reassigned_from: found.reassigned_from,
         }
     }
 }
@@ -205,21 +239,14 @@ fn check_limits(open: usize, total: usize, locale: Locale) -> Result<()> {
     Ok(())
 }
 
-/// Puts a question to `to`, a username, on issue `number`.
-///
-/// The limits hold with others asking at the same time too: whoever finds them
-/// passed after writing takes their own question back, which may refuse more
-/// than one of those that raced for the last place.
-///
-/// # Errors
-///
-/// [`DomainError::NotFound`] for an issue that is missing or that `viewer` may
-/// not see, [`DomainError::Forbidden`] unless `actor` is a moderator, the
-/// issue's author or an assignee, and on a locked issue unless they are a
-/// moderator, [`DomainError::Invalid`] for an empty or too long text or somebody
-/// who can't be asked, [`DomainError::LimitReached`] past
-/// [`MAX_OPEN_QUESTIONS`] or [`MAX_ISSUE_QUESTIONS`].
-pub async fn ask(
+/// A question that may be stored, and how many there were when that was found out.
+struct Asked {
+    question: IssueQuestion,
+    before: Vec<QuestionKey>,
+    open: usize,
+}
+
+async fn asked(
     state: &TrackerState,
     target: &TrackerTarget,
     viewer: &Viewer,
@@ -227,7 +254,7 @@ pub async fn ask(
     actor: &Actor,
     (to, body): (&str, &str),
     locale: Locale,
-) -> Result<Question> {
+) -> Result<Asked> {
     validate_body("question", body)?;
     let issue = find_issue(state, target, viewer, number, locale).await?;
     if !actor.is_moderator && !takes_part(state, &issue, &actor.person).await? {
@@ -236,9 +263,8 @@ pub async fn ask(
     if issue.locked && !actor.is_moderator {
         bail!(DomainError::Forbidden(i18n::issue_locked(locale)));
     }
-    let (backend, cipher) = (state.backend.as_ref(), &state.cipher);
     let before = keys_of_issue(state, target, number).await?;
-    let read = issue_questions::read(backend, cipher, &target.uid, &before).await?;
+    let read = issue_questions::read(state.backend.as_ref(), &state.cipher, &target.uid, &before).await?;
     // Whether a damaged one is open can't be told.
     let open = read.unreadable
         + read
@@ -254,7 +280,55 @@ pub async fn ask(
         created_at: now_stamp(),
         state: QuestionState::Open,
     };
-    let key = issue_questions::add(backend, cipher, &target.uid, number, &question).await?;
+    Ok(Asked { question, before, open })
+}
+
+/// What [`ask`] would store, which it isn't.
+///
+/// # Errors
+///
+/// As [`ask`], but for the floor, which doesn't matter to what isn't stored.
+pub async fn preview_ask(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    viewer: &Viewer,
+    number: u64,
+    actor: &Actor,
+    (to, body): (&str, &str),
+    locale: Locale,
+) -> Result<IssueQuestion> {
+    let asked = asked(state, target, viewer, number, actor, (to, body), locale).await?;
+    Ok(asked.question)
+}
+
+/// Puts a question to `to`, a username, on issue `number`.
+///
+/// The limits hold with others asking at the same time too: whoever finds them
+/// passed after writing takes their own question back, which may refuse more
+/// than one of those that raced for the last place.
+///
+/// # Errors
+///
+/// [`DomainError::NotFound`] for an issue that is missing or that `viewer` may
+/// not see, [`DomainError::Forbidden`] unless `actor` is a moderator, the
+/// issue's author or an assignee, and on a locked issue unless they are a
+/// moderator, [`DomainError::Invalid`] for an empty or too long text or somebody
+/// who can't be asked, [`DomainError::LimitReached`] past
+/// [`MAX_OPEN_QUESTIONS`] or [`MAX_ISSUE_QUESTIONS`], and
+/// [`DomainError::ReaderFloor`] if nothing but the bucket's floor is in the way.
+pub async fn ask(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    viewer: &Viewer,
+    number: u64,
+    actor: &Actor,
+    (to, body): (&str, &str),
+    locale: Locale,
+) -> Result<Question> {
+    let Asked { question, before, open } = asked(state, target, viewer, number, actor, (to, body), locale).await?;
+    write::require_reader_floor(state, QUESTION_READER_FLOOR, "question on an issue").await?;
+    let backend = state.backend.as_ref();
+    let key = issue_questions::add(backend, &state.cipher, &target.uid, number, &question).await?;
     // The question is stored: an error from here on would have it asked twice.
     let raced = match keys_of_issue(state, target, number).await {
         Ok(now) => {
@@ -275,7 +349,79 @@ pub async fn ask(
         key,
         question,
         recipient_has_access: None,
+        reassigned_from: None,
     })
+}
+
+/// The question at `at` as `change` leaves it, still to be stored.
+async fn changed(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    viewer: &Viewer,
+    at: QuestionRef<'_>,
+    actor: &Actor,
+    change: Change<'_>,
+    locale: Locale,
+) -> Result<Found> {
+    if let Change::Answer(body) = change {
+        validate_body("answer", body)?;
+    }
+    let mut found = Found::read(state, target, viewer, at, locale).await?;
+    match change {
+        Change::Answer(body) => {
+            if !actor.is(&found.question.to) {
+                bail!(DomainError::Forbidden(i18n::question_answer_forbidden(locale)));
+            }
+            found.require_open(locale)?;
+            if found.issue.locked && !actor.is_moderator {
+                bail!(DomainError::Forbidden(i18n::issue_locked(locale)));
+            }
+            found.question.state = QuestionState::Answered {
+                body: body.to_string(),
+                at: now_stamp(),
+            };
+        }
+        Change::Withdraw => {
+            if !actor.is_moderator && !actor.is(&found.question.asked_by) {
+                bail!(DomainError::Forbidden(i18n::question_withdraw_forbidden(locale)));
+            }
+            found.require_open(locale)?;
+            found.question.state = QuestionState::Withdrawn {
+                by: actor.person.clone(),
+                at: now_stamp(),
+            };
+        }
+        Change::Reassign(to) => {
+            if !actor.is_moderator {
+                bail!(DomainError::Forbidden(i18n::question_reassign_forbidden(locale)));
+            }
+            found.require_open(locale)?;
+            let to = recipient(state, target, &found.issue, to, locale).await?;
+            if found.question.to != to {
+                found.reassigned_from = Some(std::mem::replace(&mut found.question.to, to));
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// The question at `at` as `change` would leave it, which isn't stored.
+///
+/// # Errors
+///
+/// As the function that makes the change, save that another write may still
+/// win over it.
+pub async fn preview(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    viewer: &Viewer,
+    at: QuestionRef<'_>,
+    actor: &Actor,
+    change: Change<'_>,
+    locale: Locale,
+) -> Result<Question> {
+    let found = changed(state, target, viewer, at, actor, change, locale).await?;
+    Ok(found.into())
 }
 
 /// Answers a question. Of two answers at once, one is stored and the other
@@ -297,19 +443,7 @@ pub async fn answer(
     body: &str,
     locale: Locale,
 ) -> Result<Question> {
-    validate_body("answer", body)?;
-    let mut found = Found::read(state, target, viewer, at, locale).await?;
-    if !actor.is(&found.question.to) {
-        bail!(DomainError::Forbidden(i18n::question_answer_forbidden(locale)));
-    }
-    found.require_open(locale)?;
-    if found.issue.locked && !actor.is_moderator {
-        bail!(DomainError::Forbidden(i18n::issue_locked(locale)));
-    }
-    found.question.state = QuestionState::Answered {
-        body: body.to_string(),
-        at: now_stamp(),
-    };
+    let found = changed(state, target, viewer, at, actor, Change::Answer(body), locale).await?;
     found.save(state, target, locale).await
 }
 
@@ -327,15 +461,7 @@ pub async fn withdraw(
     actor: &Actor,
     locale: Locale,
 ) -> Result<Question> {
-    let mut found = Found::read(state, target, viewer, at, locale).await?;
-    if !actor.is_moderator && !actor.is(&found.question.asked_by) {
-        bail!(DomainError::Forbidden(i18n::question_withdraw_forbidden(locale)));
-    }
-    found.require_open(locale)?;
-    found.question.state = QuestionState::Withdrawn {
-        by: actor.person.clone(),
-        at: now_stamp(),
-    };
+    let found = changed(state, target, viewer, at, actor, Change::Withdraw, locale).await?;
     found.save(state, target, locale).await
 }
 
@@ -355,16 +481,10 @@ pub async fn reassign(
     to: &str,
     locale: Locale,
 ) -> Result<Question> {
-    let mut found = Found::read(state, target, viewer, at, locale).await?;
-    if !actor.is_moderator {
-        bail!(DomainError::Forbidden(i18n::question_reassign_forbidden(locale)));
-    }
-    found.require_open(locale)?;
-    let to = recipient(state, target, &found.issue, to, locale).await?;
-    if found.question.to == to {
+    let found = changed(state, target, viewer, at, actor, Change::Reassign(to), locale).await?;
+    if found.reassigned_from.is_none() {
         return Ok(found.into());
     }
-    found.question.to = to;
     found.save(state, target, locale).await
 }
 
@@ -388,42 +508,7 @@ pub async fn list(
         return Ok(None);
     }
     let keys = keys_of_issue(state, target, number).await?;
-    listed(state, target, &keys, &found.issues, query).await.map(Some)
-}
-
-/// [`list`] over every issue of the repo, newest first. A question on an issue
-/// that `viewer` may not see is neither given nor counted.
-///
-/// # Errors
-///
-/// As [`list`].
-pub async fn list_in_repo(
-    state: &TrackerState,
-    target: &TrackerTarget,
-    viewer: &Viewer,
-    query: &QuestionsQuery,
-) -> Result<PartialListing<Question>> {
-    let (backend, cipher) = (state.backend.as_ref(), &state.cipher);
-    let mut keys = issue_questions::list_keys(backend, &target.uid).await?;
-    let numbers: BTreeSet<u64> = keys.iter().map(|key| key.issue).collect();
-    let numbers: Vec<u64> = numbers.into_iter().collect();
-    let found = issues::get_readable_issues(backend, cipher, &target.uid, viewer, &numbers).await?;
-    let seen: HashSet<u64> = found.issues.iter().map(|issue| issue.number).collect();
-    keys.retain(|key| seen.contains(&key.issue) || found.unreadable.contains(&key.issue));
-    keys.sort_unstable_by(|one, other| other.id().cmp(one.id()));
-    listed(state, target, &keys, &found.issues, query).await
-}
-
-/// `keys` are of issues whose visibility was settled, `issues` those of them that
-/// could be parsed.
-async fn listed(
-    state: &TrackerState,
-    target: &TrackerTarget,
-    keys: &[QuestionKey],
-    issues: &[IssueMeta],
-    query: &QuestionsQuery,
-) -> Result<PartialListing<Question>> {
-    let read = issue_questions::read(state.backend.as_ref(), &state.cipher, &target.uid, keys).await?;
+    let read = issue_questions::read(backend, cipher, &target.uid, &keys).await?;
     let mut questions: Vec<Question> = read
         .questions
         .into_iter()
@@ -432,15 +517,107 @@ async fn listed(
             key,
             question,
             recipient_has_access: None,
+            reassigned_from: None,
         })
         .collect();
     if query.is_moderator {
-        tell_access(state, target, issues, &mut questions).await?;
+        tell_access(state, target, &found.issues, &mut questions).await?;
     }
-    Ok(PartialListing {
+    Ok(Some(PartialListing {
         items: questions,
         unreadable: read.unreadable,
+    }))
+}
+
+/// One page of the questions on every issue of the repo that `query` asks for,
+/// newest first. A question on an issue that `viewer` may not see is neither given
+/// nor counted, nor does it end a page or start another.
+///
+/// # Errors
+///
+/// As [`list`], and [`DomainError::Invalid`] for a [`QuestionsQuery::after`] that no
+/// page gave.
+pub async fn list_in_repo(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    viewer: &Viewer,
+    query: &QuestionsQuery,
+) -> Result<QuestionPage> {
+    let (backend, cipher) = (state.backend.as_ref(), &state.cipher);
+    let limit = query.limit.unwrap_or(MAX_QUESTIONS_PAGE).clamp(1, MAX_QUESTIONS_PAGE);
+    let mut keys = issue_questions::list_keys(backend, &target.uid).await?;
+    if let Some(after) = &query.after {
+        let Some(after) = QuestionKey::parse(after) else {
+            bail!(DomainError::Invalid("invalid place in the questions".to_string()));
+        };
+        keys.retain(|key| by_age(key) < by_age(&after));
+    }
+    keys.sort_unstable_by(|one, other| by_age(other).cmp(&by_age(one)));
+
+    let mut looked_up: BTreeSet<u64> = BTreeSet::new();
+    // Those the viewer sees, `None` for one that can't be parsed.
+    let mut issues: HashMap<u64, Option<IssueMeta>> = HashMap::new();
+    let mut items: Vec<Question> = Vec::with_capacity(limit);
+    let (mut next, mut unreadable, mut scanned) = (None, 0, 0);
+    let mut last: Option<QuestionKey> = None;
+    'pages: for step in keys.chunks(SCAN_STEP) {
+        let unknown: Vec<u64> = step
+            .iter()
+            .map(|key| key.issue)
+            .filter(|number| looked_up.insert(*number))
+            .collect();
+        let found = issues::get_readable_issues(backend, cipher, &target.uid, viewer, &unknown).await?;
+        issues.extend(found.unreadable.into_iter().map(|number| (number, None)));
+        issues.extend(found.issues.into_iter().map(|issue| (issue.number, Some(issue))));
+        let seen: Vec<QuestionKey> = step
+            .iter()
+            .filter(|key| issues.contains_key(&key.issue))
+            .cloned()
+            .collect();
+        if seen.is_empty() {
+            continue;
+        }
+        // Only now: that there is more must not be said for questions the viewer
+        // may not see.
+        if scanned >= MAX_SCANNED {
+            next = last.as_ref().map(QuestionKey::name);
+            break;
+        }
+        scanned += seen.len();
+        let read = issue_questions::read(backend, cipher, &target.uid, &seen).await?;
+        unreadable += read.unreadable;
+        for (key, question) in read.questions {
+            if !asked_for(&question, query) {
+                continue;
+            }
+            if items.len() == limit {
+                next = items.last().map(|item| item.key.name());
+                break 'pages;
+            }
+            items.push(Question {
+                key,
+                question,
+                recipient_has_access: None,
+                reassigned_from: None,
+            });
+        }
+        last = seen.into_iter().last();
+    }
+    if query.is_moderator {
+        let issues: Vec<IssueMeta> = issues.into_values().flatten().collect();
+        tell_access(state, target, &issues, &mut items).await?;
+    }
+    Ok(QuestionPage {
+        items,
+        next,
+        unreadable,
     })
+}
+
+/// What a repo's questions are ordered by: an id alone is only unique within its
+/// issue.
+fn by_age(key: &QuestionKey) -> (&str, u64) {
+    (key.id(), key.issue)
 }
 
 fn asked_for(question: &IssueQuestion, query: &QuestionsQuery) -> bool {

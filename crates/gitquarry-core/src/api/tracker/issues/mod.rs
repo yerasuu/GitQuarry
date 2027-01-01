@@ -14,6 +14,7 @@ mod batch;
 mod comments;
 mod merges;
 mod preview;
+mod questions;
 mod read;
 mod related;
 mod timeline;
@@ -22,6 +23,9 @@ mod write;
 pub(in crate::api) use batch::{MAX_OPERATIONS, batch};
 pub(in crate::api) use comments::{add_comment, delete_comment, edit_comment, list_comments};
 pub(in crate::api) use merges::list_merges;
+pub(in crate::api) use questions::{
+    answer_question, ask_question, list_questions, list_repo_questions, reassign_question, withdraw_question,
+};
 pub(in crate::api) use read::{kinds, list, view};
 pub(in crate::api) use related::{edit_related, list_related};
 pub(in crate::api) use timeline::timeline;

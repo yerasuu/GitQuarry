@@ -174,6 +174,24 @@ const CASES: &[Case] = &[
     case("get_issue_timeline", "/repos/{uid}/issues/1/timeline", TRACKER_READ),
     case("list_related_issues", "/repos/{uid}/issues/1/related", TRACKER_READ),
     case("edit_related_issues", "/repos/{uid}/issues/1/related", TRACKER_WRITE),
+    case("list_issue_questions", "/repos/{uid}/issues/1/questions", TRACKER_READ),
+    case("ask_issue_question", "/repos/{uid}/issues/1/questions", TRACKER_WRITE),
+    case(
+        "answer_issue_question",
+        "/repos/{uid}/issues/1/questions/{comment}/answer",
+        TRACKER_WRITE,
+    ),
+    case(
+        "withdraw_issue_question",
+        "/repos/{uid}/issues/1/questions/{comment}/withdraw",
+        TRACKER_WRITE,
+    ),
+    case(
+        "reassign_issue_question",
+        "/repos/{uid}/issues/1/questions/{comment}/reassign",
+        TRACKER_WRITE,
+    ),
+    case("list_questions", "/repos/{uid}/questions", TRACKER_READ),
     // Where there is a tracker this takes `repo:read` too, which
     // `api_merge_issues` covers; a missing tracker is answered before that.
     case(

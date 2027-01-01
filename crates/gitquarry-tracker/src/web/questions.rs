@@ -1,8 +1,8 @@
 //! Handlers for the questions on issues.
 
 use super::*;
-use crate::domain::issue::questions::{self, Actor, Question, QuestionRef};
-use crate::storage::issue_questions::{Person, QuestionState};
+use crate::domain::issue::questions::{self, Actor, Change, Question, QuestionRef};
+use crate::storage::issue_questions::{IssueQuestion, Person, QuestionState};
 
 fn person_dto(person: Person) -> QuestionPersonDto {
     QuestionPersonDto {
@@ -12,14 +12,17 @@ fn person_dto(person: Person) -> QuestionPersonDto {
 }
 
 fn question_dto(item: Question) -> QuestionDto {
-    let Question {
-        key,
-        question,
-        recipient_has_access,
-    } = item;
     QuestionDto {
-        id: key.id().to_string(),
-        issue: key.issue,
+        recipient_has_access: item.recipient_has_access,
+        reassigned_from: item.reassigned_from.map(person_dto),
+        ..stored_dto(item.key.issue, item.key.id(), item.question)
+    }
+}
+
+fn stored_dto(issue: u64, id: &str, question: IssueQuestion) -> QuestionDto {
+    QuestionDto {
+        id: id.to_string(),
+        issue,
         asked_by: person_dto(question.asked_by),
         to: person_dto(question.to),
         body: question.body,
@@ -30,7 +33,8 @@ fn question_dto(item: Question) -> QuestionDto {
             QuestionState::Withdrawn { by, at } => QuestionStateDto::Withdrawn { by: person_dto(by), at },
             QuestionState::Unknown => QuestionStateDto::Unknown,
         },
-        recipient_has_access,
+        recipient_has_access: None,
+        reassigned_from: None,
     }
 }
 
@@ -112,7 +116,12 @@ pub(super) async fn handler_repo_questions(
         Err(resp) => return *resp,
     };
     match questions::list_in_repo(&state, &target, &viewer, &query).await {
-        Ok(listed) => listing_response(listed),
+        Ok(page) => Json(QuestionPageDto {
+            items: page.items.into_iter().map(question_dto).collect(),
+            next: page.next,
+            unreadable: page.unreadable,
+        })
+        .into_response(),
         Err(e) => error_response(e),
     }
 }
@@ -131,6 +140,13 @@ pub(super) async fn handler_question_ask(
         Ok(to) => to,
         Err(resp) => return *resp,
     };
+    if req.dry_run {
+        return match questions::preview_ask(&state, &target, &viewer, number, &actor, (to, &req.body), API_LOCALE).await
+        {
+            Ok(question) => Json(stored_dto(number, "", question)).into_response(),
+            Err(e) => error_response(e),
+        };
+    }
     written(questions::ask(&state, &target, &viewer, number, &actor, (to, &req.body), API_LOCALE).await)
 }
 
@@ -145,6 +161,10 @@ pub(super) async fn handler_question_answer(
         Err(resp) => return *resp,
     };
     let at = QuestionRef { issue, id: &id };
+    if req.dry_run {
+        let change = Change::Answer(&req.body);
+        return written(questions::preview(&state, &target, &viewer, at, &actor, change, API_LOCALE).await);
+    }
     written(questions::answer(&state, &target, &viewer, at, &actor, &req.body, API_LOCALE).await)
 }
 
@@ -159,6 +179,10 @@ pub(super) async fn handler_question_withdraw(
         Err(resp) => return *resp,
     };
     let at = QuestionRef { issue, id: &id };
+    if req.dry_run {
+        let change = Change::Withdraw;
+        return written(questions::preview(&state, &target, &viewer, at, &actor, change, API_LOCALE).await);
+    }
     written(questions::withdraw(&state, &target, &viewer, at, &actor, API_LOCALE).await)
 }
 
@@ -177,5 +201,9 @@ pub(super) async fn handler_question_reassign(
         Err(resp) => return *resp,
     };
     let at = QuestionRef { issue, id: &id };
+    if req.dry_run {
+        let change = Change::Reassign(to);
+        return written(questions::preview(&state, &target, &viewer, at, &actor, change, API_LOCALE).await);
+    }
     written(questions::reassign(&state, &target, &viewer, at, &actor, to, API_LOCALE).await)
 }

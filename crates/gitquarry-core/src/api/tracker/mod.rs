@@ -26,7 +26,7 @@
 //!
 //! What tracker answers is mapped by [`tracker_error`]: its refusals keep
 //! their meaning (`invalid_parameter`, `not_found`, `forbidden`,
-//! `edit_conflict`), and everything else about the call, tracker's own
+//! `edit_conflict`, `limit_reached`), and everything else about the call, tracker's own
 //! failures included, is `tracker_unavailable`.
 //!
 //! Tracker records whatever `actor` a write names, so the only actor core
@@ -42,8 +42,9 @@ mod settings;
 pub(in crate::api) use board::{add_card, move_card, remove_card, view_board};
 pub(in crate::api) use columns::{add_column, edit_column, list_columns, remove_column};
 pub(in crate::api) use issues::{
-    MAX_OPERATIONS, Status, add_comment, batch, close, create, delete_comment, edit, edit_comment, edit_related, kinds,
-    list, list_comments, list_merges, list_related, reopen, timeline, view,
+    MAX_OPERATIONS, Status, add_comment, answer_question, ask_question, batch, close, create, delete_comment, edit,
+    edit_comment, edit_related, kinds, list, list_comments, list_merges, list_questions, list_related,
+    list_repo_questions, reassign_question, reopen, timeline, view, withdraw_question,
 };
 pub(in crate::api) use milestones::{
     close_milestone, create_milestone, edit_milestone, list_milestones, reopen_milestone, view_milestone,
@@ -86,6 +87,7 @@ pub(in crate::api) fn tracker_error(e: &anyhow::Error) -> ApiError {
     };
     let code = match (refusal.status, refusal.code) {
         (StatusCode::CONFLICT, Some(TrackerErrorCode::EditConflict)) => ErrorCode::EditConflict,
+        (StatusCode::CONFLICT, Some(TrackerErrorCode::LimitReached)) => ErrorCode::LimitReached,
         (StatusCode::BAD_REQUEST, _) => ErrorCode::InvalidParameter,
         (StatusCode::NOT_FOUND, _) => ErrorCode::NotFound,
         (StatusCode::FORBIDDEN, _) => ErrorCode::Forbidden,
@@ -213,8 +215,31 @@ impl<'a> Gate<'a> {
         uid: RepoUid,
         op: Operation,
     ) -> Result<Gate<'a>, ApiError> {
+        Gate::open_at(ctx, principal, uid, op, op).await
+    }
+
+    /// [`Self::open`] for answering a question, and nothing else: the token needs
+    /// its permission to write, as for any change, but on the repo it is enough to
+    /// read it. Nothing here says that the question was put to the token's owner.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::open`].
+    async fn open_to_answer(ctx: &'a AppContext, principal: &ApiPrincipal, uid: RepoUid) -> Result<Gate<'a>, ApiError> {
+        Gate::open_at(ctx, principal, uid, Operation::Write, Operation::Read).await
+    }
+
+    /// `op` is what the token's own permissions have to reach, `on_repo` what the
+    /// request has to on the repo.
+    async fn open_at(
+        ctx: &'a AppContext,
+        principal: &ApiPrincipal,
+        uid: RepoUid,
+        op: Operation,
+        on_repo: Operation,
+    ) -> Result<Gate<'a>, ApiError> {
         require_scope(principal, op)?;
-        let (target, permission) = repo(ctx, principal, Area::Tracker, uid, op).await?;
+        let (target, permission) = repo(ctx, principal, Area::Tracker, uid, on_repo).await?;
         let link = ctx.tracker.as_ref().ok_or_else(unavailable)?;
         let reads_merge_requests = merges::may_read(ctx, principal, &target.resolved.uid).await?;
         let viewer = token_viewer(ctx, principal, &target.resolved.uid, op).await?;

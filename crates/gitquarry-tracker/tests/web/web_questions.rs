@@ -116,8 +116,12 @@ async fn a_question_goes_from_asked_to_answered_over_the_routes() {
         async |route: &str, body: Value| call(&r.state, &r.with, &format!("{at}/{route}"), None, Some(&body)).await;
 
     let dev = actor("dev", &Uid::new(), true);
+    let dry = post("reassign", json!({ "actor": dev, "to": "carol", "dry_run": true })).await;
+    assert_eq!(dry.json()["to"]["uid"], json!(carol), "{}", dry.body);
     let passed = post("reassign", json!({ "actor": dev, "to": "carol" })).await;
     assert_eq!(passed.json()["to"]["uid"], json!(carol), "{}", passed.body);
+    // The dry run left it with bob.
+    assert_eq!(passed.json()["reassigned_from"]["uid"], json!(bob), "{}", passed.body);
     let refused = post("answer", json!({ "actor": actor("bob", &bob, false), "body": "me" })).await;
     assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
     let by_carol = json!({ "actor": actor("carol", &carol, false), "body": "me" });
@@ -128,7 +132,7 @@ async fn a_question_goes_from_asked_to_answered_over_the_routes() {
 
     let hers = listing("questions", &json!({ "to": carol, "state": "answered" }));
     let hers = call(&r.state, &r.with, &hers, None, None).await;
-    assert_eq!(hers.json()[0]["id"], question.id.as_str(), "{}", hers.body);
+    assert_eq!(hers.json()["items"][0]["id"], question.id.as_str(), "{}", hers.body);
 }
 
 #[tokio::test]
@@ -149,7 +153,12 @@ async fn what_does_not_name_anybody_well_is_refused() {
         assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{body}: {}", answer.body);
         assert!(answer.body.len() < 500, "it repeats what it was sent");
     }
-    for query in [json!("x"), json!({ "to": "me" }), json!({ "state": "closed" })] {
+    for query in [
+        json!("x"),
+        json!({ "to": "me" }),
+        json!({ "state": "closed" }),
+        json!({ "limit": -1 }),
+    ] {
         for route in ["questions", "issues/1/questions"] {
             let answer = call(&r.state, &r.with, &listing(route, &query), None, None).await;
             assert_eq!(
