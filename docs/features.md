@@ -46,7 +46,17 @@ The full feature list of GitQuarry as published in 0.7.0. The README carries the
   (`?view=settings_reviewers`, open to the repo's owners and maintainers) name
   them, and removing them from the list lifts the block. The refusal also
   names whoever `CODEOWNERS` asks for without having access: grant it or
-  change the file.
+  change the file. A new account with the name of a deleted required reviewer
+  doesn't approve in its place until the name is taken off the list and added
+  again. `CODEOWNERS` only has names: change it when one of its people leaves.
+- **Authors and deleted accounts** — what an author may do with no other role
+  (edit or close an issue or a merge request, ask on an issue, edit
+  or delete a comment, release an LFS lock without forcing it) belongs to the
+  account, not to its name, so whoever takes the name of a deleted account
+  gets none of it. What was written before 0.9.0 recorded only the name: it is
+  the author's if their account is known to be older, and accounts created
+  before 0.9.0 have no known date, so their authors need a developer to edit
+  or close those, and nobody can edit those comments, only a developer delete them.
 - **Accounts and permissions** — SSH keys, password and OIDC login, passkeys
   (a physical security key, or the device, a password manager or wallet, or
   a phone) to sign in alone or in place of the code, TOTP two-factor with
