@@ -86,12 +86,13 @@ impl QuestionKey {
         &self.id
     }
 
-    fn name(&self) -> String {
+    /// Names it within the repo, as [`Self::parse`] takes it.
+    pub fn name(&self) -> String {
         format!("{}-{}", self.issue, self.id)
     }
 
     /// `None` for a name [`Self::name`] never gives.
-    fn parse(name: &str) -> Option<Self> {
+    pub fn parse(name: &str) -> Option<Self> {
         let (issue, id) = name.split_once('-')?;
         QuestionKey::new(issue.parse().ok()?, id).filter(|key| key.name() == name)
     }

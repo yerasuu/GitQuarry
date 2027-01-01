@@ -114,7 +114,12 @@ pub(super) async fn handler_repo_questions(
         Err(resp) => return *resp,
     };
     match questions::list_in_repo(&state, &target, &viewer, &query).await {
-        Ok(listed) => listing_response(listed),
+        Ok(page) => Json(QuestionPageDto {
+            items: page.items.into_iter().map(question_dto).collect(),
+            next: page.next,
+            unreadable: page.unreadable,
+        })
+        .into_response(),
         Err(e) => error_response(e),
     }
 }

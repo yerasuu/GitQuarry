@@ -17,8 +17,8 @@ use gitquarry_tracker::storage::issue_questions::{self, Person, QuestionState};
 use gitquarry_tracker::storage::issues::{IssueMeta, get_issue_unfiltered, put_issue};
 use gitquarry_wire::Uid;
 use gitquarry_wire::tracker::{
-    MAX_ISSUE_QUESTIONS, MAX_OPEN_QUESTIONS, MAX_QUESTION_BYTES, QuestionStateFilter, QuestionsQuery, RepoReader,
-    Viewer,
+    MAX_ISSUE_QUESTIONS, MAX_OPEN_QUESTIONS, MAX_QUESTION_BYTES, MAX_QUESTIONS_PAGE, QuestionStateFilter,
+    QuestionsQuery, RepoReader, Viewer,
 };
 use s3db::{Backend, Cas, Collection};
 use std::sync::Arc;
@@ -582,7 +582,7 @@ async fn a_repo_listing_is_narrowed_and_leaves_out_what_the_viewer_may_not_see()
         let query = QuestionsQuery {
             to: to.map(uid_of),
             state: filter,
-            is_moderator: false,
+            ..QuestionsQuery::default()
         };
         let listed = list_in_repo(state, target, &who, &query).await.unwrap();
         listed
@@ -613,6 +613,95 @@ async fn a_repo_listing_is_narrowed_and_leaves_out_what_the_viewer_may_not_see()
         ids(viewer("bob"), Some("author"), None).await,
         std::slice::from_ref(&last)
     );
+}
+
+/// Every page of `who`'s, as ids, and how many pages they came in.
+async fn pages(lab: &Lab, who: &Viewer, query: &QuestionsQuery) -> (Vec<String>, usize) {
+    let (mut query, mut ids, mut pages) = (query.clone(), Vec::new(), 0);
+    loop {
+        let page = list_in_repo(&lab.state, &lab.target, who, &query).await.unwrap();
+        pages += 1;
+        assert!(page.items.len() <= query.limit.unwrap_or(MAX_QUESTIONS_PAGE));
+        ids.extend(page.items.iter().map(|item| item.key.id().to_string()));
+        query.after = page.next;
+        if query.after.is_none() {
+            return (ids, pages);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_repo_listing_comes_in_pages_that_say_nothing_of_hidden_questions() {
+    let lab = Lab::new().await;
+    lab.file(2, true).await;
+    let mut shown = Vec::new();
+    for turn in 0..5 {
+        lab.ask("dev", 2, "author").await.unwrap();
+        shown.insert(0, lab.asked(if turn % 2 == 0 { "bob" } else { "carol" }).await);
+    }
+    // The oldest and the newest of all are hidden.
+    lab.ask("dev", 2, "author").await.unwrap();
+    let by = |limit: usize| QuestionsQuery {
+        limit: Some(limit),
+        ..QuestionsQuery::default()
+    };
+    let public = Viewer::public();
+    assert_eq!(pages(&lab, &public, &by(2)).await, (shown.clone(), 3));
+    assert_eq!(pages(&lab, &public, &by(5)).await, (shown.clone(), 1));
+    assert_eq!(pages(&lab, &viewer("dev"), &by(4)).await.0.len(), 11);
+    let bobs = QuestionsQuery {
+        to: Some(uid_of("bob")),
+        ..by(3)
+    };
+    let expected = [&shown[0], &shown[2], &shown[4]].map(String::clone).to_vec();
+    assert_eq!(pages(&lab, &public, &bobs).await, (expected, 1));
+    assert_eq!(pages(&lab, &public, &by(1)).await, (shown, 5));
+
+    for after in ["", "x", "1-2", "../1"] {
+        let query = QuestionsQuery {
+            after: Some(after.to_string()),
+            ..QuestionsQuery::default()
+        };
+        let listed = list_in_repo(&lab.state, &lab.target, &public, &query).await;
+        assert_refused!(listed, Invalid, "{after:?}");
+    }
+}
+
+/// A narrow query reads only so many before it gives what it has, and a viewer who
+/// may not see the rest isn't told that there is any.
+#[tokio::test]
+async fn a_page_stops_looking_after_so_many_questions() {
+    let lab = Lab::new().await;
+    let (backend, cipher, uid) = (lab.state.backend.as_ref(), &lab.state.cipher, &lab.target.uid);
+    lab.file(4, true).await;
+    lab.ask("dev", 4, "author").await.unwrap();
+    let wanted = lab.asked("bob").await;
+    let closed = issue_questions::IssueQuestion {
+        state: QuestionState::Withdrawn {
+            by: Person::default(),
+            at: String::new(),
+        },
+        ..Default::default()
+    };
+    for issue in [2, 3] {
+        lab.file(issue, false).await;
+        for _ in 0..MAX_ISSUE_QUESTIONS {
+            issue_questions::add(backend, cipher, uid, issue, &closed)
+                .await
+                .unwrap();
+        }
+    }
+    let open = QuestionsQuery {
+        state: Some(QuestionStateFilter::Open),
+        ..QuestionsQuery::default()
+    };
+    let public = Viewer::public();
+    let first = list_in_repo(&lab.state, &lab.target, &public, &open).await.unwrap();
+    assert!(first.items.is_empty() && first.next.is_some());
+    assert_eq!(pages(&lab, &public, &open).await, (vec![wanted], 2));
+
+    lab.mark_confidential(1).await;
+    assert_eq!(pages(&lab, &public, &open).await, (Vec::new(), 1));
 }
 
 #[tokio::test]

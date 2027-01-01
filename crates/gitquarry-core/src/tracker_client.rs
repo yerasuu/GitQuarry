@@ -650,16 +650,17 @@ pub async fn issue_questions(
     }
 }
 
-/// The questions of the whole repo that `query` narrows down to, newest first,
-/// without those on an issue that `viewer` may not see. Tracker reads every
-/// question of the repo to answer.
+/// One page of the questions of the whole repo that `query` narrows down to, newest
+/// first, without those on an issue that `viewer` may not see. Tracker reads a
+/// bounded number of them, so a page may come short of its limit and have a next
+/// one.
 pub async fn repo_questions(
     tracker: &TrackerLink,
     uid: &Uid,
     viewer: &Viewer,
     query: &QuestionsQuery,
-) -> Result<PartialListing<QuestionDto>> {
-    get_listing(tracker, questions_url(tracker, uid, viewer, &["questions"], query)?).await
+) -> Result<QuestionPageDto> {
+    get_existing(tracker, questions_url(tracker, uid, viewer, &["questions"], query)?).await
 }
 
 fn questions_url(

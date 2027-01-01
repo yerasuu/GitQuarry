@@ -130,7 +130,7 @@ async fn a_question_goes_from_asked_to_answered_over_the_routes() {
 
     let hers = listing("questions", &json!({ "to": carol, "state": "answered" }));
     let hers = call(&r.state, &r.with, &hers, None, None).await;
-    assert_eq!(hers.json()[0]["id"], question.id.as_str(), "{}", hers.body);
+    assert_eq!(hers.json()["items"][0]["id"], question.id.as_str(), "{}", hers.body);
 }
 
 #[tokio::test]
@@ -151,7 +151,12 @@ async fn what_does_not_name_anybody_well_is_refused() {
         assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{body}: {}", answer.body);
         assert!(answer.body.len() < 500, "it repeats what it was sent");
     }
-    for query in [json!("x"), json!({ "to": "me" }), json!({ "state": "closed" })] {
+    for query in [
+        json!("x"),
+        json!({ "to": "me" }),
+        json!({ "state": "closed" }),
+        json!({ "limit": -1 }),
+    ] {
         for route in ["questions", "issues/1/questions"] {
             let answer = call(&r.state, &r.with, &listing(route, &query), None, None).await;
             assert_eq!(

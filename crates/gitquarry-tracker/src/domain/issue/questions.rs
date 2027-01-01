@@ -17,15 +17,22 @@ use gitquarry_i18n::Locale;
 use gitquarry_wire::PartialListing;
 use gitquarry_wire::time::now_stamp;
 use gitquarry_wire::tracker::{
-    MAX_ISSUE_QUESTIONS, MAX_OPEN_QUESTIONS, MAX_QUESTION_BYTES, QuestionStateFilter, QuestionsQuery, RepoReader,
-    Viewer,
+    MAX_ISSUE_QUESTIONS, MAX_OPEN_QUESTIONS, MAX_QUESTION_BYTES, MAX_QUESTIONS_PAGE, QuestionStateFilter,
+    QuestionsQuery, RepoReader, Viewer,
 };
 use gitquarry_wire::without_contents;
 use s3db::Cas;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 
 /// Calls to core in flight at once to tell which people still have access.
 const LOOKUPS_AT_ONCE: usize = 8;
+
+/// Questions read at once to fill a page of a repo's.
+const SCAN_STEP: usize = 100;
+
+/// Questions read for one page of a repo's before it is given as it is, so that a
+/// narrow query costs no more than this whatever the repo holds.
+const MAX_SCANNED: usize = 1000;
 
 /// Who asks, answers, withdraws or reassigns, as the caller resolved them.
 #[derive(Debug, Clone)]
@@ -69,6 +76,16 @@ pub enum Change<'a> {
     Withdraw,
     /// See [`reassign`].
     Reassign(&'a str),
+}
+
+/// One page of a repo's questions.
+#[derive(Debug)]
+pub struct QuestionPage {
+    pub items: Vec<Question>,
+    /// What [`QuestionsQuery::after`] takes for the next one, `None` on the last.
+    pub next: Option<String>,
+    /// Those among the ones read for this page that can't be parsed.
+    pub unreadable: usize,
 }
 
 fn validate_body(what: &str, body: &str) -> Result<()> {
@@ -466,42 +483,7 @@ pub async fn list(
         return Ok(None);
     }
     let keys = keys_of_issue(state, target, number).await?;
-    listed(state, target, &keys, &found.issues, query).await.map(Some)
-}
-
-/// [`list`] over every issue of the repo, newest first. A question on an issue
-/// that `viewer` may not see is neither given nor counted.
-///
-/// # Errors
-///
-/// As [`list`].
-pub async fn list_in_repo(
-    state: &TrackerState,
-    target: &TrackerTarget,
-    viewer: &Viewer,
-    query: &QuestionsQuery,
-) -> Result<PartialListing<Question>> {
-    let (backend, cipher) = (state.backend.as_ref(), &state.cipher);
-    let mut keys = issue_questions::list_keys(backend, &target.uid).await?;
-    let numbers: BTreeSet<u64> = keys.iter().map(|key| key.issue).collect();
-    let numbers: Vec<u64> = numbers.into_iter().collect();
-    let found = issues::get_readable_issues(backend, cipher, &target.uid, viewer, &numbers).await?;
-    let seen: HashSet<u64> = found.issues.iter().map(|issue| issue.number).collect();
-    keys.retain(|key| seen.contains(&key.issue) || found.unreadable.contains(&key.issue));
-    keys.sort_unstable_by(|one, other| other.id().cmp(one.id()));
-    listed(state, target, &keys, &found.issues, query).await
-}
-
-/// `keys` are of issues whose visibility was settled, `issues` those of them that
-/// could be parsed.
-async fn listed(
-    state: &TrackerState,
-    target: &TrackerTarget,
-    keys: &[QuestionKey],
-    issues: &[IssueMeta],
-    query: &QuestionsQuery,
-) -> Result<PartialListing<Question>> {
-    let read = issue_questions::read(state.backend.as_ref(), &state.cipher, &target.uid, keys).await?;
+    let read = issue_questions::read(backend, cipher, &target.uid, &keys).await?;
     let mut questions: Vec<Question> = read
         .questions
         .into_iter()
@@ -513,12 +495,102 @@ async fn listed(
         })
         .collect();
     if query.is_moderator {
-        tell_access(state, target, issues, &mut questions).await?;
+        tell_access(state, target, &found.issues, &mut questions).await?;
     }
-    Ok(PartialListing {
+    Ok(Some(PartialListing {
         items: questions,
         unreadable: read.unreadable,
+    }))
+}
+
+/// One page of the questions on every issue of the repo that `query` asks for,
+/// newest first. A question on an issue that `viewer` may not see is neither given
+/// nor counted, nor does it end a page or start another.
+///
+/// # Errors
+///
+/// As [`list`], and [`DomainError::Invalid`] for a [`QuestionsQuery::after`] that no
+/// page gave.
+pub async fn list_in_repo(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    viewer: &Viewer,
+    query: &QuestionsQuery,
+) -> Result<QuestionPage> {
+    let (backend, cipher) = (state.backend.as_ref(), &state.cipher);
+    let limit = query.limit.unwrap_or(MAX_QUESTIONS_PAGE).clamp(1, MAX_QUESTIONS_PAGE);
+    let mut keys = issue_questions::list_keys(backend, &target.uid).await?;
+    if let Some(after) = &query.after {
+        let Some(after) = QuestionKey::parse(after) else {
+            bail!(DomainError::Invalid("invalid place in the questions".to_string()));
+        };
+        keys.retain(|key| by_age(key) < by_age(&after));
+    }
+    keys.sort_unstable_by(|one, other| by_age(other).cmp(&by_age(one)));
+
+    let mut looked_up: BTreeSet<u64> = BTreeSet::new();
+    // Those the viewer sees, `None` for one that can't be parsed.
+    let mut issues: HashMap<u64, Option<IssueMeta>> = HashMap::new();
+    let mut items: Vec<Question> = Vec::with_capacity(limit);
+    let (mut next, mut unreadable, mut scanned) = (None, 0, 0);
+    let mut last: Option<QuestionKey> = None;
+    'pages: for step in keys.chunks(SCAN_STEP) {
+        let unknown: Vec<u64> = step
+            .iter()
+            .map(|key| key.issue)
+            .filter(|number| looked_up.insert(*number))
+            .collect();
+        let found = issues::get_readable_issues(backend, cipher, &target.uid, viewer, &unknown).await?;
+        issues.extend(found.unreadable.into_iter().map(|number| (number, None)));
+        issues.extend(found.issues.into_iter().map(|issue| (issue.number, Some(issue))));
+        let seen: Vec<QuestionKey> = step
+            .iter()
+            .filter(|key| issues.contains_key(&key.issue))
+            .cloned()
+            .collect();
+        if seen.is_empty() {
+            continue;
+        }
+        // Only now: that there is more must not be said for questions the viewer
+        // may not see.
+        if scanned >= MAX_SCANNED {
+            next = last.as_ref().map(QuestionKey::name);
+            break;
+        }
+        scanned += seen.len();
+        let read = issue_questions::read(backend, cipher, &target.uid, &seen).await?;
+        unreadable += read.unreadable;
+        for (key, question) in read.questions {
+            if !asked_for(&question, query) {
+                continue;
+            }
+            if items.len() == limit {
+                next = items.last().map(|item| item.key.name());
+                break 'pages;
+            }
+            items.push(Question {
+                key,
+                question,
+                recipient_has_access: None,
+            });
+        }
+        last = seen.into_iter().last();
+    }
+    if query.is_moderator {
+        let issues: Vec<IssueMeta> = issues.into_values().flatten().collect();
+        tell_access(state, target, &issues, &mut items).await?;
+    }
+    Ok(QuestionPage {
+        items,
+        next,
+        unreadable,
     })
+}
+
+/// What a repo's questions are ordered by: an id alone is only unique within its
+/// issue.
+fn by_age(key: &QuestionKey) -> (&str, u64) {
+    (key.id(), key.issue)
 }
 
 fn asked_for(question: &IssueQuestion, query: &QuestionsQuery) -> bool {
