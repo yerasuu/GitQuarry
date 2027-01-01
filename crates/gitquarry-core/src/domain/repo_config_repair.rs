@@ -24,8 +24,9 @@ pub struct Plan {
     /// The name index had no name for the repo, so [`recreate`] claims this one.
     newly_named: bool,
     /// Non-admin accounts that will reach the repo all the same, sorted: a
-    /// grant, a namespace or a group of their own opens it, or their default
-    /// permission does. Those live on the users and groups, not in the config.
+    /// grant on it opens it, or their default permission does. Those live on the
+    /// users, not in the config. The account or group of its namespace isn't among
+    /// them: nothing tells it from a later one of that name.
     pub still_granted: Vec<String>,
     /// The repo was in the soft-deleted index, so its lost config probably
     /// said it was deleted; the new one doesn't.

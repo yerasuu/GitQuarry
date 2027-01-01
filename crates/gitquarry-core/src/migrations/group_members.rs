@@ -355,7 +355,7 @@ async fn grant_repo_permission(
 }
 
 /// The highest group-wide tier `user_uid` holds on `repo_uid` through the
-/// groups of its namespace. `None` also for a repo with no config.
+/// groups of its namespace ([`access::groups_over`]). `None` also for a repo with no config.
 async fn inherited(
     backend: &dyn Backend,
     cipher: &Cipher,
@@ -369,5 +369,6 @@ async fn inherited(
         return Ok(None);
     };
     let chain = access::ancestor_group_chain(backend, cipher, namespace).await?;
-    Ok(chain.iter().filter_map(|group| group.role_of(user_uid)).max())
+    let over = access::groups_over(&chain, &config.full_name, Some(&config));
+    Ok(over.iter().filter_map(|group| group.role_of(user_uid)).max())
 }

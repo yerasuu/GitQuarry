@@ -297,14 +297,14 @@ impl ApiPrincipal {
         let Some(ceiling) = self.ceiling(ctx, area, repo_uid).await? else {
             return Ok(None);
         };
-        let (backend, owner) = (ctx.backend(), config.owner.as_ref());
+        let backend = ctx.backend();
         let held = access::permission_by_config(
             backend.as_ref(),
             &ctx.cipher,
             &self.user,
             &config.full_name,
             repo_uid,
-            owner,
+            Some(config),
         );
         Ok(held.await?.map(|p| p.min(ceiling)))
     }

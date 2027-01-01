@@ -15,7 +15,7 @@ use std::collections::BTreeSet;
 
 /// Access level for a repo, low to high. `Ord` (declaration order) is load-
 /// bearing: a user whose group tier and legacy team grants disagree on a
-/// repo gets the highest one via `.max()` in `effective_permission`, and every
+/// repo gets the highest one via `.max()` in `access::permissions`, and every
 /// `>=`/`<` gate elsewhere (push, release upload, settings management)
 /// compares against this same order.
 ///

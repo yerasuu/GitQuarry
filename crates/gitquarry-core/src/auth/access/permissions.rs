@@ -11,82 +11,111 @@ use crate::storage::entities::{OwnerRef, RepoConfig, Visibility};
 use crate::storage::settings::{find_repo_config, resolve_repo_name};
 use crate::storage::uid::Uid;
 use anyhow::Result;
+use gitquarry_wire::authorship::Signature;
+use gitquarry_wire::time::format_unix_secs;
 use gitquarry_wire::tracker::{RepoReader, Viewer};
 
-/// `username`'s effective permission for `repo` (identified by both its
-/// display path, for namespace/group matching, and its stable `repo_uid`,
-/// for the explicit-grant/default lookups on `user.repos`), given their own
-/// `User` record, the `owner` its config names and — only if `repo`'s namespace names a [`Group`] — that
-/// group's own record plus every group it is nested under (`chain`,
-/// outermost first, from `access::ancestor_group_chain`). Resolves
-/// namespace/group inheritance: an explicit per-repo grant on the user wins
-/// first; then — per this module's "namespace is a username or a group,
-/// never both" invariant — implicit `Owner` if `repo`'s namespace *is*
-/// `username` itself (their own personal repo, same as creating it through
-/// `/_new` already assumes — they can delete/transfer it, not just push) and
-/// `owner` isn't somebody else, as it is in a repo left by a deleted account
-/// or group whose name this one took;
-/// else the highest tier any group in the chain grants them, which is
-/// [`Group::role_of`] (group-wide, GitLab-shaped, and inherited downward: a
-/// member of `acme` holds that tier in `acme/team` too) raised by any legacy
-/// team still scoped to this one repo ([`Group::legacy_repo_role`]); then
-/// the user's own `default_permission`. Pure/sync so it stays unit-testable
-/// without a live per-entity fetch — [`effective_permission_for`] is the
-/// async wrapper that actually fetches `user`/`chain`/`repo_uid` and calls
-/// this.
+/// The owner `config` names. An empty uid is no owner: [`Uid::is_empty`].
+fn recorded_owner(config: &RepoConfig) -> Option<&OwnerRef> {
+    let owner = config.owner.as_ref();
+    owner.filter(|(OwnerRef::User(uid) | OwnerRef::Group(uid))| !uid.is_empty())
+}
+
+fn namespace_of(repo: &str) -> Option<&str> {
+    repo.rsplit_once('/').map(|(namespace, _slug)| namespace)
+}
+
+/// Whether the repo called `repo` is in the personal namespace of `user` and
+/// theirs. The name alone doesn't say so: it may have been the one of a deleted
+/// account, whose repos stay under it.
+///
+/// A repo with no owner on record is theirs only if it was made while the name
+/// was known to be this account's, which
+/// [`Signature`](gitquarry_wire::authorship::Signature) tells for whatever is
+/// signed with a name. `config` is `None` for a repo that isn't made yet, which
+/// whoever has the namespace may make.
+pub fn owns_by_name(user: &User, repo: &str, config: Option<&RepoConfig>) -> bool {
+    let Some(namespace) = namespace_of(repo).filter(|namespace| *namespace == user.username) else {
+        return false;
+    };
+    let Some(config) = config else {
+        return true;
+    };
+    match recorded_owner(config) {
+        Some(OwnerRef::User(uid)) => *uid == user.uid,
+        Some(OwnerRef::Group(_)) => false,
+        None => config.created_at.is_some_and(|created_at| {
+            let made_under = Signature {
+                username: namespace,
+                uid: None,
+                at: &format_unix_secs(created_at),
+            };
+            made_under.is_of(&user.account())
+        }),
+    }
+}
+
+/// The groups of `chain`, the [`ancestor_group_chain`] of the namespace of
+/// `repo`, whose members reach the repo for being in them: the one its config
+/// names as its owner and those that one is inside. None for a repo with no owner
+/// on record, as nothing tells the group it was made in from one that took the
+/// name later. `config` as in [`owns_by_name`].
+pub fn groups_over<'a>(chain: &'a [Group], repo: &str, config: Option<&RepoConfig>) -> &'a [Group] {
+    let owner = match config {
+        Some(config) => match recorded_owner(config) {
+            Some(OwnerRef::Group(uid)) => chain.iter().rposition(|group| group.uid == *uid),
+            Some(OwnerRef::User(_)) | None => None,
+        },
+        None => chain
+            .iter()
+            .rposition(|group| Some(group.name.as_str()) == namespace_of(repo)),
+    };
+    owner.map_or(&[], |at| &chain[..=at])
+}
+
+/// The tier `user` has on `repo` for whose namespace it is in: theirs, or a
+/// group's they are a member of, there or in one it is inside. Arguments as in
+/// [`groups_over`].
+fn namespace_grant(user: &User, chain: &[Group], repo: &str, config: Option<&RepoConfig>) -> Option<Permission> {
+    if owns_by_name(user, repo, config) {
+        return Some(Permission::Owner);
+    }
+    let over = groups_over(chain, repo, config);
+    over.iter().filter_map(|group| group.role_of(&user.uid)).max()
+}
+
+/// What `user` holds on `repo` before their `default_permission`: the grant they
+/// were given on it, by `repo_uid`, and with none, what its namespace gives them
+/// ([`namespace_grant`]) raised by any legacy team still scoped to this one repo
+/// ([`Group::legacy_repo_role`]). `None` means they hold no grant on the repo,
+/// even when their default tier would let them read it.
 ///
 /// A repo's namespace is everything before its *last* `/`, not its first:
 /// `acme/team/web` lives in the `acme/team` subgroup, not in a group called
 /// `acme` with a repo whose name contains a slash (nothing can create that —
 /// `RepoConfig::full_name` is always `<namespace>/<slug>` with a
 /// single-segment slug).
-fn effective_permission(
-    user: &User,
-    chain: &[Group],
-    repo: &str,
-    repo_uid: &Uid,
-    owner: Option<&OwnerRef>,
-) -> Option<Permission> {
-    repo_grant(user, chain, repo, repo_uid, owner).or(user.default_permission)
-}
-
-/// What [`effective_permission`] resolves before `default_permission`: the
-/// explicit per-repo grant, ownership of the personal namespace, or what the
-/// group chain grants. `None` means the user holds no grant on the repo, even
-/// when their default tier would let them read it.
 fn repo_grant(
     user: &User,
     chain: &[Group],
     repo: &str,
     repo_uid: &Uid,
-    owner: Option<&OwnerRef>,
+    config: Option<&RepoConfig>,
 ) -> Option<Permission> {
     if let Some(perm) = user.repos.get(repo_uid) {
         return Some(*perm);
     }
-    if let Some((namespace, _repo_local)) = repo.rsplit_once('/') {
-        // A name can pass to another account or group; a uid never does.
-        let account = match owner {
-            Some(OwnerRef::User(uid)) => Some(uid),
-            Some(OwnerRef::Group(_)) | None => None,
-        };
-        if namespace == user.username {
-            let own = owner.is_none() || account == Some(&user.uid);
-            return own.then_some(Permission::Owner);
-        }
-        if account.is_some() {
-            return None;
-        }
-        let inherited = chain
-            .iter()
-            .flat_map(|g| [g.role_of(&user.uid), g.legacy_repo_role(&user.uid, repo_uid)])
-            .flatten()
-            .max();
-        if inherited.is_some() {
-            return inherited;
-        }
-    }
-    None
+    // Such a team names the repo by its uid, so its group isn't a later one of
+    // the same name even where the repo has no owner to say so.
+    let teams_in = match config {
+        Some(config) if recorded_owner(config).is_none() => chain,
+        Some(_) | None => groups_over(chain, repo, config),
+    };
+    let scoped = teams_in
+        .iter()
+        .filter_map(|group| group.legacy_repo_role(&user.uid, repo_uid))
+        .max();
+    namespace_grant(user, chain, repo, config).max(scoped)
 }
 
 /// Whether `user` holds a grant on `repo` itself (see [`repo_grant`]), as
@@ -128,19 +157,17 @@ pub async fn approval_counts(
     Ok(grant.is_some_and(|permission| permission > Permission::Guest))
 }
 
-/// The owner that `repo_uid`'s config names; `None` for a repo that has none,
-/// or that doesn't exist.
-async fn stored_owner(backend: &dyn Backend, cipher: &Cipher, repo_uid: &Uid) -> Result<Option<OwnerRef>> {
+/// The config of the repo `repo_uid`, and one that says nothing of whose it is for
+/// a repo that lost its own. `None` without a repo.
+async fn stored_config(backend: &dyn Backend, cipher: &Cipher, repo_uid: &Uid) -> Result<Option<RepoConfig>> {
     if repo_uid.is_empty() {
         return Ok(None);
     }
     let found = find_repo_config(backend, repo_uid.as_str(), cipher).await?;
-    Ok(found
-        .and_then(|(config, _etag)| config.owner)
-        .filter(|(OwnerRef::User(uid) | OwnerRef::Group(uid))| !uid.is_empty()))
+    Ok(Some(found.map_or_else(RepoConfig::default, |(config, _etag)| config)))
 }
 
-/// [`repo_grant`], with the group chain and the owner read from the bucket.
+/// [`repo_grant`], with the group chain and the config read from the bucket.
 async fn stored_repo_grant(
     backend: &dyn Backend,
     cipher: &Cipher,
@@ -148,12 +175,31 @@ async fn stored_repo_grant(
     repo: &str,
     repo_uid: &Uid,
 ) -> Result<Option<Permission>> {
-    let chain = match repo.rsplit_once('/') {
-        Some((ns, _)) => ancestor_group_chain(backend, cipher, ns).await?,
-        None => Vec::new(),
+    let chain = chain_over(backend, cipher, repo).await?;
+    let config = stored_config(backend, cipher, repo_uid).await?;
+    Ok(repo_grant(user, &chain, repo, repo_uid, config.as_ref()))
+}
+
+async fn chain_over(backend: &dyn Backend, cipher: &Cipher, repo: &str) -> Result<Vec<Group>> {
+    match namespace_of(repo) {
+        Some(namespace) => ancestor_group_chain(backend, cipher, namespace).await,
+        None => Ok(Vec::new()),
+    }
+}
+
+/// Whether `user` runs the namespace the repo `repo_uid` is in, as the account or
+/// an owner of the group it belongs to: unlike [`Permission::Owner`] on the repo,
+/// which a grant on it gives too. `false` for a repo that isn't there.
+///
+/// # Errors
+///
+/// The repo's config or a group in its name can't be read.
+pub async fn runs_namespace_of(backend: &dyn Backend, cipher: &Cipher, user: &User, repo_uid: &Uid) -> Result<bool> {
+    let Some((config, _etag)) = find_repo_config(backend, repo_uid.as_str(), cipher).await? else {
+        return Ok(false);
     };
-    let owner = stored_owner(backend, cipher, repo_uid).await?;
-    Ok(repo_grant(user, &chain, repo, repo_uid, owner.as_ref()))
+    let chain = chain_over(backend, cipher, &config.full_name).await?;
+    Ok(namespace_grant(user, &chain, &config.full_name, Some(&config)) >= Some(Permission::Owner))
 }
 
 /// `true` if `user` can manage the innermost group of `chain` — add/remove
@@ -165,11 +211,10 @@ async fn stored_repo_grant(
 /// `Owner` of `acme` runs `acme/team` too — otherwise a subgroup could lock
 /// its own parent out of it. Global admins always can, without being a
 /// member at all. Distinct from repo *access* inside the group, which goes
-/// through [`effective_permission`] instead. Pure/sync, same reasoning as
-/// [`effective_permission`] — [`can_manage_group_for`] is the async wrapper.
+/// through [`effective_permission_for_user`] instead. Pure/sync —
+/// [`can_manage_group_for`] is the async wrapper.
 ///
-/// Unconditionally `pub`, unlike [`effective_permission`]'s test-only
-/// export: `webui::auth::web::group` already holds the chain it rendered the
+/// `pub` because `webui::auth::web::group` already holds the chain it rendered the
 /// page from, so going through the async wrapper there would re-fetch every
 /// group in it just to answer a question the caller can already answer.
 pub fn can_manage_group(user: Option<&User>, chain: &[Group]) -> bool {
@@ -198,7 +243,7 @@ pub fn is_group_member(user_uid: &Uid, chain: &[Group]) -> bool {
     chain.iter().any(|g| g.role_of(user_uid).is_some())
 }
 
-/// `true` if `perm` (the caller's [`effective_permission`] on some repo)
+/// `true` if `perm` (the caller's [`effective_permission_for_user`] on some repo)
 /// authorizes managing that repo's settings — rename, description,
 /// visibility, default branch, topics, protected branches/tags. Global
 /// admins always can, regardless of `perm`.
@@ -219,7 +264,7 @@ pub fn can_manage_repo_members(perm: Option<Permission>, is_admin: bool) -> bool
 /// the exact same record by `username` right back through
 /// [`effective_permission_for`]. Fetches nothing but (only if the repo's
 /// namespace names a group) that one group's record and the repo's own config,
-/// never the rest of the bucket's users/groups. See [`effective_permission`] for the actual
+/// never the rest of the bucket's users/groups. See [`repo_grant`] for the actual
 /// decision logic.
 pub async fn effective_permission_for_user(
     backend: &dyn Backend,
@@ -227,11 +272,7 @@ pub async fn effective_permission_for_user(
     user: &User,
     repo: &str,
 ) -> Result<Option<Permission>> {
-    let namespace = repo.rsplit_once('/').map(|(ns, _)| ns);
-    let chain = match namespace {
-        Some(ns) => ancestor_group_chain(backend, cipher, ns).await?,
-        None => Vec::new(),
-    };
+    let chain = chain_over(backend, cipher, repo).await?;
     // `Uid::default()` (never a real repo's uid) if `repo` doesn't exist
     // yet — the explicit-grant/`default_permission` lookups on `user.repos`
     // just miss, same as today; namespace/group/team implicit grants (the
@@ -239,13 +280,13 @@ pub async fn effective_permission_for_user(
     // personal repo) don't depend on the repo existing at all, so
     // resolution failing here must never gate the whole function.
     let repo_uid = resolve_repo_name(backend, cipher, repo).await?.unwrap_or_default();
-    let owner = stored_owner(backend, cipher, &repo_uid).await?;
-    Ok(effective_permission(user, &chain, repo, &repo_uid, owner.as_ref()))
+    let config = stored_config(backend, cipher, &repo_uid).await?;
+    Ok(repo_grant(user, &chain, repo, &repo_uid, config.as_ref()).or(user.default_permission))
 }
 
 /// [`effective_permission_for_user`] for a caller that has read the config of the
-/// repo `repo_uid`, called `repo`, and gives the `owner` in it. Reads nothing but the
-/// groups in the name.
+/// repo `repo_uid`, called `repo`; `None` asks by the name alone, as for a repo that
+/// isn't made yet. Reads nothing but the groups in the name.
 ///
 /// # Errors
 ///
@@ -256,9 +297,9 @@ pub(crate) async fn permission_by_config(
     user: &User,
     repo: &str,
     repo_uid: &Uid,
-    owner: Option<&OwnerRef>,
+    config: Option<&RepoConfig>,
 ) -> Result<Option<Permission>> {
-    let grant = grant_by_config(backend, cipher, user, repo, repo_uid, owner).await?;
+    let grant = grant_by_config(backend, cipher, user, repo, repo_uid, config).await?;
     Ok(grant.or(user.default_permission))
 }
 
@@ -270,14 +311,10 @@ async fn grant_by_config(
     user: &User,
     repo: &str,
     repo_uid: &Uid,
-    owner: Option<&OwnerRef>,
+    config: Option<&RepoConfig>,
 ) -> Result<Option<Permission>> {
-    let chain = match repo.rsplit_once('/') {
-        Some((namespace, _slug)) => ancestor_group_chain(backend, cipher, namespace).await?,
-        None => Vec::new(),
-    };
-    let owner = owner.filter(|(OwnerRef::User(uid) | OwnerRef::Group(uid))| !uid.is_empty());
-    Ok(repo_grant(user, &chain, repo, repo_uid, owner))
+    let chain = chain_over(backend, cipher, repo).await?;
+    Ok(repo_grant(user, &chain, repo, repo_uid, config))
 }
 
 /// Who `user` is to the tracker of the repo `repo_uid`, whose config is `config`,
@@ -293,8 +330,7 @@ pub(crate) async fn repo_reader(
     repo_uid: &Uid,
     config: &RepoConfig,
 ) -> Result<Option<RepoReader>> {
-    let owner = config.owner.as_ref();
-    let grant = grant_by_config(backend, cipher, user, &config.full_name, repo_uid, owner).await?;
+    let grant = grant_by_config(backend, cipher, user, &config.full_name, repo_uid, Some(config)).await?;
     let permission = grant.or(user.default_permission);
     let can_read = match config.visibility {
         Visibility::Public | Visibility::Unlisted | Visibility::Limited => true,
@@ -322,15 +358,7 @@ pub async fn session_viewer(backend: &dyn Backend, cipher: &Cipher, user: &User,
     let Some((config, _etag)) = find_repo_config(backend, repo_uid.as_str(), cipher).await? else {
         return Ok(Viewer::public());
     };
-    let permission = permission_by_config(
-        backend,
-        cipher,
-        user,
-        &config.full_name,
-        repo_uid,
-        config.owner.as_ref(),
-    )
-    .await?;
+    let permission = permission_by_config(backend, cipher, user, &config.full_name, repo_uid, Some(&config)).await?;
     Ok(Viewer::account(
         user.uid.clone(),
         permission >= Some(Permission::Developer),
@@ -357,11 +385,11 @@ pub async fn effective_permission_for(
 /// to any repo (`docs/artifacts-concept.md`). `Owner` over their own user
 /// namespace; over a group, the highest [`Group::role_of`] anywhere in its
 /// chain, so membership inherits downward exactly as it does for the group's
-/// repos in [`effective_permission`]. A group uid that resolves to nothing
+/// repos. A group uid that resolves to nothing
 /// holds no tier.
 ///
 /// Deliberately no `user.default_permission` fallback, unlike
-/// [`effective_permission`]: that default is a per-repo grant, and applying
+/// [`effective_permission_for_user`]: that default is a per-repo grant, and applying
 /// it here would let every user publish under every namespace. Neither does
 /// `is_admin` raise anything, matching the repo resolution.
 ///

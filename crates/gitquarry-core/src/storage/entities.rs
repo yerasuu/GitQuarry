@@ -251,7 +251,7 @@ impl std::fmt::Debug for ServerSettings {
 /// - `Limited`: on the web, visible to any logged-in user regardless of
 ///   whether they have a specific grant on this repo, hidden from anonymous
 ///   requests and the anonymous index.
-/// - `Private`: on the web, visible only via `effective_permission`/
+/// - `Private`: on the web, visible only via `effective_permission_for_user`/
 ///   `is_admin`, same as before `Limited` existed.
 /// - `Unlisted`: read like `Public` by anyone who has the URL, listed like
 ///   `Private`: kept out of `.conf/index/repo-visible`, the index, search,
