@@ -11,7 +11,8 @@
 //! `gitquarry-tracker.toml` is manually configured with.
 //!
 //! Tracker never receives a [`crate::auth::entities::Permission`] or
-//! [`crate::auth::entities::User`] over this API: every access decision is
+//! [`crate::auth::entities::User`] over this API, only which account holds a
+//! name ([`gitquarry_wire::tracker::NamedAccount`]): every access decision is
 //! made here, in core, the source of truth, never cached or re-derived on
 //! tracker's side.
 
@@ -60,6 +61,7 @@ fn router(ctx: Arc<AppContext>) -> Router {
         .route("/_internal/repos/workflow-states", get(handler_repo_workflow_states))
         .route("/_internal/repos/issue-fields", get(handler_repo_issue_fields))
         .route("/_internal/users/exists", get(handler_user_exists))
+        .route("/_internal/users/account", get(handler_user_account))
         .route("/_internal/tracker/merge-request", get(handler_tracker_merge_request))
         .route("/_internal/tracker/event", post(handler_tracker_event))
         // Tracker sends an event only once: a drain waits for the one it is sending.
@@ -215,6 +217,33 @@ async fn handler_user_exists(
     match access::holds_repo_grant(ctx.backend().as_ref(), &ctx.cipher, &user, &config.full_name, &uid).await {
         Ok(exists) => json_response(StatusCode::OK, &UserExistsResponse { exists }),
         Err(e) => storage_failure("reading the repo's groups", &e),
+    }
+}
+
+#[derive(Serialize)]
+struct UserAccountResponse {
+    account: Option<gitquarry_wire::tracker::NamedAccount>,
+}
+
+/// `GET /_internal/users/account?username=`: the account whose name that is now,
+/// for tracker to store with a confidential issue, since a name can pass to
+/// somebody else. `account` is `null` if there is none.
+async fn handler_user_account(
+    State(ctx): State<Arc<AppContext>>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let Some(username) = params.get("username") else {
+        return json_error(StatusCode::BAD_REQUEST, "missing ?username=");
+    };
+    match access::get_user(ctx.backend().as_ref(), &ctx.cipher, username).await {
+        Ok((user, _etag)) => {
+            let account = user.map(|user| gitquarry_wire::tracker::NamedAccount {
+                uid: user.uid,
+                created_at: user.created_at,
+            });
+            json_response(StatusCode::OK, &UserAccountResponse { account })
+        }
+        Err(e) => storage_failure("reading the user", &e),
     }
 }
 

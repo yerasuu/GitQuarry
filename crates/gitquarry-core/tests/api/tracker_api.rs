@@ -116,6 +116,31 @@ async fn user_exists_tells_a_real_user_from_a_missing_one() {
     assert_eq!(json["exists"], false);
 }
 
+/// Tracker stores who reads a confidential issue by uid, and tells by the date
+/// whether the name was somebody else's when the issue was filed.
+#[tokio::test]
+async fn an_account_is_given_by_its_name_with_the_date_it_was_created() {
+    let server = Server::start().await;
+    let earliest = gitquarry_wire::time::now_stamp();
+    let alice = gitquarry_test_support::account(&server.ctx, "alice", None).await;
+    let (status, json) = server.get("/users/account", &[("username", "alice")]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["account"]["uid"], alice.uid.as_str());
+    let created_at = json["account"]["created_at"].as_str().unwrap();
+    assert!(
+        (earliest.as_str()..=&gitquarry_wire::time::now_stamp()).contains(&created_at),
+        "{created_at}"
+    );
+
+    let (status, json) = server.get("/users/account", &[("username", "bob")]).await;
+    assert_eq!((status, &json["account"]), (StatusCode::OK, &serde_json::Value::Null));
+    let (status, _) = server.get("/users/account", &[]).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    server.corrupt(&User::COLLECTION.key("mallory").unwrap()).await;
+    let (status, _) = server.get("/users/account", &[("username", "mallory")]).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+}
+
 /// An issue author who types a username into the assignee field must get the
 /// same answer for an account that doesn't exist and one that exists but holds
 /// nothing on the repo, or the field probes the user list.

@@ -35,6 +35,7 @@ fn user_with_repos(username: &str, repos: &[(&str, Permission)]) -> User {
         avatar_object: None,
         secondary_emails: Default::default(),
         saved_filters: Default::default(),
+        created_at: None,
     }
 }
 

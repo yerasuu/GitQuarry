@@ -56,3 +56,14 @@ impl Viewer {
         self.uid.is_some() && self.sees_confidential
     }
 }
+
+/// The account a username names now, as core answers it to the tracker for
+/// whom a confidential issue is shown to.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NamedAccount {
+    pub uid: Uid,
+    /// `None` if the account is from before its date was recorded, so nothing
+    /// tells whether somebody else had the name earlier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
+}
