@@ -159,7 +159,9 @@ pub(in crate::api) async fn create(
     };
     let response = write
         .run(w.ctx, w.principal, |mode, body| async move {
-            create_issue(w, mode, parse(&body)?, &mut Previewed::default()).await
+            let input = parse(&body)?;
+            w.gate.target.require_unarchived()?;
+            create_issue(w, mode, input, &mut Previewed::default()).await
         })
         .await;
     Ok(response)
@@ -293,6 +295,7 @@ pub(in crate::api) async fn edit(
     let response = write
         .run(w.ctx, w.principal, |mode, body| async move {
             let input = parse(&body)?;
+            w.gate.target.require_unarchived()?;
             let sent = expected_version(if_match.sent())?;
             edit_issue(w, mode, number, sent, input, &mut Previewed::default()).await
         })
@@ -423,6 +426,7 @@ async fn set_status(
     let response = write
         .run(ctx, principal, |mode, body| async move {
             parse::<NoFields>(&body)?;
+            w.gate.target.require_unarchived()?;
             change_status(w, mode, number, status, &mut Previewed::default()).await
         })
         .await;

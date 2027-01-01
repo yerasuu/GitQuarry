@@ -13,6 +13,7 @@ pub mod issues;
 pub mod milestones;
 pub mod query;
 pub mod questions;
+pub mod repo_state;
 pub mod viewer;
 pub mod workflow;
 
@@ -24,5 +25,6 @@ pub use issues::*;
 pub use milestones::*;
 pub use query::*;
 pub use questions::*;
+pub use repo_state::*;
 pub use viewer::*;
 pub use workflow::*;

@@ -443,13 +443,14 @@ async fn render_tracker_view_inner(view: &str, a: RepoViewArgs<'_>) -> Result<St
             render_issue_detail(a.ctx, a.resolved, a.name, number, view, a.headers, a.locale).await
         }
         "new_issue" => {
+            let (config, _etag) = a.resolved.remote.get_repo_config().await?;
+            super::require_unarchived(&config, a.locale)?;
             let templates = super::issues::templates::load(a.resolved, a.mirror_path).await;
             let selected = a
                 .params
                 .get("template")
                 .filter(|id| super::issues::templates::valid_id(id))
                 .and_then(|id| templates.list.iter().find(|t| t.id == *id));
-            let (config, _etag) = a.resolved.remote.get_repo_config().await?;
             let viewer = crate::webui::tracker_client::viewer(a.ctx, a.headers, a.resolved).await?;
             let (milestones, unreadable_milestones) = open_milestones(a.ctx, a.resolved, &viewer).await?;
             let param = |name: &str| a.params.get(name).map(String::as_str).filter(|v| !v.is_empty());

@@ -277,6 +277,7 @@ pub(in crate::api) async fn create_milestone(
     let response = write
         .run(ctx, principal, |mode, body| async move {
             let input: CreateInput = parse(&body)?;
+            gate.target.require_unarchived()?;
             let title = validate::validate_issue_title(&input.title).map_err(|e| invalid("title", &e))?;
             description(&input.description)?;
             let due_date = date("due_date", input.due_date)?;
@@ -349,6 +350,7 @@ pub(in crate::api) async fn edit_milestone(
     let response = write
         .run(ctx, principal, |mode, body| async move {
             let input: EditInput = parse(&body)?;
+            gate.target.require_unarchived()?;
             let sent = expected_version(if_match.sent())?;
             let mut milestone = gate.existing_milestone(number).await?;
             let read = milestone.version.take();
@@ -409,6 +411,7 @@ async fn set_status(
     let response = write
         .run(ctx, principal, |mode, body| async move {
             parse::<NoFields>(&body)?;
+            gate.target.require_unarchived()?;
             if mode == Mode::DryRun {
                 let mut milestone = gate.existing_milestone(number).await?;
                 if milestone.status == status {

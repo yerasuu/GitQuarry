@@ -21,11 +21,12 @@ fn start(dir: &std::path::Path, grace: u64) -> ModuleProcess {
 /// A request whose body is half sent, so the server holds it until `finish`.
 fn hold(port: u16) -> HeldRequest {
     // The `Json` extractor reads the whole body before the handler runs and
-    // rejects this one, so no core is needed to complete the request.
+    // rejects this one, and a push isn't asked of core first as the other writes
+    // are, so no core is needed to complete the request.
     HeldRequest::open(
         port,
         "POST",
-        "/_internal/issues?uid=00000000000000000000000000000000",
+        "/_internal/tracker/merge-request-referenced",
         "Content-Type: application/json\r\n",
         br#"{"nope":true}"#,
         5,

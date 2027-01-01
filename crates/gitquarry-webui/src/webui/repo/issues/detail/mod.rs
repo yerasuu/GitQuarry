@@ -90,8 +90,9 @@ pub async fn render_issue_detail(
     let relations = tracker_client::issue_relations(tracker, &target.uid, &seen_by, number)
         .await?
         .unwrap_or_default();
-    let can_manage = can_manage(ctx, headers, repo_name, &issue).await?;
-    let can_moderate_comments = can_moderate_comments(ctx, headers, repo_name).await?;
+    let (config, _etag) = target.remote.get_repo_config().await?;
+    let can_manage = !config.archived && can_manage(ctx, headers, repo_name, &issue).await?;
+    let can_moderate_comments = !config.archived && can_moderate_comments(ctx, headers, repo_name).await?;
     // It can become hidden between the two reads.
     let listed = tracker_client::list_issue_comments(tracker, &target.uid, &seen_by, number)
         .await?
@@ -108,10 +109,14 @@ pub async fn render_issue_detail(
         }
     };
     let (partial, unreadable_events) = events.as_ref().map_or((false, 0), |e| (e.partial, e.unreadable));
-    let viewer = login::current_user(ctx, headers).await;
+    // Only the forms ask who is looking, and an archived repo gets none.
+    let viewer = if config.archived {
+        None
+    } else {
+        login::current_user(ctx, headers).await
+    };
     let logged_in = viewer.is_some();
     let editing = view.edit && can_manage;
-    let (config, _etag) = target.remote.get_repo_config().await?;
     let listed = tracker_client::list_milestones(tracker, &target.uid, &seen_by).await?;
     let (milestones, unreadable_milestones) = (listed.items, listed.unreadable);
     let milestone_title = issue.milestone.and_then(|number| {

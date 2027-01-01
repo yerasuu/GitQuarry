@@ -662,6 +662,11 @@ Editing a comment is its author's alone, a developer's included (`forbidden`
 otherwise, as the tracker answers it); deleting one is its author's or any developer's, as the web UI lets moderators. The author
 is the account that wrote it, not whoever has its name now; see
 [Authors and deleted accounts](features.md) for what was written before 0.9.0.
+
+An archived repo takes none of these writes, dry runs included: its issues, comments,
+milestones and board answer `forbidden` until it is unarchived, and can still be read.
+Only the lists of its tracker settings can be changed meanwhile ([below](#what-issues-can-be)).
+
 A confidential issue is `not_found` to a token, and left out of every list, unless
 the token has `confidential_issues` besides `issues`: `read` to see it, `write` to
 change it or comment on it. A write by a token that only reads them is `not_found`
@@ -1204,7 +1209,7 @@ when `gitquarry-artifacts` does.
 |---|---|---|
 | `unauthenticated` | 401 | No bearer credential was sent. |
 | `invalid_token` | 401 | Malformed, unknown, revoked or expired token, or its owner is gone. |
-| `forbidden` | 403 | The token's permissions, ceiling, paths or owner's permission don't allow it, or the repo is archived and the request changes its code, releases, merge requests or questions on issues. |
+| `forbidden` | 403 | The token's permissions, ceiling, paths or owner's permission don't allow it, or the repo is archived and the request changes its code, releases, merge requests, issues, questions on them, milestones or board. |
 | `not_found` | 404 | No such endpoint, repo, revision, path, merge request, release, package, user, group or token for this token. |
 | `method_not_allowed` | 405 | The endpoint doesn't take that method. |
 | `invalid_cursor` | 400 | A `cursor` this server did not issue for this listing. |

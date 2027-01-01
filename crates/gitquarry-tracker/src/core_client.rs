@@ -8,7 +8,7 @@ use anyhow::{Context, Result, bail};
 use gitquarry_wire::MergeRequestMeta;
 use gitquarry_wire::ipc::SignedRequestBuilderExt;
 use gitquarry_wire::tracker::{
-    IssueFieldChoices, NamedAccount, RepoLabelColor, RepoReader, RepoReaderResponse, WorkflowState,
+    IssueFieldChoices, NamedAccount, RepoLabelColor, RepoReader, RepoReaderResponse, RepoState, WorkflowState,
 };
 use serde::Deserialize;
 
@@ -191,6 +191,27 @@ impl CoreClient {
             .await
             .with_context(|| CoreUnavailable(format!("core's response from {url} wasn't valid JSON")))?;
         Ok(body.reader)
+    }
+
+    /// `GET /_internal/repos/state?uid=`: whether the repo takes writes now, past
+    /// every cache of core's; `None` if it is gone.
+    pub async fn repo_state(&self, uid: &str) -> Result<Option<RepoState>> {
+        let url = self.url("/repos/state", &[("uid", uid)])?;
+        let resp = self
+            .get_request(&url)
+            .send()
+            .await
+            .with_context(|| CoreUnavailable(format!("couldn't reach core at {url}")))?;
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !resp.status().is_success() {
+            bail!(CoreUnavailable(format!("core at {url} returned {}", resp.status())));
+        }
+        resp.json()
+            .await
+            .map(Some)
+            .with_context(|| CoreUnavailable(format!("core's response from {url} wasn't valid JSON")))
     }
 
     /// `GET /_internal/users/account?username=`: the account that holds

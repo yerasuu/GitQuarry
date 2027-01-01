@@ -89,6 +89,7 @@ pub(in crate::api) async fn edit_related(
     let response = write
         .run(ctx, principal, |mode, body| async move {
             let input: RelatedInput = parse(&body)?;
+            gate.target.require_unarchived()?;
             let request = EditRelatedIssuesRequest {
                 actor: gate.actor(principal).to_string(),
                 add: input.add,

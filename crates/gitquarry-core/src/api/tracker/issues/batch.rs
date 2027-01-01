@@ -92,6 +92,7 @@ pub(in crate::api) async fn batch(
     let response = write
         .run(w.ctx, w.principal, |mode, body| async move {
             let operations = parse::<BatchInput>(&body)?.operations;
+            w.gate.target.require_unarchived()?;
             run(w, mode, operations).await
         })
         .await;

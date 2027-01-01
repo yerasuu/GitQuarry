@@ -16,7 +16,7 @@
 //! made here, in core, the source of truth, never cached or re-derived on
 //! tracker's side.
 
-use crate::app::AppContext;
+use crate::app::{AppContext, REQUEST_BACKEND};
 use crate::auth::access;
 use crate::auth::entities::User;
 use crate::domain;
@@ -31,7 +31,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use gitquarry_wire::ipc::AcceptedTokens;
 use gitquarry_wire::ipc::{json_error, json_response};
-use gitquarry_wire::tracker::{RepoReader, RepoReaderResponse};
+use gitquarry_wire::tracker::{RepoReader, RepoReaderResponse, RepoState};
 use gitquarry_wire::without_contents;
 use s3db::Entity;
 use serde::Serialize;
@@ -64,6 +64,7 @@ fn router(ctx: Arc<AppContext>) -> Router {
         .route("/_internal/repos/workflow-states", get(handler_repo_workflow_states))
         .route("/_internal/repos/issue-fields", get(handler_repo_issue_fields))
         .route("/_internal/repos/reader", get(handler_repo_reader))
+        .route("/_internal/repos/state", get(handler_repo_state))
         .route("/_internal/users/exists", get(handler_user_exists))
         .route("/_internal/users/account", get(handler_user_account))
         .route("/_internal/tracker/merge-request", get(handler_tracker_merge_request))
@@ -255,6 +256,30 @@ async fn find_reader(ctx: &AppContext, uid: &str, username: &str) -> Result<Opti
     };
     let uid = Uid::from(uid.to_string());
     access::repo_reader(backend.as_ref(), &ctx.cipher, &user, &uid, &config).await
+}
+
+/// `GET /_internal/repos/state?uid=`: what tracker asks before every write. Read
+/// past this process's cache, since another one may have just archived the repo.
+async fn handler_repo_state(
+    State(ctx): State<Arc<AppContext>>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let Some(uid) = params.get("uid") else {
+        return json_error(StatusCode::BAD_REQUEST, "missing ?uid=");
+    };
+    let config = REQUEST_BACKEND
+        .scope(ctx.latest_backend(), find_live_config(&ctx, uid))
+        .await;
+    match config {
+        Ok(Some(config)) => json_response(
+            StatusCode::OK,
+            &RepoState {
+                archived: config.archived,
+            },
+        ),
+        Ok(None) => json_error(StatusCode::NOT_FOUND, "no such repo"),
+        Err(e) => storage_failure("reading the repo config", &e),
+    }
 }
 
 #[derive(Serialize)]

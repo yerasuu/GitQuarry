@@ -299,6 +299,7 @@ pub(in crate::api) async fn add_card(
     let response = write
         .run(ctx, principal, |mode, body| async move {
             let card = parse::<CardInput>(&body)?;
+            gate.target.require_unarchived()?;
             if matches!(card, CardInput::MergeRequest { .. }) {
                 gate.require_merge_requests()?;
             }
@@ -369,6 +370,7 @@ pub(in crate::api) async fn move_card(
     let response = write
         .run(ctx, principal, |mode, body| async move {
             let input: MoveInput = parse(&body)?;
+            gate.target.require_unarchived()?;
             if mode == Mode::DryRun {
                 let mut board = gate.stored_board().await?;
                 let (from, at) = locate(&board, card_id).ok_or_else(no_such_card)?;
@@ -423,6 +425,7 @@ pub(in crate::api) async fn remove_card(
     let response = write
         .run(ctx, principal, |mode, body| async move {
             parse::<NoFields>(&body)?;
+            gate.target.require_unarchived()?;
             if mode == Mode::DryRun {
                 let mut board = gate.stored_board().await?;
                 let (from, at) = locate(&board, card_id).ok_or_else(no_such_card)?;

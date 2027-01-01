@@ -26,6 +26,9 @@ pub enum TrackerErrorCode {
     /// nothing of the questions on one. Nothing was written; core raises the
     /// reader floor and asks again.
     ReaderFloor,
+    /// `403`: the repo is archived, so nothing of its issues, board or
+    /// milestones changes, and nothing was written.
+    Archived,
     /// A code from a newer tracker than this build knows, so a version skew
     /// between the two binaries doesn't turn a refusal into a parse error.
     #[serde(other)]

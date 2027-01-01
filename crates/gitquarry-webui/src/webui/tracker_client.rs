@@ -11,6 +11,7 @@ use axum::http::HeaderMap;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::entities::User;
+use gitquarry_core::storage::remote::AccessLost;
 use gitquarry_wire::tracker::{TrackerErrorCode, Viewer};
 use reqwest::StatusCode;
 
@@ -43,6 +44,9 @@ pub fn app_error(e: anyhow::Error) -> AppError {
     };
     match (refusal.status, refusal.code) {
         (StatusCode::NOT_FOUND, _) => AppError::not_found(e),
+        (StatusCode::FORBIDDEN, Some(TrackerErrorCode::Archived)) => {
+            AppError::from(anyhow::Error::from(AccessLost::Archived))
+        }
         (StatusCode::FORBIDDEN, _) => AppError::forbidden(e),
         (StatusCode::BAD_REQUEST, _) => AppError::bad_request(e),
         (StatusCode::CONFLICT, Some(code)) if code != TrackerErrorCode::Unknown => AppError::bad_request(e),
