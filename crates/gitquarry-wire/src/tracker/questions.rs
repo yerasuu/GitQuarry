@@ -71,7 +71,7 @@ pub enum QuestionStateDto {
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuestionDto {
-    /// Unique within the issue.
+    /// Unique within the issue; empty only in the dry run of asking.
     #[serde(default)]
     pub id: String,
     #[serde(default)]
@@ -110,6 +110,10 @@ pub struct AskQuestionRequest {
     /// The username of the one person asked.
     pub to: String,
     pub body: String,
+    /// Answers what the write would leave, having checked all that it does,
+    /// without storing it.
+    #[serde(default)]
+    pub dry_run: bool,
 }
 
 /// `POST /_internal/issues/{number}/questions/{id}/answer`.
@@ -117,12 +121,20 @@ pub struct AskQuestionRequest {
 pub struct AnswerQuestionRequest {
     pub actor: QuestionActor,
     pub body: String,
+    /// Answers what the write would leave, having checked all that it does,
+    /// without storing it.
+    #[serde(default)]
+    pub dry_run: bool,
 }
 
 /// `POST /_internal/issues/{number}/questions/{id}/withdraw`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WithdrawQuestionRequest {
     pub actor: QuestionActor,
+    /// Answers what the write would leave, having checked all that it does,
+    /// without storing it.
+    #[serde(default)]
+    pub dry_run: bool,
 }
 
 /// `POST /_internal/issues/{number}/questions/{id}/reassign`.
@@ -130,6 +142,10 @@ pub struct WithdrawQuestionRequest {
 pub struct ReassignQuestionRequest {
     pub actor: QuestionActor,
     pub to: String,
+    /// Answers what the write would leave, having checked all that it does,
+    /// without storing it.
+    #[serde(default)]
+    pub dry_run: bool,
 }
 
 /// The answer of core's `GET /_internal/repos/reader`.

@@ -11,8 +11,8 @@ use gitquarry_test_support::{TrackerFixture, account, tracker_fixture};
 use gitquarry_tracker::domain::issue;
 use gitquarry_wire::Uid;
 use gitquarry_wire::tracker::{
-    AnswerQuestionRequest, AskQuestionRequest, QuestionActor, QuestionDto, QuestionStateDto, QuestionsQuery,
-    ReassignQuestionRequest, Viewer, WithdrawQuestionRequest,
+    AnswerQuestionRequest, AskQuestionRequest, MAX_QUESTION_BYTES, QuestionActor, QuestionDto, QuestionStateDto,
+    QuestionsQuery, ReassignQuestionRequest, Viewer, WithdrawQuestionRequest,
 };
 use reqwest::StatusCode;
 
@@ -22,6 +22,11 @@ fn actor(username: &str, uid: &Uid) -> QuestionActor {
         uid: uid.clone(),
         is_moderator: username == "dev",
     }
+}
+
+async fn floor(f: &TrackerFixture) -> u32 {
+    let stored = migrations::stored_version(f.ctx.backend().as_ref(), &f.ctx.cipher).await;
+    stored.unwrap().min_reader
 }
 
 async fn grant(f: &TrackerFixture, name: &str, permission: Option<Permission>) {
@@ -34,6 +39,7 @@ async fn ask(f: &TrackerFixture, by: &QuestionActor, to: &str) -> anyhow::Result
         actor: by.clone(),
         to: to.to_string(),
         body: "Which one?".to_string(),
+        dry_run: false,
     };
     let link = f.ctx.tracker.as_ref().unwrap();
     tracker_client::ask_question(&f.ctx, link, &f.repo.uid, &Viewer::public(), 1, &request).await
@@ -65,14 +71,10 @@ async fn asking_raises_the_reader_floor_and_a_whole_exchange_goes_through() {
     let (f, dev, bob) = fixture().await;
     let (ctx, uid, public) = (&f.ctx, &f.repo.uid, Viewer::public());
     let link = ctx.tracker.as_ref().unwrap();
-    let floor = async || {
-        let stored = migrations::stored_version(ctx.backend().as_ref(), &ctx.cipher).await;
-        stored.unwrap().min_reader
-    };
-    assert!(floor().await < QUESTION_READER_FLOOR);
+    assert!(floor(&f).await < QUESTION_READER_FLOOR);
 
     let first = ask(&f, &dev, "bob").await.unwrap();
-    assert_eq!(floor().await, QUESTION_READER_FLOOR);
+    assert_eq!(floor(&f).await, QUESTION_READER_FLOOR);
     assert_eq!(first.to.uid, bob);
     ask(&f, &dev, "alice").await.unwrap();
     for name in ["stranger", "nobody"] {
@@ -82,6 +84,7 @@ async fn asking_raises_the_reader_floor_and_a_whole_exchange_goes_through() {
     let answer = AnswerQuestionRequest {
         actor: actor("bob", &bob),
         body: "This one".to_string(),
+        dry_run: false,
     };
     let answered = tracker_client::answer_question(link, uid, &public, (1, &first.id), &answer).await;
     assert!(matches!(answered.unwrap().state, QuestionStateDto::Answered { body, .. } if body == "This one"));
@@ -90,10 +93,14 @@ async fn asking_raises_the_reader_floor_and_a_whole_exchange_goes_through() {
     let pass = ReassignQuestionRequest {
         actor: dev.clone(),
         to: "alice".to_string(),
+        dry_run: false,
     };
     let passed = tracker_client::reassign_question(link, uid, &public, (1, &second.id), &pass).await;
     assert_eq!(passed.unwrap().to.username, "alice");
-    let withdraw = WithdrawQuestionRequest { actor: dev };
+    let withdraw = WithdrawQuestionRequest {
+        actor: dev,
+        dry_run: false,
+    };
     let withdrawn = tracker_client::withdraw_question(link, uid, &public, (1, &second.id), &withdraw).await;
     assert!(matches!(withdrawn.unwrap().state, QuestionStateDto::Withdrawn { .. }));
 
@@ -109,6 +116,53 @@ async fn asking_raises_the_reader_floor_and_a_whole_exchange_goes_through() {
         .await
         .unwrap();
     assert!(missing.is_none());
+}
+
+/// The floor never comes down, and 0.8.0 is under it: a question that isn't stored
+/// must not cost the way back to it.
+#[tokio::test]
+async fn a_refused_question_or_a_dry_run_leaves_the_reader_floor_alone() {
+    let (f, dev, bob) = fixture().await;
+    let link = f.ctx.tracker.as_ref().unwrap();
+    let before = floor(&f).await;
+    assert!(before < QUESTION_READER_FLOOR);
+    let asked = async |number: u64, by: &QuestionActor, to: &str, body: &str, dry_run: bool| {
+        let request = AskQuestionRequest {
+            actor: by.clone(),
+            to: to.to_string(),
+            body: body.to_string(),
+            dry_run,
+        };
+        tracker_client::ask_question(&f.ctx, link, &f.repo.uid, &Viewer::public(), number, &request).await
+    };
+    let bob = actor("bob", &bob);
+    let long = "x".repeat(MAX_QUESTION_BYTES + 1);
+    for (number, by, to, body, refused) in [
+        (1, &dev, "stranger", "hi", StatusCode::BAD_REQUEST),
+        (1, &dev, "nobody", "hi", StatusCode::BAD_REQUEST),
+        (1, &dev, "bob", " ", StatusCode::BAD_REQUEST),
+        (1, &dev, "bob", &long, StatusCode::BAD_REQUEST),
+        (1, &bob, "dev", "hi", StatusCode::FORBIDDEN),
+        (9, &dev, "bob", "hi", StatusCode::NOT_FOUND),
+    ] {
+        for dry_run in [false, true] {
+            assert_eq!(
+                status(asked(number, by, to, body, dry_run).await),
+                refused,
+                "#{number} to {to}"
+            );
+            assert_eq!(floor(&f).await, before, "#{number} to {to}");
+        }
+    }
+    let would = asked(1, &dev, "bob", "hi", true).await.unwrap();
+    assert_eq!((would.id.as_str(), would.body.as_str()), ("", "hi"));
+    assert_eq!(floor(&f).await, before);
+    let (public, every) = (Viewer::public(), QuestionsQuery::default());
+    let listed = tracker_client::issue_questions(link, &f.repo.uid, &public, 1, &every).await;
+    assert!(listed.unwrap().unwrap().items.is_empty());
+
+    asked(1, &dev, "bob", "hi", false).await.unwrap();
+    assert_eq!(floor(&f).await, QUESTION_READER_FLOOR);
 }
 
 /// Its account deleted and the name taken by somebody with the same role.
@@ -137,6 +191,7 @@ async fn the_second_account_of_a_name_has_no_part_in_what_the_first_was_asked() 
     let answer = AnswerQuestionRequest {
         actor: actor("bob", &second),
         body: "Me".to_string(),
+        dry_run: false,
     };
     let answered = tracker_client::answer_question(link, uid, &public, (1, &question.id), &answer).await;
     assert_eq!(status(answered), StatusCode::FORBIDDEN);

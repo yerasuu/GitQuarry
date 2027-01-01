@@ -9,7 +9,7 @@ use gitquarry_i18n::Locale;
 use gitquarry_test_support::interrupted::{Before, Interrupted};
 use gitquarry_tracker::domain::DomainError;
 use gitquarry_tracker::domain::issue::questions::{
-    Actor, Question, QuestionRef, answer, ask, list, list_in_repo, reassign, withdraw,
+    Actor, Change, Question, QuestionRef, answer, ask, list, list_in_repo, preview, preview_ask, reassign, withdraw,
 };
 use gitquarry_tracker::domain::issue::{self, FlagChange, IssueFlag};
 use gitquarry_tracker::state::{TrackerState, TrackerTarget};
@@ -613,6 +613,44 @@ async fn a_repo_listing_is_narrowed_and_leaves_out_what_the_viewer_may_not_see()
         ids(viewer("bob"), Some("author"), None).await,
         std::slice::from_ref(&last)
     );
+}
+
+#[tokio::test]
+async fn a_preview_checks_all_that_the_write_does_and_stores_nothing() {
+    let lab = Lab::new().await;
+    let (state, target) = (&lab.state, &lab.target);
+    let asking = async |by: &str, to: &str| {
+        let said = (to, "Which one?");
+        preview_ask(state, target, &viewer(by), 1, &actor(by), said, EN).await
+    };
+    assert_eq!(asking("dev", "bob").await.unwrap().to.uid, uid_of("bob"));
+    assert_refused!(asking("dev", "stranger").await, Invalid, "nobody to ask");
+    assert_refused!(asking("bob", "carol").await, Forbidden, "no part in the issue");
+    assert!(lab.listed(1).await.is_empty());
+
+    let id = lab.asked("bob").await;
+    let at = QuestionRef { issue: 1, id: &id };
+    let changing =
+        async |by: &str, change: Change<'_>| preview(state, target, &viewer(by), at, &actor(by), change, EN).await;
+    let answered = changing("bob", Change::Answer("This one")).await.unwrap();
+    assert!(matches!(answered.question.state, QuestionState::Answered { .. }));
+    let passed = changing("dev", Change::Reassign("carol")).await.unwrap();
+    assert_eq!(passed.question.to.uid, uid_of("carol"));
+    changing("dev", Change::Withdraw).await.unwrap();
+    assert_refused!(changing("dev", Change::Answer("Me")).await, Forbidden, "not asked");
+    assert_refused!(changing("bob", Change::Answer(" ")).await, Invalid, "empty");
+    assert_refused!(changing("bob", Change::Withdraw).await, Forbidden, "didn't ask");
+    assert_refused!(
+        changing("bob", Change::Reassign("carol")).await,
+        Forbidden,
+        "a reporter"
+    );
+    assert_eq!(lab.state_of(&id).await, QuestionState::Open);
+    assert_eq!(lab.listed(1).await[0].question.to.uid, uid_of("bob"));
+    assert_eq!(lab.listed(1).await.len(), 1);
+
+    lab.withdraw("dev", &id).await.unwrap();
+    assert_refused!(changing("bob", Change::Answer("Late")).await, Conflict, "it is closed");
 }
 
 /// One that can't be parsed is counted, and only where its issue shows.

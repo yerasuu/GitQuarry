@@ -60,6 +60,17 @@ pub struct Question {
     pub recipient_has_access: Option<bool>,
 }
 
+/// What can be done to an open question.
+#[derive(Debug, Clone, Copy)]
+pub enum Change<'a> {
+    /// See [`answer`].
+    Answer(&'a str),
+    /// See [`withdraw`].
+    Withdraw,
+    /// See [`reassign`].
+    Reassign(&'a str),
+}
+
 fn validate_body(what: &str, body: &str) -> Result<()> {
     if body.trim().is_empty() {
         bail!(DomainError::Invalid(format!("empty {what}")));
@@ -194,6 +205,69 @@ fn check_limits(open: usize, total: usize, locale: Locale) -> Result<()> {
     Ok(())
 }
 
+/// A question that may be stored, and how many there were when that was found out.
+struct Asked {
+    question: IssueQuestion,
+    before: Vec<QuestionKey>,
+    open: usize,
+}
+
+async fn asked(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    viewer: &Viewer,
+    number: u64,
+    actor: &Actor,
+    (to, body): (&str, &str),
+    locale: Locale,
+) -> Result<Asked> {
+    validate_body("question", body)?;
+    let issue = find_issue(state, target, viewer, number, locale).await?;
+    let username = &actor.person.username;
+    if !actor.is_moderator && issue.author != *username && !issue.assignees.contains(username) {
+        bail!(DomainError::Forbidden(i18n::question_ask_forbidden(locale)));
+    }
+    if issue.locked && !actor.is_moderator {
+        bail!(DomainError::Forbidden(i18n::issue_locked(locale)));
+    }
+    let before = keys_of_issue(state, target, number).await?;
+    let read = issue_questions::read(state.backend.as_ref(), &state.cipher, &target.uid, &before).await?;
+    // Whether a damaged one is open can't be told.
+    let open = read.unreadable
+        + read
+            .questions
+            .iter()
+            .filter(|(_key, question)| question.state == QuestionState::Open)
+            .count();
+    check_limits(open + 1, before.len() + 1, locale)?;
+    let question = IssueQuestion {
+        asked_by: actor.person.clone(),
+        to: recipient(state, target, &issue, to, locale).await?,
+        body: body.to_string(),
+        created_at: now_stamp(),
+        state: QuestionState::Open,
+    };
+    Ok(Asked { question, before, open })
+}
+
+/// What [`ask`] would store, which it isn't.
+///
+/// # Errors
+///
+/// As [`ask`].
+pub async fn preview_ask(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    viewer: &Viewer,
+    number: u64,
+    actor: &Actor,
+    (to, body): (&str, &str),
+    locale: Locale,
+) -> Result<IssueQuestion> {
+    let asked = asked(state, target, viewer, number, actor, (to, body), locale).await?;
+    Ok(asked.question)
+}
+
 /// Puts a question to `to`, a username, on issue `number`.
 ///
 /// The limits hold with others asking at the same time too: whoever finds them
@@ -217,34 +291,9 @@ pub async fn ask(
     (to, body): (&str, &str),
     locale: Locale,
 ) -> Result<Question> {
-    validate_body("question", body)?;
-    let issue = find_issue(state, target, viewer, number, locale).await?;
-    let username = &actor.person.username;
-    if !actor.is_moderator && issue.author != *username && !issue.assignees.contains(username) {
-        bail!(DomainError::Forbidden(i18n::question_ask_forbidden(locale)));
-    }
-    if issue.locked && !actor.is_moderator {
-        bail!(DomainError::Forbidden(i18n::issue_locked(locale)));
-    }
-    let (backend, cipher) = (state.backend.as_ref(), &state.cipher);
-    let before = keys_of_issue(state, target, number).await?;
-    let read = issue_questions::read(backend, cipher, &target.uid, &before).await?;
-    // Whether a damaged one is open can't be told.
-    let open = read.unreadable
-        + read
-            .questions
-            .iter()
-            .filter(|(_key, question)| question.state == QuestionState::Open)
-            .count();
-    check_limits(open + 1, before.len() + 1, locale)?;
-    let question = IssueQuestion {
-        asked_by: actor.person.clone(),
-        to: recipient(state, target, &issue, to, locale).await?,
-        body: body.to_string(),
-        created_at: now_stamp(),
-        state: QuestionState::Open,
-    };
-    let key = issue_questions::add(backend, cipher, &target.uid, number, &question).await?;
+    let Asked { question, before, open } = asked(state, target, viewer, number, actor, (to, body), locale).await?;
+    let backend = state.backend.as_ref();
+    let key = issue_questions::add(backend, &state.cipher, &target.uid, number, &question).await?;
     // The question is stored: an error from here on would have it asked twice.
     let raced = match keys_of_issue(state, target, number).await {
         Ok(now) => {
@@ -268,6 +317,74 @@ pub async fn ask(
     })
 }
 
+/// The question at `at` as `change` leaves it, still to be stored.
+async fn changed(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    viewer: &Viewer,
+    at: QuestionRef<'_>,
+    actor: &Actor,
+    change: Change<'_>,
+    locale: Locale,
+) -> Result<Found> {
+    if let Change::Answer(body) = change {
+        validate_body("answer", body)?;
+    }
+    let mut found = Found::read(state, target, viewer, at, locale).await?;
+    match change {
+        Change::Answer(body) => {
+            if !actor.is(&found.question.to) {
+                bail!(DomainError::Forbidden(i18n::question_answer_forbidden(locale)));
+            }
+            found.require_open(locale)?;
+            if found.issue.locked && !actor.is_moderator {
+                bail!(DomainError::Forbidden(i18n::issue_locked(locale)));
+            }
+            found.question.state = QuestionState::Answered {
+                body: body.to_string(),
+                at: now_stamp(),
+            };
+        }
+        Change::Withdraw => {
+            if !actor.is_moderator && !actor.is(&found.question.asked_by) {
+                bail!(DomainError::Forbidden(i18n::question_withdraw_forbidden(locale)));
+            }
+            found.require_open(locale)?;
+            found.question.state = QuestionState::Withdrawn {
+                by: actor.person.clone(),
+                at: now_stamp(),
+            };
+        }
+        Change::Reassign(to) => {
+            if !actor.is_moderator {
+                bail!(DomainError::Forbidden(i18n::question_reassign_forbidden(locale)));
+            }
+            found.require_open(locale)?;
+            found.question.to = recipient(state, target, &found.issue, to, locale).await?;
+        }
+    }
+    Ok(found)
+}
+
+/// The question at `at` as `change` would leave it, which isn't stored.
+///
+/// # Errors
+///
+/// As the function that makes the change, save that another write may still
+/// win over it.
+pub async fn preview(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    viewer: &Viewer,
+    at: QuestionRef<'_>,
+    actor: &Actor,
+    change: Change<'_>,
+    locale: Locale,
+) -> Result<Question> {
+    let found = changed(state, target, viewer, at, actor, change, locale).await?;
+    Ok(found.into())
+}
+
 /// Answers a question. Of two answers at once, one is stored and the other
 /// refused.
 ///
@@ -287,19 +404,7 @@ pub async fn answer(
     body: &str,
     locale: Locale,
 ) -> Result<Question> {
-    validate_body("answer", body)?;
-    let mut found = Found::read(state, target, viewer, at, locale).await?;
-    if !actor.is(&found.question.to) {
-        bail!(DomainError::Forbidden(i18n::question_answer_forbidden(locale)));
-    }
-    found.require_open(locale)?;
-    if found.issue.locked && !actor.is_moderator {
-        bail!(DomainError::Forbidden(i18n::issue_locked(locale)));
-    }
-    found.question.state = QuestionState::Answered {
-        body: body.to_string(),
-        at: now_stamp(),
-    };
+    let found = changed(state, target, viewer, at, actor, Change::Answer(body), locale).await?;
     found.save(state, target, locale).await
 }
 
@@ -317,15 +422,7 @@ pub async fn withdraw(
     actor: &Actor,
     locale: Locale,
 ) -> Result<Question> {
-    let mut found = Found::read(state, target, viewer, at, locale).await?;
-    if !actor.is_moderator && !actor.is(&found.question.asked_by) {
-        bail!(DomainError::Forbidden(i18n::question_withdraw_forbidden(locale)));
-    }
-    found.require_open(locale)?;
-    found.question.state = QuestionState::Withdrawn {
-        by: actor.person.clone(),
-        at: now_stamp(),
-    };
+    let found = changed(state, target, viewer, at, actor, Change::Withdraw, locale).await?;
     found.save(state, target, locale).await
 }
 
@@ -345,16 +442,7 @@ pub async fn reassign(
     to: &str,
     locale: Locale,
 ) -> Result<Question> {
-    let mut found = Found::read(state, target, viewer, at, locale).await?;
-    if !actor.is_moderator {
-        bail!(DomainError::Forbidden(i18n::question_reassign_forbidden(locale)));
-    }
-    found.require_open(locale)?;
-    let to = recipient(state, target, &found.issue, to, locale).await?;
-    if found.question.to == to {
-        return Ok(found.into());
-    }
-    found.question.to = to;
+    let found = changed(state, target, viewer, at, actor, Change::Reassign(to), locale).await?;
     found.save(state, target, locale).await
 }
 

@@ -107,6 +107,7 @@ async fn fixture_with_tracker_data() -> TrackerFixture {
         },
         to: "alice".to_string(),
         body: "is the key still in use?".to_string(),
+        dry_run: false,
     };
     let link = f.ctx.tracker.as_ref().unwrap();
     ask_question(&f.ctx, link, &f.target.uid, &Viewer::public(), filed.number, &question)

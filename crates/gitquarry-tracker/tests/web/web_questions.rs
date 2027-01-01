@@ -116,6 +116,8 @@ async fn a_question_goes_from_asked_to_answered_over_the_routes() {
         async |route: &str, body: Value| call(&r.state, &r.with, &format!("{at}/{route}"), None, Some(&body)).await;
 
     let dev = actor("dev", &Uid::new(), true);
+    let dry = post("reassign", json!({ "actor": dev, "to": "carol", "dry_run": true })).await;
+    assert_eq!(dry.json()["to"]["uid"], json!(carol), "{}", dry.body);
     let passed = post("reassign", json!({ "actor": dev, "to": "carol" })).await;
     assert_eq!(passed.json()["to"]["uid"], json!(carol), "{}", passed.body);
     let refused = post("answer", json!({ "actor": actor("bob", &bob, false), "body": "me" })).await;

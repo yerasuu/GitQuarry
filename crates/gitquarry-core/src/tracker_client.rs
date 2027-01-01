@@ -675,8 +675,9 @@ fn questions_url(
     Ok(url)
 }
 
-/// Raises the bucket's reader floor first, which the tracker requires to store
-/// a question: 0.8.0 can't open the bucket from then on.
+/// The tracker only stores a question above a reader floor that 0.8.0 is under, so
+/// the first one asked raises it, for good. That waits until the tracker has said
+/// that it would take the question: a refused one must leave the way back open.
 pub async fn ask_question(
     ctx: &AppContext,
     tracker: &TrackerLink,
@@ -686,7 +687,18 @@ pub async fn ask_question(
     req: &AskQuestionRequest,
 ) -> Result<QuestionDto> {
     let url = endpoint(tracker, uid, viewer, &["issues", &number.to_string(), "questions"])?;
-    migrations::raise_reader_floor(ctx.backend().as_ref(), &ctx.cipher, migrations::QUESTION_READER_FLOOR).await?;
+    if !req.dry_run {
+        let (backend, floor) = (ctx.backend(), migrations::QUESTION_READER_FLOOR);
+        let stored = migrations::stored_version(backend.as_ref(), &ctx.cipher).await?;
+        if stored.min_reader < floor {
+            let check = AskQuestionRequest {
+                dry_run: true,
+                ..req.clone()
+            };
+            let _acceptable: QuestionDto = post(tracker, url.clone(), &check).await?;
+            migrations::raise_reader_floor(backend.as_ref(), &ctx.cipher, floor).await?;
+        }
+    }
     post(tracker, url, req).await
 }
 
