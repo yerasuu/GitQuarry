@@ -271,8 +271,12 @@ async fn caller(ctx: &AppContext, username: &str, uid: &Uid) -> Result<Option<Us
     let (user, _etag) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, username)
         .await
         .context("reading the token's owner")?;
-    // An account from before uids has an empty one, which identifies nobody.
-    Ok(user.filter(|user| !uid.is_empty() && &user.uid == uid))
+    Ok(user.filter(|user| is_account(user, uid)))
+}
+
+/// An account from before uids has an empty one, which identifies nobody.
+fn is_account(user: &User, uid: &Uid) -> bool {
+    !uid.is_empty() && &user.uid == uid
 }
 
 /// The ready-to-return refusal of a write for a token whose account
@@ -791,6 +795,8 @@ struct ForkFromRemoteRequest {
     description: Option<String>,
     peer_label: String,
     acting_username: String,
+    /// The account that asked for the fork: the name may be another's before it ends.
+    acting_uid: Uid,
 }
 
 #[derive(Serialize)]
@@ -851,11 +857,11 @@ struct ForkDestination {
     owner_uid: Uid,
 }
 
-/// The user `acting_username`, if they control `dest`: their own user
-/// namespace, any user's for an admin, or a group they hold at
+/// The account `uid` while `username` names it, if it controls `dest`: its own user
+/// namespace, any user's for an admin, or a group it holds at
 /// least [`Permission::Owner`] on (anywhere in its ancestor chain, same bar
 /// [`access::can_manage_group`] applies everywhere else). Checked here,
-/// never trusted from the federation side: `acting_username` reaches this
+/// never trusted from the federation side: the account reaches this
 /// handler having already authenticated to federation's own public API, but
 /// federation itself has no way to know what namespaces that user actually
 /// controls in this bucket.
@@ -865,14 +871,12 @@ struct ForkDestination {
 /// somebody else's name would pass for theirs.
 async fn acting_user_controls_namespace(
     ctx: &AppContext,
-    acting_username: &str,
+    (username, uid): (&str, &Uid),
     dest: &ForkDestination,
 ) -> Result<Option<User>> {
     let backend = ctx.latest_backend();
-    let Some(acting_user) = access::get_user(backend.as_ref(), &ctx.cipher, acting_username)
-        .await?
-        .0
-    else {
+    let (named, _etag) = access::get_user(backend.as_ref(), &ctx.cipher, username).await?;
+    let Some(acting_user) = named.filter(|user| is_account(user, uid)) else {
         return Ok(None);
     };
     let controls = match dest.owner_kind.as_str() {
@@ -930,7 +934,7 @@ async fn fork_from_remote(ctx: &Arc<AppContext>, req: ForkFromRemoteRequest) -> 
         owner_kind: req.dest_owner_kind,
         owner_uid: req.dest_owner_uid,
     };
-    let controls = acting_user_controls_namespace(ctx, &req.acting_username, &dest).await;
+    let controls = acting_user_controls_namespace(ctx, (&req.acting_username, &req.acting_uid), &dest).await;
     let acting_user = match controls {
         Ok(Some(user)) => user,
         Ok(None) => {
@@ -943,13 +947,13 @@ async fn fork_from_remote(ctx: &Arc<AppContext>, req: ForkFromRemoteRequest) -> 
         "group" => OwnerRef::Group(dest.owner_uid.clone()),
         _ => return json_error(StatusCode::BAD_REQUEST, "invalid dest_owner_kind"),
     };
-    let asked = Arc::new((req.acting_username.clone(), dest));
+    let asked = Arc::new((req.acting_username.clone(), req.acting_uid, dest));
     let guard_ctx = Arc::clone(ctx);
     let guard = WriteGuard::new(move || {
         let (ctx, asked) = (Arc::clone(&guard_ctx), Arc::clone(&asked));
         async move {
-            let (username, dest) = asked.as_ref();
-            match acting_user_controls_namespace(&ctx, username, dest).await? {
+            let (username, uid, dest) = asked.as_ref();
+            match acting_user_controls_namespace(&ctx, (username, uid), dest).await? {
                 Some(_) => Ok(()),
                 None => Err(AccessLost::Permission.into()),
             }

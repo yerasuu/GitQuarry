@@ -497,7 +497,7 @@ These must be run in the strict pass unless noted. In the lab pass the guard is 
 | FED-N-002 | AE | Unlinked, browse-only, banned peers | Also: a repo the peer does not list as public | Refused with reasons; only a repo the peer lists as public can be forked | `domain_fork.rs::request_fork_rejects_a_peer_that_isnt_linked`, `..._a_browse_only_peer`, `..._a_banned_peer_even_at_full_access_level`, `a_repo_the_peer_does_not_list_is_never_forked` |
 | FED-N-003 | AE | Namespace control re-verified in core | Acting user does not control the destination | `ok:false` | `internal_api.rs::fork_from_remote_rejects_a_namespace_the_acting_user_doesnt_control` |
 | FED-N-004 | SEC | Privilege confusion: fork into another user's or group's namespace | `namespace=bob` as `alice`; group `team` without owner; `dest_owner_uid` of another user | Refused (`acting_user_controls_namespace`: own uid, admin, or group owner) | same test; group variant AM |
-| FED-N-005 | SEC | Direct call to `/_internal-out/fork` with forged `acting_username` | Holder of the token claims admin | Accepted (trust boundary, see B-007); core still rechecks namespace for the claimed user | none |
+| FED-N-005 | SEC | Direct call to `/_internal-out/fork` with forged `acting_username` | Holder of the token claims admin | Accepted (trust boundary, see B-007); core still rechecks namespace for the claimed user, and refuses a name without the uid of its account | `gitquarry-core/tests/peer_fork.rs::a_fork_is_refused_without_the_account_its_name_stands_for` |
 | FED-N-006 | SEC | Fork of a name that exists | Destination exists | `ok:false` "already exists"; no overwrite | none |
 | FED-N-007 | SEC | Race: two forks to the same destination | Concurrent | The first wins; one asked for while it runs is refused before fetching anything, no half-written repo | `gitquarry-core/tests/peer_fork.rs::a_retry_does_not_repeat_a_fork_still_being_fetched` |
 | FED-N-008 | RES | Peer dies mid-fork | Kill B during the fetch | Error; no repo record left half-created. The mirror is fetched before the destination is created, but a failure while packing or uploading still leaves an empty destination (`seed_from_remote` calls `create_repo` first and has no cleanup). RISK (open) | none |
@@ -509,6 +509,7 @@ These must be run in the strict pass unless noted. In the lab pass the guard is 
 | FED-N-014 | SEC | LFS, hooks, submodules | Peer repo with LFS pointers, `.gitmodules`, hooks dir | Only objects and refs are copied; no hooks executed; LFS pointers stay pointers | none |
 | FED-N-015 | SEC | CSRF on the fork form | POST `/_fork/...` without token | Refused | none (UI test UNVERIFIED) |
 | FED-N-016 | AM | Source repo not public on the peer | `source_repo_name` of a private repo | Refused before any fetch: the peer's public list does not hold it, and the message does not say whether it exists | none |
+| FED-N-017 | SEC | The username passes to another account during a fork into a group | Delete the account mid-fetch, create another of that name that manages the group | Refused, nothing stays | `gitquarry-core/tests/peer_fork.rs::a_fork_into_a_group_does_not_go_on_as_another_account_of_the_same_name` |
 
 ### O. Federated index, search, caches
 

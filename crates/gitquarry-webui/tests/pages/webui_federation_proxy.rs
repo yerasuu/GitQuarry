@@ -1724,3 +1724,40 @@ async fn a_code_counts_again_only_when_federation_took_no_request() {
 fn with_spent((ctx, app): (Arc<AppContext>, axum::Router), spent: bool) -> (Arc<AppContext>, axum::Router, bool) {
     (ctx, app, spent)
 }
+
+/// Federation hands it back to core, which forks for that account alone (#1605).
+#[tokio::test]
+async fn a_fork_from_a_peer_names_the_account_that_asked_for_it() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (asked, mut forks) = unbounded_channel();
+    let federation = axum::Router::new().route(
+        "/_internal-out/fork",
+        axum::routing::post(move |axum::Json(body): axum::Json<serde_json::Value>| async move {
+            asked.send(body).unwrap();
+            axum::Json(serde_json::json!({ "ok": true, "repo_uid": "new-uid" }))
+        }),
+    );
+    tokio::spawn(async move { axum::serve(listener, federation).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(federated(dir.path(), url));
+    let app = gitquarry_webui::webui::router(Arc::clone(&ctx));
+    user(&ctx, "alice", false).await;
+    let (alice, _etag) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, "alice")
+        .await
+        .unwrap();
+    let session = Session::login(&app, "alice").await;
+
+    let fields = [
+        ("peer", "acme"),
+        ("source", "acme/demo"),
+        ("namespace", "alice"),
+        ("name", "demo"),
+    ];
+    let page = session.post(&app, "/_fork/acme/demo", &fields).await;
+
+    assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
+    let fork = forks.recv().await.unwrap();
+    assert_eq!(fork["acting_username"], "alice");
+    assert_eq!(fork["acting_uid"], alice.unwrap().uid.as_str());
+}

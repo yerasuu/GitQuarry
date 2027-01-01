@@ -39,6 +39,7 @@ pub struct RequestFork<'a> {
     pub dest_owner_uid: &'a Uid,
     pub description: Option<String>,
     pub acting_username: &'a str,
+    pub acting_uid: &'a Uid,
 }
 
 /// `Err` if `req.peer_name` isn't a peer this instance actually has
@@ -102,6 +103,7 @@ pub async fn request_fork(
         description: req.description,
         peer_label: &peer.name,
         acting_username: req.acting_username,
+        acting_uid: req.acting_uid,
     })
     .await
     .map_err(|e| {

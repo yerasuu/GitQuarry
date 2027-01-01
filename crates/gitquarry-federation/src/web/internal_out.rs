@@ -146,6 +146,7 @@ struct ForkRequest {
     #[serde(default)]
     description: Option<String>,
     acting_username: String,
+    acting_uid: Uid,
 }
 
 /// `POST /_internal-out/fork` — core's own trigger for federation layer
@@ -178,6 +179,7 @@ pub(crate) async fn handler_fork_post(State(state): State_, body: Bytes) -> Resp
             dest_owner_uid: &req.dest_owner_uid,
             description: req.description,
             acting_username: &req.acting_username,
+            acting_uid: &req.acting_uid,
         },
     )
     .await

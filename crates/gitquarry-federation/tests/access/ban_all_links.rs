@@ -170,6 +170,7 @@ async fn a_ban_of_one_link_cuts_the_other_off_everywhere() {
         dest_owner_uid: &uid,
         description: None,
         acting_username: "alice",
+        acting_uid: &uid,
     };
     let refused = request_fork(backend, cipher, &core, AllowInsecure, request)
         .await

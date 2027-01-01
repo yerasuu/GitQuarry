@@ -186,7 +186,7 @@ async fn a_fork_that_fails_never_names_core_or_the_peer_url() {
     let fork = |source: &str| {
         serde_json::json!({
             "peer_name": "acme", "source_repo_name": source, "dest_full_name": "alice/demo",
-            "dest_owner_kind": "user", "dest_owner_uid": "alice-uid", "acting_username": "alice",
+            "dest_owner_kind": "user", "dest_owner_uid": "alice-uid", "acting_username": "alice", "acting_uid": "alice-uid",
         })
         .to_string()
     };
@@ -200,6 +200,41 @@ async fn a_fork_that_fails_never_names_core_or_the_peer_url() {
         "{}",
         unlisted.body
     );
+}
+
+/// Core forks for that account alone, whoever has the name by then (#1605).
+#[tokio::test]
+async fn a_fork_reaches_core_with_the_account_that_asked_for_it_or_not_at_all() {
+    let peer = serve(axum::Router::new().route(
+        "/_api/repos",
+        axum::routing::get(|| async { axum::Json(serde_json::json!([{ "name": "acme/demo", "description": null }])) }),
+    ))
+    .await;
+    let (asked, mut forks) = tokio::sync::mpsc::unbounded_channel();
+    let core = serve(axum::Router::new().route(
+        "/_internal/repos/fork-from-remote",
+        axum::routing::post(move |axum::Json(body): axum::Json<serde_json::Value>| async move {
+            asked.send(body).unwrap();
+            axum::Json(serde_json::json!({ "ok": true, "repo_uid": "new-uid" }))
+        }),
+    ))
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), &format!("{core}/_internal"));
+    link_acme(&state, &peer).await;
+    let mut fork = serde_json::json!({
+        "peer_name": "acme", "source_repo_name": "acme/demo", "dest_full_name": "team/demo",
+        "dest_owner_kind": "group", "dest_owner_uid": "team-uid", "acting_username": "alice",
+    });
+
+    let unsaid = post(&state, "/_internal-out/fork", "application/json", fork.to_string()).await;
+    assert_eq!(unsaid.status, StatusCode::BAD_REQUEST, "{}", unsaid.body);
+    assert!(forks.try_recv().is_err(), "core was asked for it");
+
+    fork["acting_uid"] = "alice-uid".into();
+    let made = post(&state, "/_internal-out/fork", "application/json", fork.to_string()).await;
+    assert!(made.body.contains(r#""ok":true"#), "{}", made.body);
+    assert_eq!(forks.try_recv().unwrap()["acting_uid"], "alice-uid");
 }
 
 fn announced(state: Arc<FederationState>) -> FederationState {

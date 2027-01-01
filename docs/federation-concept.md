@@ -562,7 +562,9 @@ are now refused.
 ### Fork
 
 A user forks a peer's repo into a local namespace (the fork form takes the peer
-and the source repo). Core re-checks the destination namespace and ownership;
+and the source repo). Core re-checks the destination namespace and ownership,
+before the copy and again once it is made, for the account that asked and never for
+another one that has taken its username since;
 federation re-checks the link (not banned, level at least `browse_and_fork`) and
 that the peer lists the repo as public at that moment;
 core then fetches the peer's git URL and seeds the new repo (`forked_from`

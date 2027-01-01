@@ -320,7 +320,7 @@ async fn public_repos_are_read_a_bounded_number_at_a_time_and_listed_in_order() 
 async fn fork_from_remote_rejects_a_namespace_the_acting_user_doesnt_control() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
-    gitquarry_test_support::account(&ctx, "mallory", None).await;
+    let mallory = gitquarry_test_support::account(&ctx, "mallory", None).await;
 
     let body = serde_json::to_vec(&serde_json::json!({
         "source_git_base_url": "http://127.0.0.1:1",
@@ -331,6 +331,7 @@ async fn fork_from_remote_rejects_a_namespace_the_acting_user_doesnt_control() {
         "description": null,
         "peer_label": "instance-b",
         "acting_username": "mallory",
+        "acting_uid": mallory.uid,
     }))
     .unwrap();
     let resp = handler_fork_from_remote(State(ctx), Bytes::from(body)).await;
@@ -353,7 +354,7 @@ async fn an_admin_another_process_has_just_demoted_forks_into_nobody_s_namespace
         ..gitquarry_test_support::ctx(&dir.path().join("server"))
     });
     let alice = gitquarry_test_support::account(&elsewhere, "alice", None).await;
-    gitquarry_test_support::account(&elsewhere, "mallory", None).await;
+    let mallory = gitquarry_test_support::account(&elsewhere, "mallory", None).await;
     let set_admin = |is_admin| {
         let elsewhere = &elsewhere;
         async move {
@@ -385,6 +386,7 @@ async fn an_admin_another_process_has_just_demoted_forks_into_nobody_s_namespace
         "description": null,
         "peer_label": "instance-b",
         "acting_username": "mallory",
+        "acting_uid": mallory.uid,
     });
     let (_, json) = body_status(handler_fork_from_remote(State(ctx), Bytes::from(body.to_string())).await).await;
 
@@ -621,6 +623,7 @@ async fn a_fork_whose_fetch_fails_says_so_without_git_s_output() {
         "description": null,
         "peer_label": "instance-b",
         "acting_username": "alice",
+        "acting_uid": alice.uid,
     }))
     .unwrap();
     let (_, json) = body_status(handler_fork_from_remote(State(ctx), Bytes::from(body)).await).await;

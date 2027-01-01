@@ -219,6 +219,7 @@ pub(crate) async fn handler_fork_post(
                         dest_owner_uid,
                         description,
                         acting_username: &me.username,
+                        acting_uid: &me.uid,
                     },
                 )
                 .await;

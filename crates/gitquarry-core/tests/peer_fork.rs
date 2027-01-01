@@ -8,6 +8,8 @@ use axum::http::{Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::auth::access;
+use gitquarry_core::auth::domain::group;
 use gitquarry_core::auth::domain::user::set_storage_quota;
 use gitquarry_core::copy_slots::TooManyCopies;
 use gitquarry_core::domain::remote_fork::{SeedFromRemote, seed_from_remote};
@@ -138,11 +140,12 @@ impl Peer {
 
 /// Alice's request for `alice/demo`, as federation sends it to core.
 fn fork_request(peer_url: &str, alice: &Uid) -> Bytes {
-    fork_request_to(peer_url, "alice", "alice/demo", ("user", alice))
+    fork_request_to(peer_url, ("alice", alice), "alice/demo", ("user", alice))
 }
 
-/// `who`'s request for `dest`, to be owned by the account or group `owner`.
-fn fork_request_to(peer_url: &str, who: &str, dest: &str, owner: (&str, &Uid)) -> Bytes {
+/// The request of `who`, a name and its account, for `dest`, to be owned by the
+/// account or group `owner`.
+fn fork_request_to(peer_url: &str, who: (&str, &Uid), dest: &str, owner: (&str, &Uid)) -> Bytes {
     let body = serde_json::json!({
         "source_git_base_url": peer_url,
         "source_repo_name": REPO,
@@ -151,7 +154,8 @@ fn fork_request_to(peer_url: &str, who: &str, dest: &str, owner: (&str, &Uid)) -
         "dest_owner_uid": owner.1,
         "description": null,
         "peer_label": PEER,
-        "acting_username": who,
+        "acting_username": who.0,
+        "acting_uid": who.1,
     });
     Bytes::from(serde_json::to_vec(&body).unwrap())
 }
@@ -165,6 +169,38 @@ async fn ask_core_with(ctx: &Arc<AppContext>, request: Bytes) -> serde_json::Val
     let response = handler_fork_from_remote(State(Arc::clone(ctx)), request).await;
     let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
     serde_json::from_slice(&body).unwrap()
+}
+
+/// Through a context with no federation process to revoke her tokens by.
+async fn delete_alice(ctx: &AppContext, root: &Path) {
+    let elsewhere = AppContext {
+        backend: ctx.backend(),
+        cipher: Arc::clone(&ctx.cipher),
+        ..gitquarry_test_support::ctx(root)
+    };
+    gitquarry_core::auth::domain::user::delete(&elsewhere, "alice")
+        .await
+        .unwrap();
+}
+
+async fn uid_of(ctx: &AppContext, username: &str) -> Uid {
+    let (user, _etag) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, username)
+        .await
+        .unwrap();
+    user.unwrap().uid
+}
+
+/// Makes whoever is called alice now an owner of `acme`, and answers its uid.
+async fn let_alice_run_acme(ctx: &AppContext) -> Uid {
+    let backend = ctx.backend();
+    let (acme, etag) = access::get_group(backend.as_ref(), &ctx.cipher, "acme").await.unwrap();
+    let mut acme = acme.unwrap();
+    let alice = group::set_member(ctx, &mut acme, "alice", "owner", Locale::En)
+        .await
+        .unwrap();
+    let saved = group::put_member_change(ctx, &acme, etag.as_deref(), &alice).await;
+    assert_eq!(saved.unwrap(), Cas::Ok);
+    acme.uid
 }
 
 async fn main_of(bare: &Path) -> String {
@@ -318,15 +354,7 @@ async fn a_fork_whose_account_is_deleted_during_the_fetch_does_not_appear() {
     peer.verdict.send_replace(Verdict::Hold);
     let call = tokio::spawn(handler_fork_from_remote(State(Arc::clone(&ctx)), body));
     peer.asked.notified().await;
-    // One with no federation process to revoke her tokens through.
-    let elsewhere = AppContext {
-        backend: ctx.backend(),
-        cipher: Arc::clone(&ctx.cipher),
-        ..gitquarry_test_support::ctx(&dir.path().join("elsewhere"))
-    };
-    gitquarry_core::auth::domain::user::delete(&elsewhere, "alice")
-        .await
-        .unwrap();
+    delete_alice(&ctx, &dir.path().join("elsewhere")).await;
     peer.verdict.send_replace(Verdict::Serve);
 
     let answer = call.await.unwrap();
@@ -592,16 +620,17 @@ async fn a_fork_lands_only_in_the_namespace_of_its_owner() {
     let alice = account(&ctx, "alice", None).await.uid;
     let bob = account(&ctx, "bob", None).await.uid;
     gitquarry_test_support::user(&ctx, "root", true).await;
+    let root = uid_of(&ctx, "root").await;
     for (name, creator) in [("acme", &alice), ("umbrella", &bob)] {
-        let made = gitquarry_core::auth::domain::group::create(&ctx, name, None, creator.clone(), None, Locale::En);
+        let made = group::create(&ctx, name, None, creator.clone(), None, Locale::En);
         assert_eq!(made.await.unwrap(), Some(Cas::Ok));
     }
-    let backend = ctx.backend();
-    let (acme, _etag) = gitquarry_core::auth::access::get_group(backend.as_ref(), &ctx.cipher, "acme")
+    let (acme, _etag) = access::get_group(ctx.backend().as_ref(), &ctx.cipher, "acme")
         .await
         .unwrap();
     let acme = acme.unwrap().uid;
 
+    let account_of = |who| (who, if who == "root" { &root } else { &alice });
     let (of_alice, of_bob, of_acme) = (("user", &alice), ("user", &bob), ("group", &acme));
     for (who, dest, owner) in [
         ("alice", "bob/demo", of_alice),
@@ -617,7 +646,7 @@ async fn a_fork_lands_only_in_the_namespace_of_its_owner() {
         ("alice", "/alice/demo", of_alice),
         ("root", "bob/demo", of_alice),
     ] {
-        let refused = ask_core_with(&ctx, fork_request_to(&peer.url, who, dest, owner)).await;
+        let refused = ask_core_with(&ctx, fork_request_to(&peer.url, account_of(who), dest, owner)).await;
         assert_eq!(refused["ok"], false, "{who} to {dest} of {owner:?}: {refused}");
         assert_eq!(ctx.backend.list_prefix("repos/").await.unwrap(), Vec::new(), "{dest}");
     }
@@ -627,7 +656,74 @@ async fn a_fork_lands_only_in_the_namespace_of_its_owner() {
         ("alice", "acme/demo", of_acme),
         ("root", "bob/demo", of_bob),
     ] {
-        let made = ask_core_with(&ctx, fork_request_to(&peer.url, who, dest, owner)).await;
+        let made = ask_core_with(&ctx, fork_request_to(&peer.url, account_of(who), dest, owner)).await;
         assert_eq!(made["ok"], true, "{who} to {dest} of {owner:?}: {made}");
     }
+}
+
+/// The fork goes on for minutes, and the name of whoever asked for it may be
+/// somebody else's by its end: what they may do isn't what the first one may (#1605).
+#[tokio::test]
+async fn a_fork_into_a_group_does_not_go_on_as_another_account_of_the_same_name() {
+    for is_admin in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let peer = Peer::start(&dir.path().join("b")).await;
+        peer.commit("hello\n").await;
+        let ctx = Arc::new(lab_peers(&dir.path().join("a")));
+        let bob = account(&ctx, "bob", None).await.uid;
+        let made = group::create(&ctx, "acme", None, bob, None, Locale::En).await;
+        assert_eq!(made.unwrap(), Some(Cas::Ok));
+        let first = account(&ctx, "alice", None).await.uid;
+        let acme = let_alice_run_acme(&ctx).await;
+        let body = fork_request_to(&peer.url, ("alice", &first), "acme/demo", ("group", &acme));
+
+        peer.verdict.send_replace(Verdict::Hold);
+        let call = tokio::spawn({
+            let ctx = Arc::clone(&ctx);
+            async move { ask_core_with(&ctx, body).await }
+        });
+        peer.asked.notified().await;
+        delete_alice(&ctx, &dir.path().join("elsewhere")).await;
+        gitquarry_test_support::user(&ctx, "alice", is_admin).await;
+        if !is_admin {
+            let_alice_run_acme(&ctx).await;
+        }
+        peer.verdict.send_replace(Verdict::Serve);
+
+        let answer = call.await.unwrap();
+        assert_eq!(answer["ok"], false, "admin: {is_admin}, {answer}");
+        let reason = answer["reason"].as_str().unwrap();
+        assert!(reason.contains("nothing was written"), "{answer}");
+        assert!(ctx.resolve_repo("acme/demo").await.unwrap().is_none());
+
+        let second = uid_of(&ctx, "alice").await;
+        let own = fork_request_to(&peer.url, ("alice", &second), "acme/demo", ("group", &acme));
+        let made = ask_core_with(&ctx, own).await;
+        assert_eq!(made["ok"], true, "admin: {is_admin}, {made}");
+    }
+}
+
+/// The name may have changed hands before core is asked too, on the way through
+/// federation, which may also be one that doesn't say whose the name is (#1605).
+#[tokio::test]
+async fn a_fork_is_refused_without_the_account_its_name_stands_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let peer = Peer::start(&dir.path().join("b")).await;
+    peer.commit("hello\n").await;
+    let ctx = Arc::new(lab_peers(&dir.path().join("a")));
+    let first = account(&ctx, "alice", None).await.uid;
+    delete_alice(&ctx, &dir.path().join("elsewhere")).await;
+    let alice = account(&ctx, "alice", None).await.uid;
+
+    for uid in [&first, &Uid::default()] {
+        let request = fork_request_to(&peer.url, ("alice", uid), "alice/demo", ("user", &alice));
+        let refused = ask_core_with(&ctx, request).await;
+        assert_eq!(refused["ok"], false, "{uid:?}: {refused}");
+        assert!(refused["reason"].as_str().unwrap().contains("doesn't control"));
+    }
+    let mut unsaid: serde_json::Value = serde_json::from_slice(&fork_request(&peer.url, &alice)).unwrap();
+    unsaid.as_object_mut().unwrap().remove("acting_uid");
+    let refused = handler_fork_from_remote(State(Arc::clone(&ctx)), Bytes::from(unsaid.to_string())).await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(ctx.backend.list_prefix("repos/").await.unwrap(), Vec::new());
 }

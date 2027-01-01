@@ -102,6 +102,7 @@ async fn a_fork_may_take_longer_than_any_other_call() {
             description: None,
             peer_label: "acme",
             acting_username: "alice",
+            acting_uid: &"alice-uid".to_string().into(),
         })
         .await;
     assert!(outcome.unwrap().ok);

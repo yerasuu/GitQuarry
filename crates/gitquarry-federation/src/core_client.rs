@@ -469,6 +469,8 @@ pub struct ForkFromRemote<'a> {
     pub description: Option<String>,
     pub peer_label: &'a str,
     pub acting_username: &'a str,
+    /// Core acts only for this account, and not for another that takes the name.
+    pub acting_uid: &'a Uid,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

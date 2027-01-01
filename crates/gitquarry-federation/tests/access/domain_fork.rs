@@ -30,6 +30,7 @@ async fn request_fork_rejects_a_peer_that_isnt_linked() {
             dest_owner_uid: &dest_uid,
             description: None,
             acting_username: "alice",
+            acting_uid: &dest_uid,
         },
     )
     .await
@@ -72,6 +73,7 @@ async fn request_fork_rejects_a_browse_only_peer() {
             dest_owner_uid: &dest_uid,
             description: None,
             acting_username: "alice",
+            acting_uid: &dest_uid,
         },
     )
     .await
@@ -114,6 +116,7 @@ async fn request_fork_rejects_a_banned_peer_even_at_full_access_level() {
             dest_owner_uid: &dest_uid,
             description: None,
             acting_username: "alice",
+            acting_uid: &dest_uid,
         },
     )
     .await
@@ -174,6 +177,7 @@ async fn fork_from_a_peer_listing_demo(source: &str) -> (anyhow::Result<bool>, u
             dest_owner_uid: &dest_uid,
             description: None,
             acting_username: "alice",
+            acting_uid: &dest_uid,
         },
     )
     .await;

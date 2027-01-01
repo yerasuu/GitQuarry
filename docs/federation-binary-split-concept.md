@@ -254,11 +254,12 @@ sesion+CSRF+admin-gate primero, reenvia con header `X-Gitquarry-User`):
   envuelve `auth::access::effective_permission_for` + la logica de techo
   del lado servidor; federacion nunca recibe `Permission`/`User` por la
   red.
-- `POST /_internal/repos/fork-from-remote {source_git_base_url, source_repo_name, dest_full_name, dest_owner_kind, dest_owner_uid, description, peer_label, acting_username}` →
+- `POST /_internal/repos/fork-from-remote {source_git_base_url, source_repo_name, dest_full_name, dest_owner_kind, dest_owner_uid, description, peer_label, acting_username, acting_uid}` →
   `{ok, repo_uid} | {ok:false, reason}` — envuelve la mecanica relocada de
   `fork_from_peer` + re-corre el chequeo propio de core de
   namespace/ownership. [code: `dest_full_name` must be in the namespace of
-  `dest_owner_uid`.]
+  `dest_owner_uid`, and `acting_username` must still name the account
+  `acting_uid` when the fork starts and when it ends.]
 - [code: the paths are `/_internal/merge-requests*`]
   `GET /_internal/merge-requests/list?repo=`,
   `GET /_internal/merge-requests?repo=&number=`, `POST /_internal/merge-requests`,

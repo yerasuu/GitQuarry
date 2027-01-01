@@ -106,6 +106,7 @@ pub(crate) struct ForkRequest<'a> {
     pub dest_owner_uid: &'a Uid,
     pub description: Option<String>,
     pub acting_username: &'a str,
+    pub acting_uid: &'a Uid,
 }
 
 #[derive(Deserialize)]
