@@ -277,3 +277,24 @@ async fn the_repos_of_a_deleted_subgroup_go_to_the_group_it_was_in() {
     assert_eq!(permission(&ctx, &lead, "acme/team/api").await, None);
     assert_eq!(permission(&ctx, &boss, "acme/team/api").await, Some(Permission::Owner));
 }
+
+/// `fsck --apply` gives such a repo back to whoever has the namespace of the only
+/// name it holds.
+#[tokio::test]
+async fn a_name_is_not_taken_again_while_a_repo_may_go_back_under_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+    let ana = account(&ctx, "ana", None).await;
+    let bob = account(&ctx, "bob", None).await;
+    let stranded = private_repo(&ctx, "ana/proj", Some(OwnerRef::User(ana.uid))).await;
+    private_repo(&ctx, "bob/proj", Some(OwnerRef::User(bob.uid))).await;
+    let (mut config, etag) = stranded.remote.get_repo_config().await.unwrap();
+    config.full_name = "bob/proj".to_string();
+    let backend = ctx.backend();
+    let uid = stranded.uid.as_str();
+    let stored = settings::put_repo_config(backend.as_ref(), uid, &config, etag.as_deref(), &ctx.cipher);
+    assert_eq!(stored.await.unwrap(), Cas::Ok);
+    user::delete(&ctx, "ana").await.unwrap();
+
+    assert!(!takes_name(&ctx, "ana").await);
+}
