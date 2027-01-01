@@ -81,6 +81,7 @@ gq auth status
 | `gq issue kinds` | The kinds the repo's issues may have, with their levels: a child's level number must be higher than its parent's (`issues:read`) |
 | `gq issue comment list` / `add` / `edit` / `delete` | An issue's comments; `edit` takes `--if-match` with the comment's `etag`, `delete` asks first |
 | `gq issue related list` / `add` / `remove ISSUE OTHER...` | The issues related to one: a link both show, with no other effect |
+| `gq issue ask ISSUE --to USER TEXT` / `answer ISSUE ID TEXT` / `questions [ISSUE]` | [Questions](api.md#questions-on-an-issue) put to one person (`-` as TEXT reads stdin); only that person answers. `questions` lists those of one issue or of the whole repo, `--mine` those put to the token's owner, `--state open\|answered\|withdrawn\|all` |
 | `gq issue merges ISSUE` | The merge requests linked to an issue, and whether each closes it |
 | `gq issue batch --input FILE\|-` | Up to 100 creates, edits, closes, reopens and comments from a JSON file in one request (`POST .../issues/batch`); not a transaction, exits 0 when the batch ran, whatever each operation answered |
 | `gq milestone list` / `view` / `create` / `edit` / `close` / `reopen` | Milestones, by number; `--due-date` and `--start-date` as `YYYY-MM-DD` or `none`, `edit --if-match VERSION` |
@@ -393,6 +394,7 @@ A failure to start is one line on stderr and the usual exit code; `gq mcp
 | `get_issue` | `repo, number, [start, lines]` | One issue with its body |
 | `list_issue_comments` | `repo, number, [limit, cursor]` | An issue's comments, oldest first |
 | `list_issue_kinds` | `repo` | The repo's issue kinds, with the level that decides which may sit under which |
+| `list_issue_questions` | `repo, [number, mine, state, limit, cursor]` | Questions put on issues and their answers |
 
 `status` is `open` (the default), `closed` or `all`; a merged merge request
 counts as closed. `query` in `list_issues` takes the filters of `gq issue list
@@ -418,8 +420,9 @@ Answers are kept small, and say so when something is missing:
   `reviews_next_start` are the `comments_start` and `reviews_start` to go on
   from, out of `comments_total` and `reviews_total`. Both it and `gq mr view`
   fetch the comments and reviews the API's view has no room for.
-- The text of one `get_merge_request` or `list_issue_comments` answer is at
-  most 64 KiB. Past that the longest comments and reviews end in `[truncated]`;
+- The text of one `get_merge_request`, `list_issue_comments` or
+  `list_issue_questions` answer is at
+  most 64 KiB. Past that the longest comments, reviews, questions and answers end in `[truncated]`;
   a smaller `limit` shows more of each.
 
 ### Writing (--allow-write)
@@ -436,9 +439,10 @@ callable, whatever the token holds.
 | `create_issue` | `repo, title, [body, kind, parent, dry_run]` | `issues:write` | An issue, filed under `parent` when given |
 | `comment_issue` | `repo, number, body, [dry_run]` | `issues:write` | A comment |
 | `set_issue_parent` | `repo, number, parent, [dry_run]` | `issues:write` | The issue's parent, in place of the one it has; `parent` 0 clears it |
+| `ask_issue_question` | `repo, number, to, body, [dry_run]` | `issues:write` | A question to one person |
 
-There is no tool to merge, review, close, edit a text or delete, nor for
-releases, settings or tokens. They act as the token's owner, and each write is audited
+There is no tool to merge, review, close, edit a text or delete, to answer or
+withdraw a question, nor for releases, settings or tokens. They act as the token's owner, and each write is audited
 and fires the repo's webhooks as any other. All of them need a ceiling of
 developer or higher on the repo; `create_commit` and the issue tools need its
 owner to be a developer there too.

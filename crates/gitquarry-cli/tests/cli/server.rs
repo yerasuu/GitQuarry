@@ -9,6 +9,7 @@ use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission};
 use gitquarry_core::auth::token_permissions::{Level, Permissions, Subject};
 use gitquarry_core::storage::entities::{OwnerRef, Visibility};
 use gitquarry_core::storage::uid::Uid;
+use gitquarry_i18n::Locale;
 use gitquarry_test_support::{Work, git, serve_core_tracker_api, spawn_tracker};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -187,6 +188,28 @@ impl Server {
             .unwrap()
             .unwrap()
             .1
+    }
+
+    /// A new account, reporter on [`REPO`], and a token of theirs that reads
+    /// and writes its issues.
+    pub async fn reporter_token(&self, name: &str) -> String {
+        gitquarry_test_support::user(&self.ctx, name, false).await;
+        let repo = self.ctx.resolve_repo(REPO).await.unwrap().unwrap().uid;
+        let set = gitquarry_core::domain::repo::set_permission(
+            &self.ctx,
+            &repo,
+            name,
+            Some(Permission::Reporter),
+            Locale::En,
+        )
+        .await;
+        assert_eq!(set.unwrap(), s3db::Cas::Ok);
+        let grant = ApiGrant {
+            scopes: [ApiScope::TrackerWrite].into(),
+            ..ApiGrant::default()
+        };
+        self.granted_over(name, BTreeMap::from([(repo, Permission::Reporter)]), grant)
+            .await
     }
 
     /// A new token of `owner`'s with `scopes` and no repo, for the account

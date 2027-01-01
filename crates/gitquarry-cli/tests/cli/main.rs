@@ -16,6 +16,7 @@ mod mcp;
 mod milestone;
 mod mr;
 mod proxy;
+mod question;
 mod refs;
 mod release;
 mod repo;

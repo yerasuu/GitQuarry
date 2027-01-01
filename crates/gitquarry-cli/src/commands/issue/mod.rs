@@ -1,3 +1,5 @@
+mod questions;
+
 use super::tracker::{self, Numbered, Status, clearable, nothing_to_change};
 use super::{Ctx, insert, names, read_body, read_text};
 use crate::cli::{BodyArgs, ConfirmArgs, IfMatchArgs, PageArgs, RepoArg, WriteArgs, outcome};
@@ -172,6 +174,27 @@ Examples:
     /// List, add and remove the issues related to one
     #[command(subcommand)]
     Related(RelatedCommand),
+    /// Put a question on an issue to one person, who has to answer it
+    #[command(after_help = "\
+To ask two people, ask twice. Developers, the issue's author and its assignees may ask; the person
+asked has a role on the repo or filed the issue. Asking gives nobody access to it.
+
+Examples:
+  gq issue ask -R team/api 12 --to bob \"Which browser version?\"
+  gq issue ask -R team/api 12 --to bob - < question.md")]
+    Ask(questions::AskArgs),
+    /// Answer a question put to you
+    #[command(after_help = "Example:\n  gq issue answer -R team/api 12 ID \"Safari 17\"")]
+    Answer(questions::AnswerArgs),
+    /// List the questions on an issue, or on every issue of the repo
+    #[command(after_help = "\
+On an issue they go oldest first, across the repo newest first. A page of the repo's may hold
+fewer than --limit, or none, and still have a next cursor.
+
+Examples:
+  gq issue questions -R team/api --mine --state open
+  gq issue questions -R team/api 12 --json")]
+    Questions(questions::ListArgs),
     /// List the merge requests linked to an issue (`gq mr issue add` links one)
     #[command(after_help = "Example:\n  gq issue merges -R team/api 12 --json")]
     Merges {
@@ -463,6 +486,9 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
         Command::Reopen(args) => change(ctx, &client, "reopen", ("Reopened", "Would reopen"), args).await?,
         Command::Comment(command) => comment(command, ctx, &client).await?,
         Command::Related(command) => related(command, ctx, &client).await?,
+        Command::Ask(args) => questions::ask(args, ctx, &client).await?,
+        Command::Answer(args) => questions::answer(args, ctx, &client).await?,
+        Command::Questions(args) => questions::list(args, ctx, &client).await?,
         Command::Merges { issue } => {
             let body = client.get(issue_url(&client, &issue, &["merges"]).await?).await?;
             ctx.out.show(&body, merges_table);

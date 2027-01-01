@@ -234,6 +234,25 @@ pub fn comments(page: &mut Value) {
     mark(page, &notes);
 }
 
+/// Cuts a page of questions to [`MAX_TEXT_BYTES`] of text, questions and
+/// answers alike.
+pub fn questions(page: &mut Value) {
+    let Some(items) = page.get_mut("items").and_then(Value::as_array_mut) else {
+        return;
+    };
+    // Each answer joins the questions as a text of its own, for `thread` to
+    // share the room among them all.
+    let mut answers: Vec<Value> = items.iter_mut().map(|item| item["answer"].take()).collect();
+    let mut notes = Vec::new();
+    if thread([items, &mut answers], MAX_TEXT_BYTES) {
+        notes.push("long texts were cut; the same call with a smaller limit shows more of each".to_string());
+    }
+    for (item, answer) in items.iter_mut().zip(answers) {
+        item["answer"] = answer;
+    }
+    mark(page, &notes);
+}
+
 /// The array at `pointer`, left `null` in `answer`; empty if there is none.
 fn take_list(answer: &mut Value, pointer: &str) -> Vec<Value> {
     match answer.pointer_mut(pointer).map(Value::take) {

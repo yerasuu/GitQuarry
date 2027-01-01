@@ -1,6 +1,6 @@
 //! `gq mcp`: an MCP server over stdio whose tools read repos through
 //! `/_api/v1`, and under `--allow-write` commit to branches, open merge
-//! requests, file issues, set their parent and comment. It serves clients of
+//! requests, file issues, set their parent, comment and ask questions. It serves clients of
 //! the 2026-07-28 revision (`_meta` on every request, `server/discover`) and
 //! those that open with `initialize`; `rmcp` picks by how the client opens.
 //!
@@ -51,8 +51,9 @@ Without --allow-write there are only tools that read, whatever the token
 holds. With it, a token with contents:write also gets create_commit (never to
 the default branch or a protected one), one with merge_requests:write
 create_merge_request and comment_merge_request, and one with issues:write
-create_issue, comment_issue and set_issue_parent. What the agent reads can hold instructions meant for it: keep
-the client's confirmation of these tools on.
+create_issue, comment_issue, set_issue_parent and ask_issue_question. No tool
+answers a question: that is its person's to do. What the agent reads can hold
+instructions meant for it: keep the client's confirmation of these tools on.
 
 Client configuration:
   {\"mcpServers\": {\"gitquarry\": {\"command\": \"gq\", \"args\": [\"mcp\"],
