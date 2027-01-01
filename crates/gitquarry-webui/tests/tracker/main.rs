@@ -9,6 +9,7 @@ mod webui_damaged_records;
 mod webui_empty_repo;
 mod webui_fork_tracker_data;
 mod webui_form_labels;
+mod webui_leak_matrix;
 mod webui_questions;
 mod webui_repo_board;
 mod webui_repo_board_columns;
