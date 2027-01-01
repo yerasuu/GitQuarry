@@ -219,14 +219,19 @@ impl<'a> Gate<'a> {
         Gate::open_at(ctx, principal, uid, op, op).await
     }
 
-    /// [`Self::open`] for answering a question, and nothing else: the token needs
-    /// its permission to write, as for any change, but on the repo it is enough to
-    /// read it. Nothing here says that the question was put to the token's owner.
+    /// [`Self::open`] for asking, answering and withdrawing a question, and nothing
+    /// else: the token needs its permission to write, as for any change, but on the
+    /// repo it is enough to read it. Nothing here says that the token's owner may
+    /// do any of them: the tracker decides that, by the uid of the account.
     ///
     /// # Errors
     ///
     /// As [`Self::open`].
-    async fn open_to_answer(ctx: &'a AppContext, principal: &ApiPrincipal, uid: RepoUid) -> Result<Gate<'a>, ApiError> {
+    async fn open_for_reader(
+        ctx: &'a AppContext,
+        principal: &ApiPrincipal,
+        uid: RepoUid,
+    ) -> Result<Gate<'a>, ApiError> {
         Gate::open_at(ctx, principal, uid, Operation::Write, Operation::Read).await
     }
 

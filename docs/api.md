@@ -656,8 +656,9 @@ request field can name another one.
 Reading needs `issues:read` and reporter on the repo; every write needs
 `issues:write` and developer (the lower of the token's ceiling and its
 owner's permission), so a reporter who files issues in the web UI can't
-through the API. The one exception is [answering a question](#questions-on-an-issue)
-put to the token's owner, which takes `issues:write` and only reporter.
+through the API. The exceptions are about [questions](#questions-on-an-issue): asking on an
+issue that the token's owner opened or is assigned to, answering what they were asked and
+withdrawing what they asked take `issues:write` and only reporter.
 Editing a comment is its author's alone, a developer's included (`forbidden`
 otherwise, as the tracker answers it); deleting one is its author's or any developer's, as the web UI lets moderators. The author
 is the account that wrote it, not whoever has its name now; see
@@ -695,8 +696,8 @@ Every answer of the API says `Cache-Control: no-store`, so none is kept by a
 cache on the way.
 
 An issue's `locked` and `pinned` are read-only here, set by a developer
-from the web UI: while `locked`, only developers may comment or edit a
-comment, which every API write already needs; `pinned` puts it first on
+from the web UI: while `locked`, only developers may comment, edit a
+comment, or ask or answer a [question](#questions-on-an-issue); `pinned` puts it first on
 the web UI's issue list while open, at most 3 per repo.
 
 A token that can't read the repo's merge requests (one with only
@@ -873,19 +874,24 @@ one more.
 
 A question is put to one person, who has to answer it. To ask two people, ask twice.
 
-- **Asking** takes a developer, as every other write. `to` is the username of somebody with a role
+- **Asking** is for a developer, the issue's author and its assignees, as on the
+  web; anybody else is `forbidden`. It takes `issues:write`, and for the author and the
+  assignees reporter on the repo, and a token's ceiling of `reporter`, are enough. On a
+  locked issue only a developer asks. `to` is the username of somebody with a role
   on the repo, or of the issue's author, who must already see the issue: asking
   gives nobody access. Anybody else is the same `invalid_parameter`, whether or
   not the account exists. An issue has at most 20 open questions and 500 in
   all, `limit_reached` past either.
 - **Answering** is for the person asked and nobody else, a developer
-  included (`forbidden`). It takes `issues:write`, and is the one write on the
-  tracker for which reporter on the repo, and a token's ceiling of `reporter`, are
-  enough. An issue's author with no role on a public repo can be asked too, but no
+  included (`forbidden`). It takes `issues:write`, and reporter is enough here
+  too. An issue's author with no role on a public repo can be asked too, but no
   token of theirs reaches the repo, as for everything else here. The account
   decides and not its name: whoever takes the username of a deleted account can't
   answer what the first one was asked. On a locked issue only a developer answers.
-- **Withdrawing** and **passing on** take a developer. A withdrawn question stays
+- **Withdrawing** is for whoever asked and for a developer, with `issues:write`;
+  for whoever asked, reporter is enough, whether or not they still take part in the
+  issue. **Passing on** takes a developer, whoever asked. Who is the author, an
+  assignee or the one who asked is decided by account too. A withdrawn question stays
   listed, with who withdrew it. One passed on shows only whom it is put to now; who it
   was put to before is in the audit log.
 
@@ -908,8 +914,8 @@ and still have a `next_cursor`; keep going until it is `null`.
 
 A question is as visible as its issue. On a confidential issue that the token doesn't
 see, every one of these requests answers as for a number that was never filed, and the
-repo's list leaves its questions out and doesn't count them. To answer one there, a token needs
-`confidential_issues:write` too.
+repo's list leaves its questions out and doesn't count them. To ask, answer or withdraw
+one there, a token needs `confidential_issues:write` too.
 
 Writes are audited as `issue.question.ask`, `issue.question.answer`,
 `issue.question.withdraw` and `issue.question.reassign`, with the question's id and

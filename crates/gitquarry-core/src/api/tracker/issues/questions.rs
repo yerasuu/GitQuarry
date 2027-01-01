@@ -259,7 +259,9 @@ struct AskInput {
 }
 
 /// `POST /_api/v1/repos/{uid}/issues/{number}/questions`: puts a question to one
-/// person, as the token's owner. Gives that person access to nothing.
+/// person, as the token's owner. Gives that person access to nothing. The tracker
+/// holds whoever isn't a developer to being the issue's author or an assignee, by
+/// the account's uid, as on the web.
 pub(in crate::api) async fn ask_question(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
@@ -267,7 +269,7 @@ pub(in crate::api) async fn ask_question(
     number: IssueNumber,
     write: WriteRequest,
 ) -> Result<Response, ApiError> {
-    let gate = Gate::open(&ctx, &principal, uid, Operation::Write).await?;
+    let gate = Gate::open_for_reader(&ctx, &principal, uid).await?;
     let number = number.get()?;
     let (ctx, principal, gate) = (&*ctx, &principal, &gate);
     let response = write
@@ -308,9 +310,8 @@ struct AnswerInput {
     body: String,
 }
 
-/// `POST /_api/v1/repos/{uid}/issues/{number}/questions/{question_id}/answer`: the
-/// one write here that reading the repo is enough for, since only the person asked
-/// may do it; the tracker holds the token's owner to being them.
+/// `POST /_api/v1/repos/{uid}/issues/{number}/questions/{question_id}/answer`: for
+/// the person asked alone; the tracker holds the token's owner to being them.
 pub(in crate::api) async fn answer_question(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
@@ -319,7 +320,7 @@ pub(in crate::api) async fn answer_question(
     id: QuestionId,
     write: WriteRequest,
 ) -> Result<Response, ApiError> {
-    let gate = Gate::open_to_answer(&ctx, &principal, uid).await?;
+    let gate = Gate::open_for_reader(&ctx, &principal, uid).await?;
     let (number, id) = (number.get()?, id.get()?);
     let (ctx, principal, gate, id) = (&*ctx, &principal, &gate, &id);
     let response = write
@@ -347,7 +348,8 @@ pub(in crate::api) async fn answer_question(
 }
 
 /// `POST /_api/v1/repos/{uid}/issues/{number}/questions/{question_id}/withdraw`:
-/// closes an open question without an answer.
+/// closes an open question without an answer. The tracker holds whoever isn't a
+/// developer to having asked it.
 pub(in crate::api) async fn withdraw_question(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
@@ -356,7 +358,7 @@ pub(in crate::api) async fn withdraw_question(
     id: QuestionId,
     write: WriteRequest,
 ) -> Result<Response, ApiError> {
-    let gate = Gate::open(&ctx, &principal, uid, Operation::Write).await?;
+    let gate = Gate::open_for_reader(&ctx, &principal, uid).await?;
     let (number, id) = (number.get()?, id.get()?);
     let (ctx, principal, gate, id) = (&*ctx, &principal, &gate, &id);
     let response = write
