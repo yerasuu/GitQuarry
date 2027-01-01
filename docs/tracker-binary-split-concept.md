@@ -102,6 +102,15 @@ since it was written:
   that may not see confidential issues. `GET /_internal/questions` gives pages of at most 100 and reads about a
   thousand questions for one: where a page ends is never decided by a question its viewer may not see. With `dry_run` a
   write is checked and not stored. Asking goes through the same `reader_floor` refusal as a confidential issue.
+- Time on issues (`GET|POST /_internal/issues/{n}/time`, `POST .../time/{id}/edit` and `.../delete`) is one object per
+  entry in `repos/<uid>/issue-time/`, whose key starts with the number of its issue. A write carries the uid of who
+  makes it, like one of a question, and a read carries its reader's in `time`: whoever sees the issue gets its total,
+  and an entry of somebody else is only listed for a moderator and is otherwise as missing as one that doesn't exist.
+  The first entry and the first time estimate go through the `reader_floor` refusal too.
+- The time totals of milestones are computed when a read asks for them with `time_totals`, from the issues its viewer
+  sees: a stored one could only be right for one viewer. Nothing in the answer tells that other issues exist. What each
+  issue adds up to is kept with the listing of `web/listing.rs`, so for up to 10 seconds, and dropped with it by any
+  write of this process.
 - The merge push (core to tracker, `POST /_internal/tracker/merge-request-merged`, a
   `MergeRequestMergedNotification { repo_uid, mr_number, actor, title, description }`, `actor`
   being who merged) is sent only when core decided the merge closes issues (`closes_issues` in
