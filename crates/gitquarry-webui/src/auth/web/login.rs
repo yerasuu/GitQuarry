@@ -137,18 +137,44 @@ struct SessionCookie {
 }
 
 /// What survives the redirect from `/_login` to `/_login_totp` and back: the
-/// already-verified username (password already matched, this cookie is only
+/// account whose password already matched (this cookie is only
 /// proof of *that*, never trusted as proof the code will also match — see
 /// [`handler_login_totp_post`], which re-fetches the user fresh) plus where
 /// to send the browser once the code verifies too.
 #[derive(Serialize, Deserialize)]
 pub(super) struct PendingTotpCookie {
     pub(super) username: String,
+    /// As [`SessionCookie::uid`]: another account may have the name by now.
+    /// `None` in a cookie sealed before this field existed, which is worth
+    /// nothing.
+    #[serde(default)]
+    uid: Option<Uid>,
+    /// As [`SessionCookie::epoch`]: a new password, or signing out everywhere,
+    /// also ends the logins that the old one had half-way.
+    #[serde(default)]
+    epoch: u64,
     pub(super) return_to: String,
     /// The real deadline on the "password already matched" claim — see
     /// [`FlowCookie::exp`] for why `Max-Age` alone isn't one.
     #[serde(default)]
     exp: u64,
+}
+
+impl PendingTotpCookie {
+    fn new(user: &User, return_to: String) -> Self {
+        Self {
+            username: user.username.clone(),
+            uid: Some(user.uid.clone()),
+            epoch: user.session_epoch,
+            return_to,
+            exp: deadline(PENDING_TOTP_TTL_SECS),
+        }
+    }
+
+    /// Whether `user`, as stored now, is still who proved the first factor.
+    pub(super) fn holds_for(&self, user: &User) -> bool {
+        self.uid.as_ref() == Some(&user.uid) && self.epoch == user.session_epoch
+    }
 }
 
 /// Rejects anything that isn't an in-app path, so a crafted `?return_to=`
@@ -471,11 +497,7 @@ pub(crate) async fn handler_login_local(
     if user.totp_enabled {
         // Password alone isn't enough for this account — hold off on the
         // real session cookie until `/_login_totp` also verifies a code.
-        let pending = PendingTotpCookie {
-            username: user.username,
-            return_to,
-            exp: deadline(PENDING_TOTP_TTL_SECS),
-        };
+        let pending = PendingTotpCookie::new(&user, return_to);
         let sealed = ctx.cipher.seal(
             PENDING_TOTP_COOKIE,
             &serde_json::to_vec(&pending)?,
@@ -550,9 +572,10 @@ pub(crate) struct TotpLoginForm {
     csrf: String,
 }
 
-/// The live pending-TOTP claim this request carries: the password matched
+/// The pending-TOTP claim this request carries: the password matched
 /// for `username` less than [`PENDING_TOTP_TTL_SECS`] ago. Shared by the
-/// code step and the passkey second factor, which finish the same login.
+/// code step and the passkey second factor, which finish the same login, and
+/// good for nothing until [`pending_account`] finds the account it holds for.
 pub(super) fn open_pending_totp(
     ctx: &AppContext,
     headers: &HeaderMap,
@@ -572,12 +595,34 @@ pub(super) fn open_pending_totp(
     let pending: PendingTotpCookie =
         serde_json::from_slice(&plain).context(gitquarry_i18n::shared::auth::corrupt_totp_cookie(locale))?;
     if expired(pending.exp) {
-        return Err(AppError::bad_request(anyhow::anyhow!(
-            "{}",
-            gitquarry_i18n::shared::auth::no_totp_login_in_progress(locale)
-        )));
+        return Err(no_login_in_progress(locale));
     }
     Ok(pending)
+}
+
+pub(super) fn no_login_in_progress(locale: gitquarry_i18n::Locale) -> AppError {
+    AppError::bad_request(anyhow::anyhow!(
+        "{}",
+        gitquarry_i18n::shared::auth::no_totp_login_in_progress(locale)
+    ))
+}
+
+/// The account `pending` is for, as it is stored now.
+///
+/// # Errors
+///
+/// It is gone, or its password or sessions have changed since: the login has to
+/// start again.
+pub(super) async fn pending_account(
+    ctx: &AppContext,
+    pending: &PendingTotpCookie,
+    locale: gitquarry_i18n::Locale,
+) -> Result<User, AppError> {
+    gitquarry_core::auth::access::get_user(ctx.backend().as_ref(), &ctx.cipher, &pending.username)
+        .await?
+        .0
+        .filter(|user| pending.holds_for(user))
+        .ok_or_else(|| no_login_in_progress(locale))
 }
 
 /// `POST /_login_totp`: verifies `code` against the pending cookie's
@@ -585,7 +630,7 @@ pub(super) fn open_pending_totp(
 /// keyed by that username — a code-guessing attempt after a correct password
 /// counts against the exact same lockout bucket a password-guessing attempt
 /// would, no second lockout mechanism needed. Re-fetches the user fresh
-/// rather than trusting anything from the cookie beyond the username (same
+/// rather than trusting anything from the cookie beyond whose it is (same
 /// "the store is what's actually trusted" doctrine as [`current_user`]): if
 /// 2FA got disabled mid-flow, `totp_enabled` is checked against the current
 /// record and this correctly fails instead of trusting a stale claim.
@@ -613,19 +658,16 @@ pub(crate) async fn handler_login_totp_post(
         }
     }
 
-    let user = gitquarry_core::auth::access::get_user(ctx.backend().as_ref(), &ctx.cipher, &pending.username)
-        .await?
-        .0;
+    let user = pending_account(&ctx, &pending, locale).await?;
     // The step the code matched, kept rather than discarded: a code is
     // valid across three 30s steps, so without spending the step here an
     // observed code stays usable for up to 90s after its owner logged in.
-    let matched_step = user.as_ref().and_then(|u| {
-        if !u.totp_enabled {
-            return None;
-        }
-        let step = gitquarry_auth_crypto::totp::matching_step(u.totp_secret.as_deref()?, form.code.trim())?;
-        (step > u.totp_last_step).then_some(step)
-    });
+    let matched_step = user
+        .totp_secret
+        .as_deref()
+        .filter(|_| user.totp_enabled)
+        .and_then(|secret| gitquarry_auth_crypto::totp::matching_step(secret, form.code.trim()))
+        .filter(|step| *step > user.totp_last_step);
     // Written before the session is built: if the CAS loses to another
     // login racing this one, that other login spent the step and this one
     // is a replay.
@@ -638,12 +680,12 @@ pub(crate) async fn handler_login_totp_post(
     // when the submitted string didn't already verify as one.
     let recovery_ok = !code_ok
         && gitquarry_core::auth::domain::user::consume_recovery_code(&ctx, &pending.username, form.code.trim()).await?;
-    let Some(user) = user.filter(|_| code_ok || recovery_ok) else {
+    if !code_ok && !recovery_ok {
         return Err(AppError::bad_request(anyhow::anyhow!(
             "{}",
             gitquarry_i18n::shared::auth::incorrect_code(locale)
         )));
-    };
+    }
     ctx.login_attempts.succeeded(Some(&client), &pending.username);
 
     issue_session(
@@ -873,11 +915,7 @@ pub(crate) async fn handler_callback(
     // the first one came through — the IdP proved the email, not that this
     // is the person who holds the authenticator.
     if let Some(user) = account.as_ref().filter(|u| u.totp_enabled) {
-        let pending = PendingTotpCookie {
-            username: user.username.clone(),
-            return_to: flow.return_to.clone(),
-            exp: deadline(PENDING_TOTP_TTL_SECS),
-        };
+        let pending = PendingTotpCookie::new(user, flow.return_to.clone());
         let sealed = ctx.cipher.seal(
             PENDING_TOTP_COOKIE,
             &serde_json::to_vec(&pending)?,

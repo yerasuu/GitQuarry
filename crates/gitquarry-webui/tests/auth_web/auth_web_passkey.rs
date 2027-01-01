@@ -744,6 +744,47 @@ async fn the_second_factor_refuses_another_accounts_passkey() {
 }
 
 #[tokio::test]
+async fn a_passkey_doesnt_finish_a_login_whose_password_was_changed() {
+    let gq = Instance::with_passkeys().await;
+    let alice = Session::login(&gq.app, "alice").await;
+    let key = Authenticator::new(Key::ed25519(3), b"alice-yubikey", &rp());
+    register(&gq, &alice, &key, "yubikey").await;
+    enable_totp(&gq.ctx, "alice").await;
+    let (pending, page) = pending_totp(&gq, "alice", "/").await;
+    let csrf = page.csrf();
+    let begin = post_json(
+        &gq.app,
+        "/_login_totp/passkey/begin",
+        &pending,
+        &json!({ "csrf": csrf }),
+    )
+    .await;
+    let options: Value = serde_json::from_str(&begin.body).unwrap();
+
+    domain::user::revoke_sessions(&gq.ctx, "alice", gitquarry_i18n::Locale::En)
+        .await
+        .unwrap();
+
+    let finish = post_json(
+        &gq.app,
+        "/_login_totp/passkey/finish",
+        &format!("{pending}; {}", begin.cookie("passkey-challenge")),
+        &assertion_body(&key, options["challenge"].as_str().unwrap(), UP, 0, &csrf, ""),
+    )
+    .await;
+    assert_eq!(finish.status, StatusCode::BAD_REQUEST, "{}", finish.body);
+    assert!(set_cookie_line(&finish, "web-session").is_none());
+    let again = post_json(
+        &gq.app,
+        "/_login_totp/passkey/begin",
+        &pending,
+        &json!({ "csrf": csrf }),
+    )
+    .await;
+    assert_eq!(again.status, StatusCode::BAD_REQUEST, "{}", again.body);
+}
+
+#[tokio::test]
 async fn the_totp_page_offers_a_passkey_only_to_an_account_that_has_one() {
     let gq = Instance::with_passkeys().await;
     enable_totp(&gq.ctx, "alice").await;

@@ -481,6 +481,73 @@ async fn the_totp_step_refuses_a_missing_or_expired_pending_cookie() {
     assert!(response.body.contains("no login in progress"));
 }
 
+/// Whoever had the password must not finish with it once it no longer opens the
+/// account, nor in another account that took the name.
+#[tokio::test]
+async fn a_half_way_login_ends_with_the_password_it_was_made_with() {
+    for change in ["password", "sessions", "account"] {
+        let dir = tempfile::tempdir().unwrap();
+        let (ctx, app) = app_with_alice(dir.path()).await;
+        enable_totp_with_recovery_code(&ctx, "alice", "aaaa-bbbb-cccc-dddd").await;
+        let pending = submit_login(&app, "alice", PASSWORD, "/").await.cookie("pending-totp");
+        let csrf = Session::get_as(&app, "/_login_totp", Some(&pending)).await.csrf();
+
+        let locale = gitquarry_i18n::Locale::En;
+        match change {
+            "password" => {
+                let stored = domain::user::set_password(&ctx, "alice", Some("another-long-password"), locale).await;
+                assert_eq!(stored.unwrap(), gitquarry_core::storage::Cas::Ok);
+            }
+            "sessions" => domain::user::revoke_sessions(&ctx, "alice", locale).await.unwrap(),
+            _ => {
+                domain::user::delete(&ctx, "alice").await.unwrap();
+                user(&ctx, "alice", false).await;
+                enable_totp_with_recovery_code(&ctx, "alice", "aaaa-bbbb-cccc-dddd").await;
+            }
+        }
+
+        let form = [("csrf", csrf.as_str()), ("code", "aaaa-bbbb-cccc-dddd")];
+        let response = post_form(&app, "/_login_totp", Some(&pending), &form).await;
+        assert_eq!(response.status, StatusCode::BAD_REQUEST, "{change}");
+        assert!(
+            response.body.contains("no login in progress"),
+            "{change}: {}",
+            response.body
+        );
+        assert!(set_cookie_line(&response.headers, "web-session").is_none(), "{change}");
+
+        // Nor was the code spent.
+        let password = if change == "password" {
+            "another-long-password"
+        } else {
+            PASSWORD
+        };
+        let pending = submit_login(&app, "alice", password, "/").await.cookie("pending-totp");
+        let csrf = Session::get_as(&app, "/_login_totp", Some(&pending)).await.csrf();
+        let form = [("csrf", csrf.as_str()), ("code", "aaaa-bbbb-cccc-dddd")];
+        let response = post_form(&app, "/_login_totp", Some(&pending), &form).await;
+        assert_eq!(response.status, StatusCode::SEE_OTHER, "{change}: {}", response.body);
+    }
+}
+
+/// One sealed by a release that didn't say whose it was.
+#[tokio::test]
+async fn a_pending_cookie_that_names_no_account_opens_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, app) = app_with_alice(dir.path()).await;
+    enable_totp_with_recovery_code(&ctx, "alice", "aaaa-bbbb-cccc-dddd").await;
+    let exp = now_secs() + 200;
+    let old = format!(r#"{{"username":"alice","return_to":"/","exp":{exp}}}"#);
+    let old = sealed_cookie(&ctx, "pending-totp", &old);
+    let csrf = Session::get_as(&app, "/_login_totp", Some(&old)).await.csrf();
+
+    let form = [("csrf", csrf.as_str()), ("code", "aaaa-bbbb-cccc-dddd")];
+    let response = post_form(&app, "/_login_totp", Some(&old), &form).await;
+
+    assert_eq!(response.status, StatusCode::BAD_REQUEST);
+    assert!(set_cookie_line(&response.headers, "web-session").is_none());
+}
+
 #[tokio::test]
 async fn the_oidc_callback_checks_its_flow_cookie_before_any_token_exchange() {
     let dir = tempfile::tempdir().unwrap();

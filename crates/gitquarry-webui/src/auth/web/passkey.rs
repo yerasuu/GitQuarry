@@ -692,12 +692,7 @@ async fn second_factor_passkeys(
     locale: Locale,
 ) -> Result<Option<(User, Vec<Passkey>)>, AppError> {
     let pending = login::open_pending_totp(ctx, headers, locale)?;
-    let Some(user) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, &pending.username)
-        .await?
-        .0
-    else {
-        return Ok(None);
-    };
+    let user = login::pending_account(ctx, &pending, locale).await?;
     let passkeys = domain::passkey::list(ctx, &user.uid).await?;
     Ok((!passkeys.is_empty()).then_some((user, passkeys)))
 }
@@ -775,12 +770,7 @@ async fn second_factor_finish(ctx: &AppContext, headers: &HeaderMap, body: &[u8]
             )));
         }
     }
-    let Some(expected) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, &pending.username)
-        .await?
-        .0
-    else {
-        return Err(did_not_work(locale));
-    };
+    let expected = login::pending_account(ctx, &pending, locale).await?;
     let (user, passkey) = match domain::passkey::verify(ctx, &rp, &challenge, &assertion, Some(&expected.uid), false)
         .await?
     {
@@ -790,6 +780,10 @@ async fn second_factor_finish(ctx: &AppContext, headers: &HeaderMap, body: &[u8]
             return Err(did_not_work(locale));
         }
     };
+    // Read again by `verify`, and its epoch is the one the session gets.
+    if !pending.holds_for(&user) {
+        return Err(login::no_login_in_progress(locale));
+    }
     ctx.login_attempts.succeeded(None, &pending.username);
     gitquarry_core::storage::audit::record(
         ctx.backend().as_ref(),
