@@ -4,12 +4,16 @@
 use crate::web_confidential::{Repos, call, damage, developer, public_issue, put, repos};
 
 use axum::http::StatusCode;
+use gitquarry_test_support::interrupted::{Before, Interrupted};
 use gitquarry_tracker::domain::milestone;
-use gitquarry_tracker::state::TrackerTarget;
-use gitquarry_tracker::storage::issues::{IssueMeta, get_issue_unfiltered};
+use gitquarry_tracker::state::{TrackerState, TrackerTarget};
+use gitquarry_tracker::storage::issues::{IssueMeta, get_issue_unfiltered, issues_collection};
+use gitquarry_tracker::storage::milestones::milestones_collection;
 use gitquarry_wire::Uid;
 use gitquarry_wire::tracker::{CLOSED_STATE_ID, Viewer};
 use serde_json::{Value, json};
+use std::sync::Arc;
+use tokio::sync::Semaphore;
 
 const STORED: [&str; 2] = ["milestones", "milestones/1"];
 const RECONCILED: [&str; 2] = ["milestones?reconcile=1", "milestones/1?reconcile=1"];
@@ -119,4 +123,126 @@ async fn a_damaged_issue_does_not_mix_up_the_two_counts() {
         assert_eq!(counts(&r, &r.with, route, Some(&developer())).await, (2, 2), "{route}");
     }
     assert_eq!(counts(&r, &r.with, STORED[1], None).await, (1, 1));
+}
+
+/// `r.state` as the process that `action` lands in the middle of, right before its
+/// first write to `key`.
+fn interrupted(
+    r: &Repos,
+    key: String,
+    action: impl Future<Output = ()> + Send + 'static,
+) -> (Arc<TrackerState>, Arc<Interrupted>) {
+    let backend = Arc::new(Interrupted::new(Arc::clone(&r.state.backend), Before::Put, key, action));
+    let state = TrackerState {
+        backend: Arc::clone(&backend) as Arc<dyn s3db::Backend>,
+        ..(*r.state).clone()
+    };
+    (Arc::new(state), backend)
+}
+
+fn milestone_key(r: &Repos) -> String {
+    milestones_collection(&r.with.uid).key("1").unwrap()
+}
+
+/// Makes #10, open and public until then, confidential.
+async fn mark(state: Arc<TrackerState>, target: TrackerTarget) {
+    let body = json!({ "actor": "carol", "change": { "op": "set_confidential", "value": true } });
+    let answer = call(&state, &target, "issues/10/change", Some(&developer()), Some(&body)).await;
+    assert_eq!((answer.status, answer.body.as_str()), (StatusCode::OK, "true"));
+}
+
+#[tokio::test]
+async fn a_count_made_before_a_mark_is_not_stored_after_it() {
+    for route in RECONCILED {
+        // The stored counters are still those of an empty milestone.
+        let r = on_milestones().await;
+        let (state, raced) = interrupted(&r, milestone_key(&r), mark(Arc::clone(&r.state), r.with.clone()));
+        let answer = call(&state, &r.with, route, None, None).await;
+        assert_eq!(answer.status, StatusCode::OK, "{route}: {}", answer.body);
+        assert!(raced.happened().await, "{route}");
+        assert_eq!(counts(&r, &r.with, STORED[1], None).await, (0, 1), "{route}");
+    }
+
+    let r = on_milestones().await;
+    let (state, raced) = interrupted(&r, milestone_key(&r), mark(Arc::clone(&r.state), r.with.clone()));
+    let recounted = milestone::recount(&state, &r.with, 1).await.unwrap().unwrap();
+    assert!(raced.happened().await);
+    assert_eq!((recounted.open_issues, recounted.closed_issues), (0, 1));
+    assert_eq!(counts(&r, &r.with, STORED[1], None).await, (0, 1));
+}
+
+/// The issue is out of the counters by then, and still public for whoever counts.
+#[tokio::test]
+async fn a_count_stored_right_before_an_issue_is_marked_does_not_stay() {
+    let r = on_milestones().await;
+    counts(&r, &r.with, RECONCILED[1], None).await;
+    let (other, target) = (Arc::clone(&r.state), r.with.clone());
+    let count = async move {
+        milestone::recount(&other, &target, 1).await.unwrap();
+    };
+    let key = issues_collection(&r.with.uid).key("10").unwrap();
+    let (state, raced) = interrupted(&r, key, count);
+
+    mark(state, r.with.clone()).await;
+
+    assert!(raced.happened().await);
+    assert_eq!(counts(&r, &r.with, STORED[1], None).await, (0, 1));
+}
+
+/// As above, but it is only stored once the mark is done and the counters right.
+#[tokio::test]
+async fn a_count_made_right_before_an_issue_is_marked_is_not_stored_later() {
+    let r = on_milestones().await;
+    counts(&r, &r.with, RECONCILED[1], None).await;
+    let [counted, marked] = [(); 2].map(|()| Arc::new(Semaphore::new(0)));
+    let (tell, wait) = (Arc::clone(&counted), Arc::clone(&marked));
+    let (reading, stalled) = interrupted(&r, milestone_key(&r), async move {
+        tell.add_permits(1);
+        wait.acquire().await.unwrap().forget();
+    });
+    let (reader, reads) = tokio::sync::oneshot::channel();
+    let target = r.with.clone();
+    let count = async move {
+        let read = tokio::spawn(async move { call(&reading, &target, RECONCILED[1], None, None).await.status });
+        counted.acquire().await.unwrap().forget();
+        reader.send(read).unwrap();
+    };
+    let key = issues_collection(&r.with.uid).key("10").unwrap();
+    let (state, raced) = interrupted(&r, key, count);
+
+    mark(state, r.with.clone()).await;
+    assert!(raced.happened().await);
+    marked.add_permits(1);
+
+    assert_eq!(reads.await.unwrap().await.unwrap(), StatusCode::OK);
+    assert!(stalled.happened().await);
+    assert_eq!(counts(&r, &r.with, STORED[1], None).await, (0, 1));
+}
+
+#[tokio::test]
+async fn an_issue_marked_before_its_last_change_is_counted_is_in_no_counter() {
+    let set = json!({ "actor": "carol", "change": { "op": "set_milestone", "value": 1 } });
+    for (route, body, damaged) in [
+        ("issues/10/close", json!({ "actor": "carol" }), false),
+        ("issues/10/change", set.clone(), false),
+        // Nothing can be counted again with one that can't be read.
+        ("issues/10/change", set, true),
+    ] {
+        let r = on_milestones().await;
+        if route.ends_with("change") {
+            let off = json!({ "actor": "carol", "change": { "op": "set_milestone", "value": null } });
+            call(&r.state, &r.with, route, Some(&developer()), Some(&off)).await;
+        }
+        counts(&r, &r.with, RECONCILED[1], None).await;
+        if damaged {
+            damage(&r.state, &r.with, 3).await;
+        }
+        let (state, raced) = interrupted(&r, milestone_key(&r), mark(Arc::clone(&r.state), r.with.clone()));
+
+        let answer = call(&state, &r.with, route, Some(&developer()), Some(&body)).await;
+
+        assert_eq!(answer.body, "true", "{route}");
+        assert!(raced.happened().await, "{route}");
+        assert_eq!(counts(&r, &r.with, STORED[1], None).await, (0, 1), "{route}, {damaged}");
+    }
 }

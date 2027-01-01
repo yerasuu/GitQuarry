@@ -6,6 +6,10 @@
 //! of names. It goes in before the issue is written and never comes out: it
 //! only says that the issue has to be read again, and taking it out could undo
 //! the one of a mark being made at that moment.
+//!
+//! `gitquarry restore` writes issues without this crate and announces the
+//! confidential ones itself (`gitquarry_core::backup::floored`), under this same
+//! name.
 
 use crate::storage::REPOS_PREFIX;
 use anyhow::Result;
@@ -40,7 +44,7 @@ pub(super) async fn announce(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, 
 
 /// Every issue that was public once and has been confidential since, and maybe
 /// some that never got to be. One filed as confidential is only here once it is
-/// edited.
+/// edited or restored.
 ///
 /// # Errors
 ///

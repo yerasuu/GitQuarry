@@ -281,7 +281,14 @@ pub async fn create_issue(
         index::finish(state, target, marker, &[issue.number]).await;
     }
     created?;
-    milestone::move_counts(state, target, None, milestone::counted_in(&issue, &states)).await;
+    milestone::move_counts(
+        state,
+        target,
+        issue.number,
+        None,
+        milestone::counted_in(&issue, &states),
+    )
+    .await;
     announce(
         state,
         target,

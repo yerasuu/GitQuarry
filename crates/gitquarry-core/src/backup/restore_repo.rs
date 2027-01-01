@@ -42,6 +42,7 @@
 //! deleted from the live bucket.
 
 use crate::backup::authenticate;
+use crate::backup::floored;
 use crate::backup::inventory::{self, Class};
 use crate::backup::never_back::{self, Sealed};
 use crate::backup::pager::KeyPages;
@@ -718,6 +719,8 @@ async fn undelete(live: &dyn Backend, cipher: &Cipher, uid: &Uid) -> Result<()> 
 /// under that key. Returns the bytes written. An object that doesn't open is
 /// never written, so the live copy (if any) stays as it was. With no `dest`
 /// (a dry run) it only opens the object and returns what would be written.
+/// A confidential issue is announced first ([`floored::announce_confidential`]); it
+/// is never above [`INLINE_MAX_BYTES`], as s3db stores no record that large.
 async fn copy_raw(src: &dyn Backend, dest: Option<&dyn Backend>, cipher: &Cipher, key: &str, size: u64) -> Result<u64> {
     if size > INLINE_MAX_BYTES {
         let tmp = scratch_file()?;
@@ -735,7 +738,10 @@ async fn copy_raw(src: &dyn Backend, dest: Option<&dyn Backend>, cipher: &Cipher
     }
     authenticate::bytes(cipher, key, &bytes).await?;
     match dest {
-        Some(dest) => overwrite(dest, key, bytes).await,
+        Some(dest) => {
+            floored::announce_confidential(cipher, key, &bytes, Sealed { backend: dest, cipher }, key).await?;
+            overwrite(dest, key, bytes).await
+        }
         None => Ok(bytes.len() as u64),
     }
 }

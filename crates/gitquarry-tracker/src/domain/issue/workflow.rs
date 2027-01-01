@@ -191,7 +191,14 @@ async fn move_to(move_: &Move<'_>) -> Result<Cas> {
     if was_open != to.terminal {
         return Ok(cas);
     }
-    milestone::move_counts(state, target, counted_before, milestone::counted_in(&issue, states)).await;
+    milestone::move_counts(
+        state,
+        target,
+        number,
+        counted_before,
+        milestone::counted_in(&issue, states),
+    )
+    .await;
     let kind = if to.terminal {
         gitquarry_wire::tracker::TrackerEventKind::IssueClosed { number }
     } else {
