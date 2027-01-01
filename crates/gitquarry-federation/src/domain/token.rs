@@ -4,9 +4,9 @@
 
 use crate::access;
 use crate::access::history::deleted_history;
-use crate::entities::{AccessToken, AccessTokenIndexes};
+use crate::entities::{AccessToken, AccessTokenIndexes, TokenOwner};
 use crate::user_error::UserError;
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use gitquarry_wire::time::{format_unix_secs, unix_secs};
 use gitquarry_wire::{AuditNote, Uid, without_contents};
 use s3db::{Backend, Cas, Cipher, Entity, ErrorKind, txn};
@@ -40,7 +40,7 @@ impl From<bool> for Ceiling {
 pub async fn create(
     backend: &dyn Backend,
     cipher: &Cipher,
-    owner: &str,
+    owner: &TokenOwner,
     label: &str,
     repos: BTreeSet<Uid>,
     ceiling: impl Into<Ceiling>,
@@ -50,13 +50,19 @@ pub async fn create(
     if repos.is_empty() {
         return Err(UserError::new("a token needs at least one repo").into());
     }
+    ensure!(
+        !owner.uid.is_empty(),
+        "the account {} has no id, so a token of its own would open nothing",
+        owner.username
+    );
 
     let Ceiling { write, merge } = ceiling.into();
     let secret = access::generate_secret();
     let expires_at = expires_in_days.map(|days| format_unix_secs(unix_secs() + u64::from(days) * 86400));
     let token = AccessToken {
         uid: Uid::new(),
-        owner: owner.to_string(),
+        owner: owner.username.clone(),
+        owner_uid: owner.uid.clone(),
         label: label.to_string(),
         token_hash: access::hash_token(&secret),
         repos,
@@ -77,12 +83,12 @@ pub async fn create(
     if cas == Cas::Conflict {
         return Ok(None);
     }
-    access::add_owner_index(backend, cipher, owner, &token.uid).await;
+    access::add_owner_index(backend, cipher, &owner.username, &token.uid).await;
     Ok(Some((token, secret)))
 }
 
 /// Every token `owner` currently owns — for the "list mine" tab.
-pub async fn list_for_owner(backend: &dyn Backend, cipher: &Cipher, owner: &str) -> Result<Vec<AccessToken>> {
+pub async fn list_for_owner(backend: &dyn Backend, cipher: &Cipher, owner: &TokenOwner) -> Result<Vec<AccessToken>> {
     access::list_tokens_for_owner(backend, cipher, owner).await
 }
 
@@ -115,8 +121,8 @@ impl std::fmt::Display for RevocationUnconfirmed {
     }
 }
 
-/// `Ok(false)` if `uid` doesn't exist or isn't owned by `owner` — never
-/// lets one user revoke another's token by guessing a uid. Deletes the
+/// `Ok(false)` if `uid` doesn't exist or isn't owned by `owner`
+/// ([`AccessToken::is_listed_for`]) — never lets one user revoke another's token by guessing a uid. Deletes the
 /// token object first (fail-closed: [`access::resolve_by_token`] stops
 /// finding it the instant that delete lands), then releases its
 /// `token_hash` index entry and owner-listing entry. Last, it forgets the
@@ -131,11 +137,11 @@ impl std::fmt::Display for RevocationUnconfirmed {
 /// worded so the owner knows the token itself is already dead; so is a
 /// failed purge of the archived copies, each holding a token's hash. Both
 /// carry [`RevokedIncompletely`].
-pub async fn revoke(backend: &dyn Backend, cipher: &Cipher, owner: &str, uid: &str) -> Result<bool> {
+pub async fn revoke(backend: &dyn Backend, cipher: &Cipher, owner: &TokenOwner, uid: &str) -> Result<bool> {
     let Some(token) = access::get_token(backend, cipher, uid).await? else {
         return Ok(false);
     };
-    if token.owner != owner {
+    if !token.is_listed_for(owner) {
         return Ok(false);
     }
     delete_with_indexes(backend, cipher, &token).await?;
@@ -273,8 +279,8 @@ async fn release_hash_of(backend: &dyn Backend, cipher: &Cipher, uid: &str, vers
 /// also logged as it goes, for when `revoked` never reaches core. The index
 /// entries it can't release and the archived copies are left to
 /// [`forget_revoked`]: they open nothing, so they are no reason to stop. Core
-/// calls this before deleting that account or creating it: a token names its owner by username, so
-/// the next account created under the name would otherwise inherit it.
+/// calls this before deleting that account or creating it. By username, whichever account made
+/// them: no token may outlive its account, nor wait under the name for the next one.
 /// Scans the whole collection rather than the owner index, which is
 /// best-effort and may be missing an entry.
 ///

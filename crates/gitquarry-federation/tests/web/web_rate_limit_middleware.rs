@@ -202,7 +202,7 @@ async fn a_merge_request_call_counts_for_the_core_calls_it_makes() {
     let (_, secret) = gitquarry_federation::domain::token::create(
         state.backend.as_ref(),
         &state.cipher,
-        "alice",
+        &gitquarry_test_support::token_owner("alice"),
         "pulls",
         [gitquarry_wire::Uid::from("uid".to_string())].into_iter().collect(),
         true,
@@ -289,7 +289,7 @@ async fn a_token_s_repo_listing_is_one_call_to_core_however_many_repos_it_names(
     let (_, secret) = gitquarry_federation::domain::token::create(
         base.backend.as_ref(),
         &base.cipher,
-        "alice",
+        &gitquarry_test_support::token_owner("alice"),
         "listing",
         (0..150).map(|n| gitquarry_wire::Uid::from(format!("r{n}"))).collect(),
         false,
@@ -347,7 +347,7 @@ async fn an_ignored_token_opens_nothing_and_a_sister_secret_still_does() {
     let (_, secret) = gitquarry_federation::domain::token::create(
         backend,
         cipher,
-        "alice",
+        &gitquarry_test_support::token_owner("alice"),
         "pulls",
         [gitquarry_wire::Uid::from("uid".to_string())].into_iter().collect(),
         gitquarry_federation::domain::token::Ceiling {
@@ -403,7 +403,7 @@ async fn a_real_token_behind_a_spent_address_is_never_answered_as_a_wrong_one() 
     let (_, secret) = gitquarry_federation::domain::token::create(
         state.backend.as_ref(),
         &state.cipher,
-        "alice",
+        &gitquarry_test_support::token_owner("alice"),
         "listing",
         [gitquarry_wire::Uid::from("mine".to_string())].into_iter().collect(),
         true,
@@ -458,7 +458,7 @@ async fn a_token_that_could_not_be_looked_up_does_not_count_as_unknown() {
     let (_, secret) = gitquarry_federation::domain::token::create(
         state.backend.as_ref(),
         &state.cipher,
-        "alice",
+        &gitquarry_test_support::token_owner("alice"),
         "listing",
         [gitquarry_wire::Uid::from("mine".to_string())].into_iter().collect(),
         false,
@@ -522,7 +522,7 @@ impl SpentAddress {
         let (token, secret) = gitquarry_federation::domain::token::create(
             self.state.backend.as_ref(),
             &self.state.cipher,
-            "alice",
+            &gitquarry_test_support::token_owner("alice"),
             "listing",
             [gitquarry_wire::Uid::from("mine".to_string())].into_iter().collect(),
             false,
@@ -575,9 +575,14 @@ async fn a_revoked_token_is_not_kept_alive_by_having_resolved_lately() {
     address.spend();
     let (backend, cipher) = (address.state.backend.as_ref(), &address.state.cipher);
     assert!(
-        gitquarry_federation::domain::token::revoke(backend, cipher, "alice", &uid)
-            .await
-            .unwrap()
+        gitquarry_federation::domain::token::revoke(
+            backend,
+            cipher,
+            &gitquarry_test_support::token_owner("alice"),
+            &uid
+        )
+        .await
+        .unwrap()
     );
 
     let page = address.get("/_api/repos", &secret).await;

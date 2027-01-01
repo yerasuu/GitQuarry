@@ -178,6 +178,7 @@ fn repo_summary(config: &storage::entities::RepoConfig) -> RepoSummary {
 #[derive(Deserialize)]
 struct AuthorizeRequest {
     username: String,
+    user_uid: Uid,
     repo: String,
     require: Permission,
 }
@@ -202,17 +203,27 @@ pub async fn handler_authorize(State(ctx): State<Arc<AppContext>>, body: Bytes) 
             _ => *resp,
         };
     }
-    let ok = match access::effective_permission_for(ctx.backend().as_ref(), &ctx.cipher, &req.username, &req.repo).await
-    {
-        Ok(perm) => perm >= Some(req.require),
-        Err(e) => return internal_failure("authorizing", &e),
+    let held = async {
+        match caller(&ctx, &req.username, &req.user_uid).await? {
+            Some(user) => {
+                access::effective_permission_for_user(ctx.backend().as_ref(), &ctx.cipher, &user, &req.repo).await
+            }
+            None => Ok(None),
+        }
     };
-    json_response(StatusCode::OK, &AuthorizeResponse { ok })
+    match held.await {
+        Ok(held) => {
+            let ok = held >= Some(req.require);
+            json_response(StatusCode::OK, &AuthorizeResponse { ok })
+        }
+        Err(e) => internal_failure("authorizing", &e),
+    }
 }
 
 #[derive(Deserialize)]
 struct AuthorizeAndSummarizeRequest {
     username: String,
+    user_uid: Uid,
     uid: Uid,
     require: Permission,
 }
@@ -236,7 +247,7 @@ pub async fn handler_authorize_and_summarize(State(ctx): State<Arc<AppContext>>,
     };
     let backend = ctx.backend();
     let repo = async {
-        match caller(&ctx, &req.username).await? {
+        match caller(&ctx, &req.username, &req.user_uid).await? {
             Some(user) => summary_for(backend.as_ref(), &ctx.cipher, &user, &req.uid, req.require).await,
             None => Ok(None),
         }
@@ -253,13 +264,28 @@ pub async fn handler_authorize_and_summarize(State(ctx): State<Arc<AppContext>>,
     }
 }
 
-/// The account a token acts for; `None` when it is gone, and with it all the
-/// token could open.
-async fn caller(ctx: &AppContext, username: &str) -> Result<Option<User>> {
+/// The account `uid` a token acts for; `None` when it is gone, and with it all
+/// the token could open, or when `username` is another account's by now: it may
+/// have been deleted without its tokens being revoked.
+async fn caller(ctx: &AppContext, username: &str, uid: &Uid) -> Result<Option<User>> {
     let (user, _etag) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, username)
         .await
         .context("reading the token's owner")?;
-    Ok(user)
+    // An account from before uids has an empty one, which identifies nobody.
+    Ok(user.filter(|user| !uid.is_empty() && &user.uid == uid))
+}
+
+/// The ready-to-return refusal of a write for a token whose account
+/// [`caller`] doesn't find.
+async fn check_caller(ctx: &AppContext, username: &str, uid: &Uid) -> Result<(), Box<Response>> {
+    match caller(ctx, username, uid).await {
+        Ok(Some(_)) => Ok(()),
+        Ok(None) => Err(Box::new(json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            &AccessLost::Credential.to_string(),
+        ))),
+        Err(e) => Err(Box::new(internal_failure("looking up a token's account", &e))),
+    }
 }
 
 /// `None` when `user` holds less than `require` on the repo, or when it
@@ -292,6 +318,7 @@ const CONCURRENT_SUMMARIES: usize = 16;
 #[derive(Deserialize)]
 struct VisibleReposRequest {
     username: String,
+    user_uid: Uid,
     /// What the token names. Any `username` lacks `require` on is left out.
     uids: Vec<Uid>,
     require: Permission,
@@ -312,7 +339,7 @@ pub async fn handler_visible_repos(State(ctx): State<Arc<AppContext>>, body: Byt
     };
     let (cipher, require) = (&ctx.cipher, req.require);
     let of_token = async {
-        let Some(user) = caller(&ctx, &req.username).await? else {
+        let Some(user) = caller(&ctx, &req.username, &req.user_uid).await? else {
             return Ok(Vec::new());
         };
         let (reads, user) = (&RequestCache::new(ctx.backend()), &user);
@@ -560,6 +587,7 @@ struct CreateMergeRequestBody {
     title: String,
     description: String,
     author: String,
+    author_uid: Uid,
 }
 
 /// Federation forwards what a peer or token client sent as it came, so the
@@ -592,6 +620,9 @@ pub async fn handler_mr_create(State(ctx): State<Arc<AppContext>>, body: Bytes) 
         }
         Err(resp) => return *resp,
     };
+    if let Err(refused) = check_caller(&ctx, &req.author, &req.author_uid).await {
+        return *refused;
+    }
     let new = merge_request::NewMergeRequest {
         source_repo: &source_uid,
         source_branch: &req.source_branch,
@@ -614,6 +645,7 @@ struct CommentMergeRequestBody {
     repo: String,
     number: u64,
     author: String,
+    author_uid: Uid,
     body: String,
 }
 
@@ -632,6 +664,9 @@ pub async fn handler_mr_comment(State(ctx): State<Arc<AppContext>>, body: Bytes)
         Ok(target) => target,
         Err(resp) => return *resp,
     };
+    if let Err(refused) = check_caller(&ctx, &req.author, &req.author_uid).await {
+        return *refused;
+    }
     match merge_request::add_comment(&ctx, &target, req.number, &req.author, text, Locale::DEFAULT).await {
         Ok(_) => {
             audit_federated(&ctx, &req.author, "merge_request.comment", &req.repo, req.number).await;
@@ -646,6 +681,7 @@ struct MergeMergeRequestBody {
     repo: String,
     number: u64,
     merged_by: String,
+    merged_by_uid: Uid,
     #[serde(default)]
     strategy: gitquarry_wire::MergeStrategy,
     /// The token federation let the request in by; none from one that predates
@@ -656,24 +692,31 @@ struct MergeMergeRequestBody {
 
 /// `target` for a merge federation asks for, which lands only if its account,
 /// its token and the repo still allow it then: git may take long over it.
-fn guarded_merge(ctx: &Arc<AppContext>, target: ResolvedRepo, by: &str, token: Option<TokenInUse>) -> ResolvedRepo {
-    let asked = Arc::new((by.to_string(), token, target.uid.clone()));
+fn guarded_merge(
+    ctx: &Arc<AppContext>,
+    target: ResolvedRepo,
+    (by, by_uid): (&str, Uid),
+    token: Option<TokenInUse>,
+) -> ResolvedRepo {
+    let asked = Arc::new((by.to_string(), by_uid, token, target.uid.clone()));
     let ctx = Arc::clone(ctx);
     let guard = WriteGuard::new(move || {
         let (ctx, asked) = (Arc::clone(&ctx), Arc::clone(&asked));
         REQUEST_BACKEND.scope(ctx.latest_backend(), async move {
-            let (by, token, uid) = asked.as_ref();
+            let (by, by_uid, token, uid) = asked.as_ref();
             let backend = ctx.backend();
             if let Some(token) = token
                 && !token.is_live(backend.as_ref(), &ctx.cipher).await?
             {
                 return Err(AccessLost::Credential.into());
             }
+            let user = caller(&ctx, by, by_uid).await?.ok_or(AccessLost::Credential)?;
             let config = ctx.remote_for_uid(uid).find_repo_config().await?;
             let (config, _etag) = config
                 .filter(|(config, _etag)| config.deleted_at.is_none())
                 .ok_or(AccessLost::Repo)?;
-            let held = access::effective_permission_for(backend.as_ref(), &ctx.cipher, by, &config.full_name).await?;
+            let held =
+                access::effective_permission_for_user(backend.as_ref(), &ctx.cipher, &user, &config.full_name).await?;
             if !merge_request::may_merge(held) {
                 return Err(AccessLost::Permission.into());
             }
@@ -714,7 +757,10 @@ pub async fn handler_mr_merge(State(ctx): State<Arc<AppContext>>, body: Bytes) -
         Ok(target) => target,
         Err(resp) => return *resp,
     };
-    let target = guarded_merge(&ctx, target, &req.merged_by, req.token);
+    if let Err(refused) = check_caller(&ctx, &req.merged_by, &req.merged_by_uid).await {
+        return *refused;
+    }
+    let target = guarded_merge(&ctx, target, (&req.merged_by, req.merged_by_uid), req.token);
     match merge_request::merge(&ctx, &target, req.number, &req.merged_by, req.strategy, Locale::DEFAULT).await {
         Ok(merge_request::MergeOutcome::Merged(sha)) => {
             audit_federated(&ctx, &req.merged_by, "merge_request.merge", &req.repo, req.number).await;

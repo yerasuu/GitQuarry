@@ -90,10 +90,11 @@ impl Env {
     /// A federation token of `alice` with a copy of its entry in her index.
     async fn federation_token(&self) -> Uid {
         let repos = BTreeSet::from([self.app.clone()]);
+        let owner = gitquarry_test_support::token_owner("alice");
         let made = gitquarry_federation::domain::token::create(
             self.backend(),
             &self.ctx.cipher,
-            "alice",
+            &owner,
             "t",
             repos,
             false,
@@ -106,8 +107,13 @@ impl Env {
 
     async fn revoked_federation_token(&self) -> Uid {
         let uid = self.federation_token().await;
-        let revoked =
-            gitquarry_federation::domain::token::revoke(self.backend(), &self.ctx.cipher, "alice", uid.as_str()).await;
+        let revoked = gitquarry_federation::domain::token::revoke(
+            self.backend(),
+            &self.ctx.cipher,
+            &gitquarry_test_support::token_owner("alice"),
+            uid.as_str(),
+        )
+        .await;
         assert!(revoked.unwrap());
         uid
     }
@@ -446,8 +452,9 @@ async fn core_archives_nothing_of_the_owner_index_of_a_federation_token() {
     let dir = tempfile::tempdir().unwrap();
     let env = Env::new(dir.path()).await;
     let repos = BTreeSet::from([env.app.clone()]);
+    let owner = gitquarry_test_support::token_owner("alice");
     let made =
-        gitquarry_federation::domain::token::create(env.backend(), &env.ctx.cipher, "alice", "t", repos, false, None);
+        gitquarry_federation::domain::token::create(env.backend(), &env.ctx.cipher, &owner, "t", repos, false, None);
     let (token, _secret) = made.await.unwrap().unwrap();
     let mut revoked = Vec::new();
 

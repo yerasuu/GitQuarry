@@ -210,6 +210,14 @@ impl Peer {
     }
 }
 
+/// The account a token acts for, as core names it. The two go together in every
+/// call to core: a username alone may be another account's since.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TokenOwner {
+    pub username: String,
+    pub uid: Uid,
+}
+
 /// Fine-grained personal access token (federation layer 4) — created by a
 /// user, scoped to an explicit repo list plus a ceiling: reads, and
 /// whichever of [`Self::write`] and [`Self::merge`] it was given. Never a
@@ -224,12 +232,19 @@ pub struct AccessToken {
     #[serde(default)]
     #[entity(key)]
     pub uid: Uid,
-    /// Username, not a uid — federation never resolves this to a `User`
-    /// (it has no such type at all); it's forwarded verbatim as the
-    /// `username` field of every `/_internal/*` call to core, which does
+    /// Username — federation never resolves this to a `User`
+    /// (it has no such type at all); it's forwarded verbatim, next to
+    /// [`Self::owner_uid`], in every `/_internal/*` call to core, which does
     /// the actual resolution.
     #[serde(default)]
     pub owner: String,
+    /// The account that made it, since another one may have the name by now:
+    /// core serves the token only while `owner` is still this account. Empty
+    /// in a token stored by 0.8.0 or earlier, or last written by one of them,
+    /// which [`crate::access::resolve_by_token`] refuses: nothing says whose
+    /// it was.
+    #[serde(default)]
+    pub owner_uid: Uid,
     /// Display-only label the owner chose ("peer A - browsing") — never
     /// parsed, never shown to anyone but `owner`.
     #[serde(default)]
@@ -276,12 +291,27 @@ pub struct AccessToken {
     pub last_used_at: Option<String>,
 }
 
+impl AccessToken {
+    /// Whether it opens nothing until it is replaced, for not saying which
+    /// account made it ([`Self::owner_uid`]).
+    pub fn is_ownerless(&self) -> bool {
+        self.owner_uid.is_empty()
+    }
+
+    /// Whether `owner` may see and revoke it: it is theirs, or was stored with
+    /// their name and no account. One an earlier account of the name made is not.
+    pub fn is_listed_for(&self, owner: &TokenOwner) -> bool {
+        self.owner == owner.username && (self.is_ownerless() || self.owner_uid == owner.uid)
+    }
+}
+
 impl std::fmt::Debug for AccessToken {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // Exhaustive on purpose: a new field has to be judged here for whether it may be printed.
         let Self {
             uid,
             owner,
+            owner_uid,
             label,
             token_hash: _,
             repos,
@@ -294,6 +324,7 @@ impl std::fmt::Debug for AccessToken {
         f.debug_struct("AccessToken")
             .field("uid", uid)
             .field("owner", owner)
+            .field("owner_uid", owner_uid)
             .field("label", label)
             .field("token_hash", &"***")
             .field("repos", repos)

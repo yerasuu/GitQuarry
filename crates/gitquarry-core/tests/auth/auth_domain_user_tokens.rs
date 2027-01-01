@@ -1,5 +1,5 @@
-//! A federation token names its owner by username, so one an earlier account left
-//! would open the repos of the next one created under the name (#1231).
+//! No federation token an earlier account left stays once another is created under
+//! its name (#1231).
 
 use super::auth_domain_user_delete::{with_federation, with_federation_at};
 use gitquarry_core::app::AppContext;
@@ -19,8 +19,16 @@ use std::sync::Arc;
 async fn token_of(ctx: &AppContext, owner: &str) -> (Uid, String) {
     let repos = BTreeSet::from([Uid::new()]);
     let backend = ctx.backend();
-    let created =
-        gitquarry_federation::domain::token::create(backend.as_ref(), &ctx.cipher, owner, "ci", repos, true, None);
+    let token_owner = gitquarry_test_support::token_owner(owner);
+    let created = gitquarry_federation::domain::token::create(
+        backend.as_ref(),
+        &ctx.cipher,
+        &token_owner,
+        "ci",
+        repos,
+        true,
+        None,
+    );
     let (token, secret) = created.await.unwrap().unwrap();
     (token.uid, secret)
 }

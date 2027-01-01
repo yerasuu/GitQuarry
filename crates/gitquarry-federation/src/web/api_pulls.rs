@@ -14,7 +14,7 @@
 
 use crate::access;
 use crate::core_client::CoreRefusal;
-use crate::entities::AccessToken;
+use crate::entities::{AccessToken, TokenOwner};
 use crate::state::State_;
 use axum::body::Bytes;
 use axum::extract::{Query, State};
@@ -76,7 +76,7 @@ async fn authorize(
     headers: &HeaderMap,
     repo: &str,
     action: Action,
-) -> Result<(String, AccessToken), Box<Response>> {
+) -> Result<(TokenOwner, AccessToken), Box<Response>> {
     let Some(secret) = bearer_token(headers) else {
         return Err(Box::new(json_error(
             StatusCode::UNAUTHORIZED,
@@ -249,7 +249,8 @@ pub(crate) async fn handler_create_post(State(state): State_, headers: HeaderMap
             target_branch: form.target_branch.trim(),
             title: form.title.trim(),
             description: &form.description,
-            author: &owner,
+            author: &owner.username,
+            author_uid: &owner.uid,
         })
         .await
     {

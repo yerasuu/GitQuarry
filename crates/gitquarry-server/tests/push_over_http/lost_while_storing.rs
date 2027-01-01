@@ -13,12 +13,13 @@ use gitquarry_core::domain::repo;
 use gitquarry_core::storage::settings;
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::{PASSWORD, git, set_admin};
+use gitquarry_wire::Uid;
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 /// Where the hook of a [`paused_world`] stops: at its first `git pack-objects`
@@ -385,10 +386,15 @@ async fn an_admins_token_pushes_to_a_protected_ref_only_by_their_role_in_the_rep
 /// the `[federation]` of its config.
 async fn federated_world(live: &Arc<AtomicBool>) -> (World, Pause, String) {
     let answers = Arc::clone(live);
+    // Federation has to be up before there are accounts.
+    let bob = Arc::new(OnceLock::new());
+    let owner = Arc::clone(&bob);
     let federation = axum::Router::new().fallback(move |asked: String| {
         // Passwords are asked about too.
         let ok = asked.contains("token_") && answers.load(Ordering::SeqCst);
-        async move { Json(serde_json::json!({"ok": ok, "username": "bob", "write": true})) }
+        let uid = owner.get().map_or("", Uid::as_str);
+        let answer = serde_json::json!({"ok": ok, "username": "bob", "owner_uid": uid, "write": true});
+        async move { Json(answer) }
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -414,6 +420,7 @@ async fn federated_world(live: &Arc<AtomicBool>) -> (World, Pause, String) {
         ..server
     };
     let w = world_on(dir, server).await;
+    bob.set(w.uid_of("bob").await).unwrap();
     (w, pause, format!("token_{}:", "ab".repeat(20)))
 }
 

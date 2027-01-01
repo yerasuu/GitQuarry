@@ -48,6 +48,7 @@ mod api_tracker_settings;
 mod api_tracker_timeline;
 mod api_write;
 mod artifacts_api;
+mod federation_token_owner;
 mod internal_api;
 mod internal_api_deleted_repo;
 mod tracker_api;

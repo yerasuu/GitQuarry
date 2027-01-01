@@ -1032,8 +1032,9 @@ async fn left_token(bucket_cfg: &BucketConfig, local_dir: &Path) -> (AccessToken
         .await
         .unwrap();
     let repos = std::collections::BTreeSet::from([gitquarry_wire::Uid::new()]);
+    let owner = gitquarry_test_support::token_owner("admin");
     let created =
-        gitquarry_federation::domain::token::create(backend.as_ref(), &cipher, "admin", "ci", repos, true, None);
+        gitquarry_federation::domain::token::create(backend.as_ref(), &cipher, &owner, "ci", repos, true, None);
     created.await.unwrap().unwrap()
 }
 

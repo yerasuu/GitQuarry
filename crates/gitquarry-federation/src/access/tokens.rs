@@ -14,7 +14,7 @@
 //! `POST /_internal/authorize` call to core for the real, live permission —
 //! see `docs/federation-binary-split-concept.md` section 3B.
 
-use crate::entities::{AccessToken, AccessTokenIndexes};
+use crate::entities::{AccessToken, AccessTokenIndexes, TokenOwner};
 use anyhow::{Result, bail};
 use gitquarry_wire::Uid;
 use gitquarry_wire::hex;
@@ -76,22 +76,26 @@ pub(crate) async fn remove_owner_index(backend: &dyn Backend, cipher: &Cipher, o
         .await;
 }
 
-/// Every [`AccessToken`] `owner` currently owns, via the owner index then a
-/// concurrent fan-out of per-token GETs. A token count per user is expected
-/// to stay small, so no separate cache on top of this.
-pub async fn list_tokens_for_owner(backend: &dyn Backend, cipher: &Cipher, owner: &str) -> Result<Vec<AccessToken>> {
+/// Every [`AccessToken`] `owner` currently owns ([`AccessToken::is_listed_for`]),
+/// via the owner index then a concurrent fan-out of per-token GETs. A token
+/// count per user is expected to stay small, so no separate cache on top of this.
+pub async fn list_tokens_for_owner(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    owner: &TokenOwner,
+) -> Result<Vec<AccessToken>> {
     // On MinIO `s3db` refuses to write below a part of a key ending in `.json`, so such
     // an owner may have no index there and only the tokens themselves tell.
-    let indexed = !owner.ends_with(".json");
+    let indexed = !owner.username.ends_with(".json");
     let uids = if indexed {
-        owner_index(owner).list_names(backend).await?
+        owner_index(&owner.username).list_names(backend).await?
     } else {
         AccessToken::list_keys(backend).await?
     };
     let mut tokens = Vec::with_capacity(uids.len());
     for uid in uids {
         if let (Some(token), _) = AccessToken::get(backend, cipher, &uid).await?
-            && token.owner == owner
+            && token.is_listed_for(owner)
         {
             tokens.push(token);
         }
@@ -104,25 +108,27 @@ pub async fn get_token(backend: &dyn Backend, cipher: &Cipher, uid: &str) -> Res
     Ok(AccessToken::get(backend, cipher, uid).await?.0)
 }
 
-/// Resolves a bearer secret to its owning username and the [`AccessToken`]
+/// Resolves a bearer secret to its owner and the [`AccessToken`]
 /// it authenticated as, or `None` if the secret is unknown, revoked, or
-/// expired. Re-verifies `token_hash` against the fetched record before
-/// trusting it — a stale index entry left by a crashed create/revoke fails
-/// closed instead of granting access.
+/// expired, or its token [doesn't say which account made
+/// it](AccessToken::is_ownerless). Re-verifies `token_hash` against the
+/// fetched record before trusting it — a stale index entry left by a crashed
+/// create/revoke fails closed instead of granting access.
 ///
-/// Deliberately `String`, never a `User`: this crate has no such type
-/// (`entities::AccessToken`'s own doc comment) — the caller forwards this
-/// username verbatim to core's `POST /_internal/authorize`.
+/// Deliberately a [`TokenOwner`], never a `User`: this crate has no such type
+/// (`entities::AccessToken`'s own doc comment). Whether the username is still
+/// that account's only core knows, so the caller must forward both to it, as in
+/// `POST /_internal/authorize`, before acting on the token.
 pub async fn resolve_by_token(
     backend: &dyn Backend,
     cipher: &Cipher,
     secret: &str,
-) -> Result<Option<(String, AccessToken)>> {
+) -> Result<Option<(TokenOwner, AccessToken)>> {
     let hash = hash_token(secret);
     let Some(token) = AccessToken::find_by_token_hash(backend, cipher, &hash).await? else {
         return Ok(None);
     };
-    if token.token_hash != hash {
+    if token.token_hash != hash || token.is_ownerless() {
         return Ok(None);
     }
     if let Some(expires_at) = &token.expires_at
@@ -130,7 +136,10 @@ pub async fn resolve_by_token(
     {
         return Ok(None);
     }
-    let owner = token.owner.clone();
+    let owner = TokenOwner {
+        username: token.owner.clone(),
+        uid: token.owner_uid.clone(),
+    };
     Ok(Some((owner, token)))
 }
 

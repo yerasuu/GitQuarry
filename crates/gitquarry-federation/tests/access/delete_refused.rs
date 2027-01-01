@@ -24,19 +24,38 @@ async fn a_token_the_bucket_keeps_is_not_reported_revoked() {
     let (bucket, cipher) = (Undeletable::over(backend(dir.path()), ".conf/tokens/"), cipher());
     let bucket = bucket.as_ref();
     let repos = BTreeSet::from([Uid::new()]);
-    let (token, secret) = token::create(bucket, &cipher, "alice", "ci", repos, false, None)
-        .await
-        .unwrap()
-        .unwrap();
+    let (token, secret) = token::create(
+        bucket,
+        &cipher,
+        &gitquarry_test_support::token_owner("alice"),
+        "ci",
+        repos,
+        false,
+        None,
+    )
+    .await
+    .unwrap()
+    .unwrap();
 
-    let err = token::revoke(bucket, &cipher, "alice", token.uid.as_str())
-        .await
-        .unwrap_err();
+    let err = token::revoke(
+        bucket,
+        &cipher,
+        &gitquarry_test_support::token_owner("alice"),
+        token.uid.as_str(),
+    )
+    .await
+    .unwrap_err();
 
     assert!(err.to_string().contains("still active"), "{err:#}");
     let resolved = access::resolve_by_token(bucket, &cipher, &secret).await.unwrap();
     assert!(resolved.is_some());
-    assert_eq!(token::list_for_owner(bucket, &cipher, "alice").await.unwrap().len(), 1);
+    assert_eq!(
+        token::list_for_owner(bucket, &cipher, &gitquarry_test_support::token_owner("alice"))
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 #[tokio::test]

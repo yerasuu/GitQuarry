@@ -23,6 +23,7 @@ struct Lab {
     _federation_dir: tempfile::TempDir,
     ctx: Arc<AppContext>,
     repo: ResolvedRepo,
+    alice: gitquarry_wire::Uid,
     federation: Router,
     /// A read and write token of alice's, who owns the repo it covers.
     token: String,
@@ -50,8 +51,8 @@ impl Lab {
     async fn served_by(visibility: Visibility, serve: impl Fn(&Arc<AppContext>) -> Arc<AppContext>) -> Self {
         let core_dir = tempfile::tempdir().unwrap();
         let ctx = Arc::new(gitquarry_test_support::ctx(core_dir.path()));
-        let alice = gitquarry_test_support::account(&ctx, "alice", None).await;
-        let repo = repo::create(&ctx, REPO, None, Some(OwnerRef::User(alice.uid)), None, visibility)
+        let alice = gitquarry_test_support::account(&ctx, "alice", None).await.uid;
+        let repo = repo::create(&ctx, REPO, None, Some(OwnerRef::User(alice.clone())), None, visibility)
             .await
             .unwrap()
             .unwrap();
@@ -84,7 +85,10 @@ impl Lab {
         let (_, token) = gitquarry_federation::domain::token::create(
             state.backend.as_ref(),
             &state.cipher,
-            "alice",
+            &gitquarry_federation::entities::TokenOwner {
+                username: "alice".to_string(),
+                uid: alice.clone(),
+            },
             "pulls",
             covers,
             gitquarry_federation::domain::token::Ceiling {
@@ -101,6 +105,7 @@ impl Lab {
             _federation_dir: federation_dir,
             ctx,
             repo,
+            alice,
             federation: gitquarry_federation::web::router(state),
             token,
         }
@@ -226,6 +231,7 @@ async fn every_internal_route_that_takes_a_repo_refuses_a_deleted_one() {
 
     let lab = Lab::new(Visibility::Public).await;
     lab.delete().await;
+    let alice = &lab.alice;
     let ctx = || State(Arc::clone(&lab.ctx));
     let query = |pairs: &[(&str, &str)]| Query(pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect());
     let json = |body: serde_json::Value| Bytes::from(body.to_string());
@@ -237,12 +243,14 @@ async fn every_internal_route_that_takes_a_repo_refuses_a_deleted_one() {
         handler_mr_detail(ctx(), query(&[("repo", REPO), ("number", "1")])).await,
         handler_mr_comment(
             ctx(),
-            json(serde_json::json!({ "repo": REPO, "number": 1, "author": "alice", "body": "hi" })),
+            json(
+                serde_json::json!({ "repo": REPO, "number": 1, "author": "alice", "author_uid": alice, "body": "hi" }),
+            ),
         )
         .await,
         handler_mr_merge(
             ctx(),
-            json(serde_json::json!({ "repo": REPO, "number": 1, "merged_by": "alice" })),
+            json(serde_json::json!({ "repo": REPO, "number": 1, "merged_by": "alice", "merged_by_uid": alice })),
         )
         .await,
     ];
@@ -252,7 +260,7 @@ async fn every_internal_route_that_takes_a_repo_refuses_a_deleted_one() {
 
     let authorized = handler_authorize(
         ctx(),
-        json(serde_json::json!({ "username": "alice", "repo": REPO, "require": "reporter" })),
+        json(serde_json::json!({ "username": "alice", "user_uid": alice, "repo": REPO, "require": "reporter" })),
     )
     .await;
     let body = axum::body::to_bytes(authorized.into_body(), usize::MAX).await.unwrap();
@@ -311,7 +319,7 @@ async fn proposing_from_a_deleted_repo_answers_as_from_a_missing_one() {
     let propose = async |source: &str| {
         let body = serde_json::json!({
             "repo": REPO, "source_repo": source, "source_branch": "feature", "target_branch": "main",
-            "title": "again", "description": "", "author": "alice",
+            "title": "again", "description": "", "author": "alice", "author_uid": lab.alice,
         });
         let ctx = State(Arc::clone(&lab.ctx));
         let answer = gitquarry_core::internal_api::handler_mr_create(ctx, Bytes::from(body.to_string())).await;

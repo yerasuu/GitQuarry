@@ -11,7 +11,7 @@
 //! an error here, just silently no extra repos.
 
 use crate::access;
-use crate::entities::AccessToken;
+use crate::entities::{AccessToken, TokenOwner};
 use crate::state::{FederationState, State_};
 use anyhow::Context;
 use axum::extract::{Path, State};
@@ -177,7 +177,10 @@ fn listing_unavailable(error: &anyhow::Error) -> Response {
 }
 
 /// The request's token and its owner; `None` without one that resolves.
-async fn caller_token(state: &FederationState, headers: &HeaderMap) -> anyhow::Result<Option<(String, AccessToken)>> {
+async fn caller_token(
+    state: &FederationState,
+    headers: &HeaderMap,
+) -> anyhow::Result<Option<(TokenOwner, AccessToken)>> {
     let Some(secret) = bearer_token(headers) else {
         return Ok(None);
     };

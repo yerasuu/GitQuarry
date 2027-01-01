@@ -402,8 +402,9 @@ async fn delete_and_revoke(ctx: &AppContext, username: &str, revoked: &mut Vec<U
 }
 
 /// Revokes every federation token under `username`, adding each to `revoked`,
-/// also when it fails. A token names its owner by username, so it would pass to
-/// the next account created under the name. The inner error is of the archived
+/// also when it fails. One that stays opens nothing for the next account created
+/// under the name, whose uid is another, but 0.8.0 on the same bucket goes by
+/// the name alone. The inner error is of the archived
 /// copies of revoked tokens, purged also with nothing revoked now, to retry a
 /// purge that failed before.
 ///

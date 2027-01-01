@@ -14,6 +14,10 @@ msg!(scope_read() { Locale::Es => "solo lectura", Locale::En => "read-only" });
 msg!(scope_write() { Locale::Es => "lectura+escritura", Locale::En => "read+write" });
 msg!(scope_merge() { Locale::Es => "lectura+fusión", Locale::En => "read+merge" });
 msg!(scope_write_merge() { Locale::Es => "lectura+escritura+fusión", Locale::En => "read+write+merge" });
+msg!(token_ownerless() {
+    Locale::Es => "ya no funciona: créalo de nuevo",
+    Locale::En => "no longer works: create it again",
+});
 msg!(no_tokens() { Locale::Es => "aún no hay tokens.", Locale::En => "no tokens yet." });
 msg!(revoke_button() { Locale::Es => "revocar", Locale::En => "revoke" });
 

@@ -77,7 +77,7 @@ async fn token_of_alice(
     let (_, secret) = domain::token::create(
         state.backend.as_ref(),
         &state.cipher,
-        "alice",
+        &gitquarry_test_support::token_owner("alice"),
         "pr api",
         repos,
         ceiling,
@@ -449,7 +449,7 @@ async fn a_write_token_stored_before_the_merge_permission_only_writes() {
     let (backend, cipher) = (state.backend.as_ref(), &state.cipher);
     let secret = token_of_alice(&state, WRITE_AND_MERGE).await;
 
-    let token = domain::token::list_for_owner(backend, cipher, "alice")
+    let token = domain::token::list_for_owner(backend, cipher, &gitquarry_test_support::token_owner("alice"))
         .await
         .unwrap()
         .remove(0);

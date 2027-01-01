@@ -6,6 +6,7 @@
 //! back on.
 
 use crate::app::FederationLink;
+use crate::auth::entities::User;
 use crate::auth::revoked_tokens::{self, HashedToken};
 use crate::storage::INDEX_PREFIX;
 use anyhow::Context;
@@ -25,12 +26,27 @@ struct TokenResolveRequest<'a> {
 pub struct TokenResolveOutcome {
     pub ok: bool,
     pub username: Option<String>,
+    /// The account that made the token. `username` may be another's by now.
+    pub owner_uid: Option<Uid>,
     /// `false` = read-only, capped at `Permission::Reporter` regardless of
     /// the owner's real tier. `true` = read+write, capped only at the
     /// owner's own real permission — [`crate::git::http`]'s own doc comment
     /// on why fine-grained-token auth needs this two-step split now that
     /// `AccessToken` storage lives in `gitquarry-federation`.
     pub write: Option<bool>,
+}
+
+impl TokenResolveOutcome {
+    /// Whether the token is good and `user` made it. A federation that doesn't
+    /// say which account did has told nothing about `user`.
+    pub(crate) fn is_of(&self, user: &User) -> bool {
+        self.ok
+            && self.username.as_ref() == Some(&user.username)
+            && self
+                .owner_uid
+                .as_ref()
+                .is_some_and(|uid| !uid.is_empty() && uid == &user.uid)
+    }
 }
 
 /// Whether `secret` has the shape federation gives the tokens it issues

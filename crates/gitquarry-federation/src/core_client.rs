@@ -5,7 +5,7 @@
 //! `X-Internal-Token` header, matching the middleware
 //! `gitquarry-core`'s `internal_api` module enforces.
 
-use crate::entities::AccessToken;
+use crate::entities::{AccessToken, TokenOwner};
 use anyhow::{Context, Result, bail};
 use axum::http::{HeaderMap, StatusCode};
 use gitquarry_wire::ipc::{FORK_REQUEST_TIMEOUT, LOOPBACK_REQUEST_TIMEOUT, SignedRequestBuilderExt};
@@ -175,10 +175,11 @@ impl CoreClient {
     /// lowercase string matching core's `auth::entities::Permission`'s
     /// serde representation (`"guest"`/`"reporter"`/`"developer"`/
     /// `"maintainer"`/`"owner"`).
-    pub async fn authorize(&self, username: &str, repo: &str, require: &str) -> Result<bool> {
+    pub async fn authorize(&self, owner: &TokenOwner, repo: &str, require: &str) -> Result<bool> {
         #[derive(Serialize)]
         struct Req<'a> {
             username: &'a str,
+            user_uid: &'a Uid,
             repo: &'a str,
             require: &'a str,
         }
@@ -190,7 +191,8 @@ impl CoreClient {
             .post_json(
                 &["authorize"],
                 &Req {
-                    username,
+                    username: &owner.username,
+                    user_uid: &owner.uid,
                     repo,
                     require,
                 },
@@ -208,13 +210,14 @@ impl CoreClient {
     /// caller is entitled to it.
     pub async fn authorize_and_summarize(
         &self,
-        username: &str,
+        owner: &TokenOwner,
         uid: &Uid,
         require: &str,
     ) -> Result<Option<RepoSummary>> {
         #[derive(Serialize)]
         struct Req<'a> {
             username: &'a str,
+            user_uid: &'a Uid,
             uid: &'a Uid,
             require: &'a str,
         }
@@ -224,29 +227,44 @@ impl CoreClient {
             repo: Option<RepoSummary>,
         }
         let resp: Resp = self
-            .post_json(&["repos", "authorize-and-summarize"], &Req { username, uid, require })
+            .post_json(
+                &["repos", "authorize-and-summarize"],
+                &Req {
+                    username: &owner.username,
+                    user_uid: &owner.uid,
+                    uid,
+                    require,
+                },
+            )
             .await?;
         Ok(if resp.ok { resp.repo } else { None })
     }
 
     /// `POST /_internal/repos/visible` — [`Self::public_repos`] plus each of
-    /// `uids` that `username` holds `require` on, in a single call: a token
+    /// `uids` that `owner` holds `require` on, in a single call: a token
     /// names up to a few hundred.
     ///
     /// # Errors
     ///
     /// Any repo core can't read included: the list is whole or it isn't given.
-    pub async fn visible_repos(&self, username: &str, uids: &BTreeSet<Uid>, require: &str) -> Result<Vec<RepoSummary>> {
+    pub async fn visible_repos(
+        &self,
+        owner: &TokenOwner,
+        uids: &BTreeSet<Uid>,
+        require: &str,
+    ) -> Result<Vec<RepoSummary>> {
         #[derive(Serialize)]
         struct Req<'a> {
             username: &'a str,
+            user_uid: &'a Uid,
             uids: &'a BTreeSet<Uid>,
             require: &'a str,
         }
         self.post_json(
             &["repos", "visible"],
             &Req {
-                username,
+                username: &owner.username,
+                user_uid: &owner.uid,
                 uids,
                 require,
             },
@@ -343,12 +361,13 @@ impl CoreClient {
         self.post_json(&["merge-requests"], req).await
     }
 
-    pub async fn comment_merge_request(&self, repo: &str, number: u64, author: &str, body: &str) -> Result<()> {
+    pub async fn comment_merge_request(&self, repo: &str, number: u64, author: &TokenOwner, body: &str) -> Result<()> {
         #[derive(Serialize)]
         struct Req<'a> {
             repo: &'a str,
             number: u64,
             author: &'a str,
+            author_uid: &'a Uid,
             body: &'a str,
         }
         #[derive(Deserialize)]
@@ -362,7 +381,8 @@ impl CoreClient {
                 &Req {
                     repo,
                     number,
-                    author,
+                    author: &author.username,
+                    author_uid: &author.uid,
                     body,
                 },
             )
@@ -374,7 +394,7 @@ impl CoreClient {
         &self,
         repo: &str,
         number: u64,
-        merged_by: &str,
+        merged_by: &TokenOwner,
         strategy: gitquarry_wire::MergeStrategy,
         token: &AccessToken,
     ) -> Result<MergeResult> {
@@ -390,6 +410,7 @@ impl CoreClient {
             repo: &'a str,
             number: u64,
             merged_by: &'a str,
+            merged_by_uid: &'a Uid,
             strategy: gitquarry_wire::MergeStrategy,
             token: Token<'a>,
         }
@@ -398,7 +419,8 @@ impl CoreClient {
             &Req {
                 repo,
                 number,
-                merged_by,
+                merged_by: &merged_by.username,
+                merged_by_uid: &merged_by.uid,
                 strategy,
                 token: Token {
                     uid: &token.uid,
@@ -420,6 +442,7 @@ pub struct CreateMergeRequest<'a> {
     pub title: &'a str,
     pub description: &'a str,
     pub author: &'a str,
+    pub author_uid: &'a Uid,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

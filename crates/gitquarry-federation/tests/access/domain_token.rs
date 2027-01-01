@@ -13,9 +13,17 @@ async fn create_rejects_an_empty_repo_set() {
     let backend = backend(dir.path());
     let backend = backend.as_ref();
     let cipher = cipher();
-    let err = create(backend, &cipher, "alice", "my token", BTreeSet::new(), false, None)
-        .await
-        .unwrap_err();
+    let err = create(
+        backend,
+        &cipher,
+        &gitquarry_test_support::token_owner("alice"),
+        "my token",
+        BTreeSet::new(),
+        false,
+        None,
+    )
+    .await
+    .unwrap_err();
     assert!(err.to_string().contains("at least one repo"));
 }
 
@@ -26,17 +34,34 @@ async fn create_then_revoke_roundtrips_and_revoke_is_owner_scoped() {
     let backend = backend.as_ref();
     let cipher = cipher();
     let repos = BTreeSet::from([Uid::from("team/proj".to_string())]);
-    let (token, secret) = create(backend, &cipher, "alice", "my token", repos, false, None)
-        .await
-        .unwrap()
-        .unwrap();
+    let (token, secret) = create(
+        backend,
+        &cipher,
+        &gitquarry_test_support::token_owner("alice"),
+        "my token",
+        repos,
+        false,
+        None,
+    )
+    .await
+    .unwrap()
+    .unwrap();
     assert!(secret.starts_with("token_"));
 
     let resolved = access::resolve_by_token(backend, &cipher, &secret).await.unwrap();
     assert!(resolved.is_some());
 
     // A different owner can't revoke it.
-    assert!(!revoke(backend, &cipher, "bob", token.uid.as_str()).await.unwrap());
+    assert!(
+        !revoke(
+            backend,
+            &cipher,
+            &gitquarry_test_support::token_owner("bob"),
+            token.uid.as_str()
+        )
+        .await
+        .unwrap()
+    );
     assert!(
         access::resolve_by_token(backend, &cipher, &secret)
             .await
@@ -44,7 +69,16 @@ async fn create_then_revoke_roundtrips_and_revoke_is_owner_scoped() {
             .is_some()
     );
 
-    assert!(revoke(backend, &cipher, "alice", token.uid.as_str()).await.unwrap());
+    assert!(
+        revoke(
+            backend,
+            &cipher,
+            &gitquarry_test_support::token_owner("alice"),
+            token.uid.as_str()
+        )
+        .await
+        .unwrap()
+    );
     assert!(
         access::resolve_by_token(backend, &cipher, &secret)
             .await
@@ -73,13 +107,30 @@ async fn revoking_a_token_leaves_no_copy_of_its_hash() {
     let backend = backend.as_ref();
     let cipher = cipher();
     let repos = BTreeSet::from([Uid::from("team/proj".to_string())]);
-    let (token, _secret) = create(backend, &cipher, "alice", "my token", repos, false, None)
-        .await
-        .unwrap()
-        .unwrap();
+    let (token, _secret) = create(
+        backend,
+        &cipher,
+        &gitquarry_test_support::token_owner("alice"),
+        "my token",
+        repos,
+        false,
+        None,
+    )
+    .await
+    .unwrap()
+    .unwrap();
     assert!(!keys_holding(backend, &cipher, &token.token_hash).await.is_empty());
 
-    assert!(revoke(backend, &cipher, "alice", token.uid.as_str()).await.unwrap());
+    assert!(
+        revoke(
+            backend,
+            &cipher,
+            &gitquarry_test_support::token_owner("alice"),
+            token.uid.as_str()
+        )
+        .await
+        .unwrap()
+    );
 
     assert_eq!(
         keys_holding(backend, &cipher, &token.token_hash).await,
@@ -94,15 +145,32 @@ async fn revoking_a_token_archives_nothing_of_its_owner_index() {
     let backend = backend.as_ref();
     let cipher = cipher();
     let repos = BTreeSet::from([Uid::from("team/proj".to_string())]);
-    let (token, _secret) = create(backend, &cipher, "alice", "my token", repos, false, None)
-        .await
-        .unwrap()
-        .unwrap();
+    let (token, _secret) = create(
+        backend,
+        &cipher,
+        &gitquarry_test_support::token_owner("alice"),
+        "my token",
+        repos,
+        false,
+        None,
+    )
+    .await
+    .unwrap()
+    .unwrap();
     let index = ".conf/index/token-owner/alice/";
     let entry = format!("{index}{}.json", token.uid);
     assert!(list_all_keys(backend, index).await.unwrap().contains(&entry));
 
-    assert!(revoke(backend, &cipher, "alice", token.uid.as_str()).await.unwrap());
+    assert!(
+        revoke(
+            backend,
+            &cipher,
+            &gitquarry_test_support::token_owner("alice"),
+            token.uid.as_str()
+        )
+        .await
+        .unwrap()
+    );
 
     let mut left = list_all_keys(backend, index).await.unwrap();
     // The record that something was deleted, and when.
@@ -117,7 +185,8 @@ async fn revoking_a_token_purges_the_copy_an_earlier_revocation_left() {
     let backend = backend.as_ref();
     let cipher = cipher();
     let repos = BTreeSet::from([Uid::from("team/proj".to_string())]);
-    let mint = |label: &'static str| create(backend, &cipher, "alice", label, repos.clone(), false, None);
+    let owner = gitquarry_test_support::token_owner("alice");
+    let mint = |label: &'static str| create(backend, &cipher, &owner, label, repos.clone(), false, None);
     let (old, _) = mint("old").await.unwrap().unwrap();
     // Revoked the way a server without the purge did, keeping the archive.
     AccessToken::delete(backend, &cipher, old.uid.as_str()).await.unwrap();
@@ -126,7 +195,16 @@ async fn revoking_a_token_purges_the_copy_an_earlier_revocation_left() {
     let (kept, _) = mint("kept").await.unwrap().unwrap();
     let (other, _) = mint("other").await.unwrap().unwrap();
 
-    assert!(revoke(backend, &cipher, "alice", other.uid.as_str()).await.unwrap());
+    assert!(
+        revoke(
+            backend,
+            &cipher,
+            &gitquarry_test_support::token_owner("alice"),
+            other.uid.as_str()
+        )
+        .await
+        .unwrap()
+    );
 
     assert_eq!(
         keys_holding(backend, &cipher, &old.token_hash).await,

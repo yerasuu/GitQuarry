@@ -20,6 +20,7 @@ use gitquarry_core::storage::settings;
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::leaving_client::HeldWrite;
 use gitquarry_test_support::{PASSWORD, Page, Work, git, send};
+use gitquarry_wire::Uid;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -184,13 +185,18 @@ impl World {
         }
     }
 
-    /// A new git token of `username`'s for the repo, and its secret.
-    pub(super) async fn token(&self, username: &str, ceiling: Permission) -> (PersonalAccessToken, String) {
+    pub(super) async fn uid_of(&self, username: &str) -> Uid {
         let (user, _) = access::get_user(self.elsewhere.backend().as_ref(), &self.elsewhere.cipher, username)
             .await
             .unwrap();
+        user.unwrap().uid
+    }
+
+    /// A new git token of `username`'s for the repo, and its secret.
+    pub(super) async fn token(&self, username: &str, ceiling: Permission) -> (PersonalAccessToken, String) {
+        let owner = self.uid_of(username).await;
         let repos = BTreeMap::from([(self.proj.uid.clone(), ceiling)]);
-        pat::create(&self.elsewhere, &user.unwrap().uid, "git", repos, Lifetime::Default)
+        pat::create(&self.elsewhere, &owner, "git", repos, Lifetime::Default)
             .await
             .unwrap()
             .unwrap()
@@ -705,9 +711,11 @@ async fn a_federation_token_revoked_before_the_body_is_in_writes_nothing() {
         let w = world().await;
         let live = Arc::new(AtomicBool::new(true));
         let answers = Arc::clone(&live);
+        let bob = w.uid_of("bob").await;
         let federation = axum::Router::new().fallback(move || {
             let ok = answers.load(Ordering::SeqCst);
-            async move { axum::Json(serde_json::json!({"ok": ok, "username": "bob", "write": true})) }
+            let answer = serde_json::json!({"ok": ok, "username": "bob", "owner_uid": bob, "write": true});
+            async move { axum::Json(answer) }
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base_url = format!("http://{}", listener.local_addr().unwrap());

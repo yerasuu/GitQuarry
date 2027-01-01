@@ -61,7 +61,7 @@ async fn a_peer_s_merge_is_finished_after_federation_gave_up() {
     let dir = tempfile::tempdir().unwrap();
     let (held, ctx) = held_ctx(dir.path());
     let target = repo(&ctx, "acme/demo").await;
-    account(&ctx, "bob", None).await;
+    let bob = account(&ctx, "bob", None).await.uid;
     let _ = set_permission(&ctx, &target.uid, "bob", Some(Permission::Developer), Locale::En)
         .await
         .unwrap();
@@ -92,7 +92,7 @@ async fn a_peer_s_merge_is_finished_after_federation_gave_up() {
     .await;
     let url = format!("http://{bind}/_internal/merge-requests/merge");
 
-    let merge = json!({ "repo": "acme/demo", "number": 1, "merged_by": "bob" });
+    let merge = json!({ "repo": "acme/demo", "number": 1, "merged_by": "bob", "merged_by_uid": bob });
     // The stamp of the last push, the first write after the branch has moved.
     give_up(&ctx, &held, &url, &merge, "/config.json").await;
 

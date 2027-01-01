@@ -17,7 +17,7 @@ use gitquarry_domain::commands::operator;
 use gitquarry_domain::commands::secret_output::{self, Choice, Destination};
 use gitquarry_federation::config::Config;
 use gitquarry_federation::domain::peer::{PartlyUnbanned, PartlyUnlinked};
-use gitquarry_federation::entities::{Peer, PeerAccessLevel};
+use gitquarry_federation::entities::{Peer, PeerAccessLevel, TokenOwner};
 use gitquarry_federation::sister::{EndNotice, PartlyEnded};
 use gitquarry_federation::{access, domain, instance_client, sister};
 use gitquarry_wire::address::shown_url;
@@ -344,15 +344,19 @@ async fn token(ctx: &AppContext, action: &str, args: &Args, destination: Option<
     let username = args.user.as_deref().context("--user NAME is required")?;
     core_access::validate_username(username)?;
     let (user, _etag) = core_access::get_user(backend, cipher, username).await?;
-    ensure!(user.is_some(), "no account is called '{username}'");
+    let user = user.with_context(|| format!("no account is called '{username}'"))?;
+    let owner = TokenOwner {
+        username: user.username,
+        uid: user.uid,
+    };
     if let Some(destination) = destination {
-        return create_token(ctx, username, args, destination).await;
+        return create_token(ctx, &owner, args, destination).await;
     }
     match action {
-        "list" => list_tokens(ctx, username).await,
+        "list" => list_tokens(ctx, &owner).await,
         _ => {
             let uid = args.values[0].as_str();
-            let revoked = domain::token::revoke(backend, cipher, username, uid).await;
+            let revoked = domain::token::revoke(backend, cipher, &owner, uid).await;
             if let Some(note) = domain::token::audit_note(backend, cipher, username, uid, &revoked).await {
                 record(ctx, &note.action, &note.target, note.detail).await;
             }
@@ -363,7 +367,8 @@ async fn token(ctx: &AppContext, action: &str, args: &Args, destination: Option<
     }
 }
 
-async fn create_token(ctx: &AppContext, username: &str, args: &Args, destination: Destination) -> Result<()> {
+async fn create_token(ctx: &AppContext, owner: &TokenOwner, args: &Args, destination: Destination) -> Result<()> {
+    let username = owner.username.as_str();
     let backend = ctx.backend();
     let label = args.label.as_deref().context("--label TEXT is required")?;
     ensure!(!args.repos.is_empty(), "--repo OWNER/NAME is required");
@@ -398,7 +403,7 @@ async fn create_token(ctx: &AppContext, username: &str, args: &Args, destination
         write: args.write,
         merge: args.merge,
     };
-    let (token, secret) = domain::token::create(backend.as_ref(), &ctx.cipher, username, label, repos, ceiling, days)
+    let (token, secret) = domain::token::create(backend.as_ref(), &ctx.cipher, owner, label, repos, ceiling, days)
         .await?
         .context("the new token's id was already in use; run the command again")?;
     let uid = token.uid.as_str();
@@ -408,17 +413,17 @@ async fn create_token(ctx: &AppContext, username: &str, args: &Args, destination
     eprintln!("federation token {uid} for '{username}' (expires: {expires}); it is not shown again");
     match destination.write(&[&secret]).await {
         Ok(written) => written.commit(),
-        Err(error) => return Err(withdraw(ctx, username, uid, error).await),
+        Err(error) => return Err(withdraw(ctx, owner, uid, error).await),
     }
     Ok(())
 }
 
 /// Revokes a token whose secret reached nobody, and says so.
-async fn withdraw(ctx: &AppContext, username: &str, uid: &str, cause: anyhow::Error) -> anyhow::Error {
+async fn withdraw(ctx: &AppContext, owner: &TokenOwner, uid: &str, cause: anyhow::Error) -> anyhow::Error {
     let backend = ctx.backend();
     let (backend, cipher) = (backend.as_ref(), ctx.cipher.as_ref());
-    let revoked = domain::token::revoke(backend, cipher, username, uid).await;
-    if let Some(note) = domain::token::audit_note(backend, cipher, username, uid, &revoked).await {
+    let revoked = domain::token::revoke(backend, cipher, owner, uid).await;
+    if let Some(note) = domain::token::audit_note(backend, cipher, &owner.username, uid, &revoked).await {
         record(ctx, &note.action, &note.target, note.detail).await;
     }
     match revoked {
@@ -429,16 +434,18 @@ async fn withdraw(ctx: &AppContext, username: &str, uid: &str, cause: anyhow::Er
     }
 }
 
-async fn list_tokens(ctx: &AppContext, username: &str) -> Result<()> {
+async fn list_tokens(ctx: &AppContext, owner: &TokenOwner) -> Result<()> {
     let backend = ctx.backend();
     println!("uid\tlabel\tgrants\trepos\tcreated\texpires\tlast_used"); // stdout: the table is the CLI's answer
-    for token in domain::token::list_for_owner(backend.as_ref(), &ctx.cipher, username).await? {
+    for token in domain::token::list_for_owner(backend.as_ref(), &ctx.cipher, owner).await? {
         let mut repos = Vec::with_capacity(token.repos.len());
         for uid in &token.repos {
             let config = settings::find_repo_config(backend.as_ref(), uid.as_str(), &ctx.cipher).await?;
             repos.push(config.map_or_else(|| uid.to_string(), |(config, _etag)| config.full_name));
         }
         let grants = match (token.write, token.merge) {
+            // It opens nothing, whatever it was made for.
+            _ if token.is_ownerless() => "none",
             (false, false) => "read",
             (true, false) => "read,write",
             (false, true) => "read,merge",

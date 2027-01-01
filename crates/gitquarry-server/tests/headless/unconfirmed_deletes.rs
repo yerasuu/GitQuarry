@@ -5,7 +5,7 @@ use crate::instance::{Instance, PASSPHRASE};
 use gitquarry_core::app::AppContext;
 use gitquarry_core::crypto::bootstrap;
 use gitquarry_core::storage::audit;
-use gitquarry_federation::entities::AccessToken;
+use gitquarry_federation::entities::{AccessToken, TokenOwner};
 use gitquarry_test_support::fake_s3::FakeS3;
 use gitquarry_test_support::private_file::write_private;
 use s3db::Entity;
@@ -52,12 +52,16 @@ async fn a_federation_token_revoked_without_an_answer_from_the_bucket_is_audited
         cipher: Arc::new(cipher),
         ..ctx
     };
-    gitquarry_test_support::account(&ctx, "alice", None).await;
+    let alice = gitquarry_test_support::account(&ctx, "alice", None).await;
     let repos = BTreeSet::from([gitquarry_wire::Uid::new()]);
+    let owner = TokenOwner {
+        username: alice.username,
+        uid: alice.uid,
+    };
     let created = gitquarry_federation::domain::token::create(
         ctx.backend.as_ref(),
         &ctx.cipher,
-        "alice",
+        &owner,
         "ci",
         repos,
         false,
