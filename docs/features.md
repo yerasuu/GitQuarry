@@ -57,6 +57,17 @@ The full feature list of GitQuarry as published in 0.7.0. The README carries the
   the author's if their account is known to be older, and accounts created
   before 0.9.0 have no known date, so their authors need a developer to edit
   or close those, and nobody can edit those comments, only a developer delete them.
+- **Repos and deleted accounts** — a repo belongs to the account or group on
+  record as its owner, not to whoever has the name before the `/`, so an
+  account or group that takes the name of a deleted one gets none of its
+  repos: not through git, the API or the web. Editing or renaming a repo
+  doesn't change whose it is. Deleting a subgroup gives its repos to the group
+  it was in. A few repos have no owner on record (made by very old versions, or
+  given a new config with `recreate-repo-config`): such a repo is its
+  namespace's account's only if that account is known to be older, and never a
+  group's. Otherwise only admins and people given access to the repo itself
+  reach it, until an admin gives it to whoever has the name with
+  [`gitquarry repo move OWNER/NAME OWNER/NAME`](operations.md).
 - **Accounts and permissions** — SSH keys, password and OIDC login, passkeys
   (a physical security key, or the device, a password manager or wallet, or
   a phone) to sign in alone or in place of the code, TOTP two-factor with
