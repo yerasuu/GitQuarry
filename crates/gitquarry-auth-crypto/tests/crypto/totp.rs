@@ -102,6 +102,12 @@ fn matching_step_tolerates_one_step_of_skew_but_not_two() {
 }
 
 #[test]
+fn no_code_of_a_later_step_than_the_newest_usable_one_is_accepted() {
+    let counter = settled_counter();
+    assert_eq!(newest_usable_step(), counter + 1);
+}
+
+#[test]
 fn matching_step_rejects_malformed_input_without_panicking() {
     assert_eq!(matching_step("not-base32!!", "123456"), None);
     assert_eq!(matching_step(&generate_secret(), "12345"), None);

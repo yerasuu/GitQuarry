@@ -45,6 +45,7 @@ mod restore_packs;
 mod restore_redirects;
 pub mod restore_refs;
 pub mod restore_repo;
+mod restore_users;
 pub mod schedule;
 pub mod snapshot;
 mod source_gaps;

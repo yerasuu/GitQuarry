@@ -736,7 +736,7 @@ impl ApiScope {
 /// in on its own. Keyed by [`Self::key`] (a digest of the credential id,
 /// see `access::passkey_key`) rather than the id itself: an id may run to
 /// 1023 bytes, which base64-encoded no longer fits an S3 key.
-#[derive(Debug, Default, Serialize, Deserialize, Entity)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize, Entity)]
 #[entity(collection = ".conf/passkeys", without_history)]
 pub struct Passkey {
     #[serde(default)]

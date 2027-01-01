@@ -80,10 +80,12 @@ impl CommitSigCache {
 /// `s3db::RequestCache` collapses to once per request.
 const SIGNING_EPOCH: Singleton = Singleton::new(".conf/index/signing-epoch.json");
 
+pub(crate) const SIGNING_EPOCH_KEY: &str = SIGNING_EPOCH.key;
+
 #[derive(Debug, Default, Serialize, Deserialize)]
-struct SigningEpoch {
+pub(crate) struct SigningEpoch {
     #[serde(default)]
-    epoch: u64,
+    pub(crate) epoch: u64,
 }
 
 /// Current value of [`SIGNING_EPOCH`]. `0` until the first

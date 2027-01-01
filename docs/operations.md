@@ -294,6 +294,14 @@ image back from the replica at the same destination. If the replica doesn't have
 it, or the destination is `self`, the user keeps the avatar they have now, or none
 if they have none. The command and its dry run list these users.
 
+Restoring a user never opens a web session that had been ended: whoever is signed in
+stays so, and a session closed by a new password, by signing out everywhere or by
+removing a key stays closed. If the account is gone, or its record can't be read, all its
+sessions end, and a two-factor code from the app is refused for about a minute after
+the restore. A two-factor code already used stays used. The password, keys and
+two-factor setup go back to the snapshot's: change again those that were changed because
+somebody else had them.
+
 A repo that was deleted when the snapshot was taken stays live if it is live
 when restoring; otherwise it comes back deleted, with its 30-day window starting
 again, so the sweep doesn't purge it at the next start. The dry run lists them.

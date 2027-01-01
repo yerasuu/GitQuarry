@@ -72,6 +72,13 @@ pub fn matching_step(secret_b32: &str, code: &str) -> Option<u64> {
     matching_step_at(secret_b32, code, SystemTime::now())
 }
 
+/// The newest step that [`matching_step`] may have accepted by now, for an account
+/// whose own record of it is lost: a code of any later one can't have been used.
+pub fn newest_usable_step() -> u64 {
+    let elapsed = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    (elapsed.as_secs() / STEP_SECS).saturating_add_signed(SKEW_STEPS)
+}
+
 fn matching_step_at(secret_b32: &str, code: &str, now: SystemTime) -> Option<u64> {
     if code.len() != DIGITS as usize || !code.bytes().all(|b| b.is_ascii_digit()) {
         return None;
