@@ -14,7 +14,7 @@
 # runs offline from those sources.
 FROM scratch AS vendor
 
-FROM rust:1.98-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e AS builder
+FROM rust:1.101-bookworm@sha256:2c873f08f668851095c2df73442a1a3097ba696d5a3ad46b05b52b69cf6b2e19 AS builder
 
 # Linker hardening, checked on the result by scripts/check-hardening.sh in the
 # release workflow: full RELRO (`-z relro -z now`) and a non-executable stack,
