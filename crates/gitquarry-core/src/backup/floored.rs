@@ -3,12 +3,11 @@
 //! of the live bucket may be stored after the copy has taken its floor.
 
 use crate::auth::access;
-use crate::backup::never_back::Sealed;
 use crate::crypto::Cipher;
 use crate::migrations::{CONFIDENTIAL_READER_FLOOR, QUESTION_READER_FLOOR, TOKEN_READER_FLOOR};
-use crate::storage::{REPOS_PREFIX, put_json};
+use crate::storage::REPOS_PREFIX;
 use anyhow::{Context, Result};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 #[derive(Clone, Copy)]
 pub(super) enum Floored {
@@ -23,10 +22,6 @@ struct Issue {
     #[serde(default)]
     confidential: bool,
 }
-
-/// Only its name is ever read.
-#[derive(Serialize)]
-struct Announcement {}
 
 impl Floored {
     /// What is stored at `key`, `None` if no record there needs a floor.
@@ -63,38 +58,6 @@ impl Floored {
             }
         })
     }
-}
-
-/// To be called before the issue in `sealed` is restored to `live_key`; does nothing
-/// for any other record, nor for an issue that isn't confidential.
-///
-/// A running tracker may keep the public version that the restored one replaces. It
-/// reads again the issues that `gitquarry-tracker`'s `storage::issue_marks` names,
-/// which is where its own writes announce one.
-///
-/// # Errors
-///
-/// `sealed` doesn't open under `key`, or the bucket failed. The issue must not be
-/// written then.
-pub(super) async fn announce_confidential(
-    cipher: &Cipher,
-    key: &str,
-    sealed: &[u8],
-    live: Sealed<'_>,
-    live_key: &str,
-) -> Result<()> {
-    if !is_issue_key(live_key) || Floored::Issue.needs(cipher, key, sealed)?.is_none() {
-        return Ok(());
-    }
-    let Some((repo, name)) = live_key.split_once("/issues/") else {
-        return Ok(());
-    };
-    let mark = format!("{repo}/issue-index/marked/{name}");
-    // A conflict means that it was announced before.
-    let _ = put_json(live.backend, &mark, &Announcement {}, None, live.cipher)
-        .await
-        .context("announcing a confidential issue")?;
-    Ok(())
 }
 
 /// Not so for the comments and events of an issue, which are kept below it.

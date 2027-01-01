@@ -95,6 +95,9 @@ since it was written:
   before the issues and write it on that etag: a mark counts again once it has landed, which makes an older count fail.
 - `gitquarry restore` writes issues without this binary, so it leaves the same note as a mark for each confidential one
   (`storage/issue_marks.rs`): a running tracker then stops answering with the public version it keeps in memory.
+  It settles each issue against the live one (`gitquarry_core::backup::restore_issues`) before anything of its thread: one
+  that is confidential now keeps its mark, `readers`, `assignees` and `assignee_uids`, and the milestones go back without counting it. So a
+  change to what those fields mean, to how a milestone counts or to what tells an issue that can't be parsed has to be made there too.
 - `IssueMeta.readers` holds the accounts of the author and the assignees of a confidential issue, as a name can pass to
   another account. Tracker resolves them through core when one is filed, marked or assigned (`domain/issue/write.rs`),
   and only for a viewer who sees every confidential issue. Tracker stores none while the bucket's reader floor admits a

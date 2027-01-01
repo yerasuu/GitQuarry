@@ -23,6 +23,7 @@ use gitquarry_core::backup::deletion::{DeletionOutcome, RestoredDeletion};
 use gitquarry_core::backup::dest::{self, Dest, Resolved, Source};
 use gitquarry_core::backup::restore_avatars::{AvatarOutcome, RestoredAvatar};
 use gitquarry_core::backup::restore_blobs::BlobReport;
+use gitquarry_core::backup::restore_issues::{IssueOutcome, RestoredIssue};
 use gitquarry_core::backup::restore_refs::{ChangedRepo, ReposDiffer};
 use gitquarry_core::backup::restore_repo::{self, EntitySource, Mode, RefsDiffer, RepoRestoreReport};
 use gitquarry_core::backup::snapshot;
@@ -50,6 +51,9 @@ taken stays live if it is live now; otherwise it comes back deleted, with a new
 the live bucket gets them from the replica at the same destination; the ones
 it doesn't hold are listed. So does a user whose avatar in the snapshot is no
 longer there; without it in the replica they keep the one they have now, if any.
+An issue that is confidential now stays so, with its assignees and for those who
+can read it now, even if the backup has it from when it was public; the ones the
+backup would have published are listed.
 Dry-run unless --apply is passed.
 
 --apply is refused, with nothing written, if the branches, tags or default
@@ -300,6 +304,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         warn_missing_blobs(&report.blobs);
         list_avatars(&report.avatars);
         list_deletions(&report.deletions);
+        list_issues(&report.issues);
         if !report.failures.is_empty() {
             warn!("objects that would fail ({}):", report.failures.len());
             for failure in &report.failures {
@@ -327,6 +332,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
     warn_missing_blobs(&report.blobs);
     list_avatars(&report.avatars);
     list_deletions(&report.deletions);
+    list_issues(&report.issues);
     if !report.failures.is_empty() {
         warn!("failures ({}):", report.failures.len());
         for failure in &report.failures {
@@ -422,6 +428,40 @@ fn list_avatars(avatars: &[RestoredAvatar]) {
             AvatarOutcome::Removed => "no usable copy in the replica, left with none",
         };
         info!("  - {username}: {outcome}");
+    }
+}
+
+/// Said of a dry run too, which finds the same.
+fn list_issues(issues: &[RestoredIssue]) {
+    if issues.is_empty() {
+        return;
+    }
+    warn!(
+        "issues that the backup could have published, and what becomes of each ({}):",
+        issues.len()
+    );
+    for RestoredIssue { repo, number, outcome } in issues {
+        let outcome = match outcome {
+            IssueOutcome::KeptConfidential => {
+                "confidential now and public in the backup: stays confidential, with its current readers and assignees"
+            }
+            IssueOutcome::OtherIssue => {
+                "confidential now, and the backup has another issue under its number: restored as confidential, which \
+                 only the repo's developers can read"
+            }
+            IssueOutcome::LiveUnreadable => {
+                "can't be read now and may be confidential: restored as confidential, which only the repo's developers \
+                 can read; take the mark off if it was public"
+            }
+            IssueOutcome::BackupUnreadable => {
+                "is or may be confidential now, and the backup's copy is damaged: not restored"
+            }
+            IssueOutcome::ThreadLeftOut => {
+                "public now, and the backup has its comments, history or questions but not the issue, which may have \
+                 been confidential: they weren't restored"
+            }
+        };
+        warn!("  - issue {number} of repo {repo}: {outcome}");
     }
 }
 
@@ -566,6 +606,7 @@ async fn run_repo(
     if report.undeleted {
         info!("the backed-up config marks repo {uid} as deleted; the restore clears that so it serves again");
     }
+    list_issues(&report.issues);
     if mode == Mode::DryRun {
         info!(
             "gitquarry: would restore repo {uid}: {} object(s) ({} bytes) from the replica and {} entity object(s) \

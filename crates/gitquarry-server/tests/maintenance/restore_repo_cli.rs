@@ -6,10 +6,12 @@ use gitquarry_core::app::AppContext;
 use gitquarry_core::backup::snapshot;
 use gitquarry_core::crypto::bootstrap;
 use gitquarry_core::domain::{repo, repo_redirect};
+use gitquarry_core::migrations::{self, CONFIDENTIAL_READER_FLOOR};
 use gitquarry_core::storage::entities::{OwnerRef, Visibility};
 use gitquarry_core::storage::{list_all_keys, settings};
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::{Work, account, ctx};
+use gitquarry_tracker::storage::issues::{IssueMeta, get_issue_unfiltered, put_issue};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::Arc;
@@ -326,4 +328,62 @@ async fn former_name_after_restore(snapshots: bool) {
     let ctx = instance(dir.path()).await;
     let moved = repo_redirect::moved(&ctx, "alice/old").await.unwrap().unwrap();
     assert_eq!((moved.resolved.uid, moved.full_name.as_str()), (uid, "alice/new"));
+}
+
+#[tokio::test]
+async fn the_issues_that_a_restore_keeps_confidential_are_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = write_config(dir.path());
+    let replica = dir.path().join("replica");
+    std::fs::create_dir(&replica).unwrap();
+    let dest = format!("path:{}", replica.display());
+    let public = IssueMeta {
+        number: 5,
+        title: "Release job".to_string(),
+        created_at: "2027-01-01T00:00:00Z".to_string(),
+        ..IssueMeta::default()
+    };
+    let uid = {
+        let ctx = instance(dir.path()).await;
+        let made = repo::create(&ctx, "alice/proj", None, None, None, Visibility::Public).await;
+        let repo = made.unwrap().unwrap();
+        let _ = put_issue(ctx.backend().as_ref(), &ctx.cipher, &repo.uid, &public, None)
+            .await
+            .unwrap();
+        repo.uid
+    };
+    let out = gitquarry(&config, &["backup", "--dest", &dest]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let id = {
+        let ctx = instance(dir.path()).await;
+        let live = ctx.backend();
+        migrations::raise_reader_floor(live.as_ref(), &ctx.cipher, CONFIDENTIAL_READER_FLOOR)
+            .await
+            .unwrap();
+        let (_, etag) = get_issue_unfiltered(live.as_ref(), &ctx.cipher, &uid, 5).await.unwrap();
+        let marked = IssueMeta {
+            confidential: true,
+            ..public
+        };
+        let _ = put_issue(live.as_ref(), &ctx.cipher, &uid, &marked, etag.as_deref())
+            .await
+            .unwrap();
+        let backup = gitquarry_test_support::backend(&replica);
+        snapshot::list(&backup, &ctx.cipher).await.unwrap()[0].id.clone()
+    };
+
+    for which in [&["--repo", uid.as_str()][..], &[id.as_str()]] {
+        for apply in [&[][..], &["--apply"]] {
+            let args = [&["restore", "--from", &dest][..], which, apply].concat();
+            let out = gitquarry(&config, &args);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{args:?}: {stderr}");
+            let line = format!("issue 5 of repo {uid}: confidential now and public in the backup");
+            assert!(stderr.contains(&line), "{args:?}: {stderr}");
+        }
+    }
+
+    let ctx = instance(dir.path()).await;
+    let found = get_issue_unfiltered(ctx.backend().as_ref(), &ctx.cipher, &uid, 5).await;
+    assert!(found.unwrap().0.unwrap().confidential);
 }

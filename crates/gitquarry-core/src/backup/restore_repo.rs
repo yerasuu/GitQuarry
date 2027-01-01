@@ -42,11 +42,11 @@
 //! deleted from the live bucket.
 
 use crate::backup::authenticate;
-use crate::backup::floored;
 use crate::backup::inventory::{self, Class};
 use crate::backup::never_back::{self, Sealed};
 use crate::backup::pager::KeyPages;
 use crate::backup::replica::DEFAULT_CONCURRENCY;
+use crate::backup::restore_issues::{self, IssueRestore, RestoredIssue};
 use crate::backup::restore_packs::{self, PACK_WITHOUT_IDX, Packs, Reuse};
 use crate::backup::restore_redirects::{self, Held};
 use crate::backup::{restore_blobs, restore_missing, snapshot};
@@ -162,6 +162,9 @@ pub struct RepoRestoreReport {
     /// restored all the same; one that can't be read in the backup may be
     /// another repo's.
     pub redirect_failures: Vec<String>,
+    /// The issues that are or may be confidential now and that the backup would have
+    /// published, and what becomes of each.
+    pub issues: Vec<RestoredIssue>,
 }
 
 /// The keys of one repo, built once from its uid.
@@ -197,7 +200,8 @@ impl RepoKeys {
 ///
 /// The caller must have validated `uid` (`validate::validate_repo_uid`).
 /// Overwrites the repo's live objects, except an LFS object that is live and
-/// intact, and only if its live refs are the backup's or in
+/// intact and who may read an issue that is confidential now
+/// ([`RepoRestoreReport::issues`]), and only if its live refs are the backup's or in
 /// [`Mode::ApplyOverRefs`]. The packs come back under new names, unless the live
 /// ones are intact and the live refs are the backup's; those of the live repo
 /// that the restored refs don't need stay until the next repack.
@@ -292,15 +296,23 @@ pub async fn restore_repo(
         unchecked: Vec::new(),
         redirects: Vec::new(),
         redirect_failures: Vec::new(),
+        issues: Vec::new(),
     };
 
+    let to = Sealed {
+        backend: live.as_ref(),
+        cipher,
+    };
+    let may_be_confidential = restore_issues::may_hold_confidential(to).await;
     if !dry_run {
         inherit_reader_floor(backup.as_ref(), live.as_ref(), cipher).await?;
     }
 
-    let [from, to] = [backup.as_ref(), live.as_ref()].map(|backend| Sealed { backend, cipher });
     let packs = Packs {
-        backup: from,
+        backup: Sealed {
+            backend: backup.as_ref(),
+            cipher,
+        },
         backup_prefix: "",
         live: to,
         uid: uid.as_str(),
@@ -371,6 +383,20 @@ pub async fn restore_repo(
 
     let from_snapshot = !source_prefix.is_empty();
     let source_prefix = source_prefix.as_str();
+    let of_repo = IssueRestore {
+        backup,
+        cipher,
+        prefix: source_prefix,
+        live: to,
+        uid: uid.as_str(),
+        may_be_confidential,
+        dry_run,
+    };
+    let mut issues = of_repo.restore().await?;
+    report.entity_objects += issues.objects;
+    report.failures.append(&mut issues.failures);
+    report.issues.append(&mut issues.issues);
+    let (issues, of_repo, repo_prefix) = (&issues, &of_repo, keys.prefix.as_str());
     let mut entities = std::pin::pin!(
         keys_under(backup, &format!("{source_prefix}{}", keys.prefix))
             .chain(keys_under(backup, &format!("{source_prefix}{}", keys.mirrors_index)))
@@ -378,11 +404,21 @@ pub async fn restore_repo(
                 let live_key = key
                     .strip_prefix(source_prefix)
                     .filter(|live_key| inventory::classify(live_key) == Class::Entities)
+                    .filter(|live_key| {
+                        !live_key
+                            .strip_prefix(repo_prefix)
+                            .is_some_and(|tail| issues.settles(tail))
+                    })
                     .map(str::to_string);
                 future::ready(Ok(live_key.map(|live_key| (key, live_key, size))))
             })
             .map_ok(|(key, live_key, size)| async move {
                 let dest = (!dry_run).then_some(live.as_ref());
+                let miscounted = live_key.strip_prefix(repo_prefix).filter(|tail| issues.miscounts(tail));
+                if let (Some(tail), Some(_)) = (miscounted, dest) {
+                    let outcome = of_repo.restore_milestone(tail, issues).await;
+                    return Ok((live_key, outcome));
+                }
                 let outcome = match (from_snapshot, dest) {
                     (true, Some(live)) => {
                         snapshot::restore_one(backup.as_ref(), cipher, live, cipher, &key, &live_key, size).await
@@ -719,8 +755,6 @@ async fn undelete(live: &dyn Backend, cipher: &Cipher, uid: &Uid) -> Result<()> 
 /// under that key. Returns the bytes written. An object that doesn't open is
 /// never written, so the live copy (if any) stays as it was. With no `dest`
 /// (a dry run) it only opens the object and returns what would be written.
-/// A confidential issue is announced first ([`floored::announce_confidential`]); it
-/// is never above [`INLINE_MAX_BYTES`], as s3db stores no record that large.
 async fn copy_raw(src: &dyn Backend, dest: Option<&dyn Backend>, cipher: &Cipher, key: &str, size: u64) -> Result<u64> {
     if size > INLINE_MAX_BYTES {
         let tmp = scratch_file()?;
@@ -738,10 +772,7 @@ async fn copy_raw(src: &dyn Backend, dest: Option<&dyn Backend>, cipher: &Cipher
     }
     authenticate::bytes(cipher, key, &bytes).await?;
     match dest {
-        Some(dest) => {
-            floored::announce_confidential(cipher, key, &bytes, Sealed { backend: dest, cipher }, key).await?;
-            overwrite(dest, key, bytes).await
-        }
+        Some(dest) => overwrite(dest, key, bytes).await,
         None => Ok(bytes.len() as u64),
     }
 }
