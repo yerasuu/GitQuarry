@@ -22,6 +22,7 @@ mod backup_schedule;
 mod backup_schedule_lease;
 mod backup_snapshot;
 mod backup_still_needed;
+mod backup_time;
 mod backup_tokens;
 
 use gitquarry_core::crypto::Cipher;

@@ -9,7 +9,7 @@ use crate::i18n;
 use crate::state::{TrackerState, TrackerTarget};
 use crate::storage::issues::{self, IssueMeta};
 use anyhow::{Result, bail};
-use gitquarry_config::CONFIDENTIAL_READER_FLOOR;
+use gitquarry_config::{CONFIDENTIAL_READER_FLOOR, TIME_READER_FLOOR};
 use gitquarry_i18n::Locale;
 use gitquarry_wire::Uid;
 use gitquarry_wire::authorship::{Account, Whose};
@@ -39,10 +39,10 @@ pub(super) struct Edit<'a> {
 /// # Errors
 ///
 /// [`DomainError::Forbidden`] for a change that only whoever sees every
-/// confidential issue may make, [`DomainError::ReaderFloor`] for a mark that the
-/// bucket isn't ready for, what [`publish::check_confirmed`] refuses, or a failed
-/// core or storage call. `Ok(Cas::Conflict)` means the issue changed since it was
-/// read, or its thread if it was to be published, and it wasn't written.
+/// confidential issue may make, [`DomainError::ReaderFloor`] for a mark or a time
+/// estimate that the bucket isn't ready for, what [`publish::check_confirmed`] refuses,
+/// or a failed core or storage call. `Ok(Cas::Conflict)` means the issue changed since it
+/// was read, or its thread if it was to be published, and it wasn't written.
 pub(super) async fn write(
     state: &TrackerState,
     target: &TrackerTarget,
@@ -85,6 +85,9 @@ pub(super) async fn write(
     let hides = marked && after.confidential;
     if hides {
         require_reader_floor(state, CONFIDENTIAL_READER_FLOOR, "confidential issue").await?;
+    }
+    if after.time_estimate.is_some() && after.time_estimate != before.time_estimate {
+        require_reader_floor(state, TIME_READER_FLOOR, "time estimate").await?;
     }
 
     let indexed = !moved.is_empty() || index::own_links(&after) != index::own_links(before);

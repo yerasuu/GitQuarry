@@ -15,7 +15,9 @@ use crate::storage::issues;
 use crate::storage::milestones::{self, MilestoneStatus};
 use anyhow::{Result, bail};
 use gitquarry_i18n::Locale;
-use gitquarry_wire::tracker::{MAX_ISSUE_ASSIGNEES, MAX_ISSUE_ESTIMATE, MAX_ISSUE_LABELS, Viewer};
+use gitquarry_wire::tracker::{
+    MAX_ISSUE_ASSIGNEES, MAX_ISSUE_ESTIMATE, MAX_ISSUE_LABELS, MAX_ISSUE_TIME_ESTIMATE, Viewer,
+};
 use s3db::Cas;
 
 #[derive(Debug, Clone, Copy)]
@@ -45,6 +47,8 @@ pub enum IssueChange<'a> {
     SetKind(Option<&'a str>),
     /// `None` clears it.
     SetEstimate(Option<u32>),
+    /// Minutes, from 1 to [`MAX_ISSUE_TIME_ESTIMATE`]; `None` clears it.
+    SetTimeEstimate(Option<u32>),
     /// `None` leaves the issue without a parent. A new one is held to the
     /// same rules as in [`super::edit_relations`], and one that the viewer may
     /// not see is kept rather than cleared.
@@ -73,7 +77,9 @@ pub enum IssueChange<'a> {
 /// [`DomainError::Forbidden`] for a viewer who doesn't see every confidential
 /// issue and would mark this one, take its mark off or change who is assigned to
 /// it while it is marked, [`DomainError::Conflict`] if what was confirmed isn't
-/// what would be published, or a failed core or storage call. `Ok(Cas::Conflict)` means the issue changed under the write and nothing was written.
+/// what would be published, [`DomainError::ReaderFloor`] for a mark or a time estimate
+/// that the bucket isn't ready for, or a failed core or storage call. `Ok(Cas::Conflict)` means the issue changed
+/// under the write and nothing was written.
 pub async fn change(
     state: &TrackerState,
     target: &TrackerTarget,
@@ -118,6 +124,12 @@ pub async fn change(
                 MAX_ISSUE_ESTIMATE
             )));
         }
+        IssueChange::SetTimeEstimate(Some(minutes)) if !(1..=MAX_ISSUE_TIME_ESTIMATE).contains(&minutes) => {
+            bail!(DomainError::Invalid(i18n::time_estimate_out_of_range(
+                locale,
+                MAX_ISSUE_TIME_ESTIMATE
+            )));
+        }
         IssueChange::RemoveLabel(_)
         | IssueChange::SetAssignee(_)
         | IssueChange::SetMilestone(None)
@@ -125,6 +137,7 @@ pub async fn change(
         | IssueChange::SetPriority(_)
         | IssueChange::SetKind(_)
         | IssueChange::SetEstimate(_)
+        | IssueChange::SetTimeEstimate(_)
         | IssueChange::SetParent(_)
         | IssueChange::SetConfidential { .. } => None,
     };
@@ -236,6 +249,12 @@ pub async fn change(
                 return Ok(Cas::Ok);
             }
             issue.estimate = points;
+        }
+        IssueChange::SetTimeEstimate(minutes) => {
+            if issue.time_estimate == minutes {
+                return Ok(Cas::Ok);
+            }
+            issue.time_estimate = minutes;
         }
         IssueChange::SetParent(wanted) => {
             let Some(change) = parent_change(state, target, viewer, &issue, wanted).await? else {

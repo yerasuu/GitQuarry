@@ -29,6 +29,7 @@ fn sample(number: u64) -> IssueMeta {
         blocks: Vec::new(),
         blocked_by: Vec::new(),
         estimate: None,
+        time_estimate: None,
         priority: None,
         kind: None,
         created_at: "2024-01-01T00:00:00Z".to_string(),

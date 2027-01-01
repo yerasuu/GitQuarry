@@ -16,11 +16,12 @@
 use crate::storage::scan::{Entries, Undecodable, is_undecodable, read_entries};
 use crate::storage::thread::{Thread, append_to_thread, list_thread};
 use crate::storage::{
-    CREATE_ATTEMPTS, READ_CONCURRENCY, REPOS_PREFIX, highest_number, issue_marks, issue_questions, require_reader_floor,
+    CREATE_ATTEMPTS, READ_CONCURRENCY, REPOS_PREFIX, highest_number, highest_with_entries, issue_marks,
+    require_reader_floor,
 };
 use anyhow::{Result, bail};
 use futures::stream::{self, StreamExt, TryStreamExt};
-use gitquarry_config::CONFIDENTIAL_READER_FLOOR;
+use gitquarry_config::{CONFIDENTIAL_READER_FLOOR, TIME_READER_FLOOR};
 use gitquarry_wire::authorship::Signature;
 use gitquarry_wire::tracker::{CLOSED_STATE_ID, OPEN_STATE_ID, Viewer, WorkflowState};
 use gitquarry_wire::{PartialListing, Uid};
@@ -135,6 +136,12 @@ pub struct IssueMeta {
     /// Unitless story points, not time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub estimate: Option<u32>,
+    /// Minutes the work is expected to take, what the time logged on the issue
+    /// (`storage::issue_time`) is compared with; nothing to do with
+    /// [`Self::estimate`]. A tracker built before this field would drop it when
+    /// rewriting the issue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_estimate: Option<u32>,
     /// An `IssueChoice::id` from the repo's effective priorities, checked
     /// against them when written (`domain::issue::edit`). The id may later
     /// be removed from the set; readers then show it bare and sort it as
@@ -206,16 +213,19 @@ impl IssueMeta {
         }
     }
 
-    /// Everyone who takes part in the issue: its author and its assignees. When
-    /// an assignee with no uid was assigned isn't stored, only that whoever had
-    /// the name before the issue was filed has it still.
-    pub fn participants(&self) -> impl Iterator<Item = Signature<'_>> {
-        let assignees = self.assignees.iter().map(|username| Signature {
+    /// Each assignee. When one with no uid was assigned isn't stored, only that
+    /// whoever had the name before the issue was filed has it still.
+    pub fn assigned(&self) -> impl Iterator<Item = Signature<'_>> {
+        self.assignees.iter().map(|username| Signature {
             username,
             uid: self.assignee_uids.get(username),
             at: &self.created_at,
-        });
-        std::iter::once(self.signature()).chain(assignees)
+        })
+    }
+
+    /// Everyone who takes part in the issue: its author and its assignees.
+    pub fn participants(&self) -> impl Iterator<Item = Signature<'_>> {
+        std::iter::once(self.signature()).chain(self.assigned())
     }
 
     /// The issues it names as its parent or in a dependency.
@@ -368,9 +378,10 @@ pub async fn create_issue(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, iss
             return Ok(());
         }
         tracing::warn!(repo = %uid, number = issue.number, "issue number already taken; moving the counter past them all");
-        // A question whose issue is gone would otherwise turn up on the new one.
-        let asked = issue_questions::highest_issue(backend, uid).await?;
-        let highest = highest_number(&issues_collection(uid), backend).await?.max(asked);
+        // What was asked or logged on an issue that is gone would otherwise turn up
+        // on the new one.
+        let named = highest_with_entries(backend, uid).await?;
+        let highest = highest_number(&issues_collection(uid), backend).await?.max(named);
         issue.number = mint(backend, cipher, uid, highest + 1).await?;
     }
     bail!("issue number collision: {CREATE_ATTEMPTS} numbers in a row were already taken")
@@ -411,8 +422,8 @@ pub async fn get_issue_unfiltered(
 /// # Errors
 ///
 /// The bucket failed, or `issue` is confidential and a release that would show
-/// it to anyone can still open the bucket. Nothing was written in the latter
-/// case.
+/// it to anyone can still open the bucket, or it has a time estimate and one that
+/// would drop it can. Nothing was written in the latter cases.
 pub async fn put_issue(
     backend: &dyn Backend,
     cipher: &Cipher,
@@ -426,6 +437,9 @@ pub async fn put_issue(
         if expected_etag.is_some() {
             issue_marks::announce(backend, cipher, uid, issue.number).await?;
         }
+    }
+    if issue.time_estimate.is_some() {
+        require_reader_floor(backend, cipher, TIME_READER_FLOOR, "time estimate").await?;
     }
     issues_collection(uid)
         .put(backend, cipher, &issue.number.to_string(), issue, expected_etag)

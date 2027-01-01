@@ -7,6 +7,7 @@ use crate::domain::milestone::IssuesRead;
 use crate::storage::milestones::MilestoneMeta;
 use axum::Extension;
 use gitquarry_wire::without_contents;
+use std::collections::BTreeSet;
 
 // ---- milestones ----
 
@@ -41,8 +42,40 @@ async fn reconcile(
     milestone::reconcile(state, target, viewer, milestones, listing.unfiltered(), read).await;
 }
 
+/// Adds to each of `milestones` the time of the issues on it that `viewer` may see,
+/// both read through [`IssueListings`].
+async fn add_time(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    viewer: &Viewer,
+    listings: &IssueListings,
+    milestones: &mut [MilestoneSummaryDto],
+) -> Result<()> {
+    let listing = listings.issues(state, target, viewer).await?;
+    let asked: BTreeSet<u64> = milestones.iter().map(|milestone| milestone.number).collect();
+    let on_them = listing
+        .visible_to(viewer)
+        .filter(|issue| issue.milestone.is_some_and(|number| asked.contains(&number)));
+    let numbers = on_them.clone().map(|issue| issue.number);
+    let spent = listing.time_spent(state, target, numbers).await?;
+    let totals = milestone::time_totals(on_them, &spent);
+    // An issue that can't be parsed may be on any of them.
+    let damaged = listing.unreadable_to(viewer) > 0;
+    for milestone in milestones {
+        let total = totals.get(&milestone.number).copied().unwrap_or_default();
+        milestone.time = Some(MilestoneTimeDto {
+            spent: total.spent,
+            estimated: total.estimated,
+            without_estimate: total.without_estimate,
+            partial: total.partial || damaged,
+        });
+    }
+    Ok(())
+}
+
 /// The counters are the stored ones, of the public issues alone, unless asked
-/// with `?reconcile` ([`reconcile`]). The milestones left out are counted in
+/// with `?reconcile` ([`reconcile`]). [`MILESTONE_TIME_PARAM`] adds the time of each
+/// ([`add_time`]), and fails if it can't be read. The milestones left out are counted in
 /// [`gitquarry_wire::UNREADABLE_HEADER`].
 pub(super) async fn handler_milestone_list(
     State(state): State<Arc<TrackerState>>,
@@ -65,11 +98,16 @@ pub(super) async fn handler_milestone_list(
         reconcile(&state, &target, &viewer, &listings, &mut milestones.items).await;
     }
     let unreadable = milestones.unreadable;
-    let listed: Vec<_> = milestones.items.into_iter().map(milestone_summary).collect();
+    let mut listed: Vec<_> = milestones.items.into_iter().map(milestone_summary).collect();
+    if params.contains_key(MILESTONE_TIME_PARAM)
+        && let Err(e) = add_time(&state, &target, &viewer, &listings, &mut listed).await
+    {
+        return error_response(e);
+    }
     gitquarry_wire::with_unreadable(Json(listed).into_response(), unreadable)
 }
 
-/// Its counters are as in [`handler_milestone_list`].
+/// Its counters and its time are as in [`handler_milestone_list`].
 pub(super) async fn handler_milestone_get(
     State(state): State<Arc<TrackerState>>,
     Extension(listings): Extension<Arc<IssueListings>>,
@@ -89,7 +127,13 @@ pub(super) async fn handler_milestone_get(
             if params.contains_key("reconcile") {
                 reconcile(&state, &target, &viewer, &listings, std::slice::from_mut(&mut m)).await;
             }
-            Json(milestone_summary(m)).into_response()
+            let mut summary = milestone_summary(m);
+            if params.contains_key(MILESTONE_TIME_PARAM)
+                && let Err(e) = add_time(&state, &target, &viewer, &listings, std::slice::from_mut(&mut summary)).await
+            {
+                return error_response(e);
+            }
+            Json(summary).into_response()
         }
         Ok(None) => json_error(StatusCode::NOT_FOUND, "no such milestone"),
         Err(e) => error_response(e),

@@ -26,6 +26,12 @@ const _: () = assert!(CONFIDENTIAL_READER_FLOOR <= CURRENT_DATA_VERSION);
 pub const QUESTION_READER_FLOOR: u32 = 5;
 const _: () = assert!(QUESTION_READER_FLOOR <= CURRENT_DATA_VERSION);
 
+/// As [`CONFIDENTIAL_READER_FLOOR`], for time logged on an issue and for an issue
+/// with a time estimate: 0.8.0 would leave the first out of the snapshots it takes
+/// and drop the second when rewriting the issue.
+pub const TIME_READER_FLOOR: u32 = 5;
+const _: () = assert!(TIME_READER_FLOOR <= CURRENT_DATA_VERSION);
+
 /// Deliberately not `.schema.json`, which is `s3db::migrate`'s own
 /// per-collection bookkeeping key — this is the bucket-wide counter, and two
 /// files with the same name meaning different things is exactly the

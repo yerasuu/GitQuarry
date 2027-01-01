@@ -24,9 +24,11 @@ use s3db::Cas;
 
 mod counts;
 mod date;
+mod time;
 
 pub use counts::{IssuesRead, bump_counts, counted_in, move_counts, reconcile, recount};
-pub use date::{is_iso_date, is_overdue, today};
+pub use date::{is_iso_date, is_overdue, today, tomorrow};
+pub use time::{MilestoneTime, time_totals};
 
 /// Same cap as an issue title: both are one heading-sized line.
 const MAX_TITLE_BYTES: usize = 256;

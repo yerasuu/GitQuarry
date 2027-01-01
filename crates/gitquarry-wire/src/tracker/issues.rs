@@ -95,6 +95,10 @@ pub struct IssueSummary {
     pub blocked_by: Vec<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub estimate: Option<u32>,
+    /// Minutes the work is expected to take, at most
+    /// [`super::MAX_ISSUE_TIME_ESTIMATE`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_estimate: Option<u32>,
     /// An [`IssueChoice::id`] of the repo's priorities; may name one the
     /// repo has since removed, which a page shows as the bare id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -508,6 +512,9 @@ pub enum IssueFieldChange {
     SetKind(Option<String>),
     /// `None` clears it.
     SetEstimate(Option<u32>),
+    /// In minutes; `None` clears it. Setting one may be refused with
+    /// [`super::TrackerErrorCode::ReaderFloor`] while the bucket isn't ready for it.
+    SetTimeEstimate(Option<u32>),
     /// `None` leaves the issue without a parent.
     SetParent(Option<u64>),
     /// Only from a viewer who sees every confidential issue of the repo.

@@ -4,7 +4,7 @@
 //! still load and display, but sort as undated and are never overdue.
 
 use crate::storage::milestones::{MilestoneMeta, MilestoneStatus};
-use gitquarry_wire::time::now_stamp;
+use gitquarry_wire::time::{format_unix_secs, now_stamp, unix_secs};
 
 fn is_leap_year(year: u32) -> bool {
     year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400))
@@ -41,6 +41,13 @@ pub fn is_iso_date(text: &str) -> bool {
 /// Today in UTC as `YYYY-MM-DD`.
 pub fn today() -> String {
     let mut stamp = now_stamp();
+    stamp.truncate(10);
+    stamp
+}
+
+/// The day after [`today`], which it already is somewhere east of UTC.
+pub fn tomorrow() -> String {
+    let mut stamp = format_unix_secs(unix_secs() + 24 * 60 * 60);
     stamp.truncate(10);
     stamp
 }

@@ -37,7 +37,8 @@ const SCAN_STEP: usize = 100;
 /// narrow query costs no more than this whatever the repo holds.
 const MAX_SCANNED: usize = 1000;
 
-/// Who asks, answers, withdraws or reassigns, as the caller resolved them.
+/// Who asks, answers, withdraws or reassigns, or logs time, as the caller resolved
+/// them.
 #[derive(Debug, Clone)]
 pub struct Actor {
     /// By its uid, which a [`Viewer`] can't be asked for: that of a token without
@@ -49,7 +50,7 @@ pub struct Actor {
 
 impl Actor {
     /// Never by an empty uid, which an incomplete record holds too.
-    fn is(&self, person: &Person) -> bool {
+    pub(super) fn is(&self, person: &Person) -> bool {
         !person.uid.is_empty() && self.person.uid == person.uid
     }
 }
@@ -100,7 +101,7 @@ fn validate_body(what: &str, body: &str) -> Result<()> {
     validate_text(what, body, MAX_QUESTION_BYTES)
 }
 
-async fn find_issue(
+pub(super) async fn find_issue(
     state: &TrackerState,
     target: &TrackerTarget,
     viewer: &Viewer,

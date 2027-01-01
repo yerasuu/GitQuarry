@@ -9,7 +9,7 @@
 
 use crate::app::{AppContext, TrackerLink};
 use crate::auth::entities::User;
-use crate::migrations::{self, CONFIDENTIAL_READER_FLOOR};
+use crate::migrations::{self, CONFIDENTIAL_READER_FLOOR, TIME_READER_FLOOR};
 use anyhow::{Context, Result, anyhow};
 use gitquarry_wire::ipc::SignedRequestBuilderExt;
 use gitquarry_wire::tracker::*;
@@ -164,7 +164,15 @@ impl TrackerRefusal {
     }
 }
 
-/// Sends a write that may make an issue confidential, raising the bucket's reader
+/// What the bucket needs before it holds whatever an issue may be stored with.
+const ISSUE_READER_FLOOR: u32 = if CONFIDENTIAL_READER_FLOOR > TIME_READER_FLOOR {
+    CONFIDENTIAL_READER_FLOOR
+} else {
+    TIME_READER_FLOOR
+};
+
+/// Sends a write that may make an issue confidential or give it a time estimate
+/// ([`IssueFieldChange::SetTimeEstimate`]), raising the bucket's reader
 /// floor for it if it has to, see [`above_floor`].
 ///
 /// # Errors
@@ -174,7 +182,7 @@ pub async fn admitting_confidential<T, F: Future<Output = Result<T>>>(
     ctx: &AppContext,
     send: impl Fn() -> F,
 ) -> Result<T> {
-    above_floor(ctx, CONFIDENTIAL_READER_FLOOR, send).await
+    above_floor(ctx, ISSUE_READER_FLOOR, send).await
 }
 
 /// Sends a write and, if all that tracker has against it is the bucket's reader
@@ -764,6 +772,64 @@ pub async fn reassign_question(
     post(tracker, url, req).await
 }
 
+// ---- time ----
+
+/// What is logged on `number`, with the entries that `reader` may read; `None` as in
+/// [`list_issue_comments`].
+pub async fn issue_time(
+    tracker: &TrackerLink,
+    uid: &Uid,
+    viewer: &Viewer,
+    number: u64,
+    reader: &TimeQuery,
+) -> Result<Option<IssueTimeDto>> {
+    let mut url = endpoint(tracker, uid, viewer, &["issues", &number.to_string(), "time"])?;
+    let reader = serde_json::to_string(reader).context("encoding who reads the time of an issue")?;
+    url.query_pairs_mut().append_pair(TIME_PARAM, &reader);
+    get(tracker, url).await
+}
+
+/// Raises the bucket's reader floor with the first entry stored, as [`ask_question`]
+/// does with the first question.
+pub async fn log_time(
+    ctx: &AppContext,
+    tracker: &TrackerLink,
+    uid: &Uid,
+    viewer: &Viewer,
+    number: u64,
+    req: &LogTimeRequest,
+) -> Result<TimeEntryDto> {
+    let url = endpoint(tracker, uid, viewer, &["issues", &number.to_string(), "time"])?;
+    let send = || post(tracker, url.clone(), req);
+    above_floor(ctx, TIME_READER_FLOOR, send).await
+}
+
+pub async fn edit_time(
+    tracker: &TrackerLink,
+    uid: &Uid,
+    viewer: &Viewer,
+    (number, id): (u64, &str),
+    req: &EditTimeRequest,
+) -> Result<TimeEntryDto> {
+    let number = number.to_string();
+    let url = endpoint(tracker, uid, viewer, &["issues", &number, "time", id, "edit"])?;
+    post(tracker, url, req).await
+}
+
+/// Gives the entry as it was. Whoever calls it has to record it in the audit log:
+/// a moderator may delete what somebody else logged.
+pub async fn delete_time(
+    tracker: &TrackerLink,
+    uid: &Uid,
+    viewer: &Viewer,
+    (number, id): (u64, &str),
+    req: &DeleteTimeRequest,
+) -> Result<TimeEntryDto> {
+    let number = number.to_string();
+    let url = endpoint(tracker, uid, viewer, &["issues", &number, "time", id, "delete"])?;
+    post(tracker, url, req).await
+}
+
 // ---- board ----
 
 pub async fn get_board(tracker: &TrackerLink, uid: &Uid, viewer: &Viewer) -> Result<BoardStateDto> {
@@ -1004,6 +1070,35 @@ pub async fn get_milestone_reconciled(
     let mut url = endpoint(tracker, uid, viewer, &["milestones", &number.to_string()])?;
     url.query_pairs_mut().append_pair("reconcile", "1");
     get(tracker, url).await
+}
+
+/// [`list_milestones_reconciled`] with [`MilestoneSummaryDto::time`]. Tracker reads
+/// every entry logged on the issues of every milestone for it, unless it did a moment
+/// ago, so only what shows the totals asks for it.
+pub async fn list_milestones_with_time(
+    tracker: &TrackerLink,
+    uid: &Uid,
+    viewer: &Viewer,
+) -> Result<PartialListing<MilestoneSummaryDto>> {
+    get_listing(tracker, with_totals(endpoint(tracker, uid, viewer, &["milestones"])?)).await
+}
+
+/// [`get_milestone_reconciled`] with its time, as in [`list_milestones_with_time`].
+pub async fn get_milestone_with_time(
+    tracker: &TrackerLink,
+    uid: &Uid,
+    viewer: &Viewer,
+    number: u64,
+) -> Result<Option<MilestoneSummaryDto>> {
+    let url = endpoint(tracker, uid, viewer, &["milestones", &number.to_string()])?;
+    get(tracker, with_totals(url)).await
+}
+
+fn with_totals(mut url: Url) -> Url {
+    url.query_pairs_mut()
+        .append_pair("reconcile", "1")
+        .append_pair(MILESTONE_TIME_PARAM, "1");
+    url
 }
 
 pub async fn create_milestone(

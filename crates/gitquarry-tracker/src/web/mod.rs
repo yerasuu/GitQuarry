@@ -13,6 +13,7 @@ mod board;
 mod comments;
 mod dto;
 mod events;
+mod issue_time;
 mod issue_view;
 mod issues;
 mod listing;
@@ -192,6 +193,18 @@ pub fn router(state: Arc<TrackerState>) -> Router {
         .route(
             "/_internal/issues/{number}/questions/{id}/reassign",
             post(questions::handler_question_reassign),
+        )
+        .route(
+            "/_internal/issues/{number}/time",
+            get(issue_time::handler_issue_time).post(issue_time::handler_time_log),
+        )
+        .route(
+            "/_internal/issues/{number}/time/{id}/edit",
+            post(issue_time::handler_time_edit),
+        )
+        .route(
+            "/_internal/issues/{number}/time/{id}/delete",
+            post(issue_time::handler_time_delete),
         )
         .route("/_internal/questions", get(questions::handler_repo_questions))
         .route(

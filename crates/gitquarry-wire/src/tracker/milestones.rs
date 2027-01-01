@@ -29,6 +29,9 @@ pub struct MilestoneSummaryDto {
     pub open_issues: u32,
     #[serde(default)]
     pub closed_issues: u32,
+    /// Only when asked for with [`super::MILESTONE_TIME_PARAM`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time: Option<super::MilestoneTimeDto>,
     #[serde(default)]
     pub created_at: String,
     #[serde(default)]
