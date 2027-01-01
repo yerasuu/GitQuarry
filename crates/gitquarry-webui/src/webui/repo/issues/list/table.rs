@@ -131,7 +131,7 @@ impl IssueTable<'_> {
         html! {
             td class="issue-title-cell" {
                 a href=(repo_link(self.repo_name, "issue", "").number(issue.number).to_string()) { (issue.title) }
-                (confidential_badge(issue, self.locale))
+                (confidential_badge(issue.confidential, self.locale))
                 (self.pending.badge(issue.number, self.locale))
                 @if total > 0 || !issue.labels.is_empty() {
                     div class="issue-meta" {

@@ -1,6 +1,7 @@
 //! The issue's links to others: the warnings above the description, and the
 //! list of them with the controls that change it.
 
+use super::super::confidential_badge;
 use super::super::fields::FieldChoices;
 use super::super::handlers::LinkKind;
 use super::super::status_badge_class;
@@ -19,6 +20,7 @@ fn issue_ref_links<'a>(refs: impl IntoIterator<Item = &'a IssueRefDto>, repo_nam
         @for (i, issue) in refs.into_iter().enumerate() {
             @if i > 0 { ", " }
             a href=(repo_link(repo_name, "issue", "").number(issue.number).to_string()) { "#" (issue.number) " " (issue.title) }
+            (confidential_badge(issue.confidential, locale))
             " (" (status_label(issue.status, locale)) ")"
         }
     }
@@ -152,6 +154,7 @@ pub(super) fn render_section(
                                         "#" (number)
                                         @if let Some(known) = known { " " (known.title) }
                                     }
+                                    @if let Some(known) = known { (confidential_badge(known.confidential, locale)) }
                                 }
                                 @if let Some(known) = known {
                                     span class=(status_badge_class(known.status)) { (status_label(known.status, locale)) }

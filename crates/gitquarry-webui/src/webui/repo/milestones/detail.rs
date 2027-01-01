@@ -97,7 +97,7 @@ pub async fn render_milestone_detail(
             @for issue in shown {
                 tr {
                     td { (issue.number) }
-                    td { a href=(repo_link(repo_name, "issue", "").number(issue.number).to_string()) { (issue.title) } (confidential_badge(issue, locale)) }
+                    td { a href=(repo_link(repo_name, "issue", "").number(issue.number).to_string()) { (issue.title) } (confidential_badge(issue.confidential, locale)) }
                     td { (issue.author) }
                 }
             }

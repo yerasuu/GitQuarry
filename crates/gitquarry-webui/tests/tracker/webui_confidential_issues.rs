@@ -516,3 +516,41 @@ async fn a_form_saved_on_a_linked_issue_keeps_what_it_did_not_show() {
     assert_eq!(issue.parent, Some(HIDDEN));
     assert!(issue.blocks.contains(&HIDDEN), "{:?}", issue.blocks);
 }
+
+#[tokio::test]
+async fn whoever_may_see_it_finds_it_marked_wherever_it_is_named() {
+    let r = linked_fixture(true).await;
+    let carol = Session::login(&r.app, "carol").await;
+    let hint = gitquarry_i18n::web::repo::issues::confidential_hint(Locale::En);
+    let badge = format!(r#" <span class="badge warn" title="{hint}">"#);
+    let named = format!("{CANARY} title</a>");
+    // Where each page names it, by the markup that opens the place.
+    for (path, places) in [
+        ("view=issues", &[r#"id="issue-pinned""#][..]),
+        (
+            "view=issue&number=1",
+            &[r#"class="breadcrumb""#, r#"class="relations""#, r#"id="mentioned-in""#],
+        ),
+        ("view=issue&number=3", &[r#"id="issue-subtasks""#]),
+        ("view=merge&number=1", &[r#"id="mentioned-in""#, r#"id="mr-issues""#]),
+    ] {
+        let page = carol.get(&r.app, &format!("/team/proj?{path}")).await;
+        assert_eq!(page.status, StatusCode::OK, "{path}: {}", page.body);
+        for place in places {
+            let (_, after) = page.body.split_once(place).unwrap_or_else(|| panic!("{path} {place}"));
+            let (_, after) = after.split_once(&named).unwrap_or_else(|| panic!("{path} {place}"));
+            assert!(after.starts_with(&badge), "{path} {place}: {}", page.body);
+        }
+        for after in page.body.split(&named).skip(1) {
+            assert!(after.starts_with(&badge), "{path}: {}", page.body);
+        }
+        assert!(
+            !page.body.contains(&format!("Issue 3</a>{badge}")),
+            "{path}: {}",
+            page.body
+        );
+    }
+    let page = carol.get(&r.app, "/team/proj?view=merge&number=1").await;
+    let (_, closing) = page.body.split_once(r#"id="mr-will-close""#).unwrap();
+    assert!(closing.contains(&format!("#{HIDDEN}</a>{badge}")), "{}", page.body);
+}

@@ -196,6 +196,7 @@ pub async fn render_issues_list(
                     @for pin in pinned {
                         li id=(format!("issue-pinned-{}", pin.number)) {
                             a href=(repo_link(repo_name, "issue", "").number(pin.number).to_string()) { "#" (pin.number) " " (pin.title) }
+                            (super::confidential_badge(pin.confidential, locale))
                         }
                     }
                 }

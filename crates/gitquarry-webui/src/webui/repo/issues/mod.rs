@@ -85,9 +85,9 @@ fn status_badge_class(status: IssueStatus) -> &'static str {
 }
 
 /// Nothing for an issue that isn't confidential.
-pub(in crate::webui::repo) fn confidential_badge(issue: &IssueSummary, locale: Locale) -> Html {
+pub(in crate::webui::repo) fn confidential_badge(confidential: bool, locale: Locale) -> Html {
     html! {
-        @if issue.confidential {
+        @if confidential {
             " " span class="badge warn" title=(t::confidential_hint(locale)) { (t::confidential_badge(locale)) }
         }
     }

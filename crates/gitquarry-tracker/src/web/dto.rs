@@ -57,6 +57,7 @@ pub(super) fn issue_ref_dto(issue: issue::IssueRef) -> IssueRefDto {
         title: issue.title,
         status: status_dto(issue.status),
         kind: issue.kind,
+        confidential: issue.confidential,
         child: issue.child.map(|child| IssueChildDto {
             assignees: child.assignees,
             estimate: child.estimate,

@@ -4,7 +4,7 @@
 use super::handlers::{mr_error, require_manage_permission, resolve_target};
 use super::mutation_url;
 use crate::webui::repo::components::unreadable_notice;
-use crate::webui::repo::issues::parse_issue_numbers;
+use crate::webui::repo::issues::{confidential_badge, parse_issue_numbers};
 use crate::webui::{
     AppError, PreEscaped, State_, csrf_field, effective_locale, repo_link, require_csrf, require_login, tracker_client,
     url_encode,
@@ -166,7 +166,7 @@ impl LinkedIssues<'_> {
                     (t::will_close_suffix(locale))
                     @for (i, entry) in closing.iter().enumerate() {
                         @if i > 0 { "," }
-                        " " (issue_link(entry, repo_name, None))
+                        " " (issue_link(entry, repo_name, None, locale))
                     }
                 }
             }
@@ -177,12 +177,13 @@ impl LinkedIssues<'_> {
     }
 }
 
-fn issue_link(entry: &MergeRequestIssueDto, repo_name: &str, title: Option<&str>) -> Html {
+fn issue_link(entry: &MergeRequestIssueDto, repo_name: &str, title: Option<&str>, locale: Locale) -> Html {
     let number = entry.issue.number;
     html! {
         a href=(repo_link(repo_name, "issue", "").number(number).to_string()) {
             "#" (number) @if let Some(title) = title { " " (title) }
         }
+        (confidential_badge(entry.issue.confidential, locale))
     }
 }
 
@@ -191,7 +192,7 @@ fn row(entry: &MergeRequestIssueDto, editable: bool, repo_name: &str, locale: Lo
     html! {
         tr {
             td {
-                (issue_link(entry, repo_name, Some(&entry.issue.title)))
+                (issue_link(entry, repo_name, Some(&entry.issue.title), locale))
                 @if entry.issue.status == IssueStatus::Closed {
                     " " span class="badge" { (issues_t::closed_status(locale)) }
                 } @else {

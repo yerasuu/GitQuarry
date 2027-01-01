@@ -283,54 +283,64 @@ pub(crate) async fn handler_repo(
     let topnav = login::topnav(&ctx, &headers).await;
     let mirror = ctx.open_mirror_read(&resolved).await?;
 
-    let Some(head) = git::browse::resolve_head(&mirror.path).await? else {
-        let size = crate::webui::effective_text_size(&ctx, &headers).await;
-        let density = effective_density(&ctx, &headers).await;
-        let menu_extra = format!(
-            "{} {}",
-            render_repo_action_buttons(&ctx, &name, &resolved.uid, &headers).await,
-            render_text_size_buttons(
-                &repo_link(&name, "about", "").to_string(),
-                size,
-                &crate::webui::csrf_field(&headers)
-            ),
-        );
-        let header = header_bar(
-            &name,
-            "",
-            "about",
-            HeaderExtras {
-                description,
-                display_name: config.display_name.as_deref(),
-                archived: config.archived,
-                visibility: config.visibility,
-                branches: &[],
-                menu_extra: &menu_extra,
-                below_header: "",
-                sub_tabs: "",
-                tracker_active: tracker_ui_active(&ctx),
-                owner_linked: owner_is_linkable(&ctx, &headers, &name).await,
-                locale,
-            },
-        );
-        let body = empty_repo_body(&ctx, &name, &headers).await?;
-        return Ok(Html(layout(
-            &repo_label(&name, config.display_name.as_deref()),
-            &header,
-            &body,
-            &topnav,
-            effective_theme(&ctx, &headers).await,
-            density,
-            locale,
-        ))
-        .into_response());
-    };
-    let default_rev = head.strip_prefix("refs/heads/").unwrap_or(&head);
+    let head = git::browse::resolve_head(&mirror.path).await?;
+    let (rev, path) = match &head {
+        Some(head) => {
+            let default_rev = head.strip_prefix("refs/heads/").unwrap_or(head);
 
-    let rev = params.get("ref").map_or(default_rev, String::as_str);
-    let path = params.get("path").map_or("", String::as_str);
-    validate::validate_rev(rev).map_err(AppError::bad_request)?;
-    validate::validate_tree_path(path).map_err(AppError::bad_request)?;
+            let rev = params.get("ref").map_or(default_rev, String::as_str);
+            let path = params.get("path").map_or("", String::as_str);
+            validate::validate_rev(rev).map_err(AppError::bad_request)?;
+            validate::validate_tree_path(path).map_err(AppError::bad_request)?;
+            (rev, path)
+        }
+        // The tracker keeps its data in the bucket, so these pages have something
+        // to show before the first push.
+        #[cfg(feature = "tracker")]
+        None if TRACKER_VIEWS.contains(&view) => ("", ""),
+        None => {
+            let size = crate::webui::effective_text_size(&ctx, &headers).await;
+            let density = effective_density(&ctx, &headers).await;
+            let menu_extra = format!(
+                "{} {}",
+                render_repo_action_buttons(&ctx, &name, &resolved.uid, &headers).await,
+                render_text_size_buttons(
+                    &repo_link(&name, "about", "").to_string(),
+                    size,
+                    &crate::webui::csrf_field(&headers)
+                ),
+            );
+            let header = header_bar(
+                &name,
+                "",
+                "about",
+                HeaderExtras {
+                    description,
+                    display_name: config.display_name.as_deref(),
+                    archived: config.archived,
+                    visibility: config.visibility,
+                    branches: &[],
+                    menu_extra: &menu_extra,
+                    below_header: "",
+                    sub_tabs: "",
+                    tracker_active: tracker_ui_active(&ctx),
+                    owner_linked: owner_is_linkable(&ctx, &headers, &name).await,
+                    locale,
+                },
+            );
+            let body = empty_repo_body(&ctx, &name, &headers).await?;
+            return Ok(Html(layout(
+                &repo_label(&name, config.display_name.as_deref()),
+                &header,
+                &body,
+                &topnav,
+                effective_theme(&ctx, &headers).await,
+                density,
+                locale,
+            ))
+            .into_response());
+        }
+    };
 
     render_repo_view(
         &ctx,
