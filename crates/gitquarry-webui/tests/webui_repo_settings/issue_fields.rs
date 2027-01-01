@@ -186,6 +186,11 @@ async fn an_entry_an_issue_holds_cannot_be_removed_until_the_issue_drops_it() {
     use std::sync::Arc;
     let f = gitquarry_test_support::tracker_fixture(&[]).await;
     gitquarry_test_support::user(&f.ctx, "root", true).await;
+    // What an issue has is only told to whoever is shown them all.
+    let maintainer = Some(gitquarry_core::auth::entities::Permission::Maintainer);
+    let _ = gitquarry_core::domain::repo::set_permission(&f.ctx, &f.repo.uid, "root", maintainer, Locale::En)
+        .await
+        .unwrap();
     let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
     let root = Session::login(&app, "root").await;
     let save = |raw: &'static str| {

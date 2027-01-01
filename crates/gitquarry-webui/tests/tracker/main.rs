@@ -4,6 +4,7 @@ mod webui_archived_repo;
 mod webui_confidential_board;
 mod webui_confidential_issues;
 mod webui_confidential_marks;
+mod webui_confidential_settings;
 mod webui_damaged_records;
 mod webui_empty_repo;
 mod webui_fork_tracker_data;

@@ -32,10 +32,10 @@ msg!(too_many(max: usize) {
     Locale::En => "too many entries (max {max})",
 });
 msg!(priority_in_use(id: &str) {
-    Locale::Es => "la prioridad \"{id}\" la usan tareas existentes: cámbialas de prioridad antes de borrarla",
-    Locale::En => "priority \"{id}\" is used by existing tasks: change their priority before deleting it",
+    Locale::Es => "la prioridad \"{id}\" la usan o pueden usarla tareas existentes: cámbialas de prioridad antes de borrarla",
+    Locale::En => "priority \"{id}\" is, or may be, used by existing tasks: change their priority before deleting it",
 });
 msg!(kind_in_use(id: &str) {
-    Locale::Es => "el tipo \"{id}\" lo usan tareas existentes: cámbialas de tipo antes de borrarlo",
-    Locale::En => "kind \"{id}\" is used by existing tasks: change their kind before deleting it",
+    Locale::Es => "el tipo \"{id}\" lo usan o pueden usarlo tareas existentes: cámbialas de tipo antes de borrarlo",
+    Locale::En => "kind \"{id}\" is, or may be, used by existing tasks: change their kind before deleting it",
 });
