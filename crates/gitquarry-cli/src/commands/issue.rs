@@ -18,10 +18,12 @@ pub enum Command {
     #[command(after_help = "\
 --q takes the tracker's search syntax: is:open|closed, label:NAME, no:label, assignee:USER|me|none,
 milestone:N|TITLE|none, author:USER|me, sort:created-desc|created-asc|updated-desc, and free words.
-An `is:` term in --q overrides --status.
+`is:open` or `is:closed` in --q overrides --status. `is:confidential` keeps the confidential
+issues the token sees, and says nothing of the others.
 
 Examples:
   gq issue list -R team/api
+  gq issue list -R team/api --q is:confidential
   gq issue list -R team/api --q \"is:open label:bug assignee:me sort:updated-desc\" --json
   gq issue list -R team/api --status all --all")]
     List {
@@ -68,10 +70,14 @@ Labels, assignees and the milestone are set with `gq issue edit` afterwards. Wit
 issue is filed under that one in the same write; if the parent doesn't exist or its kind doesn't
 have a higher level than the issue's (see `gq issue kinds`), nothing is filed.
 
+A --confidential issue is seen only by the repo's developers, its author and its assignees. It
+needs a token with confidential_issues:write; without it nothing is filed.
+
 Examples:
   gq issue create -R team/api --title \"Login fails on Safari\" --body-file steps.md
   gq issue create -R team/api --title \"Flaky test\" --kind bug --priority high --dry-run
-  gq issue create -R team/api --title \"Write the migration\" --kind subtask --parent 7")]
+  gq issue create -R team/api --title \"Write the migration\" --kind subtask --parent 7
+  gq issue create -R team/api --title \"Token leaks in logs\" --body-file report.md --confidential")]
     Create {
         #[command(flatten)]
         repo: RepoArg,
@@ -88,10 +94,13 @@ Examples:
         /// The number of the issue to file it under
         #[arg(long, value_name = "NUMBER")]
         parent: Option<u64>,
+        /// Hide it from all but the repo's developers, its author and its assignees
+        #[arg(long)]
+        confidential: bool,
         #[command(flatten)]
         write: WriteArgs,
     },
-    /// Change title, body, labels, assignees, milestone, priority, kind or parent
+    /// Change title, body, labels, assignees, milestone, priority, kind, parent or confidentiality
     #[command(after_help = "\
 --label and --assignee (comma-separated or repeated) replace the whole list; pass \"\" to clear it.
 --milestone, --priority, --kind and --parent take `none` to clear. A parent's kind needs a higher
@@ -99,11 +108,19 @@ level than the issue's (see `gq issue kinds`). Without --if-match the edit holds
 this command read; a change landing in between, or a stale --if-match, is exit 5 with code
 edit_conflict, and nothing is written: view the issue again.
 
+--confidential and --public need a token with confidential_issues:write. --public shows everyone who
+reads the repo's issues the whole history: former titles, comments, timeline and questions. It asks
+first, and holds to the version read before asking, its thread included, so anything added since
+is exit 5. With --yes, pass --if-match with the `etag` of the `view` you reviewed, or whatever was
+added after it is published too.
+
 Examples:
   gq issue edit -R team/api 12 --title \"Login fails on Safari 17\"
   gq issue edit -R team/api 12 --label bug,auth --assignee bob --milestone 3
   gq issue edit -R team/api 12 --kind subtask --parent 7 --dry-run
-  gq issue edit -R team/api 12 --body-file new.md --if-match MTc")]
+  gq issue edit -R team/api 12 --body-file new.md --if-match MTc
+  gq issue edit -R team/api 12 --confidential
+  gq issue edit -R team/api 12 --public --if-match MTc --yes")]
     Edit {
         #[command(flatten)]
         issue: Numbered,
@@ -129,6 +146,15 @@ Examples:
         /// The number of the issue to put it under, or none
         #[arg(long, value_name = "NUMBER|none")]
         parent: Option<String>,
+        /// Hide it from all but the repo's developers, its author and its assignees
+        #[arg(long, conflicts_with = "public")]
+        confidential: bool,
+        /// Make a confidential issue public, with its whole history (asks first; --yes to skip)
+        #[arg(long)]
+        public: bool,
+        /// With --public: don't ask; required when stdin is not a terminal
+        #[arg(short = 'y', long, requires = "public")]
+        yes: bool,
         #[command(flatten)]
         if_match: IfMatchArgs,
         #[command(flatten)]
@@ -156,7 +182,9 @@ Examples:
     #[command(after_help = "\
 The input is `{\"operations\": [...]}` or the bare array. Each operation has `op` (create, edit,
 close, reopen or comment), `number` (all but create), for an edit an optional `if_match`, and the
-fields its own command takes:
+fields its own command takes; `confidential` is true or false. An edit with
+`\"confidential\": false` publishes the issue's whole history, so it needs an `if_match` and gq
+asks first (--yes to skip):
 
   [{\"op\": \"create\", \"title\": \"Docs: describe the batch\", \"kind\": \"subtask\", \"parent\": 7},
    {\"op\": \"edit\", \"number\": 12, \"if_match\": \"\\\"MTc\\\"\", \"labels\": [\"bug\"]},
@@ -169,13 +197,17 @@ in its result and the rest still run. gq exits 0 whenever the batch ran; read ea
 
 Examples:
   gq issue batch -R team/api --input ops.json --dry-run
-  echo '[{\"op\": \"close\", \"number\": 12}]' | gq issue batch -R team/api --input -")]
+  echo '[{\"op\": \"close\", \"number\": 12}]' | gq issue batch -R team/api --input -
+  gq issue batch -R team/api --input publish.json --yes")]
     Batch {
         #[command(flatten)]
         repo: RepoArg,
         /// The operations, from a file or - for stdin
         #[arg(long, value_name = "FILE")]
         input: String,
+        /// Don't ask before an edit that makes an issue public; required when stdin is not a terminal
+        #[arg(short = 'y', long)]
+        yes: bool,
         #[command(flatten)]
         write: WriteArgs,
     },
@@ -302,7 +334,7 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
                     .map(|issue| {
                         vec![
                             format!("#{}", output::field(issue, "number")),
-                            output::field(issue, "status"),
+                            status_of(issue),
                             output::list(issue, "labels"),
                             output::field(issue, "author"),
                             output::field(issue, "title"),
@@ -346,6 +378,7 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
             priority,
             kind,
             parent,
+            confidential,
             write,
         } => {
             let mut fields = Map::new();
@@ -354,6 +387,7 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
             insert(&mut fields, "priority", priority.map(Value::from));
             insert(&mut fields, "kind", kind.map(Value::from));
             insert(&mut fields, "parent", parent.map(Value::from));
+            insert(&mut fields, "confidential", confidential.then_some(Value::Bool(true)));
             let url = client.repo_resource(&repo.repo, &["issues"]).await?;
             let answer = client
                 .write(Method::POST, url, Some(&Value::Object(fields)), &write)
@@ -371,6 +405,9 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
             priority,
             kind,
             parent,
+            confidential,
+            public,
+            yes,
             if_match,
             write,
         } => {
@@ -383,18 +420,40 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
             insert(&mut fields, "priority", clearable(priority));
             insert(&mut fields, "kind", clearable(kind));
             insert(&mut fields, "parent", number_field(parent, "an issue")?);
+            insert(
+                &mut fields,
+                "confidential",
+                (confidential || public).then_some(Value::Bool(confidential)),
+            );
             if fields.is_empty() {
                 return Err(nothing_to_change(
-                    "--title, --body, --label, --assignee, --milestone, --priority, --kind or --parent",
+                    "--title, --body, --label, --assignee, --milestone, --priority, --kind, --parent, --confidential or --public",
                 ));
+            }
+            let url = issue_url(&client, &issue, &[]).await?;
+            let mut version = tracker::version(&if_match);
+            if public {
+                // Read before asking: what is added while the question waits
+                // must make the server refuse, not get published.
+                if version.is_none() {
+                    version = client.get_versioned(url.clone()).await?["etag"]
+                        .as_str()
+                        .map(str::to_string);
+                }
+                if !yes && !write.dry_run {
+                    output::confirm(&format!(
+                        "Make #{} of {} public, with its whole history",
+                        issue.number, issue.repo.repo
+                    ))?;
+                }
             }
             let answer = client
                 .write_matching(
                     Method::PATCH,
-                    issue_url(&client, &issue, &[]).await?,
+                    url,
                     Some(&Value::Object(fields)),
                     &write,
-                    tracker::version(&if_match).as_deref(),
+                    version.as_deref(),
                 )
                 .await?;
             ctx.out
@@ -409,8 +468,21 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
             ctx.out.show(&body, merges_table);
             ctx.out.more(&body);
         }
-        Command::Batch { repo, input, write } => {
+        Command::Batch {
+            repo,
+            input,
+            yes,
+            write,
+        } => {
             let operations = operations(&read_text(&input)?)?;
+            let published = published(&operations);
+            if !published.is_empty() && !yes && !write.dry_run {
+                output::confirm(&format!(
+                    "Make {} of {} public, with their whole history",
+                    published.join(", "),
+                    repo.repo
+                ))?;
+            }
             let url = client.repo_resource(&repo.repo, &["issues", "batch"]).await?;
             let answer = client
                 .write(Method::POST, url, Some(&json!({ "operations": operations })), &write)
@@ -607,6 +679,21 @@ fn operations(text: &str) -> Result<Vec<Value>> {
     Ok(list)
 }
 
+/// The issues the edits in `operations` make public, as `#N`.
+fn published(operations: &[Value]) -> Vec<String> {
+    operations
+        .iter()
+        .filter(|op| op["op"] == "edit" && op["confidential"] == false)
+        .map(|op| {
+            // Only a number reaches the prompt: any other text of the file
+            // could carry terminal escapes.
+            op["number"]
+                .as_u64()
+                .map_or_else(|| "an issue".to_string(), |number| format!("#{number}"))
+        })
+        .collect()
+}
+
 fn batch_report(write: &WriteArgs, answer: &Value) -> String {
     let rows: Vec<Vec<String>> = answer["results"]
         .as_array()
@@ -632,6 +719,17 @@ fn batch_report(write: &WriteArgs, answer: &Value) -> String {
     }
 }
 
+/// The status, with the confidential mark beside it, where no title or label
+/// can forge it.
+fn status_of(issue: &Value) -> String {
+    let status = output::field(issue, "status");
+    if issue["confidential"] == true {
+        format!("{status}, confidential")
+    } else {
+        status
+    }
+}
+
 fn headline(issue: &Value) -> String {
     let number = match issue.get("number").filter(|n| !n.is_null()) {
         Some(_) => format!("#{} ", output::field(issue, "number")),
@@ -640,7 +738,7 @@ fn headline(issue: &Value) -> String {
     format!(
         "{number}{} [{}]\nby {}",
         output::field(issue, "title"),
-        output::field(issue, "status"),
+        status_of(issue),
         output::field(issue, "author")
     )
 }

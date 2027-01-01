@@ -1,4 +1,5 @@
 use crate::server::{REPO, Server};
+use gitquarry_core::auth::token_permissions::{Level, Subject};
 
 fn number(created: &serde_json::Value) -> String {
     created["number"].as_u64().unwrap().to_string()
@@ -364,4 +365,158 @@ async fn related_issues_through_the_cli() {
         .gq(&["issue", "related", "remove", "-R", REPO, "2", "1", "--json"])
         .await;
     assert_eq!(removed.ok().json()["items"], serde_json::json!([]));
+}
+
+/// A token of alice's that reads and writes the confidential issues of [`REPO`].
+async fn confidential_writer(server: &Server) -> String {
+    let token = server.confidential_token(Level::Write).await;
+    let levels = [
+        (Subject::Contents, Level::Write),
+        (Subject::Issues, Level::Write),
+        (Subject::ConfidentialIssues, Level::Write),
+    ];
+    server.regrant(&token, &levels).await;
+    token
+}
+
+/// Files a confidential issue with `token` and answers its number.
+async fn file_confidential(server: &Server, token: &str) -> String {
+    let args = [
+        "issue",
+        "create",
+        "-R",
+        REPO,
+        "--title",
+        "Leak",
+        "--confidential",
+        "--json",
+    ];
+    let filed = server.gq_as(token, &args).await;
+    assert_eq!(filed.exits(0).json()["confidential"], true);
+    number(&filed.json())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_confidential_issue_is_filed_marked_and_shown_as_one() {
+    let server = Server::start_tracker().await;
+    let token = confidential_writer(&server).await;
+    let hidden = file_confidential(&server, &token).await;
+    let plain = server
+        .gq_as(&token, &["issue", "create", "-R", REPO, "--title", "Typo", "--json"])
+        .await;
+    assert_eq!(plain.exits(0).json()["confidential"], false);
+    let plain = number(&plain.json());
+
+    let only = server
+        .gq_as(
+            &token,
+            &["issue", "list", "-R", REPO, "--q", "is:confidential", "--json"],
+        )
+        .await;
+    let only = only.exits(0).json();
+    assert_eq!(only["items"].as_array().unwrap().len(), 1, "{only}");
+    assert_eq!(number(&only["items"][0]), hidden);
+
+    let listed = server.gq_as(&token, &["issue", "list", "-R", REPO]).await;
+    let row = |title: &str| listed.stdout.lines().find(|l| l.contains(title)).unwrap();
+    assert!(row("Leak").contains("open, confidential"), "{}", listed.exits(0).stdout);
+    assert!(!row("Typo").contains("confidential"), "{}", listed.stdout);
+
+    // The server's own token has `issues` alone.
+    server.gq(&["issue", "view", "-R", REPO, &hidden]).await.exits(4);
+    let listed = server.gq(&["issue", "list", "-R", REPO]).await;
+    assert!(!listed.exits(0).stdout.contains("Leak"), "{}", listed.stdout);
+    server
+        .gq(&["issue", "create", "-R", REPO, "--title", "No", "--confidential"])
+        .await
+        .exits(3);
+    server
+        .gq(&["issue", "edit", "-R", REPO, &plain, "--confidential"])
+        .await
+        .exits(3);
+
+    let marked = server
+        .gq_as(&token, &["issue", "edit", "-R", REPO, &plain, "--confidential"])
+        .await;
+    assert!(
+        marked.exits(0).stdout.contains("[open, confidential]"),
+        "{}",
+        marked.stdout
+    );
+    server.gq(&["issue", "view", "-R", REPO, &plain]).await.exits(4);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn making_an_issue_public_asks_first_and_publishes_only_what_was_read() {
+    let server = Server::start_tracker().await;
+    let token = confidential_writer(&server).await;
+    let n = file_confidential(&server, &token).await;
+    let edit = ["issue", "edit", "-R", REPO, n.as_str(), "--public"];
+
+    let refused = server.gq_as(&token, &edit).await;
+    assert!(refused.exits(2).stderr.contains("--yes"), "{}", refused.stderr);
+    server.gq(&["issue", "view", "-R", REPO, &n]).await.exits(4);
+    let dry = server
+        .gq_as(&token, &[&edit[..], &["--dry-run", "--json"]].concat())
+        .await;
+    assert_eq!(dry.exits(0).json()["confidential"], false);
+    server.gq(&["issue", "view", "-R", REPO, &n]).await.exits(4);
+
+    let read = server.gq_as(&token, &["issue", "view", "-R", REPO, &n, "--json"]).await;
+    let etag = read.exits(0).json()["etag"].as_str().unwrap().to_string();
+    server
+        .gq_as(&token, &["issue", "comment", "add", "-R", REPO, &n, "--body", "secret"])
+        .await
+        .exits(0);
+    server
+        .gq_as(&token, &[&edit[..], &["--yes", "--if-match", &etag]].concat())
+        .await
+        .exits(5);
+    server.gq(&["issue", "view", "-R", REPO, &n]).await.exits(4);
+
+    server.gq_as(&token, &[&edit[..], &["--yes"]].concat()).await.exits(0);
+    let shown = server.gq(&["issue", "view", "-R", REPO, &n]).await;
+    assert!(!shown.exits(0).stdout.contains("confidential"), "{}", shown.stdout);
+
+    server
+        .gq_as(&token, &[&edit[..], &["--confidential"]].concat())
+        .await
+        .exits(2);
+    server
+        .gq_as(&token, &["issue", "edit", "-R", REPO, &n, "--title", "x", "--yes"])
+        .await
+        .exits(2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_batch_that_publishes_an_issue_asks_first() {
+    let server = Server::start_tracker().await;
+    let token = confidential_writer(&server).await;
+    let n = file_confidential(&server, &token).await;
+    let read = server.gq_as(&token, &["issue", "view", "-R", REPO, &n, "--json"]).await;
+    let operations = serde_json::json!([
+        {"op": "create", "title": "Filed by the batch"},
+        {
+            "op": "edit",
+            "number": n.parse::<u64>().unwrap(),
+            "confidential": false,
+            "if_match": read.exits(0).json()["etag"],
+        },
+    ])
+    .to_string();
+    let batch = ["issue", "batch", "-R", REPO, "--input", "-"];
+    let env = [("GQ_HOST", server.url.as_str()), ("GQ_TOKEN", token.as_str())];
+
+    let refused = server.gq_with(&batch, &env, Some(operations.as_bytes())).await;
+    assert!(refused.exits(2).stderr.contains("--yes"), "{}", refused.stderr);
+    server.gq(&["issue", "view", "-R", REPO, &n]).await.exits(4);
+    let listed = server.gq(&["issue", "list", "-R", REPO]).await;
+    assert!(!listed.exits(0).stdout.contains("Filed by"), "{}", listed.stdout);
+
+    let confirmed = [&batch[..], &["--yes"]].concat();
+    server
+        .gq_with(&confirmed, &env, Some(operations.as_bytes()))
+        .await
+        .exits(0);
+    server.gq(&["issue", "view", "-R", REPO, &n]).await.exits(0);
 }
