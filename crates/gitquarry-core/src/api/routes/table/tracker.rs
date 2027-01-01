@@ -29,6 +29,17 @@ const MILESTONES_QUERY: &[Param] = &[
     CURSOR,
 ];
 
+const QUESTIONS_QUERY: &[Param] = &[
+    Param::optional(
+        "state",
+        OneOf(&["open", "answered", "withdrawn", "all"]),
+        "`all` when absent.",
+    ),
+    Param::optional("to", OneOf(&["me"]), "Only those put to the token's owner."),
+    LIMIT,
+    CURSOR,
+];
+
 const ISSUE_WRITE: &str = "Acts as the token's owner, who the tracker records as having made the change; no \
 request field names another one.";
 
@@ -223,6 +234,111 @@ pub(super) fn tracker_routes() -> Vec<Route> {
                 )
                 .needs(write)
                 .body(Body::Json("RelatedIssuesUpdate")),
+            ],
+        ),
+        Route::new(
+            "/repos/{uid}/issues/{number}/questions",
+            "issue.questions",
+            vec![
+                Op::get(
+                    "list_issue_questions",
+                    tracker::list_questions,
+                    Answer::json("IssueQuestionPage"),
+                )
+                .doc(
+                    "List the questions on an issue",
+                    "Oldest first. Each is put to one person, who has to answer it.",
+                )
+                .needs(read)
+                .query(QUESTIONS_QUERY),
+                Op::post(
+                    "ask_issue_question",
+                    tracker::ask_question,
+                    Answer::json("IssueQuestion").created(),
+                )
+                .doc(
+                    "Ask somebody a question on an issue",
+                    "To a person with a role on the repo or the issue's author, who must already see the issue: \
+                     asking gives no access, and anybody else, existing or not, is the same `invalid_parameter`. \
+                     An issue has at most 20 open questions, and 500 in all (`limit_reached`). An open question doesn't keep \
+                     the issue from being closed. An archived repo refuses it (`forbidden`).",
+                )
+                .needs(write)
+                .body(Body::Json("IssueQuestionCreate")),
+            ],
+        ),
+        Route::new(
+            "/repos/{uid}/issues/{number}/questions/{question_id}/answer",
+            "issue.question.answer",
+            vec![
+                Op::post(
+                    "answer_issue_question",
+                    tracker::answer_question,
+                    Answer::json("IssueQuestion"),
+                )
+                .doc(
+                    "Answer a question",
+                    "Only the person asked may, a developer included: anyone else is `forbidden`. Unlike every other \
+                     write on the tracker, reading the repo is enough, and so is a ceiling of `reporter` there. Only \
+                     an open question takes an answer, and only one (`edit_conflict` otherwise). On a locked issue \
+                     only a developer answers. An archived repo refuses it (`forbidden`).",
+                )
+                .needs(Tracker("issues:write", Reporter))
+                .body(Body::Json("IssueQuestionAnswer")),
+            ],
+        ),
+        Route::new(
+            "/repos/{uid}/issues/{number}/questions/{question_id}/withdraw",
+            "issue.question.withdraw",
+            vec![
+                Op::post(
+                    "withdraw_issue_question",
+                    tracker::withdraw_question,
+                    Answer::json("IssueQuestion"),
+                )
+                .doc(
+                    "Withdraw a question",
+                    "Closes an open one without an answer; it stays listed with who withdrew it. An archived repo \
+                     refuses it (`forbidden`).",
+                )
+                .needs(write),
+            ],
+        ),
+        Route::new(
+            "/repos/{uid}/issues/{number}/questions/{question_id}/reassign",
+            "issue.question.reassign",
+            vec![
+                Op::post(
+                    "reassign_issue_question",
+                    tracker::reassign_question,
+                    Answer::json("IssueQuestion"),
+                )
+                .doc(
+                    "Pass a question on",
+                    "Puts an open one to somebody else, who must be a person that could be asked. Only the audit log \
+                     keeps who it was put to before. An archived repo refuses it (`forbidden`).",
+                )
+                .needs(write)
+                .body(Body::Json("IssueQuestionReassign")),
+            ],
+        ),
+        Route::new(
+            "/repos/{uid}/questions",
+            "questions",
+            vec![
+                Op::get(
+                    "list_questions",
+                    tracker::list_repo_questions,
+                    Answer::json("IssueQuestionPage"),
+                )
+                .doc(
+                    "List the questions on a repo's issues",
+                    "Newest first, without those on an issue that the token doesn't see. A page looks at a bounded \
+                     number of questions, so with a filter it may hold fewer than `limit`, or none, and still have \
+                     a `next_cursor`.",
+                )
+                .needs(read)
+                .query(QUESTIONS_QUERY),
             ],
         ),
         Route::new(
