@@ -215,16 +215,16 @@ impl Setup {
 
     /// The comments and questions as `viewer` reads them.
     async fn thread(&self, viewer: &Viewer) -> String {
-        let (comments, questions) = (
+        let (comments, asked) = (
             self.get("/comments", viewer).await,
             self.get(&questions(), viewer).await,
         );
         assert_eq!(comments.status, StatusCode::OK, "{}", comments.body);
-        assert_eq!(questions.status, StatusCode::OK, "{}", questions.body);
+        assert_eq!(asked.status, StatusCode::OK, "{}", asked.body);
         let of_repo = call(&self.state, &self.r.with, &questions()[1..], Some(viewer), None).await;
         assert_eq!(of_repo.status, StatusCode::OK, "{}", of_repo.body);
-        assert_eq!(of_repo.body.contains(NEW), questions.body.contains(NEW));
-        format!("{}{}", comments.body, questions.body)
+        assert_eq!(of_repo.body.contains(NEW), asked.body.contains(NEW));
+        format!("{}{}", comments.body, asked.body)
     }
 }
 
