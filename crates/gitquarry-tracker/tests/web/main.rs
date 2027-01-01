@@ -10,6 +10,7 @@ mod storage_listing;
 mod storage_milestones;
 mod storage_questions;
 mod web;
+mod web_archived;
 mod web_confidential;
 mod web_confidential_board;
 mod web_confidential_kept;

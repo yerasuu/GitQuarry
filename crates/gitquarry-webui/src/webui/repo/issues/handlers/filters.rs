@@ -1,12 +1,13 @@
 //! `/_issues/filters` and `/_issues/filters/delete`: the list's saved filters,
 //! kept on the caller's own account.
 
-use super::resolve_target;
+use super::resolve_readable;
 use crate::webui::{AppError, State_, effective_locale, flash, require_csrf, require_login, url_encode};
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::Response;
 use gitquarry_core::auth::domain::user::{self, FilterRefused};
+use gitquarry_core::domain::repo_lookup::NamedRepo;
 use gitquarry_i18n::web::repo::issues as t;
 
 #[derive(Default)]
@@ -59,7 +60,7 @@ pub(crate) async fn handler_filter_save_post(
     };
     require_csrf(&headers, &form.csrf)?;
     let locale = effective_locale(&ctx, &headers).await;
-    let (resolved, name) = resolve_target(&ctx, &headers, &form.repo, locale).await?;
+    let (NamedRepo { resolved, .. }, name) = resolve_readable(&ctx, &headers, &form.repo, locale).await?;
     let back = format!("/{}?view=issues&q={}", url_encode(&name), url_encode(&form.q));
     let result = user::save_filter(&ctx, &me.username, &resolved.uid, &form.name, &form.q, locale).await;
     outcome(&headers, &back, result, t::filter_saved(locale))
@@ -78,7 +79,7 @@ pub(crate) async fn handler_filter_delete_post(
     };
     require_csrf(&headers, &form.csrf)?;
     let locale = effective_locale(&ctx, &headers).await;
-    let (resolved, name) = resolve_target(&ctx, &headers, &form.repo, locale).await?;
+    let (NamedRepo { resolved, .. }, name) = resolve_readable(&ctx, &headers, &form.repo, locale).await?;
     let back = format!("/{}?view=issues", url_encode(&name));
     let result = user::delete_filter(&ctx, &me.username, &resolved.uid, &form.name, locale).await;
     outcome(&headers, &back, result, t::filter_deleted(locale))

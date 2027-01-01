@@ -124,7 +124,9 @@ impl Toolbar<'_> {
                     a id="quick-asked-me" class=(if query.asked_me { "btn active" } else { "btn secondary" })
                         aria-pressed=(query.asked_me) href=(asked_link) { (questions_t::quick_for_me(locale)) }
                 }
-                a class="btn issue-new-link" data-task-new="" href=(format!("/{}?view=new_issue", url_encode(repo_name))) { (t::new_issue_button(locale)) }
+                @if !self.config.archived {
+                    a class="btn issue-new-link" data-task-new="" href=(format!("/{}?view=new_issue", url_encode(repo_name))) { (t::new_issue_button(locale)) }
+                }
             }
         }
     }

@@ -1,4 +1,4 @@
-use super::resolve_target;
+use super::resolve_readable;
 use crate::auth::web::login;
 use crate::webui::{AppError, State_, effective_locale, tracker_client};
 use axum::extract::{Query, State};
@@ -6,6 +6,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::entities::{Group, Permission, User};
+use gitquarry_core::domain::repo_lookup::NamedRepo;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_i18n::web::repo::issues as t;
 use serde_json::json;
@@ -88,7 +89,7 @@ pub(crate) async fn handler_issues_suggest(
     };
     let locale = effective_locale(&ctx, &headers).await;
     let q = checked_query(&params.q, locale)?;
-    let (resolved, _name) = resolve_target(&ctx, &headers, &params.repo, locale).await?;
+    let (NamedRepo { resolved, .. }, _name) = resolve_readable(&ctx, &headers, &params.repo, locale).await?;
     let Some(tracker) = &ctx.tracker else {
         return Err(super::tracker_unavailable(locale));
     };
@@ -131,7 +132,7 @@ pub(crate) async fn handler_users_suggest(
     };
     let locale = effective_locale(&ctx, &headers).await;
     let q = checked_query(&params.q, locale)?;
-    let (resolved, name) = resolve_target(&ctx, &headers, &params.repo, locale).await?;
+    let (NamedRepo { resolved, .. }, name) = resolve_readable(&ctx, &headers, &params.repo, locale).await?;
     let backend = ctx.backend();
     let namespace = name.rsplit_once('/').map(|(ns, _)| ns);
     let chain = match namespace {

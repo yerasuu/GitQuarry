@@ -1,5 +1,6 @@
 //! Board, milestones and the tracker module's edges.
 
+mod webui_archived_repo;
 mod webui_confidential_board;
 mod webui_confidential_issues;
 mod webui_confidential_marks;

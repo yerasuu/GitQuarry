@@ -2,11 +2,12 @@
 //! Top-level routes, not nested under the repo's own `/{*repo}` path — see
 //! [`super`]'s own doc comment on why.
 
-use crate::webui::repo::{Purpose, writable_repo};
+use crate::webui::repo::{Purpose, require_unarchived, writable_repo};
 use crate::webui::{AppError, tracker_client};
 use axum::http::{HeaderMap, StatusCode};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::auth::entities::{Permission, User};
+use gitquarry_core::domain::repo_lookup::NamedRepo;
 use gitquarry_core::validate;
 use gitquarry_i18n::Locale;
 use gitquarry_wire::tracker::IssueSummary;
@@ -77,16 +78,30 @@ fn refused(headers: &HeaderMap, to: &str, e: anyhow::Error) -> AppError {
 /// the check has to happen here or not at all. Close/reopen/edit check the
 /// issue's own author-or-`Developer` bar on top of this, via
 /// [`require_manage_permission`] below. A rejection is 404, not 403, so a
-/// refused write doesn't confirm that a private repo exists.
+/// refused write doesn't confirm that a private repo exists. An archived repo is
+/// refused too; [`resolve_readable`] is for what leaves the repo as it is.
 async fn resolve_target(
     ctx: &AppContext,
     headers: &HeaderMap,
     repo: &str,
     locale: Locale,
 ) -> Result<(ResolvedRepo, String), AppError> {
+    let (repo, name) = resolve_readable(ctx, headers, repo, locale).await?;
+    require_unarchived(&repo.config, locale)?;
+    Ok((repo.resolved, name))
+}
+
+/// [`resolve_target`] for a request that changes nothing of the repo's, which an
+/// archived one answers as any other.
+async fn resolve_readable(
+    ctx: &AppContext,
+    headers: &HeaderMap,
+    repo: &str,
+    locale: Locale,
+) -> Result<(NamedRepo, String), AppError> {
     let name = validate::sanitize_path(repo).map_err(AppError::bad_request)?;
     let repo = writable_repo(ctx, headers, &name, Purpose::View, locale).await?;
-    Ok((repo.resolved, name))
+    Ok((repo, name))
 }
 
 /// Issue `number`; `Err` if it doesn't exist, or `me` is neither its author nor

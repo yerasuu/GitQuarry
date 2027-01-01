@@ -118,7 +118,8 @@ pub async fn render_issues_list(
     )
     .await?;
     let logged_in = query.me.is_some();
-    let can_bulk_manage = can_moderate_comments(ctx, headers, repo_name).await?;
+    let can_file = logged_in && !config.archived;
+    let can_bulk_manage = !config.archived && can_moderate_comments(ctx, headers, repo_name).await?;
     let no_matches_hint = match status {
         _ if !query.narrowed() => t::no_issues_yet_hint(locale),
         "open" if !query.filtered() => t::no_open_issues_hint(locale),
@@ -156,7 +157,7 @@ pub async fn render_issues_list(
         .filter(|m| m.status == MilestoneStatus::Open)
         .cloned()
         .collect();
-    let dialog = logged_in.then_some(TaskDialog {
+    let dialog = can_file.then_some(TaskDialog {
         repo_name,
         config: &config,
         milestones: &open,
@@ -231,7 +232,7 @@ pub async fn render_issues_list(
     };
     Ok(html! {
         div class="task-refresh" data-task-refresh="" { (listing) }
-        (super::shortcuts::help_panel(repo_name, super::shortcuts::Shortcuts { new: logged_in, search: true, ..Default::default() }, locale))
+        (super::shortcuts::help_panel(repo_name, super::shortcuts::Shortcuts { new: can_file, search: true, ..Default::default() }, locale))
         @if let Some(dialog) = &dialog {
             (dialog.render(false, locale))
         }

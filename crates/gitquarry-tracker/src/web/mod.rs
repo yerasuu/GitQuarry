@@ -8,6 +8,7 @@
 //! Every response here is English-only, machine-to-machine, same posture
 //! `gitquarry_core::internal_api`'s own `API_LOCALE` doc comment gives.
 
+mod archived;
 mod board;
 mod comments;
 mod dto;
@@ -256,6 +257,12 @@ pub fn router(state: Arc<TrackerState>) -> Router {
             "/_internal/milestones/{number}/reopen",
             post(milestones::handler_milestone_reopen),
         )
+        .route_layer(axum::middleware::from_fn_with_state(
+            Arc::clone(&state),
+            archived::refuse_writes,
+        ))
+        // Out of that layer's reach: they record what came of a change that landed
+        // in core while the repo still took it, and nobody would send them again.
         .route(
             "/_internal/tracker/merge-request-merged",
             post(push::handler_merge_request_merged),

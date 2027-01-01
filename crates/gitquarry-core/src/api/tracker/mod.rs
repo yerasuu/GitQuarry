@@ -56,7 +56,7 @@ use super::audit;
 use super::auth::{ApiPrincipal, Area};
 use super::error::{ApiError, ErrorCode};
 use super::merges;
-use super::repos::{RepoUid, Target, repo};
+use super::repos::{RepoUid, Target, archived, repo};
 use super::resource::{self, Operation};
 use crate::app::{AppContext, TrackerLink};
 use crate::auth::access;
@@ -90,6 +90,7 @@ pub(in crate::api) fn tracker_error(e: &anyhow::Error) -> ApiError {
         (StatusCode::CONFLICT, Some(TrackerErrorCode::LimitReached)) => ErrorCode::LimitReached,
         (StatusCode::BAD_REQUEST, _) => ErrorCode::InvalidParameter,
         (StatusCode::NOT_FOUND, _) => ErrorCode::NotFound,
+        (StatusCode::FORBIDDEN, Some(TrackerErrorCode::Archived)) => return archived(),
         (StatusCode::FORBIDDEN, _) => ErrorCode::Forbidden,
         // A 401 or an uncoded 409 is tracker's token layer refusing core's
         // own internal token or wire version: a deploy fault, not the

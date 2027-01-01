@@ -4,7 +4,7 @@
 //! explains why).
 
 use crate::webui::repo::bulk::BulkForm;
-use crate::webui::repo::{Purpose, writable_repo};
+use crate::webui::repo::{Purpose, require_unarchived, writable_repo};
 use crate::webui::{
     AppError, State_, effective_locale, repo_link, require_csrf, require_login, tracker_client, url_encode,
 };
@@ -28,6 +28,7 @@ fn tracker_unavailable(locale: Locale) -> AppError {
 /// `issues::handlers::resolve_target` applies: these top-level routes never
 /// pass through `handler_repo`'s own [`can_view_repo`](crate::webui::repo::can_view_repo). A rejection is 404,
 /// not 403, so a refused write doesn't confirm that a private repo exists.
+/// An archived repo is refused too.
 async fn resolve_target(
     ctx: &AppContext,
     headers: &HeaderMap,
@@ -36,6 +37,7 @@ async fn resolve_target(
 ) -> Result<(gitquarry_core::app::ResolvedRepo, String), AppError> {
     let name = validate::sanitize_path(repo).map_err(AppError::bad_request)?;
     let repo = writable_repo(ctx, headers, &name, Purpose::View, locale).await?;
+    require_unarchived(&repo.config, locale)?;
     Ok((repo.resolved, name))
 }
 

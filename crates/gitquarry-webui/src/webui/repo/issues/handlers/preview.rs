@@ -1,9 +1,10 @@
-use super::resolve_target;
+use super::resolve_readable;
 use crate::auth::web::login;
 use crate::webui::{AppError, State_, effective_locale, require_csrf, tracker_client};
 use axum::extract::{Form, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use gitquarry_core::domain::repo_lookup::NamedRepo;
 use gitquarry_i18n::web::repo::issues as t;
 
 /// Upper bound on what `POST /_markdown/preview` renders. Far above any
@@ -45,7 +46,7 @@ pub(crate) async fn handler_preview_post(
             t::composer_preview_too_large(locale, MAX_PREVIEW_BYTES)
         )));
     }
-    let (resolved, name) = resolve_target(&ctx, &headers, &form.repo, locale).await?;
+    let (NamedRepo { resolved, .. }, name) = resolve_readable(&ctx, &headers, &form.repo, locale).await?;
     let viewer = tracker_client::viewer(&ctx, &headers, &resolved).await?;
     let html = super::super::render_body(&ctx, &resolved, &viewer, &name, &form.body).await;
     Ok((

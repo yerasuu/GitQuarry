@@ -127,7 +127,9 @@ pub(in crate::api) async fn add_comment(
     };
     let response = write
         .run(w.ctx, w.principal, |mode, body| async move {
-            comment(w, mode, number, parse(&body)?).await
+            let input = parse(&body)?;
+            w.gate.target.require_unarchived()?;
+            comment(w, mode, number, input).await
         })
         .await;
     Ok(response)
@@ -187,6 +189,7 @@ pub(in crate::api) async fn edit_comment(
     let response = write
         .run(ctx, principal, |mode, body| async move {
             let input: CommentInput = parse(&body)?;
+            gate.target.require_unarchived()?;
             let body = comment_text(&input)?;
             let sent = expected_version(if_match.sent())?;
             let actor = gate.actor(principal);
@@ -251,6 +254,7 @@ pub(in crate::api) async fn delete_comment(
     let response = write
         .run(ctx, principal, |mode, body| async move {
             parse::<NoFields>(&body)?;
+            gate.target.require_unarchived()?;
             let is_moderator = gate.permission >= Permission::Developer;
             let comment = stored(gate, number, id).await?;
             if mode == Mode::DryRun {

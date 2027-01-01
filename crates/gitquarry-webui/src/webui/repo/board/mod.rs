@@ -114,7 +114,7 @@ pub async fn render_board(
     let board = tracker_client::get_board(tracker, &target.uid, &viewer).await?;
     let (config, _etag) = target.remote.get_repo_config().await?;
     let states = config.effective_workflow_states();
-    let can_manage = can_manage(ctx, headers, repo_name).await?;
+    let can_manage = !config.archived && can_manage(ctx, headers, repo_name).await?;
     let reader = login::current_user(ctx, headers).await;
     let me = reader.as_ref().map(|user| user.username.as_str());
     let filter = BoardFilter::from_params(params, me, locale)?;

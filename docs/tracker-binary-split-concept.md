@@ -64,10 +64,15 @@ since it was written:
   `GET /_internal/tracker/merge-request?uid=&number=` (`CoreClient::mr_summary`, answering
   `MergeRequestMeta`), not `/_internal/pull-requests?repo=&number=` / `pr_summary`, and a
   board card is `CardRef::MergeRequest`.
-- Core serves seven routes to tracker, all in `tracker_api.rs`: `/_internal/repos/labels`,
-  `/_internal/repos/workflow-states`, `/_internal/repos/issue-fields`,
+- Core serves nine routes to tracker, all in `tracker_api.rs`: `/_internal/repos/labels`, `/_internal/repos/state`,
+  `/_internal/repos/workflow-states`, `/_internal/repos/issue-fields`, `/_internal/repos/reader`,
   `/_internal/users/exists`, `/_internal/users/account`, `/_internal/tracker/merge-request` and
   `/_internal/tracker/event`. `internal_api.rs` holds none of them.
+- Tracker refuses every write on an archived repo in one layer over its router (`web/archived.rs`), which asks core's
+  `/_internal/repos/state` before the handler runs, so a new route is covered without doing anything. Core answers it
+  past its cache. With no answer nothing is written (502). Only the two pushes about a merge request
+  (`merge-request-merged`, `merge-request-referenced`) go round it, as they record a change that landed before the
+  repo was archived.
 - Every call `tracker_client` makes about a repo's issues, board or milestones also carries `?viewer=`, a
   `gitquarry_wire::tracker::Viewer` as JSON: the account the answer is for and whether it may see every
   confidential issue. Core decides it (`access::session_viewer` for a session, `api::tracker::token_viewer` for a

@@ -4,6 +4,7 @@ mod api;
 mod api_account_groups;
 mod api_account_tokens;
 mod api_account_users;
+mod api_archived;
 mod api_batch;
 mod api_code;
 mod api_commit;

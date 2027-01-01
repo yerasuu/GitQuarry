@@ -195,7 +195,8 @@ pub async fn render_milestones_list(
     let mut render = |m: &MilestoneSummaryDto| markdown.render(&m.description);
     let open_html: Vec<String> = open.iter().map(&mut render).collect();
     let closed_html: Vec<String> = closed.iter().map(&mut render).collect();
-    let can_manage = can_manage(ctx, headers, repo_name).await?;
+    let archived = target.remote.get_repo_config().await?.0.archived;
+    let can_manage = !archived && can_manage(ctx, headers, repo_name).await?;
     let csrf_html = csrf_field(headers);
 
     Ok(html! {

@@ -1,6 +1,6 @@
 //! Shared test fixtures: a `TrackerState` backed by a real `LocalBackend`
 //! plus a tiny in-memory stand-in for `gitquarry-core`'s own
-//! `/_internal/{repos/labels,repos/workflow-states,repos/issue-fields,repos/reader,users/exists,users/account,tracker/merge-request}`, limited
+//! `/_internal/{repos/labels,repos/workflow-states,repos/issue-fields,repos/reader,repos/state,users/exists,users/account,tracker/merge-request}`, limited
 //! to what tracker's domain layer actually calls.
 
 use axum::Router;
@@ -11,6 +11,7 @@ use gitquarry_tracker::core_client::CoreClient;
 use gitquarry_tracker::state::{TrackerState, TrackerTarget};
 use gitquarry_wire::tracker::{RepoReader, RepoReaderResponse};
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 #[derive(Default, Clone)]
@@ -29,6 +30,7 @@ pub struct FakeCore {
     pub workflow_states: Arc<Mutex<Vec<gitquarry_wire::tracker::WorkflowState>>>,
     /// Empty lists answer the defaults, as core does.
     pub issue_fields: Arc<Mutex<gitquarry_wire::tracker::IssueFieldChoices>>,
+    pub archived: Arc<AtomicBool>,
     pub events: Arc<Mutex<Vec<gitquarry_wire::tracker::TrackerEventKind>>>,
 }
 
@@ -74,6 +76,10 @@ async fn handler_reader(
 ) -> axum::Json<RepoReaderResponse> {
     let reader = fake.readers.lock().unwrap().get(&params["username"]).cloned();
     axum::Json(RepoReaderResponse { reader })
+}
+
+async fn handler_repo_state(State(fake): State<FakeCore>) -> axum::Json<serde_json::Value> {
+    axum::Json(serde_json::json!({ "archived": fake.archived.load(Ordering::SeqCst) }))
 }
 
 async fn handler_user_account(
@@ -124,6 +130,7 @@ pub async fn fake_core() -> (CoreClient, FakeCore) {
         .route("/repos/workflow-states", get(handler_workflow_states))
         .route("/repos/issue-fields", get(handler_issue_fields))
         .route("/repos/reader", get(handler_reader))
+        .route("/repos/state", get(handler_repo_state))
         .route("/users/exists", get(handler_user_exists))
         .route("/users/account", get(handler_user_account))
         .route("/tracker/merge-request", get(handler_merge_request))
