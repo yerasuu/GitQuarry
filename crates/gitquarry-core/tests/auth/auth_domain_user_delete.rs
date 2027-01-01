@@ -143,8 +143,7 @@ async fn serve_federation(state: std::sync::Arc<gitquarry_federation::state::Fed
     format!("http://{addr}")
 }
 
-/// A federation token names its owner by username, so one left behind
-/// would belong to the next account created as `alice` (#396).
+/// A token must not outlive its account, nor wait for the next `alice` (#396).
 #[tokio::test]
 async fn deleting_a_user_revokes_their_federation_tokens() {
     let dir = tempfile::tempdir().unwrap();
@@ -165,7 +164,7 @@ async fn deleting_a_user_revokes_their_federation_tokens() {
         let (_, secret) = gitquarry_federation::domain::token::create(
             federation.backend.as_ref(),
             &federation.cipher,
-            owner,
+            &gitquarry_test_support::token_owner(owner),
             "ci",
             repos.clone(),
             false,
@@ -216,8 +215,8 @@ async fn a_user_is_kept_when_their_federation_tokens_cannot_be_revoked() {
     );
 }
 
-/// Turning federation off leaves its tokens in the bucket, and turning it on
-/// again would hand them to whoever is called `alice` by then.
+/// Turning federation off leaves its tokens in the bucket, for when it is turned on
+/// again.
 #[tokio::test]
 async fn deleting_a_user_revokes_their_federation_tokens_with_federation_off() {
     use gitquarry_federation::{access as federation_access, domain::token};
@@ -230,7 +229,16 @@ async fn deleting_a_user_revokes_their_federation_tokens_with_federation_off() {
     let repos = std::collections::BTreeSet::from([gitquarry_wire::Uid::new()]);
     let mut made = Vec::new();
     for owner in ["alice", "alice", "bob"] {
-        let created = token::create(backend.as_ref(), &ctx.cipher, owner, "ci", repos.clone(), false, None);
+        let token_owner = gitquarry_test_support::token_owner(owner);
+        let created = token::create(
+            backend.as_ref(),
+            &ctx.cipher,
+            &token_owner,
+            "ci",
+            repos.clone(),
+            false,
+            None,
+        );
         made.push(created.await.unwrap().unwrap());
     }
 
@@ -242,9 +250,13 @@ async fn deleting_a_user_revokes_their_federation_tokens_with_federation_off() {
             .unwrap();
         assert_eq!(resolved.is_some(), token.owner == "bob", "{}", token.owner);
     }
-    let listed = token::list_for_owner(backend.as_ref(), &ctx.cipher, "alice")
-        .await
-        .unwrap();
+    let listed = token::list_for_owner(
+        backend.as_ref(),
+        &ctx.cipher,
+        &gitquarry_test_support::token_owner("alice"),
+    )
+    .await
+    .unwrap();
     assert!(listed.is_empty());
     // Neither an index entry nor an archived copy with a revoked token's hash is left.
     for (token, _secret) in made.iter().filter(|(token, _)| token.owner == "alice") {
@@ -262,10 +274,18 @@ async fn a_user_is_kept_when_a_token_in_the_bucket_cannot_be_revoked() {
     account(&ctx, "alice", None).await;
     let backend = ctx.backend();
     let repos = std::collections::BTreeSet::from([gitquarry_wire::Uid::new()]);
-    gitquarry_federation::domain::token::create(backend.as_ref(), &ctx.cipher, "alice", "ci", repos, false, None)
-        .await
-        .unwrap()
-        .unwrap();
+    gitquarry_federation::domain::token::create(
+        backend.as_ref(),
+        &ctx.cipher,
+        &gitquarry_test_support::token_owner("alice"),
+        "ci",
+        repos,
+        false,
+        None,
+    )
+    .await
+    .unwrap()
+    .unwrap();
 
     user::delete(&ctx, "alice").await.unwrap_err();
 
@@ -381,11 +401,18 @@ async fn a_user_is_deleted_although_the_bucket_keeps_a_copy_of_a_federation_toke
     account(&ctx, "alice", None).await;
     let backend = ctx.backend();
     let repos = std::collections::BTreeSet::from([gitquarry_wire::Uid::new()]);
-    let (_, secret) =
-        gitquarry_federation::domain::token::create(backend.as_ref(), &ctx.cipher, "alice", "ci", repos, false, None)
-            .await
-            .unwrap()
-            .unwrap();
+    let (_, secret) = gitquarry_federation::domain::token::create(
+        backend.as_ref(),
+        &ctx.cipher,
+        &gitquarry_test_support::token_owner("alice"),
+        "ci",
+        repos,
+        false,
+        None,
+    )
+    .await
+    .unwrap()
+    .unwrap();
 
     let error = user::delete(&ctx, "alice").await.unwrap_err();
 
@@ -433,10 +460,11 @@ async fn a_user_is_deleted_although_federation_cannot_purge_a_copy_of_their_toke
     let repos = std::collections::BTreeSet::from([gitquarry_wire::Uid::new()]);
     let mut secrets = Vec::new();
     for _ in 0..3 {
+        let owner = gitquarry_test_support::token_owner("alice");
         let created = gitquarry_federation::domain::token::create(
             backend.as_ref(),
             &ctx.cipher,
-            "alice",
+            &owner,
             "ci",
             repos.clone(),
             false,

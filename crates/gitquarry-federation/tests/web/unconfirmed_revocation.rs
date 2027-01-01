@@ -79,7 +79,16 @@ async fn a_revocation_the_bucket_never_confirms_is_reported_for_the_audit_trail(
         let dir = tempfile::tempdir().unwrap();
         let state = federation_state(dir.path(), "http://127.0.0.1:1");
         let repos = BTreeSet::from([Uid::new()]);
-        let created = token::create(state.backend.as_ref(), &state.cipher, "alice", "ci", repos, false, None).await;
+        let created = token::create(
+            state.backend.as_ref(),
+            &state.cipher,
+            &gitquarry_test_support::token_owner("alice"),
+            "ci",
+            repos,
+            false,
+            None,
+        )
+        .await;
         let uid = created.unwrap().unwrap().0.uid;
         let state = Arc::new(FederationState {
             backend: Arc::new(LosesAnswer {

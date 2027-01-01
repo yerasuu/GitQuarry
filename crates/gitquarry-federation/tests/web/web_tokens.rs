@@ -74,7 +74,7 @@ async fn seed_token(state: &FederationState, write: bool) {
     domain::token::create(
         state.backend.as_ref(),
         &state.cipher,
-        "alice",
+        &gitquarry_test_support::token_owner("alice"),
         "peer A",
         [Uid::from(REPO_UID.to_string())].into_iter().collect(),
         write,
@@ -91,7 +91,7 @@ async fn revoking_reports_whether_a_token_was_actually_revoked() {
     let (token, secret) = domain::token::create(
         state.backend.as_ref(),
         &state.cipher,
-        "alice",
+        &gitquarry_test_support::token_owner("alice"),
         "peer A",
         [Uid::from(REPO_UID.to_string())].into_iter().collect(),
         false,
@@ -200,9 +200,14 @@ async fn merging_has_a_box_of_its_own_that_read_write_does_not_tick() {
         assert!(html.contains(&format!("<td>{scope}</td>")), "{boxes}: {html}");
         let made = tokens_of_alice(&state).await.remove(0);
         assert_eq!((made.write, made.merge), granted, "{boxes}");
-        domain::token::revoke(state.backend.as_ref(), &state.cipher, "alice", made.uid.as_str())
-            .await
-            .unwrap();
+        domain::token::revoke(
+            state.backend.as_ref(),
+            &state.cipher,
+            &gitquarry_test_support::token_owner("alice"),
+            made.uid.as_str(),
+        )
+        .await
+        .unwrap();
     }
 }
 
@@ -229,7 +234,7 @@ async fn a_created_token_is_shown_once_and_resolves_to_its_owner() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(owner, "alice");
+    assert_eq!(owner, gitquarry_test_support::token_owner("alice"));
     assert!(token.repos.contains(&Uid::from(REPO_UID.to_string())));
     assert!(
         !page(&state).await.contains(&secret),
@@ -250,10 +255,14 @@ async fn creating_a_token_for_an_unknown_repo_or_with_a_bad_label_creates_nothin
     let html = post(&state, "action=create&label=&repos=alice%2Fdemo").await;
     assert!(!html.contains("your new token"));
     assert!(
-        domain::token::list_for_owner(state.backend.as_ref(), &state.cipher, "alice")
-            .await
-            .unwrap()
-            .is_empty()
+        domain::token::list_for_owner(
+            state.backend.as_ref(),
+            &state.cipher,
+            &gitquarry_test_support::token_owner("alice")
+        )
+        .await
+        .unwrap()
+        .is_empty()
     );
 }
 
@@ -276,9 +285,13 @@ async fn a_linked_peer_offers_the_link_form() {
 }
 
 async fn tokens_of_alice(state: &FederationState) -> Vec<gitquarry_federation::entities::AccessToken> {
-    domain::token::list_for_owner(state.backend.as_ref(), &state.cipher, "alice")
-        .await
-        .unwrap()
+    domain::token::list_for_owner(
+        state.backend.as_ref(),
+        &state.cipher,
+        &gitquarry_test_support::token_owner("alice"),
+    )
+    .await
+    .unwrap()
 }
 
 #[tokio::test]
@@ -601,10 +614,14 @@ async fn only_an_action_that_changed_something_is_reported_for_the_audit_trail()
     let refused = reported(&state, "action=create&label=ci&repos=bob/secret").await;
     assert_eq!(refused.1, None);
     let created = reported(&state, "action=create&label=ci&repos=alice/demo").await;
-    let token = domain::token::list_for_owner(state.backend.as_ref(), &state.cipher, "alice")
-        .await
-        .unwrap()
-        .remove(0);
+    let token = domain::token::list_for_owner(
+        state.backend.as_ref(),
+        &state.cipher,
+        &gitquarry_test_support::token_owner("alice"),
+    )
+    .await
+    .unwrap()
+    .remove(0);
     let uid = token.uid.as_str();
     assert_eq!(created.1, Some(format!("federation_token.create {uid} owner=alice")));
 
@@ -640,18 +657,26 @@ async fn a_failed_revocation_is_reported_only_if_the_token_is_gone() {
         let dir = tempfile::tempdir().unwrap();
         let state = federation_state(dir.path(), &fake_core().await);
         seed_token(&state, false).await;
-        let token = domain::token::list_for_owner(state.backend.as_ref(), &state.cipher, "alice")
-            .await
-            .unwrap()
-            .remove(0);
+        let token = domain::token::list_for_owner(
+            state.backend.as_ref(),
+            &state.cipher,
+            &gitquarry_test_support::token_owner("alice"),
+        )
+        .await
+        .unwrap()
+        .remove(0);
         let state = Arc::new(FederationState {
             backend: Undeletable::over(Arc::clone(&state.backend), kept),
             ..Arc::unwrap_or_clone(state)
         });
         let (html, note) = reported(&state, &format!("action=revoke&uid={}", token.uid)).await;
-        let left = domain::token::list_for_owner(state.backend.as_ref(), &state.cipher, "alice")
-            .await
-            .unwrap();
+        let left = domain::token::list_for_owner(
+            state.backend.as_ref(),
+            &state.cipher,
+            &gitquarry_test_support::token_owner("alice"),
+        )
+        .await
+        .unwrap();
         assert_eq!(left.is_empty(), is_reported, "{kept}: {html}");
         assert_eq!(note.is_some(), is_reported, "{kept}: {html}");
         // The purge is of every revoked token's copies.

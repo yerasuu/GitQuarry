@@ -706,7 +706,7 @@ async fn the_tokens_an_undone_creation_revoked_are_audited() {
     let (token, _) = gitquarry_federation::domain::token::create(
         backend.as_ref(),
         &calm.ctx.cipher,
-        "carol",
+        &gitquarry_test_support::token_owner("carol"),
         "ci",
         repos,
         false,
@@ -811,10 +811,11 @@ async fn the_tokens_revoked_before_a_creation_are_audited() {
     let admin = env.token(&alice, &[ApiScope::AdminWrite]).await;
     let backend = env.ctx.backend();
     let repos = std::collections::BTreeSet::from([Uid::new()]);
+    let owner = gitquarry_test_support::token_owner("carol");
     let left = gitquarry_federation::domain::token::create(
         backend.as_ref(),
         &env.ctx.cipher,
-        "carol",
+        &owner,
         "ci",
         repos,
         false,

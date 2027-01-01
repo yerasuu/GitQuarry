@@ -31,7 +31,7 @@
 > - Federation's `/_internal-out/*` has `peer/{name}`, `peers`, `peer-repos`,
 >   `credential/{peer}`, `fork`, `tokens/resolve` and `tokens/revoke-owner`; the
 >   token-as-git-credential feature the "future compatibility" note below defers
->   is built, and its answer is `{ok, username, write}`.
+>   is built, and its answer is `{ok, username, owner_uid, write}`.
 > - The sister handshake also has `POST /_federation/sister/verify`.
 > - Only manually linked peers count as auto-link sources, and a candidate has to
 >   confirm its `instance_name` at its own URL.
@@ -249,13 +249,16 @@ sesion+CSRF+admin-gate primero, reenvia con header `X-Gitquarry-User`):
   and `repos/uid-for-name`; there is no
   `repos/by-uid`.]
 - `POST /_internal/authorize {username, repo, require}` → `{ok: bool}` —
+  [code: also `user_uid`, the account behind the name, as in every call made for
+  a token: `author_uid` and `merged_by_uid` in `merge-requests*`.]
   envuelve `auth::access::effective_permission_for` + la logica de techo
   del lado servidor; federacion nunca recibe `Permission`/`User` por la
   red.
 - `POST /_internal/repos/fork-from-remote {source_git_base_url, source_repo_name, dest_full_name, dest_owner_kind, dest_owner_uid, description, peer_label, acting_username}` →
   `{ok, repo_uid} | {ok:false, reason}` — envuelve la mecanica relocada de
   `fork_from_peer` + re-corre el chequeo propio de core de
-  namespace/ownership.
+  namespace/ownership. [code: `dest_full_name` must be in the namespace of
+  `dest_owner_uid`.]
 - [code: the paths are `/_internal/merge-requests*`]
   `GET /_internal/merge-requests/list?repo=`,
   `GET /_internal/merge-requests?repo=&number=`, `POST /_internal/merge-requests`,

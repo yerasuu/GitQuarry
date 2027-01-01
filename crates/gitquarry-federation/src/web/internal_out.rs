@@ -263,6 +263,9 @@ struct TokenResolveRequest {
 struct TokenResolveResponse {
     ok: bool,
     username: Option<String>,
+    /// The account that made the token: core serves it only if that is the one
+    /// `username` names now.
+    owner_uid: Option<Uid>,
     /// `false` = read-only, core caps at `Permission::Reporter` regardless
     /// of the owner's real tier. `true` = read+write, core caps only at the
     /// owner's own real permission — never higher. Mirrors
@@ -274,6 +277,7 @@ struct TokenResolveResponse {
 const NOT_RESOLVED: TokenResolveResponse = TokenResolveResponse {
     ok: false,
     username: None,
+    owner_uid: None,
     write: None,
 };
 
@@ -281,16 +285,16 @@ const NOT_RESOLVED: TokenResolveResponse = TokenResolveResponse {
 /// grained-token-as-git-credential path `git::http` (core) needs
 /// (`docs/federation-binary-split-concept.md` section 3B's "Nota de
 /// compatibilidad futura", now built): resolves a bearer secret to its
-/// owning username, but only if `repo_uid` is one of the exact repos the
+/// owner, but only if `repo_uid` is one of the exact repos the
 /// token lists — "fine-grained" means never "every repo" (see
 /// `access::resolve_by_token`'s own doc comment on why this never returns a
-/// full `User`/`Permission`, only a username for core to re-derive both
+/// full `User`/`Permission`, only a username and uid for core to re-derive both
 /// from itself).
 pub(crate) async fn handler_tokens_resolve_post(State(state): State_, body: Bytes) -> Response {
     let Ok(req) = serde_json::from_slice::<TokenResolveRequest>(&body) else {
         return (StatusCode::BAD_REQUEST, "invalid JSON body").into_response();
     };
-    let (username, token) = match access::resolve_by_token(state.backend.as_ref(), &state.cipher, &req.secret).await {
+    let (owner, token) = match access::resolve_by_token(state.backend.as_ref(), &state.cipher, &req.secret).await {
         Ok(Some(resolved)) => resolved,
         Ok(None) => return json_response(StatusCode::OK, &NOT_RESOLVED),
         Err(e) => {
@@ -310,7 +314,8 @@ pub(crate) async fn handler_tokens_resolve_post(State(state): State_, body: Byte
         StatusCode::OK,
         &TokenResolveResponse {
             ok: true,
-            username: Some(username),
+            username: Some(owner.username),
+            owner_uid: Some(owner.uid),
             write: Some(token.write),
         },
     )

@@ -131,6 +131,16 @@ which nothing is known, which gives it less and nobody more. Vouch for it again 
 no 0.8.0 process is left; a creation date lost that way is not recovered,
 but can be vouched for.
 
+From 0.9.0 on, a federation token stores the account that made it (`owner_uid`), and
+opens nothing while its username is another account's. One stored without it, which is
+every one made by 0.8.0 or earlier, **stops working in 0.9.0**: nothing says which
+account made it. It stays in the list of tokens of its username, marked as no longer
+working, until it is revoked, and has to be created again and given to whatever used
+it. No migration fills the account in, since it could only guess it by the name. This
+raises no floor: 0.8.0 ignores the field and lets a token of 0.9.0 in by the username
+alone, as it does its own. It also drops the field from each token it lets in, which
+0.9.0 then refuses.
+
 A token with `account:write` manages its owner's groups in 0.8.0 and not in
 0.9.0, which reads it as `groups:read` whether or not the migration has run.
 Going back to 0.8.0 while that is still possible gives it that again. Builds
@@ -195,7 +205,8 @@ form that 0.8.0 reads as having no permissions and destroys when the token is
 used. The reader floor stops 0.8.0 from starting on such a bucket, not a process
 of it that was already running. The loopback contract with the modules changed
 too (`WIRE_PROTOCOL_VERSION` 3; `gitquarry-artifacts` sends core the uid of the
-API token with every permission question), so a module of 0.8.0 is refused. `PREVIOUS_RELEASE_REVISION` goes to 4 when that
+API token with every permission question, and `gitquarry-federation` that of the account
+that made the token), so a module of 0.8.0 is refused. `PREVIOUS_RELEASE_REVISION` goes to 4 when that
 release is cut.
 
 ## `gitquarry release-compat`

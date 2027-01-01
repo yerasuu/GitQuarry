@@ -8,7 +8,7 @@
 //! *this* instance mints for someone else to use against it; a peer credential
 //! is the reverse, opaque, minted by the peer.
 
-use crate::entities::{AccessToken, Peer};
+use crate::entities::{AccessToken, Peer, TokenOwner};
 use crate::state::State_;
 use crate::user_error::explain_in;
 use crate::web::session::{
@@ -26,6 +26,14 @@ use gitquarry_wire::without_contents;
 use gitquarry_wire::{AuditNote, IDENTITY_SLOT, with_audit};
 use serde::Deserialize;
 use std::collections::BTreeSet;
+
+/// Whoever core proxies the page for.
+fn forwarded_account(headers: &HeaderMap) -> Option<TokenOwner> {
+    Some(TokenOwner {
+        username: forwarded_user(headers)?,
+        uid: forwarded_user_uid(headers)?,
+    })
+}
 
 fn unauthorized() -> Response {
     (
@@ -48,11 +56,7 @@ pub struct PageData {
     pub max_lifetime_days: Option<u32>,
 }
 
-async fn load_page_data(
-    state: &crate::state::FederationState,
-    username: &str,
-    user_uid: &gitquarry_wire::Uid,
-) -> anyhow::Result<PageData> {
+async fn load_page_data(state: &crate::state::FederationState, user: &TokenOwner) -> anyhow::Result<PageData> {
     let (backend, cipher) = (state.backend.as_ref(), &state.cipher);
     // Only a hint on the form, checked again when a token is created: the page
     // must stay up without core, since it is where a token is revoked.
@@ -65,13 +69,13 @@ async fn load_page_data(
     };
     Ok(PageData {
         max_lifetime_days,
-        tokens: domain::token::list_for_owner(backend, cipher, username)
+        tokens: domain::token::list_for_owner(backend, cipher, user)
             .await
             .context("listing the tokens")?,
         peers: access::list_all_peers(backend, cipher)
             .await
             .context("listing the peers")?,
-        peer_credentials: domain::peer_credential::list(backend, cipher, user_uid)
+        peer_credentials: domain::peer_credential::list(backend, cipher, &user.uid)
             .await
             .context("listing the peer credentials")?,
     })
@@ -84,14 +88,13 @@ async fn load_page_data(
 async fn tokens_page(
     state: &crate::state::FederationState,
     headers: &HeaderMap,
-    username: &str,
-    user_uid: &gitquarry_wire::Uid,
+    user: &TokenOwner,
     message: Option<&str>,
     pending_secret: Option<&str>,
     refused: Option<&TokenForm>,
 ) -> Response {
     let locale = forwarded_locale(headers);
-    match load_page_data(state, username, user_uid).await {
+    match load_page_data(state, user).await {
         Ok(data) => no_store(render_page(
             &data,
             &forwarded_csrf(headers),
@@ -120,10 +123,10 @@ fn no_store(html: String) -> Response {
 }
 
 pub(crate) async fn handler_tokens_get(State(state): State_, headers: HeaderMap) -> Response {
-    let (Some(username), Some(user_uid)) = (forwarded_user(&headers), forwarded_user_uid(&headers)) else {
+    let Some(user) = forwarded_account(&headers) else {
         return unauthorized();
     };
-    tokens_page(&state, &headers, &username, &user_uid, None, None, None).await
+    tokens_page(&state, &headers, &user, None, None, None).await
 }
 
 /// What one of the page's forms sent. A refused one is given back to
@@ -154,7 +157,7 @@ pub(crate) async fn handler_tokens_post(
     headers: HeaderMap,
     Form(form): Form<TokenForm>,
 ) -> Response {
-    let (Some(username), Some(user_uid)) = (forwarded_user(&headers), forwarded_user_uid(&headers)) else {
+    let Some(user) = forwarded_account(&headers) else {
         return unauthorized();
     };
 
@@ -171,10 +174,10 @@ pub(crate) async fn handler_tokens_post(
             detail,
         });
     };
-    let owner = || Some(format!("owner={username}"));
+    let owner = || Some(format!("owner={}", user.username));
     let peer = form.peer.trim();
     let message = match form.action.as_str() {
-        "create" => match create_token(&state, &username, &form, locale).await {
+        "create" => match create_token(&state, &user, &form, locale).await {
             Ok((uid, secret)) => {
                 record("federation_token.create", uid.as_str(), owner());
                 pending_secret = Some(secret);
@@ -192,11 +195,11 @@ pub(crate) async fn handler_tokens_post(
             String::new()
         }
         "revoke" => {
-            let (note, message) = revoke_token(&state, &username, &form.uid, locale).await;
+            let (note, message) = revoke_token(&state, &user, &form.uid, locale).await;
             done = note;
             message
         }
-        "link_peer" => match link_peer(&state, &user_uid, &form, locale).await {
+        "link_peer" => match link_peer(&state, &user.uid, &form, locale).await {
             Ok(()) => {
                 record("peer_credential.link", peer, None);
                 t::credential_linked(locale)
@@ -207,7 +210,7 @@ pub(crate) async fn handler_tokens_post(
             }
         },
         "unlink_peer" => {
-            let (unlinked, message) = unlink_peer(&state, &user_uid, peer, locale).await;
+            let (unlinked, message) = unlink_peer(&state, &user.uid, peer, locale).await;
             if unlinked {
                 record("peer_credential.unlink", peer, None);
             }
@@ -219,8 +222,7 @@ pub(crate) async fn handler_tokens_post(
     let page = tokens_page(
         &state,
         &headers,
-        &username,
-        &user_uid,
+        &user,
         Some(message.as_str()).filter(|m| !m.is_empty()),
         pending_secret.as_deref(),
         refused.then_some(&form),
@@ -237,13 +239,13 @@ pub(crate) async fn handler_tokens_post(
 /// it was done: a retry may find no token to report.
 async fn revoke_token(
     state: &crate::state::FederationState,
-    username: &str,
+    user: &TokenOwner,
     uid: &str,
     locale: Locale,
 ) -> (Option<AuditNote>, String) {
     let (backend, cipher) = (state.backend.as_ref(), &state.cipher);
-    let revoked = domain::token::revoke(backend, cipher, username, uid).await;
-    let note = domain::token::audit_note(backend, cipher, username, uid, &revoked).await;
+    let revoked = domain::token::revoke(backend, cipher, user, uid).await;
+    let note = domain::token::audit_note(backend, cipher, &user.username, uid, &revoked).await;
     let message = match &revoked {
         Ok(true) => t::token_revoked(locale),
         Ok(false) => t::no_such_token(locale),
@@ -326,7 +328,7 @@ fn requested_lifetime(raw: &str, max_days: u32, locale: Locale) -> Result<u32, S
 /// again here. Returns the token's uid and its secret.
 async fn create_token(
     state: &crate::state::FederationState,
-    username: &str,
+    user: &TokenOwner,
     form: &TokenForm,
     locale: Locale,
 ) -> Result<(gitquarry_wire::Uid, String), String> {
@@ -347,7 +349,7 @@ async fn create_token(
     // One call for the lifetime, two for each repo.
     let core_calls = 1 + 2 * names.len() as u32;
     if !state.rate_limiter.check_token_form(
-        username,
+        &user.username,
         core_calls,
         state.rate_limit_token_max,
         state.rate_limit_token_window,
@@ -370,7 +372,7 @@ async fn create_token(
             Ok(None) => return Err(not_found()),
             Err(e) => return Err(core_unavailable(&e, locale)),
         };
-        match state.core.authorize(username, name, "reporter").await {
+        match state.core.authorize(user, name, "reporter").await {
             Ok(true) => {
                 repos.insert(uid);
             }
@@ -389,7 +391,7 @@ async fn create_token(
     match domain::token::create(
         state.backend.as_ref(),
         &state.cipher,
-        username,
+        user,
         label,
         repos,
         ceiling,
@@ -467,7 +469,10 @@ pub fn render_page(
             (false, true) => t::scope_merge(locale),
             (true, true) => t::scope_write_merge(locale),
         };
-        let scope = text(scope);
+        let scope = match token.is_ownerless() {
+            true => text(t::token_ownerless(locale)),
+            false => text(scope),
+        };
         token_rows.push_str(&format!(
             "<tr><td>{}</td><td>{}</td><td>{scope}</td><td>{}</td><td>{}</td><td>{}</td><td>\
              <form method=\"post\" class=\"inline-form\">\

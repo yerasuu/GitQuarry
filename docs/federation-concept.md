@@ -615,6 +615,10 @@ can act as them on chosen repos:
   account does the same first, for tokens an earlier account left under the
   name, and creates nothing if they can't be revoked. Federation also logs each
   token as it revokes it, and goes on when core stops waiting for the answer.
+- A token stores the account that made it (`owner_uid`) next to its username, and
+  core refuses it once the name is another account's, whatever became of its
+  revocation. One without it, as 0.8.0 and earlier stored them, opens nothing and
+  is listed as no longer working: create it again.
 - Never an escalation: core decides on every use (`POST /_internal/authorize`)
   against the owner's current permission; the token only adds a ceiling (reads,
   plus `write` and `merge` if given) and a repo list.

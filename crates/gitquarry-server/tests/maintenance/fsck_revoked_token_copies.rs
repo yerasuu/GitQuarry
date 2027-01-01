@@ -126,13 +126,27 @@ async fn it_covers_federation_tokens_too() {
     let (ctx, config) = lab(dir.path()).await;
     let backend = ctx.backend.as_ref();
     let repos = BTreeSet::from([Uid::new()]);
-    let made =
-        gitquarry_federation::domain::token::create(backend, &ctx.cipher, "alice", "t", repos, false, None).await;
+    let made = gitquarry_federation::domain::token::create(
+        backend,
+        &ctx.cipher,
+        &gitquarry_test_support::token_owner("alice"),
+        "t",
+        repos,
+        false,
+        None,
+    )
+    .await;
     let (token, _secret) = made.unwrap().unwrap();
     let gone = token.uid;
     let index = Collection::new(".conf/index/token-owner/alice").without_history();
     index.delete(backend, &ctx.cipher, gone.as_str()).await.unwrap();
-    let revoked = gitquarry_federation::domain::token::revoke(backend, &ctx.cipher, "alice", gone.as_str()).await;
+    let revoked = gitquarry_federation::domain::token::revoke(
+        backend,
+        &ctx.cipher,
+        &gitquarry_test_support::token_owner("alice"),
+        gone.as_str(),
+    )
+    .await;
     assert!(revoked.unwrap());
     let before = keys(&ctx).await;
     let copies = format!(".conf/index/token-owner/alice/.history/{gone}/");

@@ -272,15 +272,21 @@ async fn basic_credentials_split_at_the_first_colon_so_a_password_may_contain_on
 
 /// Stands in for `gitquarry-federation`'s own
 /// `POST /_internal-out/tokens/resolve`: `known_secret` resolves to
-/// `("alice", write)` for `repo_uid` only, anything else reports unresolved.
-async fn spawn_fake_token_resolver(known_secret: &'static str, write: bool, repo_uid: Uid) -> String {
+/// `("alice", owner_uid, write)` for `repo_uid` only, anything else reports unresolved.
+async fn spawn_fake_token_resolver(
+    known_secret: &'static str,
+    write: bool,
+    repo_uid: Uid,
+    owner_uid: Option<Uid>,
+) -> String {
+    type Known = (&'static str, bool, Uid, Option<Uid>);
     #[derive(serde::Deserialize)]
     struct Req {
         secret: String,
         repo_uid: String,
     }
     async fn handler(
-        axum::extract::State((known_secret, write, repo_uid)): axum::extract::State<(&'static str, bool, Uid)>,
+        axum::extract::State((known_secret, write, repo_uid, owner_uid)): axum::extract::State<Known>,
         body: Bytes,
     ) -> Response {
         let req: Req = serde_json::from_slice(&body).unwrap();
@@ -291,6 +297,7 @@ async fn spawn_fake_token_resolver(known_secret: &'static str, write: bool, repo
             serde_json::to_vec(&serde_json::json!({
                 "ok": ok,
                 "username": ok.then_some("alice"),
+                "owner_uid": owner_uid.filter(|_| ok),
                 "write": ok.then_some(write),
             }))
             .unwrap(),
@@ -301,7 +308,7 @@ async fn spawn_fake_token_resolver(known_secret: &'static str, write: bool, repo
     let addr = listener.local_addr().unwrap();
     let app = axum::Router::new()
         .route("/_internal-out/tokens/resolve", axum::routing::post(handler))
-        .with_state((known_secret, write, repo_uid));
+        .with_state((known_secret, write, repo_uid, owner_uid));
     tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
     });
@@ -314,10 +321,10 @@ async fn serve_with_federation_token(dir: &std::path::Path, secret: &'static str
     // The resolver needs the repo's uid, which only exists once the repo
     // does, so the context gets its federation link after the fact.
     let mut ctx = gitquarry_test_support::ctx(dir);
-    create_user(&ctx, "alice", None).await;
+    let alice = gitquarry_test_support::account(&ctx, "alice", None).await.uid;
     let repo_uid = create_repo(&ctx, "alice/proj", Visibility::Private).await;
     ctx.federation = Some(FederationLink {
-        base_url: spawn_fake_token_resolver(secret, write, repo_uid).await,
+        base_url: spawn_fake_token_resolver(secret, write, repo_uid, Some(alice)).await,
         internal_token: "unused".to_string(),
         http: gitquarry_wire::ipc::loopback_client().unwrap(),
         peer_transport: gitquarry_core::peer_guard::PeerTransport::SecureOnly,
@@ -377,6 +384,37 @@ async fn a_write_federation_token_can_push() {
     assert_eq!(status, StatusCode::OK);
 }
 
+/// Its name alone may be another account's since (#1591).
+#[tokio::test]
+async fn a_federation_token_is_refused_unless_federation_says_its_account_is_the_one_of_that_name() {
+    for told in [None, Some(Uid::default()), Some(Uid::new())] {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = gitquarry_test_support::ctx(dir.path());
+        create_user(&ctx, "alice", None).await;
+        let repo_uid = create_repo(&ctx, "alice/proj", Visibility::Private).await;
+        let ctx = AppContext {
+            federation: Some(FederationLink {
+                base_url: spawn_fake_token_resolver("rw-secret", true, repo_uid, told.clone()).await,
+                internal_token: "unused".to_string(),
+                http: gitquarry_wire::ipc::loopback_client().unwrap(),
+                peer_transport: gitquarry_core::peer_guard::PeerTransport::SecureOnly,
+            }),
+            ..ctx
+        };
+        let base = serve(Arc::new(ctx)).await;
+        let client = reqwest::Client::new();
+
+        let fetch = upload_pack_refs(&client, &base, "alice/proj").basic_auth("rw-secret", None::<&str>);
+        assert_eq!(
+            fetch.send().await.unwrap().status(),
+            StatusCode::UNAUTHORIZED,
+            "{told:?}"
+        );
+        let push = empty_push(&client, &base, "rw-secret").send().await.unwrap();
+        assert_eq!(push.status(), StatusCode::UNAUTHORIZED, "{told:?}");
+    }
+}
+
 /// Git forgets the credentials a 401 refuses, and a token that counts as a wrong
 /// password locks its owner out for as long as the penalty lasts.
 #[tokio::test]
@@ -433,9 +471,13 @@ async fn a_refused_token_is_no_failed_login_and_guessing_one_is_capped_per_addre
     let dir = tempfile::tempdir().unwrap();
     let mut ctx = gitquarry_test_support::ctx(dir.path());
     create_user(&ctx, "alice", Some(PASSWORD)).await;
+    let (alice, _etag) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, "alice")
+        .await
+        .unwrap();
+    let alice = alice.unwrap().uid;
     let repo_uid = create_repo(&ctx, "alice/proj", Visibility::Private).await;
     ctx.federation = Some(FederationLink {
-        base_url: spawn_fake_token_resolver(GOOD, false, repo_uid).await,
+        base_url: spawn_fake_token_resolver(GOOD, false, repo_uid, Some(alice)).await,
         internal_token: "unused".to_string(),
         http: gitquarry_wire::ipc::loopback_client().unwrap(),
         peer_transport: gitquarry_core::peer_guard::PeerTransport::SecureOnly,

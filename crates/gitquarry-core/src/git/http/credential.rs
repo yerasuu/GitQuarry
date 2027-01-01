@@ -178,8 +178,7 @@ impl Credential {
                     return Ok(Err(Denial::Unauthorized));
                 };
                 match federation_token::resolve_token(federation, secret, repo_uid).await {
-                    Ok(now) => (now.ok && now.username.as_ref() == Some(&user.username))
-                        .then(|| federation_ceiling(now.write.unwrap_or(false))),
+                    Ok(now) => now.is_of(user).then(|| federation_ceiling(now.write.unwrap_or(false))),
                     Err(e) => {
                         warn_federation_unavailable(&e);
                         return Ok(Err(Denial::Unavailable));

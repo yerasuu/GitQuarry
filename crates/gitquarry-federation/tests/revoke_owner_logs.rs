@@ -55,8 +55,16 @@ async fn tokens_of_alice(state: &FederationState) -> Vec<Uid> {
     let mut made = Vec::new();
     for _ in 0..3 {
         let repos = BTreeSet::from([Uid::new()]);
-        let created =
-            domain::token::create(state.backend.as_ref(), &state.cipher, "alice", "ci", repos, false, None).await;
+        let created = domain::token::create(
+            state.backend.as_ref(),
+            &state.cipher,
+            &gitquarry_test_support::token_owner("alice"),
+            "ci",
+            repos,
+            false,
+            None,
+        )
+        .await;
         made.push(created.unwrap().unwrap().0.uid);
     }
     made

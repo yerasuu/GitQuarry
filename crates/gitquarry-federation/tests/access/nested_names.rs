@@ -15,11 +15,19 @@ async fn listed_for(owner: &str, on_minio: bool) -> usize {
     }
     let backend = gitquarry_config::open_bucket(&BackendConfig::S3(bucket.params())).unwrap();
     let repos = BTreeSet::from([Uid::new()]);
-    create(backend.as_ref(), &cipher(), owner, "laptop", repos, false, None)
-        .await
-        .unwrap()
-        .unwrap();
-    let listed = list_tokens_for_owner(backend.as_ref(), &cipher(), owner).await;
+    create(
+        backend.as_ref(),
+        &cipher(),
+        &gitquarry_test_support::token_owner(owner),
+        "laptop",
+        repos,
+        false,
+        None,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let listed = list_tokens_for_owner(backend.as_ref(), &cipher(), &gitquarry_test_support::token_owner(owner)).await;
     listed.unwrap().len()
 }
 

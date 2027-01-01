@@ -194,7 +194,7 @@ async fn a_token_s_listing_is_an_error_when_its_repos_cannot_be_read() {
     let (token, secret) = gitquarry_federation::domain::token::create(
         state.backend.as_ref(),
         &state.cipher,
-        "alice",
+        &gitquarry_test_support::token_owner("alice"),
         "listing",
         [gitquarry_wire::Uid::from("uid-secret".to_string())]
             .into_iter()

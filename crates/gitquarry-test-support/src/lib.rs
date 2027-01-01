@@ -420,6 +420,15 @@ pub fn federation_state(root: &Path, core_url: &str) -> Arc<gitquarry_federation
     })
 }
 
+/// The account `username` as the owner of a federation token, for a test where no
+/// core looks that account up. Its uid is the name and `-uid`.
+pub fn token_owner(username: &str) -> gitquarry_federation::entities::TokenOwner {
+    gitquarry_federation::entities::TokenOwner {
+        username: username.to_string(),
+        uid: format!("{username}-uid").into(),
+    }
+}
+
 /// Stores the API token `uid` as releases up to 0.8.0 did: `scopes` by name, and
 /// none of the fields they don't know.
 pub async fn stored_by_names(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, scopes: &[ApiScope]) {

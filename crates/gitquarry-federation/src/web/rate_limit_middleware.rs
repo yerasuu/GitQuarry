@@ -72,7 +72,8 @@ async fn check(state: &FederationState, bearer: Option<String>, ip: String, cost
             Ok(Some((owner, token))) => {
                 state.rate_limiter.remember_token(token.token_hash);
                 return state.rate_limiter.check_token(
-                    &owner,
+                    // Not by the username, whose next account has a limit of its own.
+                    owner.uid.as_str(),
                     cost.token,
                     state.rate_limit_token_max,
                     state.rate_limit_token_window,

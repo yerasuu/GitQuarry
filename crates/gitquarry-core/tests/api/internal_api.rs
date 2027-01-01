@@ -21,15 +21,23 @@ async fn body_status(resp: Response) -> (StatusCode, serde_json::Value) {
     (status, serde_json::from_slice(&bytes).unwrap())
 }
 
+/// The uid of the account `username`, or one of nobody.
+async fn uid_of(ctx: &gitquarry_core::app::AppContext, username: &str) -> storage::uid::Uid {
+    let (user, _etag) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, username)
+        .await
+        .unwrap();
+    user.map_or_else(storage::uid::Uid::new, |user| user.uid)
+}
+
 #[tokio::test]
 async fn authorize_reflects_a_real_owner_grant() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
-    gitquarry_test_support::account(&ctx, "alice", None).await;
+    let alice = gitquarry_test_support::account(&ctx, "alice", None).await.uid;
     gitquarry_test_support::repo(&ctx, "alice/proj").await;
 
     let body = serde_json::to_vec(&serde_json::json!({
-        "username": "alice", "repo": "alice/proj", "require": "developer"
+        "username": "alice", "user_uid": alice, "repo": "alice/proj", "require": "developer"
     }))
     .unwrap();
     let resp = handler_authorize(State(Arc::clone(&ctx)), Bytes::from(body)).await;
@@ -42,10 +50,11 @@ async fn authorize_reflects_a_real_owner_grant() {
 async fn authorize_rejects_a_stranger() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
+    let mallory = gitquarry_test_support::account(&ctx, "mallory", None).await.uid;
     gitquarry_test_support::repo(&ctx, "alice/proj").await;
 
     let body = serde_json::to_vec(&serde_json::json!({
-        "username": "mallory", "repo": "alice/proj", "require": "reporter"
+        "username": "mallory", "user_uid": mallory, "repo": "alice/proj", "require": "reporter"
     }))
     .unwrap();
     let resp = handler_authorize(State(Arc::clone(&ctx)), Bytes::from(body)).await;
@@ -57,7 +66,8 @@ async fn authorize_rejects_a_stranger() {
 async fn authorize_and_summarize_returns_a_private_repos_summary_only_to_someone_entitled() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
-    gitquarry_test_support::account(&ctx, "alice", None).await;
+    let alice = gitquarry_test_support::account(&ctx, "alice", None).await.uid;
+    let mallory = gitquarry_test_support::account(&ctx, "mallory", None).await.uid;
     let resolved = gitquarry_test_support::repo(&ctx, "alice/proj").await;
     let (mut config, etag) = resolved.remote.get_repo_config().await.unwrap();
     config.full_name = "alice/proj".to_string();
@@ -73,7 +83,7 @@ async fn authorize_and_summarize_returns_a_private_repos_summary_only_to_someone
     .unwrap();
 
     let body = serde_json::to_vec(&serde_json::json!({
-        "username": "alice", "uid": resolved.uid.as_str(), "require": "reporter"
+        "username": "alice", "user_uid": alice, "uid": resolved.uid.as_str(), "require": "reporter"
     }))
     .unwrap();
     let resp = handler_authorize_and_summarize(State(Arc::clone(&ctx)), Bytes::from(body)).await;
@@ -82,7 +92,7 @@ async fn authorize_and_summarize_returns_a_private_repos_summary_only_to_someone
     assert_eq!(json["repo"]["name"], "alice/proj");
 
     let body = serde_json::to_vec(&serde_json::json!({
-        "username": "mallory", "uid": resolved.uid.as_str(), "require": "reporter"
+        "username": "mallory", "user_uid": mallory, "uid": resolved.uid.as_str(), "require": "reporter"
     }))
     .unwrap();
     let resp = handler_authorize_and_summarize(State(Arc::clone(&ctx)), Bytes::from(body)).await;
@@ -388,21 +398,26 @@ async fn a_refused_merge_request_is_told_apart_from_a_failure() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
     gitquarry_test_support::repo(&ctx, "acme/demo").await;
+    let alice = gitquarry_test_support::account(&ctx, "alice", None).await.uid;
     let bytes = |json: serde_json::Value| Bytes::from(serde_json::to_vec(&json).unwrap());
 
     let create = bytes(serde_json::json!({
         "repo": "acme/demo", "source_repo": "acme/demo", "source_branch": "nope",
-        "target_branch": "main", "title": "t", "description": "", "author": "alice"
+        "target_branch": "main", "title": "t", "description": "", "author": "alice", "author_uid": alice
     }));
     let (status, json) = body_status(handler_mr_create(State(Arc::clone(&ctx)), create).await).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{json}");
     assert!(json["error"].as_str().unwrap().contains("nope"), "{json}");
 
-    let comment = bytes(serde_json::json!({ "repo": "acme/demo", "number": 9, "author": "alice", "body": "hi" }));
+    let comment = bytes(serde_json::json!({
+        "repo": "acme/demo", "number": 9, "author": "alice", "author_uid": alice, "body": "hi"
+    }));
     let (status, _) = body_status(handler_mr_comment(State(Arc::clone(&ctx)), comment).await).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 
-    let merge = bytes(serde_json::json!({ "repo": "acme/demo", "number": 9, "merged_by": "alice" }));
+    let merge = bytes(serde_json::json!({
+        "repo": "acme/demo", "number": 9, "merged_by": "alice", "merged_by_uid": alice
+    }));
     let (status, _) = body_status(handler_mr_merge(State(ctx), merge).await).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
@@ -414,6 +429,7 @@ async fn an_archived_repo_takes_no_merge_request_change_from_a_peer() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
     let target = gitquarry_test_support::repo(&ctx, "acme/demo").await;
+    let alice = gitquarry_test_support::account(&ctx, "alice", None).await.uid;
     let work = gitquarry_test_support::Work::new().await;
     work.commit(&[("f.txt", "one\n")], "first").await;
     gitquarry_test_support::git(work.path(), &["switch", "-q", "-c", "feature"]).await;
@@ -422,14 +438,18 @@ async fn an_archived_repo_takes_no_merge_request_change_from_a_peer() {
     let bytes = |json: serde_json::Value| Bytes::from(serde_json::to_vec(&json).unwrap());
     let create = bytes(serde_json::json!({
         "repo": "acme/demo", "source_repo": "acme/demo", "source_branch": "feature",
-        "target_branch": "main", "title": "t", "description": "d", "author": "alice"
+        "target_branch": "main", "title": "t", "description": "d", "author": "alice", "author_uid": alice
     }));
     let (status, json) = body_status(handler_mr_create(State(Arc::clone(&ctx)), create.clone()).await).await;
     assert!(status.is_success(), "{json}");
     gitquarry_test_support::set_archived(&ctx, &target, true).await;
 
-    let comment = bytes(serde_json::json!({ "repo": "acme/demo", "number": 1, "author": "alice", "body": "hi" }));
-    let merge = bytes(serde_json::json!({ "repo": "acme/demo", "number": 1, "merged_by": "alice" }));
+    let comment = bytes(serde_json::json!({
+        "repo": "acme/demo", "number": 1, "author": "alice", "author_uid": alice, "body": "hi"
+    }));
+    let merge = bytes(serde_json::json!({
+        "repo": "acme/demo", "number": 1, "merged_by": "alice", "merged_by_uid": alice
+    }));
     let answers = [
         ("create", handler_mr_create(State(Arc::clone(&ctx)), create).await),
         ("comment", handler_mr_comment(State(Arc::clone(&ctx)), comment).await),
@@ -455,6 +475,7 @@ async fn a_peer_is_not_told_whose_approval_a_merge_is_missing() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
     let target = gitquarry_test_support::repo(&ctx, "acme/demo").await;
+    let bob = gitquarry_test_support::account(&ctx, "bob", None).await.uid;
     for name in ["carol", "erin", "dave"] {
         gitquarry_test_support::account(&ctx, name, None).await;
     }
@@ -487,7 +508,7 @@ async fn a_peer_is_not_told_whose_approval_a_merge_is_missing() {
 
     let local = merge_request::merge(&ctx, &target, 1, "bob", Default::default(), Locale::En).await;
     let local = local.err().expect("the merge is refused").to_string();
-    let merge = serde_json::json!({ "repo": "acme/demo", "number": 1, "merged_by": "bob" });
+    let merge = serde_json::json!({ "repo": "acme/demo", "number": 1, "merged_by": "bob", "merged_by_uid": bob });
     let body = Bytes::from(serde_json::to_vec(&merge).unwrap());
     let (status, json) = body_status(handler_mr_merge(State(Arc::clone(&ctx)), body).await).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{json}");
@@ -560,11 +581,13 @@ async fn a_peer_reads_no_account_id_of_an_author() {
 
     let new = serde_json::json!({
         "repo": "acme/demo", "source_repo": "acme/demo", "source_branch": "feature",
-        "target_branch": "main", "title": "t", "description": "d", "author": "alice",
+        "target_branch": "main", "title": "t", "description": "d", "author": "alice", "author_uid": alice,
     });
     let body = Bytes::from(serde_json::to_vec(&new).unwrap());
     let created = body_status(handler_mr_create(State(Arc::clone(&ctx)), body).await).await;
-    let comment = serde_json::json!({ "repo": "acme/demo", "number": 1, "author": "alice", "body": "hi" });
+    let comment = serde_json::json!({
+        "repo": "acme/demo", "number": 1, "author": "alice", "author_uid": alice, "body": "hi"
+    });
     let body = Bytes::from(serde_json::to_vec(&comment).unwrap());
     let commented = body_status(handler_mr_comment(State(Arc::clone(&ctx)), body).await).await;
     let stored = merge_request::get(&ctx, &target, 1).await.unwrap().unwrap();
@@ -630,7 +653,7 @@ fn query(pairs: &[(&str, &str)]) -> Query<HashMap<String, String>> {
 async fn an_unreadable_repo_is_a_server_error_without_the_storage_text() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
-    gitquarry_test_support::account(&ctx, "alice", None).await;
+    let alice = gitquarry_test_support::account(&ctx, "alice", None).await.uid;
     let resolved = ctx.create_repo("alice/proj").await.unwrap().unwrap();
     let config = storage::entities::RepoConfig {
         uid: resolved.uid.clone(),
@@ -655,14 +678,16 @@ async fn an_unreadable_repo_is_a_server_error_without_the_storage_text() {
         key.contains(resolved.uid.as_str()) && key.ends_with("config.json")
     })
     .await;
-    let summarize = serde_json::json!({ "username": "alice", "uid": resolved.uid, "require": "reporter" });
+    let summarize =
+        serde_json::json!({ "username": "alice", "user_uid": alice, "uid": resolved.uid, "require": "reporter" });
     let config_unreadable = [
         public().await,
         handler_authorize_and_summarize(state(), Bytes::from(summarize.to_string())).await,
     ];
 
     corrupt(&ctx, |key| key.contains("/repo-name/")).await;
-    let authorize = serde_json::json!({ "username": "alice", "repo": "alice/proj", "require": "reporter" });
+    let authorize =
+        serde_json::json!({ "username": "alice", "user_uid": alice, "repo": "alice/proj", "require": "reporter" });
     let name_unreadable = [
         public().await,
         handler_authorize(state(), Bytes::from(authorize.to_string())).await,
@@ -782,7 +807,9 @@ async fn visible_repos_lists_the_public_ones_and_those_of_the_token_its_owner_ma
         }
     }
     let listed = async |username: &str| {
-        let body = serde_json::json!({ "username": username, "uids": uids, "require": "reporter" });
+        let user_uid = uid_of(&ctx, username).await;
+        let body =
+            serde_json::json!({ "username": username, "user_uid": user_uid, "uids": uids, "require": "reporter" });
         let resp = handler_visible_repos(State(Arc::clone(&ctx)), Bytes::from(body.to_string())).await;
         let (status, json) = body_status(resp).await;
         assert_eq!(status, StatusCode::OK, "{json}");
@@ -796,7 +823,9 @@ async fn visible_repos_lists_the_public_ones_and_those_of_the_token_its_owner_ma
     for username in ["alice", "bob", "nobody"] {
         let mut expected = vec!["alice/open".to_string(), "bob/open".to_string()];
         for uid in &uids {
-            let body = serde_json::json!({ "username": username, "uid": uid, "require": "reporter" });
+            let user_uid = uid_of(&ctx, username).await;
+            let body =
+                serde_json::json!({ "username": username, "user_uid": user_uid, "uid": uid, "require": "reporter" });
             let resp = handler_authorize_and_summarize(State(Arc::clone(&ctx)), Bytes::from(body.to_string())).await;
             if let Some(name) = body_status(resp).await.1["repo"]["name"].as_str() {
                 expected.push(name.to_string());
@@ -813,7 +842,7 @@ async fn visible_repos_lists_the_public_ones_and_those_of_the_token_its_owner_ma
     assert_eq!(listed("nobody").await, ["alice/open", "bob/open"]);
 
     corrupt(&ctx, |key| key.contains(&uids[2]) && key.ends_with("config.json")).await;
-    let body = serde_json::json!({ "username": "alice", "uids": uids, "require": "reporter" });
+    let body = serde_json::json!({ "username": "alice", "user_uid": uid_of(&ctx, "alice").await, "uids": uids, "require": "reporter" });
     let resp = handler_visible_repos(State(Arc::clone(&ctx)), Bytes::from(body.to_string())).await;
     assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
 }
@@ -840,8 +869,10 @@ async fn a_token_s_listing_reads_the_owner_once_and_two_objects_for_each_repo() 
     ctx.backend = Arc::clone(&slow) as Arc<dyn Backend>;
     let ctx = Arc::new(ctx);
     let reads_for = async |username: &str, listed: usize| {
+        let user_uid = uid_of(&ctx, username).await;
         slow.read.lock().unwrap().clear();
-        let body = serde_json::json!({ "username": username, "uids": uids, "require": "reporter" });
+        let body =
+            serde_json::json!({ "username": username, "user_uid": user_uid, "uids": uids, "require": "reporter" });
         let resp = handler_visible_repos(State(Arc::clone(&ctx)), Bytes::from(body.to_string())).await;
         let (status, json) = body_status(resp).await;
         assert_eq!(status, StatusCode::OK, "{json}");
@@ -977,6 +1008,8 @@ enum Loss {
     Nothing,
     Token,
     Account,
+    /// Its name is another account's, with the same grant.
+    AccountReplaced,
     Grant,
 }
 
@@ -985,11 +1018,18 @@ enum Loss {
 #[tokio::test]
 async fn a_peer_s_merge_lands_only_if_it_still_may_once_its_pack_is_stored() {
     use gitquarry_federation::domain::token;
+    use s3db::Entity;
 
-    for loss in [Loss::Nothing, Loss::Token, Loss::Account, Loss::Grant] {
+    for loss in [
+        Loss::Nothing,
+        Loss::Token,
+        Loss::Account,
+        Loss::AccountReplaced,
+        Loss::Grant,
+    ] {
         let dir = tempfile::tempdir().unwrap();
         let (elsewhere, target) = repo_with_a_merge_request(&dir.path().join("elsewhere")).await;
-        gitquarry_test_support::account(&elsewhere, "bob", None).await;
+        let bob = gitquarry_test_support::account(&elsewhere, "bob", None).await.uid;
         grant_bob(&elsewhere, &target, Some(Permission::Developer)).await;
         let (backend, cipher) = (elsewhere.backend(), &elsewhere.cipher);
         let ceiling = token::Ceiling {
@@ -997,7 +1037,11 @@ async fn a_peer_s_merge_lands_only_if_it_still_may_once_its_pack_is_stored() {
             merge: true,
         };
         let repos = [target.uid.clone()].into();
-        let created = token::create(backend.as_ref(), cipher, "bob", "peer", repos, ceiling, Some(1)).await;
+        let owner = gitquarry_federation::entities::TokenOwner {
+            username: "bob".to_string(),
+            uid: bob.clone(),
+        };
+        let created = token::create(backend.as_ref(), cipher, &owner, "peer", repos, ceiling, Some(1)).await;
         let (token, _secret) = created.unwrap().unwrap();
         let main = target.remote.get_manifest().await.unwrap().0.refs["refs/heads/main"].clone();
         let held = gitquarry_test_support::leaving_client::HeldWrite::over(elsewhere.backend());
@@ -1007,7 +1051,7 @@ async fn a_peer_s_merge_lands_only_if_it_still_may_once_its_pack_is_stored() {
             ..gitquarry_test_support::ctx(&dir.path().join("server"))
         });
         let body = serde_json::json!({
-            "repo": "acme/demo", "number": 1, "merged_by": "bob",
+            "repo": "acme/demo", "number": 1, "merged_by": "bob", "merged_by_uid": bob,
             "token": {"uid": token.uid, "token_hash": token.token_hash, "expires_at": token.expires_at},
         });
         held.arm(".idx");
@@ -1019,13 +1063,22 @@ async fn a_peer_s_merge_lands_only_if_it_still_may_once_its_pack_is_stored() {
         match loss {
             Loss::Nothing => {}
             Loss::Token => assert!(
-                token::revoke(backend.as_ref(), cipher, "bob", token.uid.as_str())
+                token::revoke(backend.as_ref(), cipher, &owner, token.uid.as_str())
                     .await
                     .unwrap()
             ),
             Loss::Account => gitquarry_core::auth::domain::user::delete(&elsewhere, "bob")
                 .await
                 .unwrap(),
+            Loss::AccountReplaced => {
+                gitquarry_core::auth::domain::user::delete(&elsewhere, "bob")
+                    .await
+                    .unwrap();
+                gitquarry_test_support::account(&elsewhere, "bob", None).await;
+                grant_bob(&elsewhere, &target, Some(Permission::Developer)).await;
+                // As if its revocation had failed.
+                assert_eq!(token.put(backend.as_ref(), cipher, None).await.unwrap(), Cas::Ok);
+            }
             Loss::Grant => grant_bob(&elsewhere, &target, None).await,
         }
         held.let_go();
@@ -1041,6 +1094,49 @@ async fn a_peer_s_merge_lands_only_if_it_still_may_once_its_pack_is_stored() {
             );
         }
     }
+}
+
+/// Federation asked about the account a moment before (#1591).
+#[tokio::test]
+async fn what_a_token_asks_for_is_refused_once_its_name_is_another_account_s() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, target) = repo_with_a_merge_request(dir.path()).await;
+    let gone = gitquarry_test_support::account(&ctx, "bob", None).await.uid;
+    gitquarry_core::auth::domain::user::delete(&ctx, "bob").await.unwrap();
+    let bob = gitquarry_test_support::account(&ctx, "bob", None).await.uid;
+    grant_bob(&ctx, &target, Some(Permission::Developer)).await;
+    let bytes = |json: serde_json::Value| Bytes::from(json.to_string());
+    let ctx = || State(Arc::clone(&ctx));
+    let asked_as = async |uid: &storage::uid::Uid| {
+        let authorize = serde_json::json!({
+            "username": "bob", "user_uid": uid, "repo": "acme/demo", "require": "developer"
+        });
+        let comment = serde_json::json!({
+            "repo": "acme/demo", "number": 1, "author": "bob", "author_uid": uid, "body": "hi"
+        });
+        let create = serde_json::json!({
+            "repo": "acme/demo", "source_repo": "acme/demo", "source_branch": "feature",
+            "target_branch": "main", "title": "t", "description": "", "author": "bob", "author_uid": uid
+        });
+        let merge = serde_json::json!({
+            "repo": "acme/demo", "number": 1, "merged_by": "bob", "merged_by_uid": uid
+        });
+        let (_, authorized) = body_status(handler_authorize(ctx(), bytes(authorize)).await).await;
+        (
+            authorized["ok"] == true,
+            [
+                handler_mr_comment(ctx(), bytes(comment)).await.status(),
+                handler_mr_create(ctx(), bytes(create)).await.status(),
+                handler_mr_merge(ctx(), bytes(merge)).await.status(),
+            ],
+        )
+    };
+
+    for stranger in [&gone, &storage::uid::Uid::default()] {
+        let refused = [StatusCode::UNPROCESSABLE_ENTITY; 3];
+        assert_eq!(asked_as(stranger).await, (false, refused), "{stranger:?}");
+    }
+    assert_eq!(asked_as(&bob).await, (true, [StatusCode::OK; 3]));
 }
 
 async fn detail(ctx: &Arc<gitquarry_core::app::AppContext>) -> gitquarry_wire::MrDetail {
@@ -1268,9 +1364,12 @@ async fn damaged_merge_requests_do_not_hide_the_ones_before_them() {
 async fn a_peer_s_empty_comment_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let (ctx, _target) = repo_with_a_merge_request(dir.path()).await;
+    let alice = gitquarry_test_support::account(&ctx, "alice", None).await.uid;
 
     for text in ["", " \n\t\n"] {
-        let comment = serde_json::json!({ "repo": "acme/demo", "number": 1, "author": "alice", "body": text });
+        let comment = serde_json::json!({
+            "repo": "acme/demo", "number": 1, "author": "alice", "author_uid": alice, "body": text
+        });
         let comment = Bytes::from(serde_json::to_vec(&comment).unwrap());
         let (status, json) = body_status(handler_mr_comment(State(Arc::clone(&ctx)), comment).await).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text:?}");
@@ -1286,20 +1385,23 @@ async fn a_peer_s_comment_or_description_over_64_kib_is_refused() {
     const MAX: usize = 64 * 1024;
     let dir = tempfile::tempdir().unwrap();
     let (ctx, _target) = repo_with_a_merge_request(dir.path()).await;
+    let alice = gitquarry_test_support::account(&ctx, "alice", None).await.uid;
     let bytes = |json: serde_json::Value| Bytes::from(serde_json::to_vec(&json).unwrap());
 
     for (text, refusal) in [
         ("x".repeat(MAX + 1), "text too long (max 65536 bytes)"),
         ("a\0b".to_string(), "invalid text (NUL character)"),
     ] {
-        let comment = bytes(serde_json::json!({ "repo": "acme/demo", "number": 1, "author": "alice", "body": text }));
+        let comment = bytes(serde_json::json!({
+            "repo": "acme/demo", "number": 1, "author": "alice", "author_uid": alice, "body": text
+        }));
         let (status, json) = body_status(handler_mr_comment(State(Arc::clone(&ctx)), comment).await).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{}", json["error"]);
         assert_eq!(json["error"], format!("`body`: {refusal}"));
 
         let create = bytes(serde_json::json!({
             "repo": "acme/demo", "source_repo": "acme/demo", "source_branch": "feature",
-            "target_branch": "main", "title": "t", "description": text, "author": "alice"
+            "target_branch": "main", "title": "t", "description": text, "author": "alice", "author_uid": alice
         }));
         let (status, json) = body_status(handler_mr_create(State(Arc::clone(&ctx)), create).await).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{}", json["error"]);
@@ -1307,13 +1409,14 @@ async fn a_peer_s_comment_or_description_over_64_kib_is_refused() {
     }
     assert!(detail(&ctx).await.comments.is_empty());
 
-    let comment =
-        bytes(serde_json::json!({ "repo": "acme/demo", "number": 1, "author": "alice", "body": "x".repeat(MAX) }));
+    let comment = bytes(serde_json::json!({
+        "repo": "acme/demo", "number": 1, "author": "alice", "author_uid": alice, "body": "x".repeat(MAX)
+    }));
     let (status, json) = body_status(handler_mr_comment(State(Arc::clone(&ctx)), comment).await).await;
     assert_eq!(status, StatusCode::OK, "{}", json["error"]);
     let create = bytes(serde_json::json!({
         "repo": "acme/demo", "source_repo": "acme/demo", "source_branch": "feature",
-        "target_branch": "main", "title": "t", "description": "x".repeat(MAX), "author": "alice"
+        "target_branch": "main", "title": "t", "description": "x".repeat(MAX), "author": "alice", "author_uid": alice
     }));
     let (status, json) = body_status(handler_mr_create(State(ctx), create).await).await;
     assert_eq!(status, StatusCode::OK, "{}", json["error"]);
@@ -1325,22 +1428,26 @@ async fn a_peer_s_comment_or_description_over_64_kib_is_refused() {
 async fn what_a_peer_s_token_writes_is_audited_under_its_account() {
     let dir = tempfile::tempdir().unwrap();
     let (ctx, target) = repo_with_a_merge_request(dir.path()).await;
-    gitquarry_test_support::account(&ctx, "bob", None).await;
+    let bob = gitquarry_test_support::account(&ctx, "bob", None).await.uid;
     grant_bob(&ctx, &target, Some(Permission::Developer)).await;
     let bytes = |json: serde_json::Value| Bytes::from(serde_json::to_vec(&json).unwrap());
     let comment = async |number: u64| {
-        let form = serde_json::json!({ "repo": "acme/demo", "number": number, "author": "bob", "body": "hi" });
+        let form = serde_json::json!({
+            "repo": "acme/demo", "number": number, "author": "bob", "author_uid": bob, "body": "hi"
+        });
         body_status(handler_mr_comment(State(Arc::clone(&ctx)), bytes(form)).await).await
     };
     let create = async |source_branch: &str| {
         let form = serde_json::json!({
             "repo": "acme/demo", "source_repo": "acme/demo", "source_branch": source_branch,
-            "target_branch": "main", "title": "t", "description": "", "author": "bob"
+            "target_branch": "main", "title": "t", "description": "", "author": "bob", "author_uid": bob
         });
         body_status(handler_mr_create(State(Arc::clone(&ctx)), bytes(form)).await).await
     };
     let merge = async |number: u64| {
-        let form = serde_json::json!({ "repo": "acme/demo", "number": number, "merged_by": "bob" });
+        let form = serde_json::json!({
+            "repo": "acme/demo", "number": number, "merged_by": "bob", "merged_by_uid": bob
+        });
         body_status(handler_mr_merge(State(Arc::clone(&ctx)), bytes(form)).await).await
     };
 

@@ -369,19 +369,18 @@ pub(super) async fn authenticate(
         let repo_uid = repo.map(|repo| repo.resolved.uid.clone()).unwrap_or_default();
         match crate::auth::federation_token::resolve_token(federation, presented.secret, &repo_uid).await {
             Ok(outcome) => {
-                if outcome.ok
-                    && let Some(resolved_username) = outcome.username
-                    && presented.belongs_to(&resolved_username)
-                {
-                    let (user, _etag) =
-                        access::get_user(ctx.backend().as_ref(), &ctx.cipher, &resolved_username).await?;
+                let named = outcome.username.as_ref().filter(|_| outcome.ok);
+                let user = match named.filter(|name| presented.belongs_to(name)) {
+                    Some(name) => access::get_user(ctx.backend().as_ref(), &ctx.cipher, name).await?.0,
+                    None => None,
+                };
+                // Without the account that made it, refused as an unknown one is.
+                if let Some(user) = user.filter(|user| outcome.is_of(user)) {
                     let proof = Proof::FederationToken {
                         secret: presented.secret.to_string(),
                     };
                     let ceiling = federation_ceiling(outcome.write.unwrap_or(false));
-                    return Ok(user
-                        .map(|user| Caller::new(user, proof, ceiling))
-                        .ok_or(Denial::Forbidden));
+                    return Ok(Ok(Caller::new(user, proof, ceiling)));
                 }
             }
             Err(e) => {

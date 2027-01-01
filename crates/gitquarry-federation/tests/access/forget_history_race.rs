@@ -15,12 +15,22 @@ use std::sync::Arc;
 
 async fn mint(bucket: &Arc<dyn Backend>, owner: &str) -> Arc<AccessToken> {
     let repos = BTreeSet::from([Uid::new()]);
-    let created = create(bucket.as_ref(), &cipher(), owner, "t", repos, false, None).await;
+    let created = create(
+        bucket.as_ref(),
+        &cipher(),
+        &gitquarry_test_support::token_owner(owner),
+        "t",
+        repos,
+        false,
+        None,
+    )
+    .await;
     Arc::new(created.unwrap().unwrap().0)
 }
 
 async fn revoked(bucket: &dyn Backend, token: &AccessToken) -> anyhow::Result<bool> {
-    revoke(bucket, &cipher(), &token.owner, token.uid.as_str()).await
+    let owner = gitquarry_test_support::token_owner(&token.owner);
+    revoke(bucket, &cipher(), &owner, token.uid.as_str()).await
 }
 
 async fn keys(bucket: &Arc<dyn Backend>, prefix: &str) -> Vec<String> {

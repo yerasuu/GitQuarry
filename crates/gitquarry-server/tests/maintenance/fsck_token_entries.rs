@@ -74,8 +74,9 @@ async fn mint(ctx: &AppContext) -> (String, String) {
 async fn mint_federation(ctx: &AppContext) -> (String, String) {
     let repos = BTreeSet::from([Uid::new()]);
     let (backend, cipher) = (ctx.backend(), &ctx.cipher);
+    let owner = gitquarry_test_support::token_owner("alice");
     let created =
-        gitquarry_federation::domain::token::create(backend.as_ref(), cipher, "alice", "t", repos, false, None);
+        gitquarry_federation::domain::token::create(backend.as_ref(), cipher, &owner, "t", repos, false, None);
     let (token, secret) = created.await.unwrap().unwrap();
     (token.uid.to_string(), secret)
 }
