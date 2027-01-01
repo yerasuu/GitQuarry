@@ -101,5 +101,6 @@ pub async fn run(rest: &[String]) -> Result<()> {
     )
     .await;
     info!("gitquarry: repo {uid} has a new config: '{full_name}', private, no owner.");
+    info!("('gitquarry repo move {full_name} {full_name}' gives it to whoever has that namespace now)");
     Ok(())
 }

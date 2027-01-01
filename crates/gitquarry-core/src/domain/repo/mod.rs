@@ -53,6 +53,6 @@ pub use protection::{
 pub(crate) use refs::check_new_tag;
 pub(crate) use refs::delete_branch_at;
 pub use refs::{NotABranch, TagHasRelease, create_tag, delete_branch, delete_tag, set_default_branch};
-pub use rename::{MoveOverQuota, MoveUnsettled, NameTrouble, audited_new_name, rename, rename_over};
+pub use rename::{MoveOverQuota, MoveUnsettled, NameTrouble, audited_new_name, give_over, rename, rename_over};
 pub(crate) use rules::{RulesPatch, checked_rules};
 pub use upkeep::{toggle_star, toggle_watch, update_primary_language, update_search_index};
