@@ -63,6 +63,7 @@ pub(crate) async fn handler_task_post(
         priority: issue.priority,
         kind: issue.kind,
         parent: None,
+        time_estimate: None,
         confidential: None,
         // A hand-rolled POST without a version is still checked against what
         // was read here, so the write cannot land on a body that moved since.

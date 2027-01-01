@@ -5,7 +5,7 @@ use super::{
 use crate::domain::issue_fields::MAX_ISSUE_CHOICES;
 use crate::domain::tracker_catalogues::{MAX_LABEL_NAME_LEN, MAX_LABELS};
 use crate::domain::workflow::MAX_WORKFLOW_STATES;
-use gitquarry_wire::tracker::MAX_QUESTION_BYTES;
+use gitquarry_wire::tracker::{MAX_ISSUE_TIME_ESTIMATE, MAX_QUESTION_BYTES};
 use serde_json::{Value, json};
 
 pub(super) fn tracker() -> Vec<(&'static str, Value)> {
@@ -26,7 +26,8 @@ pub(super) fn tracker() -> Vec<(&'static str, Value)> {
         "parent": number_or_null,
         "blocks": numbers,
         "blocked_by": numbers,
-        "estimate": { "type": ["integer", "null"], "minimum": 0 },
+        "estimate": { "type": ["integer", "null"], "minimum": 0, "description": "Story points." },
+        "time_estimate": { "type": ["integer", "null"], "minimum": 1, "description": "Minutes the work is expected to take." },
         "priority": text_or_null(),
         "kind": text_or_null(),
         "closed_by": { "type": ["string", "null"], "description": "Who closed it, or `!N` for a merge request; `null` while open and, when a merge request closed it, for a token that can't read the repo's merge requests." },
@@ -97,6 +98,7 @@ pub(super) fn tracker() -> Vec<(&'static str, Value)> {
                 "minimum": 1,
                 "description": "The issue of this repo to put it under; `null` takes it out. One that already sits under it, or whose kind's level isn't above its own, is refused.",
             },
+            "time_estimate": { "type": ["integer", "null"], "minimum": 1, "maximum": MAX_ISSUE_TIME_ESTIMATE, "description": "Minutes the work is expected to take; `null` clears it." },
             "confidential": { "type": "boolean", "description": "`true` hides it from all but the developers of the repo, its author and its assignees; `false` shows it, its comments and its timeline to whoever reads the repo's issues, and takes the `ETag` of the issue in `If-Match` (`if_match` in a batch). The token needs `confidential_issues:write`." },
         }),
     );

@@ -111,6 +111,8 @@ pub(in crate::api) struct IssueBody {
     blocks: Vec<u64>,
     blocked_by: Vec<u64>,
     estimate: Option<u32>,
+    /// Minutes.
+    time_estimate: Option<u32>,
     priority: Option<String>,
     kind: Option<String>,
     closed_by: Option<String>,
@@ -153,6 +155,7 @@ impl From<IssueSummary> for IssueBody {
             blocks: issue.blocks,
             blocked_by: issue.blocked_by,
             estimate: issue.estimate,
+            time_estimate: issue.time_estimate,
             priority: issue.priority,
             kind: issue.kind,
             closed_by: issue.closed_by,

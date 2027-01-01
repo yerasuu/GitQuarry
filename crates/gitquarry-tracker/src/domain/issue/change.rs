@@ -124,11 +124,9 @@ pub async fn change(
                 MAX_ISSUE_ESTIMATE
             )));
         }
-        IssueChange::SetTimeEstimate(Some(minutes)) if !(1..=MAX_ISSUE_TIME_ESTIMATE).contains(&minutes) => {
-            bail!(DomainError::Invalid(i18n::time_estimate_out_of_range(
-                locale,
-                MAX_ISSUE_TIME_ESTIMATE
-            )));
+        IssueChange::SetTimeEstimate(Some(minutes)) => {
+            check_time_estimate(minutes, locale)?;
+            None
         }
         IssueChange::RemoveLabel(_)
         | IssueChange::SetAssignee(_)
@@ -137,7 +135,7 @@ pub async fn change(
         | IssueChange::SetPriority(_)
         | IssueChange::SetKind(_)
         | IssueChange::SetEstimate(_)
-        | IssueChange::SetTimeEstimate(_)
+        | IssueChange::SetTimeEstimate(None)
         | IssueChange::SetParent(_)
         | IssueChange::SetConfidential { .. } => None,
     };
@@ -284,6 +282,19 @@ pub async fn change(
         confirmed,
     };
     write(state, target, edit, issue, locale).await
+}
+
+/// # Errors
+///
+/// [`DomainError::Invalid`] for minutes out of bounds.
+pub(super) fn check_time_estimate(minutes: u32, locale: Locale) -> Result<()> {
+    if !(1..=MAX_ISSUE_TIME_ESTIMATE).contains(&minutes) {
+        bail!(DomainError::Invalid(i18n::time_estimate_out_of_range(
+            locale,
+            MAX_ISSUE_TIME_ESTIMATE
+        )));
+    }
+    Ok(())
 }
 
 pub(super) async fn require_assignable(

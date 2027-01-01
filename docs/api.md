@@ -629,7 +629,7 @@ request field can name another one.
 | --- | --- |
 | `GET /_api/v1/repos/{uid}/tracker` | Whether the tracker answers, and the token's `permission` and `can` (`read`, `write`) there (`issues:read`) |
 | `GET`, `POST /_api/v1/repos/{uid}/issues` | List issues (`?q=`, `?status=`), file one `{title, body, priority, kind, parent, labels, assignees, milestone, estimate, confidential}`, all but `title` optional and filed in one write (below) |
-| `GET`, `PATCH /_api/v1/repos/{uid}/issues/{number}` | One issue; edit its title, body, labels, assignees, milestone, priority, kind and parent, and whether it is confidential (below) |
+| `GET`, `PATCH /_api/v1/repos/{uid}/issues/{number}` | One issue; edit its title, body, labels, assignees, milestone, priority, kind, parent and [time estimate](#time-on-an-issue), and whether it is confidential (below) |
 | `GET /_api/v1/repos/{uid}/issues/kinds` | The repo's issue kinds, `{"kinds": [{id, name, level}]}` (`issues:read`) |
 | `POST /_api/v1/repos/{uid}/issues/{number}/{close,reopen}` | Close or reopen it |
 | `GET`, `POST /_api/v1/repos/{uid}/issues/{number}/comments` | List its comments, oldest first, with `unreadable` (see the lists below); comment `{body}` |
@@ -929,6 +929,21 @@ Writes are audited as `issue.question.ask`, `issue.question.answer`,
 `issue.question.withdraw` and `issue.question.reassign`, with the question's id and
 the people named, never a text. They take `dry_run` and `Idempotency-Key` as every write does.
 The first question asked on an instance is one of the things after which
+[0.8.0 can't be started again](release-compat.md) on its bucket; a refused one or a dry run
+is not.
+
+### Time on an issue
+
+`time_estimate` is how long the work on an issue is expected to take, in whole
+minutes: 1 to 600,000 (ten thousand hours), or `null`. It is apart from `estimate`,
+which is story points and no unit of time. `PATCH` on the issue sets it, alone or with
+other fields and in the same write, and `null` clears it; so does an `edit` of a batch.
+`POST` files an issue without one. Whoever sees the issue sees its estimate. Who changed
+it, from what and when, is the `time_estimate_changed` of the timeline, and only for a
+token that may act as a developer there, by its owner's permission and its own ceiling,
+and for the one who made the change.
+
+The first time estimate set on an instance is one of the things after which
 [0.8.0 can't be started again](release-compat.md) on its bucket; a refused one or a dry run
 is not.
 

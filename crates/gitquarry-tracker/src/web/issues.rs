@@ -240,6 +240,7 @@ pub(super) async fn handler_issue_edit(
     };
     let more = issue::OptionalEdit {
         parent: req.parent,
+        time_estimate: req.time_estimate,
         confidential: req.confidential,
     };
     match issue::edit_with(&state, &target, &viewer, number, edit, more, API_LOCALE).await {
