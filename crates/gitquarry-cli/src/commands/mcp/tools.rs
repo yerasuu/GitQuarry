@@ -488,7 +488,7 @@ impl Tool {
             )
             .with_input_schema::<ListIssuesArgs>(),
             Tool::GetIssue => tool(
-                "Show one issue: body, status, labels, assignees, milestone and relations. A long body comes back `truncated` with the `next_start` to go on from. Its comments are in list_issue_comments.",
+                "Show one issue: body, status, labels, assignees, milestone, relations, and the time spent on it and estimated, in minutes. A long body comes back `truncated` with the `next_start` to go on from. Its comments are in list_issue_comments.",
             )
             .with_input_schema::<GetIssueArgs>(),
             Tool::ListIssueComments => tool(
@@ -643,9 +643,10 @@ impl Tool {
             Tool::GetIssue => {
                 let args: GetIssueArgs = parse(args)?;
                 let (start, lines) = lines_from(args.start, args.lines)?;
-                let url = repos
+                let mut url = repos
                     .issues_url(client, &args.repo, &[&args.number.to_string()])
                     .await?;
+                append_query(&mut url, &[("time", Some("true"))]);
                 let mut body = client.get(url).await?;
                 if !cut::issue(&mut body, start, lines) {
                     return Err(Error::usage("`start` is past the end of the body"));

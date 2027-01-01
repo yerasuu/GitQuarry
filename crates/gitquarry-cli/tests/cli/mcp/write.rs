@@ -568,6 +568,12 @@ async fn a_question_is_asked_and_read_but_not_answered() {
         assert_eq!(questions["items"][0]["answer"]["body"], long, "{questions}");
         assert_eq!(questions["truncated"], false, "{questions}");
     }
+    server
+        .gq(&["issue", "time", "add", "-R", REPO, "1", "1h30m"])
+        .await
+        .ok();
+    let issue = session.ok("get_issue", json!({"repo": REPO, "number": 1})).await;
+    assert_eq!(issue["time_spent"], 90, "{issue}");
     let mine = session
         .ok("list_issue_questions", json!({"repo": REPO, "mine": true}))
         .await;

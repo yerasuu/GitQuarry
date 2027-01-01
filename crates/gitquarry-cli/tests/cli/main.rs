@@ -23,6 +23,7 @@ mod repo;
 mod rules;
 mod search;
 mod server;
+mod time;
 mod token;
 mod tracker_settings;
 mod user;

@@ -1,5 +1,5 @@
 use super::tracker::{Numbered, Status, clearable, nothing_to_change, version};
-use super::{Ctx, insert, read_body};
+use super::{Ctx, duration, insert, read_body};
 use crate::cli::{BodyArgs, IfMatchArgs, PageArgs, RepoArg, WriteArgs, outcome};
 use crate::client::Client;
 use crate::error::Result;
@@ -24,7 +24,7 @@ pub enum Command {
         #[command(flatten)]
         page: PageArgs,
     },
-    /// Show a milestone with its issue counts
+    /// Show a milestone with its issue counts and time totals
     #[command(after_help = "\
 The answer's `etag` is the version `gq milestone edit --if-match` holds an edit to.
 
@@ -130,9 +130,10 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
             ctx.out.more(&body);
         }
         Command::View { milestone } => {
-            let body = client
-                .get_versioned(milestone_url(&client, &milestone, None).await?)
-                .await?;
+            let mut url = milestone_url(&client, &milestone, None).await?;
+            // The totals are added up only when asked for.
+            url.query_pairs_mut().append_pair("time", "true");
+            let body = client.get_versioned(url).await?;
             ctx.out.show(&body, describe);
         }
         Command::Create {
@@ -231,6 +232,20 @@ fn describe(milestone: &Value) -> String {
         progress(milestone),
         output::field(milestone, "etag")
     ));
+    if let Some(spent) = milestone["time_spent"].as_u64() {
+        let minutes = |key: &str| duration::show(milestone[key].as_u64().unwrap_or(0));
+        out.push(format!(
+            "Time spent: {}   Estimated: {}   Issues without an estimate: {}{}",
+            duration::show(spent),
+            minutes("time_estimate"),
+            output::field(milestone, "issues_without_time_estimate"),
+            if milestone["time_partial"] == true {
+                "   (something damaged is missing from the totals)"
+            } else {
+                ""
+            }
+        ));
+    }
     let description = milestone["description"].as_str().unwrap_or_default().trim();
     if !description.is_empty() {
         out.push(String::new());

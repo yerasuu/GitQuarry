@@ -77,11 +77,12 @@ gq auth status
 | `gq mr list` / `view` / `diff` / `create` / `comment` / `review` / `edit` / `close` / `reopen` / `ready` / `draft` / `merge` | Merge requests, by number; `merge` needs a token with `merge:write`, not just `merge_requests:write` |
 | `gq mr issue list` / `add` / `remove MR ISSUE...` | The issues linked to a merge request; `add` takes `--close` or `--no-close`, which stands above a `closes #N` in the text (needs `issues:write` and `merge_requests:write`) |
 | `gq release list` / `view` / `create` / `edit` / `delete` | Releases, by tag |
-| `gq issue list` / `view` / `create` / `edit` / `close` / `reopen` | Issues, by number (`issues:read` to read, `issues:write` to change). `list --q QUERY --status S` takes the tracker's search syntax; `view --timeline` adds comments and events; `create` takes `--title`, `--body`, `--priority`, `--kind`, `--confidential` and `--parent NUMBER`, which files it under that issue in the same write; `edit` takes `--title`, `--body`, `--label`, `--assignee`, `--milestone`, `--priority`, `--kind`, `--parent NUMBER\|none` (these two refused if the levels of the issue and its parent or children don't fit) `--confidential` or `--public` ([confidential issues](#confidential-issues)) and `--if-match VERSION` |
+| `gq issue list` / `view` / `create` / `edit` / `close` / `reopen` | Issues, by number (`issues:read` to read, `issues:write` to change). `list --q QUERY --status S` takes the tracker's search syntax; `view --timeline` adds comments and events; `create` takes `--title`, `--body`, `--priority`, `--kind`, `--confidential` and `--parent NUMBER`, which files it under that issue in the same write; `edit` takes `--title`, `--body`, `--label`, `--assignee`, `--milestone`, `--priority`, `--kind`, `--parent NUMBER\|none` (these two refused if the levels of the issue and its parent or children don't fit), `--time-estimate DURATION\|none`, `--confidential` or `--public` ([confidential issues](#confidential-issues)) and `--if-match VERSION` |
 | `gq issue kinds` | The kinds the repo's issues may have, with their levels: a child's level number must be higher than its parent's (`issues:read`) |
 | `gq issue comment list` / `add` / `edit` / `delete` | An issue's comments; `edit` takes `--if-match` with the comment's `etag`, `delete` asks first |
 | `gq issue related list` / `add` / `remove ISSUE OTHER...` | The issues related to one: a link both show, with no other effect |
 | `gq issue ask ISSUE --to USER TEXT` / `answer ISSUE ID TEXT` / `questions [ISSUE]` | [Questions](api.md#questions-on-an-issue) put to one person (`-` as TEXT reads stdin); only that person answers. `questions` lists those of one issue or of the whole repo, `--mine` those put to the token's owner, `--state open\|answered\|withdrawn\|all` |
+| `gq issue time add ISSUE DURATION` / `list` / `edit` / `delete` | [Time](api.md#time-on-an-issue) logged on an issue. `DURATION` is `1h30m`, `2h`, `1.5h`, `1,5h` or `90m`; `add` takes `--date YYYY-MM-DD` (default: today in UTC) and `--note`; `edit ENTRY` takes `--time`, `--date` and `--note`; `delete ENTRY` asks first. `issue view` and `milestone view` show the totals (minutes in `--json`) |
 | `gq issue merges ISSUE` | The merge requests linked to an issue, and whether each closes it |
 | `gq issue batch --input FILE\|-` | Up to 100 creates, edits, closes, reopens and comments from a JSON file in one request (`POST .../issues/batch`); not a transaction, exits 0 when the batch ran, whatever each operation answered |
 | `gq milestone list` / `view` / `create` / `edit` / `close` / `reopen` | Milestones, by number; `--due-date` and `--start-date` as `YYYY-MM-DD` or `none`, `edit --if-match VERSION` |
@@ -214,7 +215,7 @@ and answers what it would do, changing nothing. `release asset upload
 --dry-run` sends no file, only its size as `?size=`, which the server checks
 against the 2 GiB cap. Each run sends a fresh
 `Idempotency-Key`; pass `--idempotency-key` to make a retry of the same write
-safe. `branch delete`, `tag delete`, `mr merge`, `release delete`, `release asset delete`, `issue comment delete`, `issue edit --public` (and an `issue batch` that publishes an issue), `board remove-card`, `token revoke`,
+safe. `branch delete`, `tag delete`, `mr merge`, `release delete`, `release asset delete`, `issue comment delete`, `issue time delete`, `issue edit --public` (and an `issue batch` that publishes an issue), `board remove-card`, `token revoke`,
 and `group member remove` ask y/N on a
 terminal and otherwise refuse with exit 2 unless `--yes`. A read answered
 429 with a short `Retry-After` is retried once.
@@ -391,7 +392,7 @@ A failure to start is one line on stderr and the usual exit code; `gq mcp
 | `get_merge_request` | `repo, number, [start, lines, comments_start, reviews_start, limit]` | One merge request with its description, conflicts, reviews and comments |
 | `get_merge_request_diff` | `repo, number, [path, start, lines]` | What a merge request changes from the merge base, from a fork too |
 | `list_issues` | `repo, [status, query, limit, cursor]` | Issues, newest first |
-| `get_issue` | `repo, number, [start, lines]` | One issue with its body |
+| `get_issue` | `repo, number, [start, lines]` | One issue with its body and time totals; no tool logs time |
 | `list_issue_comments` | `repo, number, [limit, cursor]` | An issue's comments, oldest first |
 | `list_issue_kinds` | `repo` | The repo's issue kinds, with the level that decides which may sit under which |
 | `list_issue_questions` | `repo, [number, mine, state, limit, cursor]` | Questions put on issues and their answers |
