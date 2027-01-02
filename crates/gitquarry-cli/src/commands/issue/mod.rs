@@ -215,13 +215,14 @@ Example:
     Subscribe(StateArgs),
     /// Go back to the default, from a subscription or a mute
     #[command(after_help = "\
-You are still told if you are mentioned or assigned, and of comments if the issue is yours or is
-assigned to you. Commenting on it, or being mentioned, subscribes you again; `mute` doesn't.
+You are still told if you are mentioned, assigned, asked or answered, and of comments if the issue
+is yours or is assigned to you. Commenting on it, or being mentioned, subscribes you again; `mute`
+doesn't.
 
 Example:
   gq issue unsubscribe -R team/api 12")]
     Unsubscribe(StateArgs),
-    /// Be told only if you are mentioned or assigned, even on your own issue
+    /// Be told only if you are mentioned, assigned, asked or answered, even on your own issue
     #[command(after_help = "Example:\n  gq issue mute -R team/api 12")]
     Mute(StateArgs),
     /// Show whether you are subscribed to an issue or muted it

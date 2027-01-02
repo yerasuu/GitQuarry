@@ -325,7 +325,7 @@ pub(super) fn tracker() -> Vec<(&'static str, Value)> {
                 "issue": { "type": "integer", "minimum": 1 },
                 "title": { "type": "string", "description": "The issue's, as it is now." },
                 "confidential": { "type": "boolean", "description": "Not everybody who reads the repo sees the issue." },
-                "reason": { "type": "string", "enum": ["mentioned", "assigned", "commented"], "description": "The strongest since it was last read: `assigned`, then `mentioned`, then `commented`." },
+                "reason": { "type": "string", "enum": ["asked", "assigned", "answered", "mentioned", "commented"], "description": "The strongest since it was last read, in the order of the enum: `asked` is a question put to them, `answered` an answer to one of theirs." },
                 "at": { "type": "string", "format": "date-time", "description": "When it last happened. Marking it as read takes it unchanged." },
                 "read": { "type": "boolean" },
             })),

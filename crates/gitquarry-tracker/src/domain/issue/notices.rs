@@ -25,6 +25,8 @@ pub(super) struct News {
     /// Whether it is for everybody who follows the issue, whoever did it being
     /// one of them from then on.
     comment: bool,
+    /// Whoever was just asked something, or whose question was just answered.
+    question: Option<(Person, NoticeReason)>,
 }
 
 impl News {
@@ -60,8 +62,24 @@ impl News {
         }
     }
 
+    /// Of a question put or passed on to `to`.
+    pub(super) fn of_question(to: &Person) -> Self {
+        News {
+            question: Some((to.clone(), NoticeReason::Asked)),
+            ..News::default()
+        }
+    }
+
+    /// Of the answer to a question of `asked_by`.
+    pub(super) fn of_answer(asked_by: &Person) -> Self {
+        News {
+            question: Some((asked_by.clone(), NoticeReason::Answered)),
+            ..News::default()
+        }
+    }
+
     fn is_empty(&self) -> bool {
-        self.assigned.is_empty() && self.mentioned.is_empty() && !self.comment
+        self.assigned.is_empty() && self.mentioned.is_empty() && !self.comment && self.question.is_none()
     }
 }
 
@@ -157,7 +175,13 @@ fn recipients(issue: &IssueMeta, news: &News, subscribers: Vec<Person>) -> Vec<N
         signed_at: None,
         reason: NoticeReason::Mentioned,
     });
-    let mut recipients: Vec<NoticeRecipient> = assigned.chain(mentioned).collect();
+    let question = news.question.iter().map(|(person, reason)| NoticeRecipient {
+        username: person.username.clone(),
+        uid: Some(person.uid.clone()),
+        signed_at: None,
+        reason: *reason,
+    });
+    let mut recipients: Vec<NoticeRecipient> = assigned.chain(mentioned).chain(question).collect();
     if news.comment {
         recipients.extend(issue.participants().map(|signature| NoticeRecipient {
             username: signature.username.to_string(),

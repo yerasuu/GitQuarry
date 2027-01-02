@@ -33,9 +33,11 @@ pub async fn set(state: &str, args: StateArgs, ctx: &Ctx, client: &Client) -> Re
 fn meaning(number: u64, body: &Value) -> String {
     match body["state"].as_str() {
         Some("subscribed") => format!("#{number} is subscribed: you are told of every new comment"),
-        Some("muted") => format!("#{number} is muted: you are only told if you are mentioned or assigned"),
+        Some("muted") => {
+            format!("#{number} is muted: you are only told if you are mentioned, assigned, asked or answered")
+        }
         Some("default") => format!(
-            "#{number} is at the default: you are told if you are mentioned or assigned, and of comments if it is yours or assigned to you"
+            "#{number} is at the default: you are told if you are mentioned, assigned, asked or answered, and of comments if it is yours or assigned to you"
         ),
         _ => format!("#{number}: {}", output::field(body, "state")),
     }

@@ -6,6 +6,7 @@ use crate::common;
 use common::{FakeCore, test_state, test_target};
 use gitquarry_config::{DATA_VERSION, QUESTION_READER_FLOOR};
 use gitquarry_i18n::Locale;
+use gitquarry_test_support::background_done;
 use gitquarry_test_support::interrupted::{Before, Interrupted};
 use gitquarry_tracker::domain::DomainError;
 use gitquarry_tracker::domain::issue::questions::{
@@ -14,14 +15,16 @@ use gitquarry_tracker::domain::issue::questions::{
 use gitquarry_tracker::domain::issue::{self, FlagChange, IssueFlag};
 use gitquarry_tracker::state::{TrackerState, TrackerTarget};
 use gitquarry_tracker::storage::issue_questions::{self, Person, QuestionState};
+use gitquarry_tracker::storage::issue_subscribers;
 use gitquarry_tracker::storage::issues::{IssueMeta, get_issue_unfiltered, put_issue};
 use gitquarry_wire::Uid;
 use gitquarry_wire::tracker::{
-    MAX_ISSUE_QUESTIONS, MAX_OPEN_QUESTIONS, MAX_QUESTION_BYTES, MAX_QUESTIONS_PAGE, QuestionStateFilter,
+    MAX_ISSUE_QUESTIONS, MAX_OPEN_QUESTIONS, MAX_QUESTION_BYTES, MAX_QUESTIONS_PAGE, NoticeReason, QuestionStateFilter,
     QuestionsQuery, RepoReader, Viewer,
 };
 use s3db::{Backend, Cas, Collection};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 const EN: Locale = Locale::En;
 
@@ -183,6 +186,23 @@ impl Lab {
     async fn reassign(&self, by: &str, id: &str, to: &str) -> anyhow::Result<Question> {
         let at = QuestionRef { issue: 1, id };
         reassign(&self.state, &self.target, &viewer(by), at, &actor(by), to, EN).await
+    }
+
+    /// Whom core was asked to tell since the last call, and why.
+    async fn notices(&self) -> Vec<(Person, NoticeReason)> {
+        background_done(&self.state).await;
+        let requests = std::mem::take(&mut *self.fake.notices.lock().unwrap());
+        requests
+            .into_iter()
+            .flat_map(|request| request.recipients)
+            .map(|to| {
+                let person = Person {
+                    username: to.username,
+                    uid: to.uid.expect("a name alone may be somebody else's"),
+                };
+                (person, to.reason)
+            })
+            .collect()
     }
 
     async fn listed(&self, number: u64) -> Vec<Question> {
@@ -819,4 +839,60 @@ async fn a_question_of_another_issue_or_with_a_made_up_id_is_not_found() {
         assert_refused!(lab.withdraw("dev", id).await, NotFound, "{id:?}");
         assert_refused!(lab.reassign("dev", id, "carol").await, NotFound, "{id:?}");
     }
+}
+
+#[tokio::test]
+async fn a_question_is_told_to_who_has_to_answer_it_and_its_answer_to_who_asked() {
+    let lab = Lab::new().await;
+    let told = |name: &str, reason| [(actor(name).person, reason)];
+    let id = lab.asked("bob").await;
+    assert_eq!(lab.notices().await, told("bob", NoticeReason::Asked));
+    lab.reassign("dev", &id, "bob").await.unwrap();
+    assert!(lab.notices().await.is_empty(), "told again of the same question");
+    lab.reassign("dev", &id, "carol").await.unwrap();
+    assert_eq!(lab.notices().await, told("carol", NoticeReason::Asked));
+    lab.answer("carol", &id).await.unwrap();
+    assert_eq!(lab.notices().await, told("dev", NoticeReason::Answered));
+
+    let withdrawn = lab.asked("bob").await;
+    lab.notices().await;
+    lab.withdraw("dev", &withdrawn).await.unwrap();
+    assert!(lab.notices().await.is_empty());
+
+    let subscribers = issue_subscribers::get(lab.state.backend.as_ref(), &lab.state.cipher, &lab.target.uid, 1).await;
+    assert!(subscribers.unwrap().accounts.is_empty());
+}
+
+#[tokio::test]
+async fn what_is_refused_or_only_tried_is_told_to_nobody() {
+    let lab = Lab::new().await;
+    let id = lab.asked("bob").await;
+    lab.notices().await;
+    lab.ask("dev", 1, "nobody").await.unwrap_err();
+    lab.ask("carol", 1, "bob").await.unwrap_err();
+    lab.answer("carol", &id).await.unwrap_err();
+    lab.reassign("dev", &id, "nobody").await.unwrap_err();
+    let (state, target, dev) = (&lab.state, &lab.target, viewer("dev"));
+    preview_ask(state, target, &dev, 1, &actor("dev"), ("bob", "Which?"), EN)
+        .await
+        .unwrap();
+    let at = QuestionRef { issue: 1, id: &id };
+    for (by, change) in [("dev", Change::Reassign("carol")), ("bob", Change::Answer("This"))] {
+        let tried = preview(state, target, &viewer(by), at, &actor(by), change, EN).await;
+        tried.unwrap();
+    }
+    assert!(lab.notices().await.is_empty());
+
+    lab.ask("dev", 1, "dev").await.unwrap();
+    assert!(lab.notices().await.is_empty(), "told of their own question");
+}
+
+#[tokio::test]
+async fn a_notice_that_fails_does_not_fail_the_question() {
+    let lab = Lab::new().await;
+    lab.fake.refuses_notices.store(true, Ordering::SeqCst);
+    let id = lab.asked("bob").await;
+    lab.answer("bob", &id).await.unwrap();
+    assert!(lab.notices().await.is_empty());
+    assert!(matches!(lab.state_of(&id).await, QuestionState::Answered { .. }));
 }

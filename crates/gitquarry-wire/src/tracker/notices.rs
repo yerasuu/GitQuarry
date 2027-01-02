@@ -17,7 +17,7 @@ pub const MAX_ISSUE_MUTES: usize = 1000;
 
 /// What tracker sends at most in one [`NoticesRequest`]: whoever was assigned,
 /// the mentioned, the author, the assignees and the subscribers, one that is
-/// several of them as many times.
+/// several of them as many times. A question or its answer is for one person alone.
 pub const MAX_NOTICE_RECIPIENTS: usize =
     2 * MAX_ISSUE_ASSIGNEES + 1 + MAX_USER_MENTIONS_PER_TEXT + MAX_ISSUE_SUBSCRIBERS;
 
@@ -28,7 +28,11 @@ pub enum NoticeReason {
     /// Somebody commented on an issue they follow.
     Commented,
     Mentioned,
+    /// Somebody answered their question.
+    Answered,
     Assigned,
+    /// They were asked a question, and only they can answer it.
+    Asked,
 }
 
 impl NoticeReason {
@@ -37,15 +41,23 @@ impl NoticeReason {
         match self {
             NoticeReason::Commented => "commented",
             NoticeReason::Mentioned => "mentioned",
+            NoticeReason::Answered => "answered",
             NoticeReason::Assigned => "assigned",
+            NoticeReason::Asked => "asked",
         }
     }
 
     /// The inverse of [`Self::as_str`].
     pub fn parse(reason: &str) -> Option<Self> {
-        [Self::Commented, Self::Mentioned, Self::Assigned]
-            .into_iter()
-            .find(|known| known.as_str() == reason)
+        [
+            Self::Commented,
+            Self::Mentioned,
+            Self::Answered,
+            Self::Assigned,
+            Self::Asked,
+        ]
+        .into_iter()
+        .find(|known| known.as_str() == reason)
     }
 }
 
@@ -118,7 +130,7 @@ pub enum Subscription {
     /// Told of every new comment.
     Subscribed,
     /// Told of no comment and never subscribed by taking part, but still of being
-    /// mentioned or assigned.
+    /// mentioned, assigned or asked something, or of an answer to a question of theirs.
     Muted,
 }
 

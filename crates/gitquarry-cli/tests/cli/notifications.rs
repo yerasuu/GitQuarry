@@ -135,3 +135,22 @@ async fn a_confidential_issue_is_only_listed_with_the_permission() {
     assert_eq!(listed["items"][0]["title"], "Open", "{listed}");
     assert!(!listed.to_string().contains("Leak"), "{listed}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_and_its_answer_are_listed_with_their_reason() {
+    let server = Server::start_tracker().await;
+    let (alice, bob) = (server.token.clone(), server.reporter_token("bob").await);
+    server
+        .gq(&["issue", "create", "-R", REPO, "--title", "Crash"])
+        .await
+        .ok();
+    let ask = ["issue", "ask", "-R", REPO, "1", "--to", "bob", "Which?", "--json"];
+    let asked = server.gq(&ask).await;
+    let id = asked.ok().json()["id"].as_str().unwrap().to_string();
+    let told = unread(&server, &bob, 1).await;
+    assert_eq!(told["items"][0]["reason"], "asked", "{told}");
+    let answer = ["issue", "answer", "-R", REPO, "1", &id, "This"];
+    server.gq_as(&bob, &answer).await.ok();
+    let told = unread(&server, &alice, 1).await;
+    assert_eq!(told["items"][0]["reason"], "answered", "{told}");
+}

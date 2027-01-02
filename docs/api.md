@@ -1001,11 +1001,13 @@ is not.
 ### Notifications
 
 `GET /_api/v1/notifications` (`issues:read`) lists the issues that mentioned the token's owner,
-were assigned to them or got a comment while they followed them, in every repo, the latest first:
+were assigned to them, got a question for them, an answer to one of theirs or a comment while
+they followed them, in every repo, the latest first:
 `{items: [{repo_uid, repo, issue, title, confidential, reason, at, read}], next_cursor, unread}`.
 There is one for each issue, the server keeps the latest 200, and `?unread=true` leaves out
-what was read. `reason` is the strongest since it was last read: `assigned`, then `mentioned`, then
-`commented`.
+what was read. `reason` is the strongest since it was last read: `asked` (a question
+put or passed on to them), then `assigned`, `answered` (an answer to a question of theirs),
+`mentioned` and `commented`.
 
 It tells only of what the token may read at that moment: issues of the repos it reaches, with
 reporter at least, and a confidential one only with `confidential_issues:read` and if that token
@@ -1022,9 +1024,9 @@ else's:
 
 | `state` | Told of |
 | --- | --- |
-| `default` | A mention, an assignment, and the comments if they opened it or are assigned to it. Commenting on it, or being mentioned, makes it `subscribed` |
+| `default` | A mention, an assignment, a question put to them, an answer to one of theirs, and the comments if they opened it or are assigned to it. Commenting on it, or being mentioned, makes it `subscribed` |
 | `subscribed` | That and every new comment |
-| `muted` | A mention or an assignment alone, also on their own issue; commenting doesn't undo it |
+| `muted` | All of that but the comments, also on their own issue; commenting doesn't undo it |
 
 Subscribing gives access to nothing: whoever can't read the issue any more is told nothing. An
 issue takes 200 subscriptions and 1000 mutes (`limit_reached`), an archived repo refuses the change

@@ -1,5 +1,6 @@
 //! What each account has been told of: the issues that mention it, are assigned to
-//! it or have a new comment while it follows them (`docs/tracker-concept.md`).
+//! it, have a question for it or an answer to one of its own, or have a new comment
+//! while it follows them (`docs/tracker-concept.md`).
 //!
 //! An inbox holds ids and nothing of what was written, and a notice in it is no
 //! proof that its account may still read the issue. So who is told is decided when

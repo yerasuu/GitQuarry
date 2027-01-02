@@ -113,7 +113,9 @@ fn row(readable: &ReadableNotice, locale: Locale) -> Html {
     } = readable;
     let reference = format!("{repo_name}#{}", notice.number);
     let reason = match notice.reason {
+        NoticeReason::Asked => t::reason_asked(locale),
         NoticeReason::Assigned => t::reason_assigned(locale),
+        NoticeReason::Answered => t::reason_answered(locale),
         NoticeReason::Mentioned => t::reason_mentioned(locale),
         NoticeReason::Commented => t::reason_commented(locale),
     };

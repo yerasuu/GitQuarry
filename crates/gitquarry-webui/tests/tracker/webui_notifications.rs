@@ -316,3 +316,39 @@ async fn the_count_costs_a_page_one_call_and_nothing_when_all_is_read() {
     s.done(&s.bob, "/_notifications/read", &all).await;
     assert_eq!(calls().await, 0);
 }
+
+#[tokio::test]
+async fn a_question_and_its_answer_say_what_they_are_in_both_languages() {
+    let s = setup().await;
+    s.file("one", "").await;
+    let ask = [
+        ("repo", "team/proj"),
+        ("number", "1"),
+        ("to", "bob"),
+        ("body", "zanahoria?"),
+    ];
+    let asked = s.dev.post(&s.app, "/_issues/questions/ask", &ask).await;
+    assert_eq!(asked.status, StatusCode::SEE_OTHER, "{}", asked.body);
+    let id = asked.location().rsplit_once("#question-").unwrap().1;
+    background_done(&s.f.tracker).await;
+    let says = async |session: &Session, english: &str, spanish: &str| {
+        for (locale, reason) in [(Locale::En, english), (Locale::Es, spanish)] {
+            let cookie = format!("{}; locale={}", session.cookie, locale.code());
+            let page = Session::get_as(&s.app, "/_notifications", Some(&cookie)).await.body;
+            assert!(page.contains(&format!("· {reason} ·")), "{page}");
+            assert!(!page.contains("zanahoria"), "{page}");
+        }
+    };
+    assert_eq!(s.count().await, "1");
+    says(&s.bob, "you were asked a question", "te han hecho una pregunta").await;
+
+    let answer = [("number", "1"), ("question_id", id), ("body", "zanahoria")];
+    s.done(&s.bob, "/_issues/questions/answer", &answer).await;
+    says(&s.dev, "your question was answered", "han contestado a tu pregunta").await;
+
+    // The form names the reason, which has to be read back.
+    let page = s.page(&s.bob, "/_notifications").await.body;
+    s.done(&s.bob, "/_notifications/read", &[("notice", notices(&page)[0])])
+        .await;
+    assert_eq!(s.count().await, "");
+}

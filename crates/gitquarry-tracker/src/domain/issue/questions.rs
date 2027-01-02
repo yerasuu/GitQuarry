@@ -6,6 +6,7 @@
 //! An open question doesn't keep the issue from being closed, and asking gives
 //! nobody access to anything.
 
+use super::notices::{self, News};
 use super::publish::{settle, withholds};
 use super::{authors, write};
 use crate::domain::{DomainError, validate_text};
@@ -363,12 +364,18 @@ pub async fn ask(
         return Err(refusal);
     }
     settle(state, target, number, &key, (&question, None), locale).await?;
+    announce(state, target, number, actor, News::of_question(&question.to));
     Ok(Question {
         key,
         question,
         recipient_has_access: None,
         reassigned_from: None,
     })
+}
+
+fn announce(state: &TrackerState, target: &TrackerTarget, number: u64, actor: &Actor, news: News) {
+    let Person { username, uid } = &actor.person;
+    notices::announce(state, target, number, (username, Some(uid)), news);
 }
 
 /// The question at `at` as `change` leaves it, still to be stored.
@@ -462,7 +469,10 @@ pub async fn answer(
     locale: Locale,
 ) -> Result<Question> {
     let found = changed(state, target, viewer, at, actor, Change::Answer(body), locale).await?;
-    found.save(state, target, locale).await
+    let answered = found.save(state, target, locale).await?;
+    let news = News::of_answer(&answered.question.asked_by);
+    announce(state, target, at.issue, actor, news);
+    Ok(answered)
 }
 
 /// Takes an open question back, keeping it with who did it.
@@ -503,7 +513,9 @@ pub async fn reassign(
     if found.reassigned_from.is_none() {
         return Ok(found.into());
     }
-    found.save(state, target, locale).await
+    let passed = found.save(state, target, locale).await?;
+    announce(state, target, at.issue, actor, News::of_question(&passed.question.to));
+    Ok(passed)
 }
 
 /// The questions on issue `number` that `query` asks for, oldest first; `None`

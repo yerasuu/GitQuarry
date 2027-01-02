@@ -669,11 +669,11 @@ pub(super) fn notification_routes() -> Vec<Route> {
                 )
                 .doc(
                     "What you were told of",
-                    "The issues that mention the token's owner, were assigned to them or got a comment while they \
-                     followed them, in every repo, newest first and one for each issue; at most 200 are kept. Only \
-                     of issues the token may read now: the rest are left out, of `unread` too, and nothing says so. \
-                     Pages are cut by position, so one that arrives between two pages can shift where the next \
-                     starts.",
+                    "The issues that mention the token's owner, were assigned to them, got a question for them, an \
+                     answer to one of theirs or a comment while they followed them, in every repo, newest first and \
+                     one for each issue; at most 200 are kept. Only of issues the token may read now: the rest are \
+                     left out, of `unread` too, and nothing says so. Pages are cut by position, so one that arrives \
+                     between two pages can shift where the next starts.",
                 )
                 .needs(AnyTracker("issues:read"))
                 .query(NOTIFICATIONS_QUERY),

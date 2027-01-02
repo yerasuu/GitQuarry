@@ -12,6 +12,7 @@ use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::{TrackerFixture, account, background_done, tracker_fixture};
+use gitquarry_tracker::domain::issue::questions::{self, Actor, QuestionRef};
 use gitquarry_tracker::domain::issue::{self, IssueChange, NewIssue, Requester, subscription};
 use gitquarry_tracker::state::TrackerTarget;
 use gitquarry_tracker::storage::issue_questions::Person;
@@ -87,6 +88,25 @@ impl World {
         let (state, target) = (&self.f.tracker, &self.f.target);
         let added = issue::add_comment_as(state, target, &sees, number, commenter, body, Locale::En).await;
         added.unwrap();
+        background_done(state).await;
+    }
+
+    /// By `by`, a developer if `is_moderator`; gives the question's id.
+    async fn ask(&self, number: u64, (by, is_moderator): (&User, bool), to: &User) -> String {
+        let sees = Viewer::account(by.uid.clone(), is_moderator);
+        let (state, target) = (&self.f.tracker, &self.f.target);
+        let (actor, said) = (actor(by, is_moderator), (to.username.as_str(), "Which one?"));
+        let asked = questions::ask(state, target, &sees, number, &actor, said, Locale::En).await;
+        background_done(state).await;
+        asked.unwrap().key.id().to_string()
+    }
+
+    async fn answer(&self, issue: u64, id: &str, by: &User) {
+        let sees = Viewer::account(by.uid.clone(), false);
+        let (state, target) = (&self.f.tracker, &self.f.target);
+        let at = QuestionRef { issue, id };
+        let answered = questions::answer(state, target, &sees, at, &actor(by, false), "This", Locale::En).await;
+        answered.unwrap();
         background_done(state).await;
     }
 
@@ -175,6 +195,16 @@ impl World {
         let key = format!(".conf/inbox/{of}.json");
         let (_body, etag) = self.f.ctx.backend().get_uncached(&key).await.unwrap();
         etag.is_some()
+    }
+}
+
+fn actor(of: &User, is_moderator: bool) -> Actor {
+    Actor {
+        person: Person {
+            username: of.username.clone(),
+            uid: of.uid.clone(),
+        },
+        is_moderator,
     }
 }
 
@@ -487,4 +517,61 @@ async fn the_count_stops_past_nine_and_asks_the_tracker_little() {
         }
     }
     assert_eq!(w.notices(&w.bob).await.len(), 12);
+}
+
+#[tokio::test]
+async fn a_question_and_its_answer_are_told_even_on_a_muted_issue() {
+    let w = world().await;
+    let number = w.file("", false).await;
+    for who in [&w.alice, &w.bob] {
+        w.choose(number, who, Subscription::Muted).await;
+    }
+    let id = w.ask(number, (&w.alice, false), &w.bob).await;
+    let asked = [(number, NoticeReason::Asked)];
+    assert_eq!(w.told(&w.bob).await, asked);
+    assert!(w.told(&w.alice).await.is_empty());
+    w.comment(number, &w.dev, "@bob").await;
+    assert_eq!(w.told(&w.bob).await, asked, "a weaker reason hid the question");
+
+    w.answer(number, &id, &w.bob).await;
+    assert_eq!(w.told(&w.alice).await, [(number, NoticeReason::Answered)]);
+    assert!(w.told(&w.stranger).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_question_and_its_answer_are_not_told_without_access_to_the_issue() {
+    let w = world().await;
+    let number = w.file("", false).await;
+    w.ask(number, (&w.dev, true), &w.bob).await;
+    let asked = [(number, NoticeReason::Asked)];
+    assert_eq!(w.told(&w.bob).await, asked);
+    let mark = IssueChange::SetConfidential {
+        confidential: true,
+        confirmed: None,
+    };
+    w.change(number, mark).await;
+    assert!(w.told(&w.bob).await.is_empty());
+
+    // Whoever asked may have lost the access by the time of the answer.
+    let id = w.ask(number, (&w.dev, true), &w.alice).await;
+    assert_eq!(w.told(&w.alice).await, asked);
+    w.grant("dev", None).await;
+    w.answer(number, &id, &w.alice).await;
+    assert!(w.told(&w.dev).await.is_empty());
+    assert!(!w.inbox_is_stored(&w.dev.uid).await);
+
+    w.publish(number).await;
+    assert_eq!(w.told(&w.bob).await, asked);
+}
+
+#[tokio::test]
+async fn an_answer_is_not_told_to_whoever_took_the_name_of_who_asked() {
+    let w = world().await;
+    let number = w.file("", false).await;
+    let id = w.ask(number, (&w.alice, false), &w.bob).await;
+    user::delete(&w.f.ctx, "alice").await.unwrap();
+    let alice = account(&w.f.ctx, "alice", None).await;
+    w.answer(number, &id, &w.bob).await;
+    assert!(w.told(&alice).await.is_empty());
+    assert!(!w.inbox_is_stored(&alice.uid).await);
 }
