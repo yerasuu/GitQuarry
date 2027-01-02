@@ -15,6 +15,7 @@ path = "src/main.rs"
 [dependencies]
 clap = { workspace = true, features = ["derive", "env"] }
 clap_complete = { workspace = true }
+jiff = { workspace = true }
 keyring = { workspace = true }
 rand = { workspace = true }
 # `stream` for release assets: uploads read the file and downloads write it

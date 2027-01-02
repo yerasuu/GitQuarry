@@ -10,14 +10,13 @@ use crate::paging;
 use clap::Subcommand;
 use reqwest::{Method, Url};
 use serde_json::{Map, Value, json};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Log time of your own on an issue
     #[command(after_help = "\
 DURATION is 1h30m, 2h, 1.5h, 1,5h or 90m, from 1 minute to 24 hours. --date is the day it was
-spent; without it, today in UTC. Developers and the issue's assignees may log time.
+spent; without it, today in local time. Developers and the issue's assignees may log time.
 
 Examples:
   gq issue time add -R team/api 12 1h30m
@@ -27,7 +26,7 @@ Examples:
         issue: Numbered,
         #[arg(value_name = "DURATION", value_parser = duration::parse)]
         minutes: u32,
-        /// The day it was spent, YYYY-MM-DD (default: today in UTC)
+        /// The day it was spent, YYYY-MM-DD (default: today in local time)
         #[arg(long, value_name = "DATE")]
         date: Option<String>,
         /// At most 500 bytes
@@ -199,21 +198,7 @@ fn entries(body: &Value) -> String {
     )
 }
 
-/// Today in UTC: the standard library knows no time zone.
+/// Today where `gq` runs: the day someone means is the one on their calendar.
 fn today() -> String {
-    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-    // Howard Hinnant's `civil_from_days`: eras of 400 years from 0000-03-01.
-    let days = since.as_secs() / 86_400 + 719_468;
-    let (era, of_era) = (days / 146_097, days % 146_097);
-    let year_of_era = (of_era - of_era / 1460 + of_era / 36_524 - of_era / 146_096) / 365;
-    let of_year = of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let from_march = (5 * of_year + 2) / 153;
-    let day = of_year - (153 * from_march + 2) / 5 + 1;
-    let month = if from_march < 10 {
-        from_march + 3
-    } else {
-        from_march - 9
-    };
-    let year = year_of_era + era * 400 + u64::from(month <= 2);
-    format!("{year:04}-{month:02}-{day:02}")
+    jiff::ZonedDateTime::now().date().to_string()
 }

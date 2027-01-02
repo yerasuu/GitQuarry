@@ -1,4 +1,5 @@
 use crate::server::{REPO, Server};
+use gitquarry_core::auth::entities::ApiScope;
 use serde_json::{Value, json};
 
 #[tokio::test(flavor = "multi_thread")]
@@ -19,9 +20,6 @@ async fn time_is_logged_listed_edited_and_deleted() {
         .gq(&[&add[..], &["1h30m", "--note", "first\nlook", "--json"]].concat())
         .await;
     let logged = logged.ok().json();
-    // Without --date it is today in UTC, as the server's own stamp says.
-    let today = &logged["created_at"].as_str().unwrap()[..10];
-    assert_eq!(logged["day"], today, "{logged}");
     let id = logged["id"].as_str().unwrap();
     let dated = server.gq(&[&add[..], &["45m", "--date", "2026-01-31"]].concat()).await;
     assert!(
@@ -106,4 +104,30 @@ async fn a_milestone_is_shown_with_the_time_of_its_issues() {
     let view = server.gq(&["milestone", "view", "-R", REPO, "1"]).await;
     let line = "Time spent: 1h   Estimated: 2h   Issues without an estimate: 1";
     assert!(view.ok().stdout.contains(line), "{}", view.stdout);
+}
+
+/// `gq` without `--date` takes the day of its own time zone: these two are 26 hours
+/// apart, so they are never on the same date.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_date_the_day_is_the_local_one() {
+    let server = Server::start_tracker().await;
+    server
+        .gq(&["issue", "create", "-R", REPO, "--title", "Crash"])
+        .await
+        .ok();
+    let token = server
+        .token_with(&[REPO], &[ApiScope::RepoRead, ApiScope::TrackerWrite], &[])
+        .await;
+    let add = ["issue", "time", "add", "-R", REPO, "1", "1h", "--dry-run", "--json"];
+    let mut days = Vec::new();
+    for zone in ["<+14>-14", "<-12>12"] {
+        let env = [
+            ("GQ_HOST", server.url.as_str()),
+            ("GQ_TOKEN", token.as_str()),
+            ("TZ", zone),
+        ];
+        let run = server.gq_with(&add, &env, None).await;
+        days.push(run.ok().json()["day"].as_str().unwrap().to_string());
+    }
+    assert!(days[0] > days[1], "{days:?}");
 }

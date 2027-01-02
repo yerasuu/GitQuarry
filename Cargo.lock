@@ -1979,6 +1979,7 @@ dependencies = [
  "gitquarry-test-support",
  "gitquarry-webui",
  "gitquarry-wire",
+ "jiff 1.1.1",
  "keyring",
  "keyring-core",
  "rand 0.10.5",

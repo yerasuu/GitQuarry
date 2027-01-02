@@ -85,6 +85,8 @@ futures = "0.3.34"
 hmac = "0.13.0"
 http-body-util = "0.1.5"
 icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
+# The local date for `gq`; rmcp already builds this version.
+jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
 # `v1` is the native store of each system: Secret Service over zbus, in Rust
 # with no libdbus or OpenSSL to link, the macOS Keychain, or Windows'
 # Credential Manager.
