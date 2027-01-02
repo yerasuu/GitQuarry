@@ -74,6 +74,8 @@ gq auth status
 | `gq branch create NAME --target REV` / `delete NAME [--sha SHA]` | Create a branch at a branch, tag or commit; delete one, never the default nor a protected one, with `--sha` only while it is still there. Both need `refs:write` (see [Branches and tags](api.md#branches-and-tags)) |
 | `gq tag create NAME --target REV` / `delete NAME [--sha SHA]` | The same for a lightweight tag; one with a release isn't deleted |
 | `gq rules view` / `edit` / `default-branch BRANCH` | A repo's protected branches and tags, branches that need signed commits, required reviewers, LFS limit, topics and template flag, and its default branch. Needs `rules:write`, also to view (see [Rules and default branch](api.md#rules-and-default-branch)). In `edit` a list replaces the whole one and `""` empties it; changing the default branch, taking off a protection, a signed branch or a reviewer, or lifting or raising the LFS limit, needs an owner of the repo or of its group (a grant on the repo alone isn't enough) and a token whose ceiling is owner |
+| `gq webhook list` / `delete ID` | A repo's [webhooks](api.md#webhooks): their host, events and state, with `webhooks:read`; delete one, with `webhooks:write`. Creating or changing one is done in the repo's settings on the web |
+| `gq repo member list` / `add` / `edit` / `remove USER [--role ROLE]` | [Who was given access](api.md#who-has-access) to a repo, with `members:read`; give, change or take it away with `members:write` and `profile:read`, up to `developer`: a maintainer or an owner is given, changed or removed in the repo's settings on the web |
 | `gq mr list` / `view` / `diff` / `create` / `comment` / `review` / `edit` / `close` / `reopen` / `ready` / `draft` / `merge` | Merge requests, by number; `merge` needs a token with `merge:write`, not just `merge_requests:write` |
 | `gq mr issue list` / `add` / `remove MR ISSUE...` | The issues linked to a merge request; `add` takes `--close` or `--no-close`, which stands above a `closes #N` in the text (needs `issues:write` and `merge_requests:write`) |
 | `gq release list` / `view` / `create` / `edit` / `delete` | Releases, by tag |
@@ -101,7 +103,7 @@ gq auth status
 The repo is `-R/--repo namespace/name` (nested groups allowed), or `GQ_REPO`;
 `gq repo view|fork|edit` also take it as an argument, which can't be given
 together with `-R`. `gq repo`, `gq code`,
-`gq branch`, `gq tag`, `gq rules`, `gq mr`, `gq release`, `gq issue`, `gq milestone`, `gq board` and `gq tracker-settings` look its uid up with `?full_name=` first, as
+`gq branch`, `gq tag`, `gq rules`, `gq webhook`, `gq mr`, `gq release`, `gq issue`, `gq milestone`, `gq board` and `gq tracker-settings` look its uid up with `?full_name=` first, as
 `gq search --repo` does (which never reads `GQ_REPO`, so a search stays
 across repos unless asked). Every command has
 `--help` with examples.
@@ -331,7 +333,7 @@ own:
 At startup `gq mcp` asks the server what the token holds and refuses one with any
 [permission](api.md#what-a-token-may-do) but `contents`, `merge_requests`, `issues`, `releases` and
 `packages`, `read` or `write`, and `fork:write` (exit 1), with or without `--allow-write`:
-so `confidential_issues:*`, `refs:write`, `rules:write`, `tracker_settings:write`, the scopes `repo:admin`, `repo:create`, `repo:merge`, `account:*` and `admin:*`, and a permission newer than
+so `confidential_issues:*`, `refs:write`, `rules:write`, `tracker_settings:write`, `webhooks:*`, `members:*`, the scopes `repo:admin`, `repo:create`, `repo:merge`, `account:*` and `admin:*`, and a permission newer than
 this `gq`, are refused. The ones that write are accepted without that
 flag but no tool writes with them, and no tool uses `releases`, `fork` or `packages` at all.
 `confidential_issues` is refused because a text the agent reads could have it copy a

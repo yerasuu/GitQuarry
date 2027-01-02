@@ -265,6 +265,17 @@ impl Server {
         self.writer_with(Subject::ConfidentialIssues, level).await
     }
 
+    /// A new token of alice's that reads [`REPO`], to look its uid up, and holds
+    /// `more`.
+    pub async fn reader_with(&self, more: &[(Subject, Level)]) -> String {
+        let repo = self.ctx.resolve_repo(REPO).await.unwrap().unwrap().uid;
+        let mut grant = ApiGrant::default();
+        grant.permissions.insert(Subject::Contents, Level::Read);
+        grant.permissions.extend(more.iter().copied());
+        self.granted_over("alice", BTreeMap::from([(repo, Permission::Owner)]), grant)
+            .await
+    }
+
     async fn writer_with(&self, subject: Subject, level: Level) -> String {
         self.writer_with_all(&[(subject, level)]).await
     }
