@@ -14,11 +14,15 @@ use gitquarry_core::auth::domain::pat::Lifetime;
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission};
 use gitquarry_core::auth::token_permissions::{Level, Subject};
 use gitquarry_core::config::ApiSection;
+use gitquarry_core::domain::repo;
+use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::merge_requests::{self, MergeRequestMeta};
 use gitquarry_core::storage::search_index::{self, IndexedCommit, SearchIndex};
 use gitquarry_core::storage::uid::Uid;
+use gitquarry_core::webhooks::WebhookEvent;
 use gitquarry_i18n::Locale;
+use gitquarry_test_support::webhooks::webhook_to;
 use gitquarry_test_support::{Page, Work, account, send};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -36,7 +40,8 @@ struct Fixture {
 }
 
 /// `alice/proj` with one commit on `main`, and a token naming it with every
-/// scope and `rules:write` and `tracker_settings:write`, which none has, under a rate limit no test here reaches.
+/// scope and those none has of the repo's settings, under a rate limit no test here
+/// reaches.
 async fn fixture(dir: &Path) -> Fixture {
     let section = ApiSection {
         requests_per_minute: 1200,
@@ -60,8 +65,15 @@ async fn fixture(dir: &Path) -> Fixture {
         ..ApiGrant::default()
     };
     let mut grant = grant.translated().into_owned();
-    grant.permissions.insert(Subject::Rules, Level::Write);
-    grant.permissions.insert(Subject::TrackerSettings, Level::Write);
+    let settings = [
+        Subject::Rules,
+        Subject::TrackerSettings,
+        Subject::Webhooks,
+        Subject::Members,
+    ];
+    grant
+        .permissions
+        .extend(settings.map(|subject| (subject, Level::Write)));
     let repos = BTreeMap::from([(resolved.uid.clone(), Permission::Owner)]);
     let secret =
         gitquarry_test_support::token_made_as_admin(&ctx, &alice.uid, "agent", repos, grant, Lifetime::Default)
@@ -113,6 +125,7 @@ impl Fixture {
             .replace("{comment_id}", "00000000000000000000000000000001-0123abcd")
             .replace("{time_id}", "00000000000000000000000000000001-0123abcd")
             .replace("{question_id}", "00000000000000000000000000000001-0123abcd")
+            .replace("{webhook_id}", "0123456789abcdef")
             .replace("{namespace}", "alice")
             .replace("{format}", "npm")
             .replace("{package}", "pad")
@@ -463,6 +476,18 @@ async fn the_schemas_hold_the_fields_the_answers_send() {
     same_fields(&spec, "Whoami", &whoami);
     same_fields(&spec, "Repo", &fixture.get(&repo).await);
     same_fields(&spec, "Rules", &fixture.get(&format!("{repo}/rules")).await);
+    let bob = account(&fixture.ctx, "bob", None).await.uid;
+    let (ctx, uid) = (&fixture.ctx, &fixture.repo);
+    let given = repo::set_permission(ctx, uid, "bob", Some(Permission::Guest), Locale::En).await;
+    assert_eq!(given.unwrap(), Cas::Ok);
+    let members = fixture.get(&format!("{repo}/members")).await;
+    same_fields(&spec, "RepoMemberPage", &members);
+    same_fields(&spec, "RepoMember", &members["items"][0]);
+    assert_eq!(members["items"][0]["user_uid"], bob.as_str());
+    webhook_to(ctx, uid, "https://hooks.example.com/", &[WebhookEvent::Push]).await;
+    let webhooks = fixture.get(&format!("{repo}/webhooks")).await;
+    same_fields(&spec, "WebhookPage", &webhooks);
+    same_fields(&spec, "Webhook", &webhooks["items"][0]);
     let settings = fixture.get(&format!("{repo}/tracker/settings")).await;
     same_fields(&spec, "TrackerSettings", &settings);
     let list = fixture.get("/_api/v1/repos").await;

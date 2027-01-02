@@ -30,6 +30,7 @@ mod ssh_server;
 mod tracker;
 pub mod undeletable;
 mod web;
+pub mod webhooks;
 
 pub use fake_peer::serve_fake_peer;
 pub use fake_proxy::FakeProxy;

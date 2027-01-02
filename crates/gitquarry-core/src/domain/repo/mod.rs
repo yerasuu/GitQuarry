@@ -29,6 +29,7 @@ mod rename;
 mod rules;
 mod upkeep;
 
+pub(crate) use conf::store_permission;
 pub use conf::{
     ConfPatch, set_close_issues_on, set_conf, set_conf_over, set_labels, set_lfs_max_blob_size, set_permission,
     set_topics,

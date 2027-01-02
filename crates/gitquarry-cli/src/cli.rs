@@ -5,7 +5,7 @@
 use crate::client::RepoName;
 use crate::commands::{
     api, auth, board, code, group, issue, mcp, milestone, mr, notifications, refs, release, repo, rules, search, token,
-    tracker_settings, user,
+    tracker_settings, user, webhook,
 };
 use crate::error::EXIT_CODES_HELP;
 use clap::{Args, Parser, Subcommand};
@@ -93,6 +93,9 @@ pub enum Command {
     /// A repo's rules: default branch, protected branches and tags, signatures, reviewers, LFS limit, topics
     #[command(subcommand)]
     Rules(rules::Command),
+    /// A repo's webhooks: list and delete them
+    #[command(subcommand)]
+    Webhook(webhook::Command),
     /// Merge requests: list, view, create, comment, review, edit, merge
     #[command(subcommand)]
     Mr(mr::Command),

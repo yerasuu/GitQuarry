@@ -1,4 +1,4 @@
-use super::Ctx;
+use super::{Ctx, repo_member};
 use crate::cli::{PageArgs, WriteArgs, outcome};
 use crate::client::RepoName;
 use crate::error::{Error, Result};
@@ -137,11 +137,15 @@ Examples:
         #[command(flatten)]
         write: WriteArgs,
     },
+    /// List, add, change or remove who was given access to a repo, up to developer
+    #[command(subcommand)]
+    Member(repo_member::Command),
 }
 
 pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
     let client = ctx.client()?;
     match command {
+        Command::Member(command) => repo_member::run(command, ctx).await?,
         Command::List { namespace, page } => {
             let mut url = client.url(&["repos"])?;
             if let Some(namespace) = &namespace {

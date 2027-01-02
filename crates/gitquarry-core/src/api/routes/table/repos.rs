@@ -1,4 +1,4 @@
-use super::{CURSOR, LIMIT, REV};
+use super::{CURSOR, LIMIT, PAGE_QUERY, REV};
 use crate::api::limits::MAX_COMMIT_BODY_BYTES;
 use crate::api::routes::Access::{Held, Repo};
 use crate::api::routes::Kind::{Count, Flag, Rev, Text, TreePath};
@@ -182,6 +182,90 @@ pub(super) fn rules_routes() -> Vec<Route> {
                 .doc("Change a repo's default branch", SET_DEFAULT_BRANCH)
                 .needs(Repo("rules:write", Owner))
                 .body(Body::Json("DefaultBranchUpdate")),
+            ],
+        ),
+    ]
+}
+
+const ADD_MEMBER: &str = "Gives a user access to the repo by itself, or another role to one who was given it. No \
+token gives a role above `developer`, or changes whoever is a `maintainer` or an `owner` of the repo, by a group \
+included: that is `forbidden`, and an owner does it in the repo's settings on the web. An archived repo takes it \
+too. A token confined to paths in the repo can't.";
+
+const REMOVE_MEMBER: &str = "Takes away what the user was given on the repo, and answers it. What a group or their \
+default gives them stays, so a user who would then be more than `developer` is `forbidden`, as is whoever is a \
+`maintainer` or an `owner` already.";
+
+pub(super) fn member_routes() -> Vec<Route> {
+    let writes = Repo("members:write", Maintainer);
+    vec![
+        Route::new(
+            "/repos/{uid}/members",
+            "repo.members",
+            vec![
+                Op::get("list_repo_members", repos::list_members, Answer::json("RepoMemberPage"))
+                    .doc(
+                        "List a repo's members",
+                        "Whoever was given access to the repo by itself, by username. Whoever reaches it by its \
+                         namespace, a group or their default isn't among them. A token confined to paths in the repo \
+                         can't.",
+                    )
+                    .needs(Repo("members:read", Maintainer))
+                    .query(PAGE_QUERY),
+                Op::post("add_repo_member", repos::add_member, Answer::json("RepoMember"))
+                    .doc("Give a user access to a repo", ADD_MEMBER)
+                    .needs(writes)
+                    .body(Body::Json("RepoMemberAdd")),
+            ],
+        ),
+        Route::new(
+            "/repos/{uid}/members/{user_uid}",
+            "repo.member",
+            vec![
+                Op::patch("update_repo_member", repos::update_member, Answer::json("RepoMember"))
+                    .doc(
+                        "Change a repo member's role",
+                        "As giving it; a user who wasn't given access to the repo is `not_found`.",
+                    )
+                    .needs(writes)
+                    .body(Body::Json("RepoMemberUpdate")),
+                Op::delete("remove_repo_member", repos::remove_member, Answer::json("RepoMember"))
+                    .doc("Remove a repo's member", REMOVE_MEMBER)
+                    .needs(writes),
+            ],
+        ),
+    ]
+}
+
+pub(super) fn webhook_routes() -> Vec<Route> {
+    vec![
+        Route::new(
+            "/repos/{uid}/webhooks",
+            "repo.webhooks",
+            vec![
+                Op::get("list_webhooks", repos::list_webhooks, Answer::json("WebhookPage"))
+                    .doc(
+                        "List a repo's webhooks",
+                        "Oldest first. Of where each goes only the host is told, and its secret never is. No token \
+                         creates or changes one: a maintainer does it in the repo's settings on the web. A token \
+                         confined to paths in the repo can't.",
+                    )
+                    .needs(Repo("webhooks:read", Maintainer))
+                    .query(PAGE_QUERY),
+            ],
+        ),
+        Route::new(
+            "/repos/{uid}/webhooks/{webhook_id}",
+            "repo.webhook",
+            vec![
+                Op::delete("delete_webhook", repos::delete_webhook, Answer::json("Webhook"))
+                    .doc(
+                        "Delete a webhook",
+                        "Answers the webhook as it was. What is waiting to be delivered to it goes too. An archived \
+                         repo takes it too. A token confined to paths in the repo can't.",
+                    )
+                    .needs(Repo("webhooks:write", Maintainer))
+                    .warns(),
             ],
         ),
     ]

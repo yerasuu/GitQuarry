@@ -37,6 +37,9 @@ copy the storage keeps of a deleted entry is purged, and `gitquarry fsck
 repo created from a template starts without the source's webhooks; purging a
 deleted repo removes them.
 
+An API token [lists and deletes](api.md#webhooks) webhooks with `webhooks:read` and
+`webhooks:write`, and never creates or changes one.
+
 ### Deliveries
 
 Each event a webhook subscribes to becomes a delivery, stored sealed under

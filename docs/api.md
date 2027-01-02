@@ -84,18 +84,14 @@ answer has them as `permissions`, `{"contents": "write", "issues": "read"}` bein
 | `settings:write` | The repo's description, making it private and archiving it |
 | `rules:write` | Its [rules and default branch](#rules-and-default-branch), to read and to change |
 | `tracker_settings:write` | The [labels, states, priorities and kinds](#what-issues-can-be) of its issues and the board's columns, to read and to change; changing states, priorities or kinds takes `issues:write` and `confidential_issues:write` too |
+| `webhooks:read`, `webhooks:write` | The repo's [webhooks](#webhooks), to list and to delete |
+| `members:read`, `members:write` | [Who was given access](#who-has-access) to the repo, to list and to change up to developer |
 | `repo:create` | [Creating repos](#creating-repos) |
 | `packages:read`, `packages:write` | [Packages](#packages) of the owner's namespaces, or of some of them |
 | `profile:read`, `profile:write` | The owner's own account |
 | `tokens:read`, `tokens:write` | The owner's own tokens |
 | `groups:read`, `groups:write` | The groups the owner is in; [managing them](#managing-groups) |
 | `admin_*` | [Administering the instance](#administering-the-instance) |
-
-`webhooks:*` and `members:*`
-are names no request asks for yet, so no token can be given them: the web form
-doesn't offer them, and a `PATCH` that adds one is `invalid_parameter`. A token
-that already has one keeps it through other edits, and can lose it. The OpenAPI
-document marks them with `x-gitquarry-available: false`.
 
 Tokens made up to 0.8.0 have scopes instead, and `gitquarry token create` and
 `PATCH` still take those names until 0.10.0. Each stands for these permissions, which is
@@ -494,6 +490,9 @@ changes, and everything in a repo below it:
 | `GET`, `PATCH /_api/v1/repos/{uid}` | The repo; its description, visibility, archived flag. A token may make a repo private or archive it, never the other way round: another visibility, or unarchiving, is `403 forbidden` and done in the repo's settings on the web, which confirm who you are |
 | `GET`, `PATCH /_api/v1/repos/{uid}/rules` | Its protected branches and tags, required signatures and reviewers, LFS limit, topics and template flag (`rules:write`, [below](#rules-and-default-branch)) |
 | `PATCH /_api/v1/repos/{uid}/default-branch` `{default_branch}` | Change its default branch (`rules:write`, by [an owner](#rules-and-default-branch)) |
+| `GET /_api/v1/repos/{uid}/webhooks`, `DELETE .../webhooks/{id}` | Its webhooks; delete one (`webhooks:read`, `webhooks:write`, [below](#webhooks)) |
+| `GET`, `POST /_api/v1/repos/{uid}/members` `{user, role}` | Who was given access to it; give it to a user (`members:read`, `members:write`, [below](#who-has-access)) |
+| `PATCH`, `DELETE /_api/v1/repos/{uid}/members/{user_uid}` `{role}` | Change a member's role, take it away (`members:write`) |
 | `POST /_api/v1/repos/{uid}/forks` | Fork it, within the owner's storage quota and the instance's `max_repos_per_account` (`403 forbidden` past either) |
 | `GET /_api/v1/repos/{uid}/{tree,blob,commits,diff,search}` | Read it at `?rev=`, with `path`, `base`, `q` and the rest as query parameters |
 | `POST /_api/v1/repos/{uid}/commits` | Commit file changes to a branch that is neither the default one nor protected (see below) |
@@ -1237,8 +1236,57 @@ is one segment, so `release/1.2` is sent as `release%2F1.2`.
 - Each rule changed is in the audit log under the name the web uses, such as
   `repo.set_protected_branches`, with its new value. `?dry_run=true` checks all of the
   above and answers what the rules would be.
-- Which merges close issues, access to the repo, webhooks, mirrors, and deleting,
-  moving or opening the repo are not here: they are done in its settings on the web.
+- Which merges close issues, mirrors, and deleting, moving or opening the repo are
+  not here: they are done in its settings on the web.
+
+### Webhooks
+
+`GET /_api/v1/repos/{uid}/webhooks` lists the repo's [webhooks](webhooks.md), oldest
+first, a page at a time. Each is `{id, host, events, active, created_by, created_at,
+updated_at, consecutive_failures, disabled_reason}`. `host` is all it tells of the
+destination, whose path and query are often a credential, and the secret is never
+answered. `DELETE .../webhooks/{id}` deletes one, with what waits to be sent to it,
+and answers it as it was.
+
+- They need `webhooks:read` and `webhooks:write`, which no older scope includes, and
+  maintainer from the token and its owner both, also to list them. A token confined to
+  paths in the repo is refused (`forbidden`).
+- **No token creates or changes a webhook**, rotates its secret or sends a delivery
+  again: a maintainer does it in the repo's settings on the web, confirming who they
+  are. A webhook keeps telling somebody else what happens in the repo long after the
+  token that made it is revoked.
+- A delete is in the audit log as `webhook.delete`, works on an archived repo as on
+  the web, and `?dry_run=true` checks it and deletes nothing. A `Warning` header on
+  the answer says that the webhook is gone but the storage still keeps a sealed copy
+  of its secret, for the operator to [sweep](webhooks.md).
+
+### Who has access
+
+`GET /_api/v1/repos/{uid}/members` lists who was given access to the repo by itself,
+by username and a page at a time, each `{user_uid, username, role}`. Whoever reaches it
+by its namespace, by a group or by their default permission isn't listed. `unreadable`
+is how many accounts couldn't be read.
+
+`POST` `{"user": "<uid>", "role": "developer"}` gives a user a role, also one who
+already had another. `PATCH .../members/{user_uid}` `{role}` changes one of those
+listed and `DELETE` takes it away; both are `not_found` for anybody else.
+`GET /_api/v1/users?username=` gives a user's uid. Each answers that user's entry, a
+`DELETE` as it was.
+
+- They need `members:read` and `members:write`, which no older scope includes, and
+  maintainer from the token and its owner both, also to list them. A token confined to
+  paths in the repo is refused (`forbidden`).
+- **The role is `guest`, `reporter` or `developer`.** Another is `forbidden`, and so is
+  changing or removing whoever is a maintainer or an owner of the repo, by a group or
+  by default included: an owner does it in the repo's settings on the web, confirming
+  who they are. So nobody raises their own role, or removes an owner, with a token.
+- A role given on the repo stands above what a group or the default gives, also when it
+  is lower. Taking away one that held a user below maintainer is `forbidden` too: they
+  would get more access, not less.
+- Each change is in the audit log as `repo.set_perm`, with the user and the role, or
+  `none`. It works on an archived repo, as on the web. `?dry_run=true` checks all of the
+  above and changes nothing. An account that changes while the request runs is
+  `edit_conflict`.
 
 ### Merge request diffs
 

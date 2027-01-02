@@ -113,6 +113,13 @@ const CASES: &[Case] = &[
     case("get_rules", "/repos/{uid}/rules", NONE),
     case("update_rules", "/repos/{uid}/rules", NONE).body(r#"{"topics":["x"]}"#),
     case("set_default_branch", "/repos/{uid}/default-branch", NONE).body(r#"{"default_branch":"main"}"#),
+    // And `webhooks:*` and `members:*`.
+    case("list_webhooks", "/repos/{uid}/webhooks", NONE),
+    case("delete_webhook", "/repos/{uid}/webhooks/0123456789abcdef", NONE),
+    case("list_repo_members", "/repos/{uid}/members", NONE),
+    case("add_repo_member", "/repos/{uid}/members", NONE).body(r#"{"user":"{bob}","role":"guest"}"#),
+    case("update_repo_member", "/repos/{uid}/members/{bob}", NONE).body(r#"{"role":"guest"}"#),
+    case("remove_repo_member", "/repos/{uid}/members/{bob}", NONE),
     case("search", "/search?type=repos&q=proj", REPO_READ),
     case("search", "/search?type=merges&q=x", REPO_READ),
     case("search", "/search?type=commits&q=x", REPO_READ),

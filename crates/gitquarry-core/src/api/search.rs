@@ -271,6 +271,8 @@ pub(super) async fn search(
             | Area::Refs
             | Area::Rules
             | Area::TrackerSettings
+            | Area::Webhooks(_)
+            | Area::Members(_)
             | Area::Merge
             | Area::Releases
             | Area::Tracker => "contents:read",

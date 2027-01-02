@@ -42,6 +42,8 @@ What to give it (the names of the permissions on that page):
   rules:write                                         `gq rules`: default branch, protections, reviewers, topics
   tracker_settings:write                              `gq tracker-settings` and the columns of `gq board`; with
                                                       issues:write and confidential_issues:write, all but the labels
+  webhooks:read, webhooks:write                       `gq webhook`: list and delete them
+  members:read, members:write                         `gq repo member`, with profile:read to change them
   repo:create                                         `gq repo create` in your namespace and groups, no repo needed
   tokens:read, groups:read                            `gq token list`, `gq group list`
 Name each repo or group it needs, up to what those permissions need there.

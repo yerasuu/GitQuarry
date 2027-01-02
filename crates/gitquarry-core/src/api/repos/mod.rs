@@ -10,12 +10,16 @@
 //! Every repo answer is a [`Resource`] around [`RepoBody`], whichever
 //! endpoint gave it.
 
+mod members;
 mod read;
 mod rules;
+mod webhooks;
 mod write;
 
+pub(super) use members::{add as add_member, list as list_members, remove as remove_member, update as update_member};
 pub(super) use read::{list, view};
 pub(super) use rules::{set_default_branch, update as update_rules, view as view_rules};
+pub(super) use webhooks::{delete as delete_webhook, list as list_webhooks};
 pub(super) use write::{create, fork, update};
 
 use super::auth::{ApiPrincipal, Area, enough};
@@ -23,7 +27,7 @@ use super::error::{ApiError, ErrorCode};
 use super::resource::{Id, Operation, Resource, Stamps};
 use crate::app::{AppContext, ResolvedRepo};
 use crate::auth::entities::Permission;
-use crate::auth::token_permissions::{Level, Subject};
+use crate::auth::token_permissions::{Level, Subject, permission_name};
 use crate::client_url;
 use crate::storage::entities::{RepoConfig, Visibility};
 use crate::storage::even_reads::EvenReads;
@@ -266,6 +270,43 @@ pub(in crate::api) async fn repo(
         config_etag: Some(etag),
     };
     Ok((target, permission))
+}
+
+/// The repo `uid` names, for a request on something its settings pages keep, at
+/// `level` on `about`: its area and permission. It takes what those pages do, a
+/// `Maintainer`, also to read. Checks the repo, then the permission, then the token's
+/// path list, so the answer never says more than the token may know. `spans`
+/// completes why a path list refuses it, as in [`ApiPrincipal::require_whole_repo`].
+///
+/// # Errors
+///
+/// As [`repo`], and `forbidden` without the permission or over a part of the repo.
+async fn maintained(
+    ctx: &AppContext,
+    principal: &ApiPrincipal,
+    uid: RepoUid,
+    (area, subject): (fn(Level) -> Area, Subject),
+    level: Level,
+    spans: &str,
+) -> Result<Target, ApiError> {
+    if !principal.may(subject, level) {
+        // Told only of a repo it reads.
+        let (seen, op) = if principal.may(subject, Level::Read) {
+            (area(Level::Read), Operation::Admin)
+        } else {
+            (Area::Contents, Operation::Read)
+        };
+        repo(ctx, principal, seen, uid, op).await?;
+        let needed = permission_name(subject, level);
+        return Err(
+            ApiError::new(ErrorCode::Forbidden, format!("this needs the `{needed}` permission")).with_hint(format!(
+                "use a token with `{needed}`, which no other permission includes, see `GET /_api/v1/whoami`"
+            )),
+        );
+    }
+    let (target, _permission) = repo(ctx, principal, area(level), uid, Operation::Admin).await?;
+    principal.require_whole_repo(&target.resolved.uid, spans)?;
+    Ok(target)
 }
 
 /// The config of the repo `uid`, its etag and the request's permission there, if that

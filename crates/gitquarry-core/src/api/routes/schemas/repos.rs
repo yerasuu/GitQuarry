@@ -1,4 +1,7 @@
-use super::{enveloped, flag, input, object, page, reference, text, text_or_null, texts};
+use super::{
+    enveloped, flag, given_role, input, object, page, partial_page, reference, text, text_or_null, texts, time, uid,
+};
+use crate::webhooks::WebhookEvent;
 use serde_json::{Value, json};
 
 /// A list of a [`rules`] body: it takes the place of the whole one stored.
@@ -45,6 +48,48 @@ pub(super) fn rules() -> Vec<(&'static str, Value)> {
                 }),
             ),
         ),
+    ]
+}
+
+pub(super) fn members() -> Vec<(&'static str, Value)> {
+    vec![
+        (
+            "RepoMember",
+            object(json!({
+                "user_uid": uid(),
+                "username": text(),
+                "role": reference("Permission"),
+            })),
+        ),
+        ("RepoMemberPage", partial_page(reference("RepoMember"))),
+        (
+            "RepoMemberAdd",
+            input(
+                &["user", "role"],
+                json!({ "user": { "allOf": [uid()], "description": "The user's uid." }, "role": given_role() }),
+            ),
+        ),
+        ("RepoMemberUpdate", input(&["role"], json!({ "role": given_role() }))),
+    ]
+}
+
+pub(super) fn webhooks() -> Vec<(&'static str, Value)> {
+    vec![
+        (
+            "Webhook",
+            object(json!({
+                "id": { "type": "string", "pattern": "^[0-9a-f]{16}$" },
+                "host": { "type": "string", "description": "Of the URL it goes to, whose path and query may be a credential and aren't told." },
+                "events": { "type": "array", "items": { "type": "string", "enum": WebhookEvent::ALL } },
+                "active": flag(),
+                "created_by": { "type": "string", "description": "The username it was created under." },
+                "created_at": time(),
+                "updated_at": time(),
+                "consecutive_failures": { "type": "integer", "minimum": 0, "description": "Deliveries failed in a row since the last that didn't." },
+                "disabled_reason": { "type": ["string", "null"], "description": "Why the server stopped sending to it, if it did." },
+            })),
+        ),
+        ("WebhookPage", page(reference("Webhook"))),
     ]
 }
 

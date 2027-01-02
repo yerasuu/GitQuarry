@@ -43,7 +43,7 @@ use std::convert::Infallible;
 pub(super) struct PathUids(Vec<(String, Option<Uid>)>);
 
 impl PathUids {
-    fn get(&self, name: &str) -> Option<Uid> {
+    pub(super) fn get(&self, name: &str) -> Option<Uid> {
         self.0.iter().find(|(n, _)| n == name).and_then(|(_, uid)| uid.clone())
     }
 }
