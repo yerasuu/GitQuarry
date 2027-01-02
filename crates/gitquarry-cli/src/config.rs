@@ -16,8 +16,10 @@ use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
+use std::fs::{File, TryLockError};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// Windows guards a file with an ACL, which std can't read, so `gq` can't tell
 /// whether others can read a token there. It then never adds one to the hosts
@@ -255,18 +257,111 @@ fn check_private(path: &Path) -> Result<()> {
     Ok(())
 }
 
+const TEMPORARY_PREFIX: &str = ".hosts.toml.";
+const TEMPORARY_SUFFIX: &str = ".tmp";
+
+/// How long to wait for another `gq`. A change takes a second on Windows, 20 at
+/// worst, and nothing elsewhere, so several in a row fit. One that takes longer
+/// is likely at an unlock prompt that nobody may ever answer.
+const LOCK_WAIT: Duration = Duration::from_secs(30);
+
+/// Held while the hosts file or a credential it leads to changes, so that no
+/// other `gq` writes back what it read before the change. Released on drop.
+///
+/// Taking it twice in one process fails after [`LOCK_WAIT`]: what runs under it
+/// is given it by reference instead. Reading the hosts file doesn't need it, as
+/// [`write_file`] replaces it whole.
+pub struct HostsLock {
+    _file: File,
+}
+
+impl HostsLock {
+    /// Waits up to [`LOCK_WAIT`] for whoever holds it, and says so on stderr.
+    ///
+    /// # Errors
+    ///
+    /// `config` when the lock file can't be created or locked, or another `gq`
+    /// still holds it after that time.
+    pub fn acquire(hosts_file: &Path) -> Result<HostsLock> {
+        create_private_dir(parent(hosts_file)?)?;
+        // Not the hosts file itself, which each write replaces with another
+        // one. It stays there: deleting it would let a `gq` that waits for the
+        // deleted one and a `gq` that creates it anew both go ahead.
+        let path = hosts_file.with_file_name(".credentials.lock");
+        let failed = |e| Error::config(format!("cannot lock {}: {e}", path.display()));
+        // Windows refuses to lock a file opened only to append.
+        let file = private_options()
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .map_err(failed)?;
+        let start = Instant::now();
+        let mut noted = false;
+        loop {
+            match file.try_lock() {
+                Ok(()) => {
+                    remove_abandoned(hosts_file);
+                    return Ok(HostsLock { _file: file });
+                }
+                Err(TryLockError::WouldBlock) if start.elapsed() >= LOCK_WAIT => {
+                    return Err(Error::config(format!(
+                        "another gq has been logging in or out for more than {} seconds",
+                        LOCK_WAIT.as_secs()
+                    ))
+                    .with_hint("answer the keyring's unlock prompt it may be waiting at, or stop it, and try again"));
+                }
+                Err(TryLockError::WouldBlock) => {
+                    if !noted {
+                        crate::output::note("note: waiting for another gq to finish logging in or out");
+                        noted = true;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Err(TryLockError::Error(e)) => return Err(failed(e)),
+            }
+        }
+    }
+}
+
+fn parent(path: &Path) -> Result<&Path> {
+    path.parent()
+        .ok_or_else(|| Error::config(format!("{} has no parent directory", path.display())))
+}
+
+/// The copies [`write_file`] makes before renaming them. One that isn't being
+/// written now was left by a `gq` that was killed, and may hold tokens.
+fn temporary_copies(hosts_file: &Path) -> impl Iterator<Item = PathBuf> {
+    let entries = hosts_file.parent().and_then(|dir| std::fs::read_dir(dir).ok());
+    entries.into_iter().flatten().flatten().filter_map(|entry| {
+        let name = entry.file_name();
+        let name = name.to_str()?;
+        (name.starts_with(TEMPORARY_PREFIX) && name.ends_with(TEMPORARY_SUFFIX)).then(|| entry.path())
+    })
+}
+
+/// Only for who holds the lock: nobody else is writing one then.
+fn remove_abandoned(hosts_file: &Path) {
+    for copy in temporary_copies(hosts_file) {
+        if let Err(e) = std::fs::remove_file(&copy)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            crate::output::note(&format!(
+                "note: cannot delete {}, which an interrupted gq left and may hold tokens: {e}",
+                copy.display()
+            ));
+        }
+    }
+}
+
 /// Replaces the file whole: written to a 0600 sibling first, then renamed
 /// over it, so a crash never leaves half a file or a moment where it is
 /// readable by others.
-fn write_file(path: &Path, file: &HostsFile) -> Result<()> {
-    let dir = path
-        .parent()
-        .ok_or_else(|| Error::config(format!("{} has no parent directory", path.display())))?;
-    create_private_dir(dir)?;
+fn write_file(path: &Path, file: &HostsFile, _held: &HostsLock) -> Result<()> {
+    let dir = parent(path)?;
     let body = toml::to_string(file).map_err(|e| Error::config(format!("cannot encode the hosts file: {e}")))?;
-    let tmp = dir.join(format!(".hosts.toml.{}.tmp", std::process::id()));
+    let tmp = dir.join(format!("{TEMPORARY_PREFIX}{}{TEMPORARY_SUFFIX}", std::process::id()));
     let written = (|| {
-        let mut out = open_private(&tmp)?;
+        let mut out = private_options().create_new(true).open(&tmp)?;
         out.write_all(if FILE_MAY_HOLD_TOKENS {
             b"# Written by gq. May hold API tokens: keep it mode 0600.\n".as_slice()
         } else {
@@ -297,19 +392,13 @@ fn create_private_dir(dir: &Path) -> Result<()> {
     std::fs::create_dir_all(dir).map_err(|e| Error::config(format!("cannot create {}: {e}", dir.display())))
 }
 
-#[cfg(unix)]
-fn open_private(path: &Path) -> std::io::Result<std::fs::File> {
-    use std::os::unix::fs::OpenOptionsExt;
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
-}
-
-#[cfg(not(unix))]
-fn open_private(path: &Path) -> std::io::Result<std::fs::File> {
-    std::fs::OpenOptions::new().write(true).create_new(true).open(path)
+/// To write a file that only its owner can read if this creates it.
+fn private_options() -> std::fs::OpenOptions {
+    let mut options = File::options();
+    options.write(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options
 }
 
 /// A host and the token to use on it.
@@ -452,6 +541,7 @@ pub struct Stored {
 pub fn store(host: &Url, token: Token, user: Option<String>, choice: StoreChoice) -> Result<Stored> {
     choice.check_supported()?;
     let path = file_path()?;
+    let lock = HostsLock::acquire(&path)?;
     let mut file = read_file(&path)?;
     let key = host_key(host);
     let item = Item::new(&path, &key);
@@ -460,7 +550,7 @@ pub fn store(host: &Url, token: Token, user: Option<String>, choice: StoreChoice
     let (place, mut note) = if choice == StoreChoice::File {
         (Place::File, None)
     } else {
-        match item.save(&token) {
+        match item.save(&token, &lock) {
             Ok(()) => (Place::Keyring, None),
             Err(reason) if choice == StoreChoice::Keyring || !FILE_MAY_HOLD_TOKENS => {
                 return Err(
@@ -490,16 +580,16 @@ pub fn store(host: &Url, token: Token, user: Option<String>, choice: StoreChoice
     };
     file.hosts.insert(key.clone(), entry);
     file.default = Some(key);
-    if let Err(e) = write_file(&path, &file) {
+    if let Err(e) = write_file(&path, &file, &lock) {
         // No entry of the file leads to it, so `logout` could never remove it.
         if place == Place::Keyring && !was_in_keyring {
-            let _ = item.delete();
+            let _ = item.delete(&lock);
         }
         return Err(e);
     }
     if place == Place::File
         && was_in_keyring
-        && let Err(reason) = item.delete()
+        && let Err(reason) = item.delete(&lock)
     {
         let left = format!("the previous token is still in the system keyring ({reason}); revoke it if unused");
         note = Some(match note {
@@ -530,13 +620,18 @@ pub fn logout_target(flag: Option<&str>, allow_http: bool) -> Result<Url> {
 /// stays, so that logging out again can finish the job.
 pub fn forget(host: &Url) -> Result<bool> {
     let path = file_path()?;
-    let mut file = read_file(&path)?;
     let key = host_key(host);
+    // The lock creates a file, which a logout with nothing to remove shouldn't.
+    if !read_file(&path)?.hosts.contains_key(&key) && temporary_copies(&path).next().is_none() {
+        return Ok(false);
+    }
+    let lock = HostsLock::acquire(&path)?;
+    let mut file = read_file(&path)?;
     let Some(entry) = file.hosts.remove(&key) else {
         return Ok(false);
     };
     if entry.store == Place::Keyring {
-        Item::new(&path, &key).delete().map_err(|reason| {
+        Item::new(&path, &key).delete(&lock).map_err(|reason| {
             Error::config(format!(
                 "cannot remove the token for {key} from the system keyring: {reason}"
             ))
@@ -546,7 +641,7 @@ pub fn forget(host: &Url) -> Result<bool> {
     if file.default.as_deref() == Some(key.as_str()) {
         file.default = file.hosts.keys().next().cloned();
     }
-    write_file(&path, &file)?;
+    write_file(&path, &file, &lock)?;
     Ok(true)
 }
 

@@ -5,14 +5,13 @@
 //! hosts file says its token is there, so a headless machine that keeps its
 //! tokens in the file never waits for D-Bus or for an unlock prompt.
 
-use crate::config::Token;
+use crate::config::{HostsLock, Token};
 use keyring::{Entry, Error};
 #[cfg(windows)]
 use std::collections::HashMap;
 use std::path::Path;
 #[cfg(windows)]
 use std::{
-    fs::File,
     path::PathBuf,
     time::{Duration, Instant},
 };
@@ -27,9 +26,9 @@ pub type Reason = String;
 /// narrower token, never reads, replaces or deletes this one's.
 pub struct Item {
     name: String,
-    /// Held while the credential changes, see [`settle`].
+    /// For [`Item::stop_roaming`] to lock.
     #[cfg(windows)]
-    lock: PathBuf,
+    hosts_file: PathBuf,
 }
 
 impl Item {
@@ -37,30 +36,8 @@ impl Item {
         Item {
             name: format!("{host_key} ({})", hosts_file.display()),
             #[cfg(windows)]
-            lock: hosts_file.with_file_name(".credentials.lock"),
+            hosts_file: hosts_file.to_path_buf(),
         }
-    }
-
-    /// Keeps every other `gq` of this hosts file from changing its credentials
-    /// until the file is dropped. Without it two logins at once would each
-    /// take the other's token for a write Windows lost, and a read could write
-    /// back the token a logout is deleting.
-    #[cfg(windows)]
-    fn lock(&self) -> Result<File, Reason> {
-        let locked = || {
-            if let Some(dir) = self.lock.parent() {
-                std::fs::create_dir_all(dir)?;
-            }
-            // Windows refuses to lock a file opened only to append.
-            let file = File::options()
-                .create(true)
-                .write(true)
-                .truncate(false)
-                .open(&self.lock)?;
-            file.lock()?;
-            Ok(file)
-        };
-        locked().map_err(|e: std::io::Error| format!("cannot lock {}: {e}", self.lock.display()))
     }
 
     fn entry(&self) -> Result<Entry, Reason> {
@@ -86,14 +63,14 @@ impl Item {
         keyring_core::Entry::new_with_modifiers(SERVICE, &self.name, &local).map(|inner| Entry { inner })
     }
 
-    pub fn save(&self, token: &Token) -> Result<(), Reason> {
-        let entry = self.entry()?;
-        #[cfg(windows)]
-        let _lock = self.lock()?;
-        write(&entry, token)
+    /// Without the lock two logins at once would each take the other's token
+    /// for a write Windows lost.
+    pub fn save(&self, token: &Token, _held: &HostsLock) -> Result<(), Reason> {
+        write(&self.entry()?, token)
     }
 
-    /// `None` when the keyring works but holds no such entry.
+    /// `None` when the keyring works but holds no such entry. Never called with
+    /// the [`HostsLock`] held: on Windows it may take it.
     pub fn load(&self) -> Result<Option<Token>, Reason> {
         let entry = self.entry()?;
         match entry.get_password() {
@@ -108,11 +85,8 @@ impl Item {
     }
 
     /// Idempotent: an entry that is already gone is a success.
-    pub fn delete(&self) -> Result<(), Reason> {
-        let entry = self.entry()?;
-        #[cfg(windows)]
-        let _lock = self.lock()?;
-        delete(&entry)
+    pub fn delete(&self, _held: &HostsLock) -> Result<(), Reason> {
+        delete(&self.entry()?)
     }
 
     /// Replaces a credential that an earlier `gq` let roam with one of this
@@ -125,7 +99,8 @@ impl Item {
             if !roams().map_err(|e| reason(&e))? {
                 return Ok(());
             }
-            let _lock = self.lock()?;
+            // Otherwise this could write back the token a logout is deleting.
+            let _lock = HostsLock::acquire(&self.hosts_file).map_err(|e| e.to_string())?;
             // Another `gq` may have replaced or deleted it while this one
             // waited, so the token read before may be out of date.
             if !roams().map_err(|e| reason(&e))? {

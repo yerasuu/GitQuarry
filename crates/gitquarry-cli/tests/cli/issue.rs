@@ -450,6 +450,13 @@ async fn a_confidential_issue_is_filed_marked_and_shown_as_one() {
 async fn the_issues_another_names_are_marked_when_confidential() {
     let server = Server::start_tracker().await;
     let token = confidential_writer(&server).await;
+    let levels = [
+        (Subject::Contents, Level::Write),
+        (Subject::Issues, Level::Write),
+        (Subject::ConfidentialIssues, Level::Write),
+        (Subject::MergeRequests, Level::Write),
+    ];
+    server.regrant(&token, &levels).await;
     server
         .gq(&["issue", "create", "-R", REPO, "--title", "Typo"])
         .await

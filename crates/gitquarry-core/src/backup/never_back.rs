@@ -9,13 +9,11 @@
 //!   LFS locks: the old one would give out numbers already taken.
 //! - The signing epoch: with the old one, the verdicts on commit signatures that a
 //!   later key change had voided would count again.
-//! - The signature counter of a passkey: with the old one, a copy of the
-//!   authenticator could use the counts that were already spent.
 //!
 //! The same goes for what a user record holds of this kind
-//! ([`super::restore_users`]).
+//! ([`super::restore_accounts`]).
 
-use crate::auth::entities::Passkey;
+use crate::auth::domain::sessions::unknown_epoch;
 use crate::backup::restore_issues::decode_map;
 use crate::crypto::Cipher;
 use crate::migrations::{self, DataVersion};
@@ -63,21 +61,17 @@ pub(super) fn is_record_of(collection: &Collection, key: &str) -> bool {
 
 /// Whether the object at `live_key` has to be restored with [`restore`].
 pub(super) fn applies_to(live_key: &str) -> bool {
-    matches!(live_key, migrations::DATA_VERSION_KEY | SIGNING_EPOCH_KEY)
-        || is_counter(live_key)
-        || is_record::<Passkey>(live_key)
+    matches!(live_key, migrations::DATA_VERSION_KEY | SIGNING_EPOCH_KEY) || is_counter(live_key)
 }
 
 /// The epoch to restore where the backup has `held`, so that nothing stamped with
 /// one that has ended counts again. `live` is `None` if that one can't be told.
 ///
 /// Unless the live one is the latest known, the ones given out since the backup
-/// aren't known either, so the next after `held` could be one of them: it gets a
-/// random one. Epochs are only compared for equality, and half of the range is
-/// left for the bumps to come.
+/// aren't known either, so the next after `held` could be one of them: it gets an
+/// [`unknown_epoch`].
 pub(super) fn epoch_after(held: u64, live: Option<u64>) -> u64 {
-    live.filter(|live| *live >= held)
-        .unwrap_or_else(|| rand::random::<u64>() >> 1)
+    live.filter(|live| *live >= held).unwrap_or_else(unknown_epoch)
 }
 
 /// One bucket and what it is sealed under.
@@ -103,14 +97,6 @@ pub(super) async fn restore(backup: Sealed<'_>, backup_key: &str, live: Sealed<'
         let held = read::<SigningEpoch>(backup, backup_key).await?;
         return replace(live, live_key, |now: Option<SigningEpoch>| SigningEpoch {
             epoch: epoch_after(held.epoch, now.map(|now| now.epoch)),
-        })
-        .await;
-    }
-    if is_record::<Passkey>(live_key) {
-        let held = read::<Passkey>(backup, backup_key).await?;
-        return replace(live, live_key, |now: Option<Passkey>| Passkey {
-            sign_count: held.sign_count.max(now.map_or(0, |now| now.sign_count)),
-            ..held.clone()
         })
         .await;
     }

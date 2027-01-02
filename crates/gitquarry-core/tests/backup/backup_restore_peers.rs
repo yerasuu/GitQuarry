@@ -295,3 +295,74 @@ async fn a_damaged_peer_in_the_backup_leaves_the_live_one_alone() {
     assert!(report.failures[0].starts_with(ACME), "{report:?}");
     assert_eq!(buckets.live.get(ACME).await.unwrap(), before);
 }
+
+fn sister() -> Peer {
+    Peer {
+        sister_requested: true,
+        sister_confirmed: true,
+        sister_secret_hash: "old hash".to_string(),
+        rate_limit_override: Some(9000),
+        ..acme(PeerAccessLevel::Full)
+    }
+}
+
+#[tokio::test]
+async fn a_sister_relation_that_ended_and_a_lowered_limit_stay_so() {
+    let buckets = Buckets::backed_up(&sister()).await;
+    let now = Peer {
+        rate_limit_override: Some(10),
+        ..acme(PeerAccessLevel::Full)
+    };
+    buckets.store(&now).await;
+
+    for mode in [Mode::DryRun, Mode::Apply] {
+        assert_eq!(buckets.restore(mode).await, told(PeerOutcome::KeptLink), "{mode:?}");
+    }
+
+    let restored = buckets.acme().await.unwrap();
+    assert!(!restored.sister_requested && !restored.sister_confirmed);
+    assert_eq!(restored.sister_secret_hash, "");
+    assert_eq!(restored.rate_limit_override, Some(10));
+}
+
+/// The name is another instance's now, or the same one's under another link.
+#[tokio::test]
+async fn a_peer_linked_anew_keeps_its_link() {
+    let buckets = Buckets::backed_up(&sister()).await;
+    let now = Peer {
+        web_base_url: "https://other.example".to_string(),
+        link_id: "second".to_string(),
+        sister_requested: true,
+        sister_confirmed: true,
+        sister_secret_hash: "new hash".to_string(),
+        ..acme(PeerAccessLevel::Full)
+    };
+    buckets.store(&now).await;
+
+    assert_eq!(buckets.restore(Mode::Apply).await, told(PeerOutcome::KeptLink));
+
+    let restored = buckets.acme().await.unwrap();
+    assert_eq!(
+        (restored.link_id, restored.web_base_url),
+        (now.link_id, now.web_base_url)
+    );
+    assert!(restored.sister_confirmed);
+    assert_eq!(restored.sister_secret_hash, "new hash");
+    assert_eq!(restored.rate_limit_override, None, "the instance's own");
+}
+
+#[tokio::test]
+async fn an_unlinked_sister_comes_back_as_a_new_link() {
+    let buckets = Buckets::backed_up(&sister()).await;
+    assert!(peer::delete(buckets.live.as_ref(), &cipher(), "acme").await.unwrap());
+
+    assert_eq!(buckets.restore(Mode::Apply).await, told(PeerOutcome::Gone));
+
+    let restored = buckets.acme().await.unwrap();
+    assert!(!restored.sister_requested && !restored.sister_confirmed);
+    assert_eq!(
+        (restored.sister_secret_hash.as_str(), restored.rate_limit_override),
+        ("", None)
+    );
+    assert!(!restored.link_id.is_empty() && restored.link_id != "first");
+}

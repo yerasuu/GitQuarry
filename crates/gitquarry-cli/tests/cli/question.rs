@@ -9,16 +9,9 @@ async fn a_question_is_asked_listed_and_answered_by_who_was_asked() {
         .await
         .ok();
     let bob = server.reporter_token("bob").await;
-    let ask = [
-        "issue",
-        "ask",
-        "-R",
-        REPO,
-        "1",
-        "--to",
-        "bob",
-        "Which version?\u{1b}[2J",
-    ];
+    let ask = ["issue", "ask", "-R", REPO, "1", "--to", "bob", "Which version?"];
+    let escaped = ["issue", "ask", "-R", REPO, "1", "--to", "bob", "\u{1b}[2J"];
+    server.gq(&escaped).await.exits(1);
 
     let dry = server.gq(&[&ask[..], &["--dry-run"]].concat()).await;
     assert!(dry.ok().stdout.contains("Would ask"), "{}", dry.stdout);
@@ -28,7 +21,7 @@ async fn a_question_is_asked_listed_and_answered_by_who_was_asked() {
     let listed = server.gq_as(&bob, &["issue", "questions", "-R", REPO, "--mine"]).await;
     let listed = &listed.ok().stdout;
     assert!(listed.contains(&id) && listed.contains("alice asked bob"), "{listed}");
-    assert!(listed.contains("[open]") && listed.contains("\\x1b[2J"), "{listed}");
+    assert!(listed.contains("[open]"), "{listed}");
     let mine = server.gq(&["issue", "questions", "-R", REPO, "--mine", "--json"]).await;
     assert_eq!(mine.ok().json()["items"], json!([]));
 

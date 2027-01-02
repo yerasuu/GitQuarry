@@ -33,10 +33,10 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::process::ChildStdin;
 use tracing::{debug, error, info, warn};
 
-const HOST_KEY: Singleton = Singleton::new(".conf/ssh_host_key.json");
+pub(crate) const HOST_KEY: Singleton = Singleton::new(".conf/ssh_host_key.json");
 /// An object of its own, so that a version that only knows [`HOST_KEY`] keeps
 /// reading that one, with the same key in it, on the same bucket.
-const HYBRID_HOST_KEY: Singleton = Singleton::new(".conf/ssh_host_key_mldsa44_ed25519.json");
+pub(crate) const HYBRID_HOST_KEY: Singleton = Singleton::new(".conf/ssh_host_key_mldsa44_ed25519.json");
 /// Size of the read buffers when pumping git's stdout/stderr to the SSH
 /// channel.
 const STDOUT_CHUNK: usize = 32 * 1024;
