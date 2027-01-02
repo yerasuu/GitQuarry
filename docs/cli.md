@@ -184,7 +184,9 @@ user = "alice"
 ```
 
 Logins and logouts take turns through `.credentials.lock` next to it, so several
-at once are safe. That file is always empty; leave it there.
+at once are safe. That file is always empty; leave it there. One that has waited
+30 seconds for another, such as one stopped at the keyring's unlock prompt,
+fails and changes nothing.
 
 A token already in the file stays there and keeps working. To move it to the
 keyring, log in to that host again; with `--token-store file` the same moves it

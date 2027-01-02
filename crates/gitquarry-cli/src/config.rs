@@ -19,6 +19,7 @@ use std::fmt;
 use std::fs::{File, TryLockError};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// Windows guards a file with an ACL, which std can't read, so `gq` can't tell
 /// whether others can read a token there. It then never adds one to the hosts
@@ -256,43 +257,63 @@ fn check_private(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// How long to wait for another `gq`. A change takes a second on Windows, 20 at
+/// worst, and nothing elsewhere, so several in a row fit. One that takes longer
+/// is likely at an unlock prompt that nobody may ever answer.
+const LOCK_WAIT: Duration = Duration::from_secs(30);
+
 /// Held while the hosts file or a credential it leads to changes, so that no
 /// other `gq` writes back what it read before the change. Released on drop.
 ///
-/// Taking it twice in one process waits forever: what runs under it is given
-/// it by reference instead. Reading the hosts file doesn't need it, as
+/// Taking it twice in one process fails after [`LOCK_WAIT`]: what runs under it
+/// is given it by reference instead. Reading the hosts file doesn't need it, as
 /// [`write_file`] replaces it whole.
 pub struct HostsLock {
     _file: File,
 }
 
 impl HostsLock {
-    /// Waits for whoever holds it, which may be a person's answer to the
-    /// keyring's unlock prompt, and says so on stderr.
+    /// Waits up to [`LOCK_WAIT`] for whoever holds it, and says so on stderr.
     ///
     /// # Errors
     ///
-    /// `config` when the lock file can't be created or locked.
+    /// `config` when the lock file can't be created or locked, or another `gq`
+    /// still holds it after that time.
     pub fn acquire(hosts_file: &Path) -> Result<HostsLock> {
         create_private_dir(parent(hosts_file)?)?;
         // Not the hosts file itself, which each write replaces with another
         // one. It stays there: deleting it would let a `gq` that waits for the
         // deleted one and a `gq` that creates it anew both go ahead.
         let path = hosts_file.with_file_name(".credentials.lock");
-        let locked = || {
-            // Windows refuses to lock a file opened only to append.
-            let file = private_options().create(true).truncate(false).open(&path)?;
+        let failed = |e| Error::config(format!("cannot lock {}: {e}", path.display()));
+        // Windows refuses to lock a file opened only to append.
+        let file = private_options()
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .map_err(failed)?;
+        let start = Instant::now();
+        let mut noted = false;
+        loop {
             match file.try_lock() {
-                Ok(()) => {}
-                Err(TryLockError::WouldBlock) => {
-                    crate::output::note("note: waiting for another gq to finish logging in or out");
-                    file.lock()?;
+                Ok(()) => return Ok(HostsLock { _file: file }),
+                Err(TryLockError::WouldBlock) if start.elapsed() >= LOCK_WAIT => {
+                    return Err(Error::config(format!(
+                        "another gq has been logging in or out for more than {} seconds",
+                        LOCK_WAIT.as_secs()
+                    ))
+                    .with_hint("answer the keyring's unlock prompt it may be waiting at, or stop it, and try again"));
                 }
-                Err(TryLockError::Error(e)) => return Err(e),
+                Err(TryLockError::WouldBlock) => {
+                    if !noted {
+                        crate::output::note("note: waiting for another gq to finish logging in or out");
+                        noted = true;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Err(TryLockError::Error(e)) => return Err(failed(e)),
             }
-            Ok(HostsLock { _file: file })
-        };
-        locked().map_err(|e| Error::config(format!("cannot lock {}: {e}", path.display())))
+        }
     }
 }
 

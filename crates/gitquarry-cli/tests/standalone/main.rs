@@ -8,7 +8,8 @@ mod web_login;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
+use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
 /// `gq args` with its configuration under `home` and nothing of the
@@ -48,18 +49,23 @@ fn whoami_server(token: &'static str) -> String {
 /// Logs in with the token kept in the hosts file, or in Credential Manager on
 /// Windows, where the file may not hold it.
 fn login(home: &Path, host: &str, token: &str) -> Output {
+    let mut child = spawn_login(home, host);
+    child.stdin.take().unwrap().write_all(token.as_bytes()).unwrap();
+    child.wait_with_output().unwrap()
+}
+
+/// The same, still waiting for the token on its standard input.
+fn spawn_login(home: &Path, host: &str) -> Child {
     let mut args = vec!["auth", "login", "--host", host, "--with-token", "--json"];
     if cfg!(not(windows)) {
         args.extend(["--token-store", "file"]);
     }
-    let mut child = command(&[("XDG_CONFIG_HOME", &home.join("config"))], &args)
+    command(&[("XDG_CONFIG_HOME", &home.join("config"))], &args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .unwrap();
-    child.stdin.take().unwrap().write_all(token.as_bytes()).unwrap();
-    child.wait_with_output().unwrap()
+        .unwrap()
 }
 
 /// The one JSON document `out` holds on its standard output.
@@ -196,6 +202,47 @@ fn logins_and_logouts_of_different_hosts_at_the_same_time_all_last() {
             assert_eq!(mode, 0o600, "{}", path.display());
         }
     }
+}
+
+/// As a `gq` at the keyring's unlock prompt would, for as long as nobody
+/// answers it.
+#[test]
+fn a_login_or_logout_gives_up_on_another_that_never_ends() {
+    let (home, file) = logged_in();
+    let before = std::fs::read_to_string(&file).unwrap();
+    let lock = std::fs::File::create(file.with_file_name(".credentials.lock")).unwrap();
+    lock.lock().unwrap();
+    let host = whoami_server("gqpat_new");
+
+    let mut login = spawn_login(home.path(), &host);
+    login.stdin.take().unwrap().write_all(b"gqpat_new").unwrap();
+    let logout = command(
+        &[("XDG_CONFIG_HOME", &home.path().join("config"))],
+        &["auth", "logout", "--host", "https://one.example", "--json"],
+    )
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .unwrap();
+
+    let mut both = [login, logout];
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while both.iter_mut().any(|child| child.try_wait().unwrap().is_none()) {
+        if Instant::now() >= deadline {
+            // Before the lock is released, or they would go on and store the token.
+            both.iter_mut().for_each(|child| child.kill().unwrap());
+            panic!("one still waits");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    for child in both {
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        let error = &json(&out)["error"];
+        assert_eq!(error["code"], "config");
+        assert!(error["message"].as_str().unwrap().contains("another gq"), "{error}");
+    }
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
 }
 
 #[test]
@@ -348,7 +395,6 @@ mod windows_keeps_tokens_out_of_the_hosts_file {
 #[cfg(windows)]
 mod windows_credentials_stay_on_this_machine {
     use super::*;
-    use std::time::{Duration, Instant};
 
     /// Deletes the credential also when the test fails.
     pub struct Credential(keyring::Entry);
