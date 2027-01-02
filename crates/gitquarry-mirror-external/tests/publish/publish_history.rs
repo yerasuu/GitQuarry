@@ -21,7 +21,7 @@ use gitquarry_mirror_external::publish::log::{self, PublishRun, RunOutcome};
 use gitquarry_mirror_external::publish::preview::preview;
 use gitquarry_mirror_external::publish::run::publish_mirror_now;
 use gitquarry_mirror_external::publish::{
-    self, IdentityMapping, MirrorToken, PublishMirror, PublishMode, UnmappedPolicy,
+    self, IdentityMapping, MirrorToken, PublishMirror, PublishMode, Publisher, UnmappedPolicy,
 };
 use gitquarry_test_support::interrupted::{
     Before, Interrupted, archived_meanwhile, changed_meanwhile, deleted_meanwhile,
@@ -1047,7 +1047,14 @@ impl Fixture {
 
 /// Published once, and with a second commit that is pushed but not published.
 async fn published_once(mode: PublishMode) -> Fixture {
-    let fx = Fixture::with(|mirror| mirror.mode = mode).await;
+    let fx = Fixture::with(|mirror| {
+        mirror.mode = mode;
+        mirror.publisher = Some(Publisher {
+            name: "Acme Publisher".to_string(),
+            email: "publish@acme.example".to_string(),
+        });
+    })
+    .await;
     fx.work
         .commit(&[("LICENSE", MIT), ("src/main.rs", "fn main() {}\n")], "start\n")
         .await;

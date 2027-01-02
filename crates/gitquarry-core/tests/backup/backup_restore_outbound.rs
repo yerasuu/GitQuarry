@@ -33,7 +33,12 @@ impl Buckets {
         let [live, backup] = [&dirs[0], &dirs[1]].map(|dir| backend(dir.path()));
         let repo = Uid::new();
         let meta = b"{\"salt\":\"test\"}".to_vec();
-        let _ = live.put_cas(".conf/encryption.json", meta, None).await.unwrap();
+        for bucket in [&live, &backup] {
+            let _ = bucket
+                .put_cas(".conf/encryption.json", meta.clone(), None)
+                .await
+                .unwrap();
+        }
         repo_config(live.as_ref(), &cipher(), &repo, "team/proj").await;
         Buckets {
             live,

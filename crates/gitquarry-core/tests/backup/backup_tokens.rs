@@ -146,6 +146,7 @@ async fn a_restore_brings_back_no_token_nor_what_one_could_do() {
         .await
         .unwrap();
     let made_since = store(live.as_ref(), by_names(&[ApiScope::RepoRead])).await;
+    let stored = tokens(live.as_ref()).await;
     let indexes = list_all_keys(live.as_ref(), ".conf/pat.index/").await.unwrap();
 
     for mode in [Mode::DryRun, Mode::Apply] {
@@ -158,7 +159,9 @@ async fn a_restore_brings_back_no_token_nor_what_one_could_do() {
         };
         assert_eq!(report.revoked, [expected], "{mode:?}");
 
-        assert_eq!(tokens(live.as_ref()).await, 2, "{mode:?}");
+        assert_eq!(tokens(live.as_ref()).await, stored, "{mode:?}");
+        let back = access::get_pat(live.as_ref(), &cipher(), revoked.as_str()).await;
+        assert!(back.unwrap().is_none(), "{mode:?}");
         let now = token(live.as_ref(), &narrowed).await;
         assert_eq!(
             (now.scopes, now.api),

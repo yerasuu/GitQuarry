@@ -30,7 +30,12 @@ impl Buckets {
             _dirs: dirs,
         };
         let meta = b"{\"salt\":\"test\"}".to_vec();
-        let _ = buckets.live.put_cas(".conf/encryption.json", meta, None).await.unwrap();
+        for bucket in [&buckets.live, &buckets.backup] {
+            let _ = bucket
+                .put_cas(".conf/encryption.json", meta.clone(), None)
+                .await
+                .unwrap();
+        }
         buckets.store(held).await;
         let mut run = BackupRun::starting("test", Trigger::Cli);
         let (live, backup) = (&buckets.live, &buckets.backup);
