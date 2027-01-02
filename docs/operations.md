@@ -336,6 +336,12 @@ If that leaves the instance without an administrator, the command says so. Get i
 the server with `gitquarry admin create NAME`, or with `gitquarry user admin set NAME on`
 and, if the account has no password, `gitquarry user password set NAME`.
 
+A repo keeps the owner it has now, with the name that goes with it, and stays archived if it is.
+Protected branches and tags, branches that require signed commits and required reviewers are those
+of the backup and the current ones together, and of the two file size limits the smaller stays. To
+loosen one, do it after the restore. If the current config can't be read, the repo comes back
+without an owner: give it one with `gitquarry repo move NAME NAME`. The command lists these repos.
+
 If the config of a repo can't be restored, nothing else of that repo is, since its config says
 who may see it. The restore lists it as a failure.
 

@@ -41,6 +41,7 @@ pub mod restore_avatars;
 pub mod restore_blobs;
 pub mod restore_config;
 pub mod restore_credentials;
+pub mod restore_guards;
 pub mod restore_issues;
 pub mod restore_mirrors;
 mod restore_missing;

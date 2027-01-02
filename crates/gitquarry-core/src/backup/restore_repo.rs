@@ -47,6 +47,7 @@ use crate::backup::never_back::{self, Sealed};
 use crate::backup::pager::KeyPages;
 use crate::backup::replica::DEFAULT_CONCURRENCY;
 use crate::backup::restore_config::{ConfigRestore, Deletion, RestoredVisibility};
+use crate::backup::restore_guards::RestoredGuards;
 use crate::backup::restore_issues::{self, IssueRestore, RestoredIssue};
 use crate::backup::restore_mirrors::{self, RestoredMirror};
 use crate::backup::restore_packs::{self, PACK_WITHOUT_IDX, Packs, Reuse};
@@ -170,6 +171,9 @@ pub struct RepoRestoreReport {
     pub issues: Vec<RestoredIssue>,
     /// Set if the backup would have left the repo more open than it is now.
     pub visibility: Option<RestoredVisibility>,
+    /// Set if the repo doesn't get back the owner or the looser rules that the backup
+    /// has.
+    pub guards: Option<RestoredGuards>,
     /// The publish mirrors that don't come back as the backup has them, so as not to
     /// publish more than they do now, and what becomes of each.
     pub mirrors: Vec<RestoredMirror>,
@@ -210,7 +214,8 @@ impl RepoKeys {
 /// Overwrites the repo's live objects, except an LFS object that is live and
 /// intact, who may read an issue that is confidential now
 /// ([`RepoRestoreReport::issues`]) and whom the repo is closed to
-/// ([`RepoRestoreReport::visibility`]) and a publish mirror that publishes less now
+/// ([`RepoRestoreReport::visibility`]), its owner and protections
+/// ([`RepoRestoreReport::guards`]) and a publish mirror that publishes less now
 /// ([`RepoRestoreReport::mirrors`]), and only if its live refs are the backup's or in
 /// [`Mode::ApplyOverRefs`]. The packs come back under new names, unless the live
 /// ones are intact and the live refs are the backup's; those of the live repo
@@ -308,6 +313,7 @@ pub async fn restore_repo(
         redirect_failures: Vec::new(),
         issues: Vec::new(),
         visibility: None,
+        guards: None,
         mirrors: Vec::new(),
     };
 
@@ -406,10 +412,12 @@ pub async fn restore_repo(
         dry_run,
     };
     // Before what the repo may have held while it was more closed.
-    match of_config.restore(uid).await {
+    let full_name = match of_config.restore(uid).await {
         Ok(config) => {
             report.entity_objects += 1;
             report.visibility = config.visibility;
+            report.guards = config.guards;
+            config.full_name
         }
         Err(e) => {
             report.failures.push(format!(
@@ -420,7 +428,7 @@ pub async fn restore_repo(
             ));
             return Ok(report);
         }
-    }
+    };
     let of_repo = IssueRestore {
         backup,
         cipher,
@@ -517,7 +525,7 @@ pub async fn restore_repo(
             report.replica_bytes += bytes.len() as u64;
         }
         report.refs_restored = refs.is_some();
-        let redirects = restore_redirects::bring_back(&held, live.as_ref(), uid, &config.full_name, true).await;
+        let redirects = restore_redirects::bring_back(&held, live.as_ref(), uid, &full_name, true).await;
         report.redirects = redirects.restored;
         report.redirect_failures = redirects.failures;
         look_for_missing(backup, live, cipher, &keys.prefix, &mut report).await;
@@ -542,7 +550,7 @@ pub async fn restore_repo(
         put_refs(live.as_ref(), &keys.refs, bytes, live_refs_etag.as_deref()).await?;
         report.refs_restored = true;
     }
-    let redirects = restore_redirects::bring_back(&held, live.as_ref(), uid, &config.full_name, false).await;
+    let redirects = restore_redirects::bring_back(&held, live.as_ref(), uid, &full_name, false).await;
     report.redirects = redirects.restored;
     report.redirect_failures = redirects.failures;
     look_for_missing(backup, live, cipher, &keys.prefix, &mut report).await;

@@ -1,9 +1,10 @@
 //! Restores a repo's config without opening the repo to anybody it is closed to
-//! now: an older backup may hold it from when it was public. If the live config is
-//! gone, as after a purge, the replica's says what it was last.
+//! now: an older backup may hold it from when it was public, or from another owner
+//! ([`super::restore_guards`]). If the live config is gone, as after a purge, the replica's says what it was last.
 
 use crate::backup::deletion::{self, DeletionOutcome, RestoredDeletion};
 use crate::backup::never_back::Sealed;
+use crate::backup::restore_guards::{self, Latest, RestoredGuards};
 use crate::backup::restore_issues::decode_map;
 use crate::crypto::CompressionStrategy;
 use crate::storage::entities::{RepoConfig, Visibility};
@@ -50,6 +51,9 @@ pub(super) struct ConfigRestore<'a> {
 
 /// What the restore didn't simply write back.
 pub(super) struct RestoredConfig {
+    /// The repo's full name from now on.
+    pub(super) full_name: String,
+    pub(super) guards: Option<RestoredGuards>,
     pub(super) visibility: Option<RestoredVisibility>,
     pub(super) deletion: Option<RestoredDeletion>,
 }
@@ -120,11 +124,17 @@ impl ConfigRestore<'_> {
             } else {
                 &live
             };
-            let (visibility, now) = match latest {
-                Stored::Missing => (held.visibility, None),
-                Stored::Unreadable => (Visibility::Private, None),
-                Stored::Config(latest) => (held.visibility.strictest(latest.visibility), Some(latest.visibility)),
+            let (visibility, now, latest) = match latest {
+                Stored::Missing => (held.visibility, None, Latest::Missing),
+                Stored::Unreadable => (Visibility::Private, None, Latest::Unreadable),
+                Stored::Config(latest) => (
+                    held.visibility.strictest(latest.visibility),
+                    Some(latest.visibility),
+                    Latest::Config(latest),
+                ),
             };
+            let (mut config, guards) = restore_guards::settle(&held, &latest);
+            config.visibility = visibility;
             let deletion = match (self.deletion, held.deleted_at) {
                 (Deletion::Keep, _) | (Deletion::Settle, None) => None,
                 (Deletion::Settle, Some(_)) => Some(match &live {
@@ -136,7 +146,7 @@ impl ConfigRestore<'_> {
                 }),
             };
             if !self.dry_run {
-                let written = if deletion.is_none() && visibility == held.visibility {
+                let written = if deletion.is_none() && config == held {
                     let resealed = self
                         .live
                         .cipher
@@ -144,12 +154,9 @@ impl ConfigRestore<'_> {
                         .context("re-encrypting the repo config")?;
                     self.live.backend.put_cas(&live_key, resealed, etag.as_deref()).await
                 } else {
-                    let config = RepoConfig {
-                        visibility,
-                        ..match deletion {
-                            Some(outcome) => deletion::settled(held.clone(), outcome),
-                            None => held.clone(),
-                        }
+                    let config = match deletion {
+                        Some(outcome) => deletion::settled(config.clone(), outcome),
+                        None => config.clone(),
                     };
                     let (backend, cipher) = (self.live.backend, self.live.cipher);
                     settings::put_repo_config(backend, uid.as_str(), &config, etag.as_deref(), cipher).await
@@ -164,6 +171,12 @@ impl ConfigRestore<'_> {
                 }
             }
             return Ok(RestoredConfig {
+                full_name: config.full_name,
+                guards: (!guards.is_empty()).then(|| RestoredGuards {
+                    repo: uid.clone(),
+                    name: held.full_name.clone(),
+                    kept: guards,
+                }),
                 visibility: (visibility != held.visibility).then(|| RestoredVisibility {
                     repo: uid.clone(),
                     name: held.full_name.clone(),

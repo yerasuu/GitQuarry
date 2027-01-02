@@ -25,6 +25,7 @@ use gitquarry_core::backup::restore_accounts::{AccountKind, AccountOutcome, Rest
 use gitquarry_core::backup::restore_avatars::{AvatarOutcome, RestoredAvatar};
 use gitquarry_core::backup::restore_blobs::BlobReport;
 use gitquarry_core::backup::restore_config::RestoredVisibility;
+use gitquarry_core::backup::restore_guards::RestoredGuards;
 use gitquarry_core::backup::restore_issues::{IssueOutcome, RestoredIssue};
 use gitquarry_core::backup::restore_mirrors::{MirrorOutcome, RestoredMirror};
 use gitquarry_core::backup::restore_peers::{PeerOutcome, RestoredPeer};
@@ -66,7 +67,8 @@ that was deleted is not restored. One that is still there keeps its current
 password, two-factor setup, keys and emails, and gets each right, role and quota
 only as far as both the backup and the live bucket give it. Access tokens,
 passkeys and the instance's own keys are never restored over the current ones.
-If that leaves nobody to administer the instance, it says how to get in again.
+A repo keeps its current owner, and the protected branches and tags, required
+reviewers and limits of both. If that leaves nobody to administer the instance, it says how to get in again.
 
 Dry-run unless --apply is passed.
 
@@ -420,6 +422,7 @@ fn list_settled(report: &RestoreReport) {
     list_avatars(&report.avatars);
     list_deletions(&report.deletions);
     list_visibilities(&report.visibilities);
+    list_guards(&report.guards);
     list_peers(&report.peers);
     list_mirrors(&report.mirrors);
     list_issues(&report.issues);
@@ -541,6 +544,20 @@ fn list_visibilities(repos: &[RestoredVisibility]) {
                  {restored}; change it if it was more open"
             ),
         }
+    }
+}
+
+fn list_guards(repos: &[RestoredGuards]) {
+    if repos.is_empty() {
+        return;
+    }
+    warn!(
+        "repos that keep their current owner or stricter rules, which the backup lacks ({}):",
+        repos.len()
+    );
+    for RestoredGuards { repo, name, kept } in repos {
+        let kept: Vec<_> = kept.iter().map(ToString::to_string).collect();
+        warn!("  - {name} ({repo}): {}", kept.join(", "));
     }
 }
 
@@ -789,6 +806,7 @@ async fn run_repo(
         info!("the backed-up config marks repo {uid} as deleted; the restore clears that so it serves again");
     }
     list_visibilities(report.visibility.as_slice());
+    list_guards(report.guards.as_slice());
     list_mirrors(&report.mirrors);
     list_issues(&report.issues);
     if mode == Mode::DryRun {

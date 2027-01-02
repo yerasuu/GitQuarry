@@ -44,6 +44,7 @@ use crate::backup::restore_avatars::{AvatarRestore, RestoredAvatar};
 use crate::backup::restore_blobs::{BlobReport, BlobRestore, stored};
 use crate::backup::restore_config::{ConfigRestore, Deletion, RestoredVisibility};
 use crate::backup::restore_credentials::{self, LeftAlone, RevokedCredentials};
+use crate::backup::restore_guards::RestoredGuards;
 use crate::backup::restore_issues::{self, IssueRestore, RestoredIssue, RestoredIssues};
 use crate::backup::restore_mirrors::{self, RestoredMirror};
 use crate::backup::restore_packs::{self, PACK_WITHOUT_IDX, Packs};
@@ -607,6 +608,9 @@ pub struct RestoreReport {
     /// The repos that the snapshot would have left more open than they are now, and
     /// what becomes of each.
     pub visibilities: Vec<RestoredVisibility>,
+    /// The repos that don't get back the owner or the looser rules that the snapshot
+    /// has, and what stays of each.
+    pub guards: Vec<RestoredGuards>,
     /// The federation peers that the snapshot would have left more open than they are
     /// now, and what becomes of each.
     pub peers: Vec<RestoredPeer>,
@@ -659,7 +663,8 @@ pub struct RestoreReport {
 /// An issue that is confidential now, or in the replica if the live bucket has none,
 /// stays so, for those who may read it now
 /// ([`RestoreReport::issues`], [`super::restore_issues`]), and a repo shows itself to
-/// nobody that it is closed to now ([`RestoreReport::visibilities`],
+/// nobody that it is closed to now, nor goes back to an owner or loses a protection
+/// ([`RestoreReport::visibilities`], [`RestoreReport::guards`],
 /// [`super::restore_config`]).
 ///
 /// A federation peer keeps its ban and its access level if they are stricter
@@ -932,6 +937,7 @@ pub async fn restore(
                     report.bytes += size;
                     report.deletions.extend(config.deletion);
                     report.visibilities.extend(config.visibility);
+                    report.guards.extend(config.guards);
                 }
                 Err(e) => {
                     report

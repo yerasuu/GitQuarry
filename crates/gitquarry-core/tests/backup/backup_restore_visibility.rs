@@ -7,9 +7,10 @@ use gitquarry_core::backup::replica;
 use gitquarry_core::backup::replica_floor::ReplicaFloor;
 use gitquarry_core::backup::report::{BackupRun, Trigger};
 use gitquarry_core::backup::restore_config::RestoredVisibility;
+use gitquarry_core::backup::restore_guards::{Guard, RestoredGuards};
 use gitquarry_core::backup::restore_repo::{Mode, restore_repo};
 use gitquarry_core::backup::snapshot;
-use gitquarry_core::storage::entities::{RepoConfig, Visibility};
+use gitquarry_core::storage::entities::{OwnerRef, RepoConfig, Visibility};
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{Backend, Cas, put_json, settings};
 use gitquarry_test_support::interrupted::{Before, Interrupted};
@@ -288,5 +289,101 @@ async fn a_repo_backed_up_as_deleted_isnt_more_open_either() {
         let restored = buckets.stored().await.unwrap();
         assert_eq!(restored.visibility, Visibility::Private);
         assert_eq!(restored.deleted_at.is_some(), deleted_now);
+    }
+}
+
+fn names(names: &[&str]) -> std::collections::BTreeSet<String> {
+    names.iter().map(ToString::to_string).collect()
+}
+
+#[tokio::test]
+async fn a_restored_repo_keeps_its_owner_and_the_protections_of_both() {
+    let [old, new] = [(); 2].map(|()| Some(OwnerRef::Group(Uid::new())));
+    for path in PATHS {
+        let held = RepoConfig {
+            owner: old.clone(),
+            description: Some("old".to_string()),
+            protected_branches: names(&["main"]),
+            lfs_max_blob_size: Some("1G".to_string()),
+            ..config(Visibility::Private)
+        };
+        let buckets = Buckets::backed_up(path, &held).await;
+        let reviewer = Uid::new();
+        let now = RepoConfig {
+            full_name: "others/proj".to_string(),
+            owner: new.clone(),
+            archived: true,
+            protected_branches: names(&["release"]),
+            protected_tags: names(&["v1"]),
+            require_signed_commits: names(&["main"]),
+            required_reviewers: names(&["rita"]),
+            required_reviewer_uids: [("rita".to_string(), reviewer.clone())].into(),
+            lfs_max_blob_size: Some("50M".to_string()),
+            ..config(Visibility::Private)
+        };
+        buckets.store(&now).await;
+        let expected = vec![
+            Guard::Owner,
+            Guard::Archived,
+            Guard::RequiredReviewers,
+            Guard::ProtectedBranches,
+            Guard::ProtectedTags,
+            Guard::SignedCommits,
+            Guard::BlobLimit,
+        ];
+
+        for mode in [Mode::DryRun, Mode::Apply] {
+            let guards = restored_guards(&buckets, path, mode).await.unwrap();
+            assert_eq!(
+                (guards.name.as_str(), &guards.kept),
+                ("team/proj", &expected),
+                "{path:?}"
+            );
+        }
+
+        let restored = buckets.stored().await.unwrap();
+        assert_eq!(
+            restored.description.as_deref(),
+            Some("old"),
+            "{path:?}: the rest goes back"
+        );
+        assert_eq!((&restored.owner, &restored.full_name), (&now.owner, &now.full_name));
+        assert!(restored.archived);
+        assert_eq!(restored.protected_branches, names(&["main", "release"]));
+        assert_eq!(restored.protected_tags, now.protected_tags);
+        assert_eq!(restored.require_signed_commits, now.require_signed_commits);
+        assert_eq!(restored.required_reviewers, now.required_reviewers);
+        assert_eq!(restored.required_reviewer_uids["rita"], reviewer);
+        assert_eq!(restored.lfs_max_blob_size.as_deref(), Some("50M"));
+    }
+}
+
+#[tokio::test]
+async fn a_repo_whose_config_cant_be_read_now_comes_back_without_an_owner() {
+    for path in PATHS {
+        let held = RepoConfig {
+            owner: Some(OwnerRef::User(Uid::new())),
+            created_at: Some(1_700_000_000),
+            ..config(Visibility::Private)
+        };
+        let buckets = Buckets::backed_up(path, &held).await;
+        damage(&buckets.live, &buckets.key(), true).await;
+
+        let guards = restored_guards(&buckets, path, Mode::Apply).await;
+
+        assert_eq!(guards.unwrap().kept, [Guard::NoOwner], "{path:?}");
+        let restored = buckets.stored().await.unwrap();
+        assert_eq!((restored.owner, restored.created_at), (None, None), "{path:?}");
+    }
+}
+
+async fn restored_guards(buckets: &Buckets, path: Path, mode: Mode) -> Option<RestoredGuards> {
+    if path == Path::Snapshot {
+        let (backup, live) = (&buckets.backup, buckets.live.as_ref());
+        let report = snapshot::restore(backup, &cipher(), live, &cipher(), "s1", mode).await;
+        report.unwrap().guards.pop()
+    } else {
+        let report = restore_repo(&buckets.backup, &buckets.live, &cipher(), &buckets.repo, None, mode).await;
+        report.unwrap().guards
     }
 }
