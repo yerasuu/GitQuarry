@@ -204,6 +204,45 @@ fn logins_and_logouts_of_different_hosts_at_the_same_time_all_last() {
     }
 }
 
+/// Its name has the process id, which the system gives again to others.
+#[test]
+fn what_an_interrupted_login_left_is_deleted_and_stops_no_other() {
+    let (home, file) = logged_in();
+    let host = whoami_server("gqpat_new");
+    #[cfg(windows)]
+    let _credential = windows_credentials_stay_on_this_machine::Credential::of(home.path(), &host);
+
+    let mut login = spawn_login(home.path(), &host);
+    for id in [login.id(), login.id() + 1] {
+        abandon_copy(&file, id);
+    }
+    login.stdin.take().unwrap().write_all(b"gqpat_new").unwrap();
+    let out = login.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(temporary_copies(&file), 0);
+    let left = std::fs::read_to_string(&file).unwrap();
+    assert!(left.contains(&host) && left.contains("gqpat_one"), "{left}");
+}
+
+/// The login it is from may not have got as far as the hosts file.
+#[test]
+fn logout_deletes_what_an_interrupted_login_left_even_if_not_logged_in() {
+    let (home, file) = logged_in();
+    abandon_copy(&file, 1);
+    let out = gq(
+        home.path(),
+        &["auth", "logout", "--host", "https://three.example", "--json"],
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(json(&out)["logged_out"], false);
+    assert_eq!(temporary_copies(&file), 0);
+}
+
+fn abandon_copy(hosts_file: &Path, process: u32) {
+    let copy = hosts_file.with_file_name(format!(".hosts.toml.{process}.tmp"));
+    std::fs::write(copy, "[hosts.\"https://git.example\"]\ntoken = \"gqpat_left\"\n").unwrap();
+}
+
 /// As a `gq` at the keyring's unlock prompt would, for as long as nobody
 /// answers it.
 #[test]

@@ -257,6 +257,9 @@ fn check_private(path: &Path) -> Result<()> {
     Ok(())
 }
 
+const TEMPORARY_PREFIX: &str = ".hosts.toml.";
+const TEMPORARY_SUFFIX: &str = ".tmp";
+
 /// How long to wait for another `gq`. A change takes a second on Windows, 20 at
 /// worst, and nothing elsewhere, so several in a row fit. One that takes longer
 /// is likely at an unlock prompt that nobody may ever answer.
@@ -296,7 +299,10 @@ impl HostsLock {
         let mut noted = false;
         loop {
             match file.try_lock() {
-                Ok(()) => return Ok(HostsLock { _file: file }),
+                Ok(()) => {
+                    remove_abandoned(hosts_file);
+                    return Ok(HostsLock { _file: file });
+                }
                 Err(TryLockError::WouldBlock) if start.elapsed() >= LOCK_WAIT => {
                     return Err(Error::config(format!(
                         "another gq has been logging in or out for more than {} seconds",
@@ -322,13 +328,38 @@ fn parent(path: &Path) -> Result<&Path> {
         .ok_or_else(|| Error::config(format!("{} has no parent directory", path.display())))
 }
 
+/// The copies [`write_file`] makes before renaming them. One that isn't being
+/// written now was left by a `gq` that was killed, and may hold tokens.
+fn temporary_copies(hosts_file: &Path) -> impl Iterator<Item = PathBuf> {
+    let entries = hosts_file.parent().and_then(|dir| std::fs::read_dir(dir).ok());
+    entries.into_iter().flatten().flatten().filter_map(|entry| {
+        let name = entry.file_name();
+        let name = name.to_str()?;
+        (name.starts_with(TEMPORARY_PREFIX) && name.ends_with(TEMPORARY_SUFFIX)).then(|| entry.path())
+    })
+}
+
+/// Only for who holds the lock: nobody else is writing one then.
+fn remove_abandoned(hosts_file: &Path) {
+    for copy in temporary_copies(hosts_file) {
+        if let Err(e) = std::fs::remove_file(&copy)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            crate::output::note(&format!(
+                "note: cannot delete {}, which an interrupted gq left and may hold tokens: {e}",
+                copy.display()
+            ));
+        }
+    }
+}
+
 /// Replaces the file whole: written to a 0600 sibling first, then renamed
 /// over it, so a crash never leaves half a file or a moment where it is
 /// readable by others.
 fn write_file(path: &Path, file: &HostsFile, _held: &HostsLock) -> Result<()> {
     let dir = parent(path)?;
     let body = toml::to_string(file).map_err(|e| Error::config(format!("cannot encode the hosts file: {e}")))?;
-    let tmp = dir.join(format!(".hosts.toml.{}.tmp", std::process::id()));
+    let tmp = dir.join(format!("{TEMPORARY_PREFIX}{}{TEMPORARY_SUFFIX}", std::process::id()));
     let written = (|| {
         let mut out = private_options().create_new(true).open(&tmp)?;
         out.write_all(if FILE_MAY_HOLD_TOKENS {
@@ -591,7 +622,7 @@ pub fn forget(host: &Url) -> Result<bool> {
     let path = file_path()?;
     let key = host_key(host);
     // The lock creates a file, which a logout with nothing to remove shouldn't.
-    if !read_file(&path)?.hosts.contains_key(&key) {
+    if !read_file(&path)?.hosts.contains_key(&key) && temporary_copies(&path).next().is_none() {
         return Ok(false);
     }
     let lock = HostsLock::acquire(&path)?;
