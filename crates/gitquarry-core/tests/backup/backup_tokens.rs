@@ -1,6 +1,5 @@
-//! Access tokens in both of the forms they are stored in, through a backup and
-//! back: a token is worth the same, and one 0.8.0 would spoil never lands in a
-//! bucket that release can still open.
+//! Access tokens through a backup and back: a restore brings none back, and one that
+//! 0.8.0 would spoil never lands in a bucket that release can still open.
 
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, PersonalAccessToken};
@@ -8,11 +7,12 @@ use gitquarry_core::backup::inventory::{Class, Selection};
 use gitquarry_core::backup::replica;
 use gitquarry_core::backup::replica_floor::ReplicaFloor;
 use gitquarry_core::backup::report::{BackupRun, Trigger};
+use gitquarry_core::backup::restore_credentials::{CredentialKind, RevokedCredentials};
 use gitquarry_core::backup::restore_repo::Mode;
 use gitquarry_core::backup::snapshot;
-use gitquarry_core::migrations::{self, DataVersion, STREAM_READER_FLOOR, Step, TOKEN_READER_FLOOR};
+use gitquarry_core::migrations::{self, DataVersion, STREAM_READER_FLOOR, TOKEN_READER_FLOOR};
 use gitquarry_core::storage::uid::Uid;
-use gitquarry_core::storage::{Backend, Cas};
+use gitquarry_core::storage::{Backend, Cas, list_all_keys};
 use gitquarry_test_support::interrupted::{Before, Interrupted};
 use gitquarry_test_support::{backend, cipher};
 use s3db::{Entity, Singleton};
@@ -90,13 +90,6 @@ async fn capture(live: &Arc<dyn Backend>, dest: &Arc<dyn Backend>) {
     assert_eq!(run.failures_total, 0, "{run:?}");
 }
 
-async fn restore(backup: &Arc<dyn Backend>, live: &dyn Backend) {
-    let report = snapshot::restore(backup, &cipher(), live, &cipher(), "s1", Mode::Apply)
-        .await
-        .unwrap();
-    assert!(report.failures.is_empty(), "{report:?}");
-}
-
 async fn replicate(live: &Arc<dyn Backend>, dest: &Arc<dyn Backend>) -> BackupRun {
     let mut run = BackupRun::starting("test", Trigger::Cli);
     let everything = Selection::default();
@@ -129,55 +122,56 @@ async fn edited_meanwhile(live: &Arc<dyn Backend>, call: Before) -> Arc<Interrup
     Arc::new(Interrupted::new(Arc::clone(live), call, key, edit))
 }
 
+/// Nobody tells a token that was revoked from one lost, and neither what it was
+/// narrowed to.
 #[tokio::test]
-async fn a_backup_of_the_previous_release_brings_back_tokens_worth_the_same() {
-    let dirs = [(); 3].map(|()| tempfile::tempdir().unwrap());
-    let old = previous(dirs[0].path()).await;
-    let mut before = Vec::new();
-    for scope in ApiScope::ALL {
-        let uid = store(old.as_ref(), by_names(&[scope])).await;
-        before.push(token(old.as_ref(), &uid).await);
-    }
-    let backup = backend(dirs[1].path());
-    capture(&old, &backup).await;
-    // A bucket this release has already migrated, with a token of its own.
-    let live = previous(dirs[2].path()).await;
-    store(live.as_ref(), by_names(&[ApiScope::RepoRead])).await;
-    migrations::run_pending(&live, &cipher(), Step::Contract).await.unwrap();
-    assert_eq!(data_version(live.as_ref()).await, (5, TOKEN_READER_FLOOR));
-
-    restore(&backup, live.as_ref()).await;
-
-    for was in &before {
-        let now = token(live.as_ref(), &was.uid).await;
-        assert_eq!(now.api, was.api, "it comes back as it was");
-        assert!(gitquarry_core::auth::domain::pat::covers(&now, was));
-    }
-    // Pending again, for what came back.
-    assert_eq!(data_version(live.as_ref()).await, (REVISION, TOKEN_READER_FLOOR));
-    migrations::run_pending(&live, &cipher(), Step::Contract).await.unwrap();
-    for was in &before {
-        let now = token(live.as_ref(), &was.uid).await.api.unwrap();
-        assert_eq!(now, *was.api.as_ref().unwrap().translated());
-        assert!(!now.is_older_form());
-    }
-}
-
-#[tokio::test]
-async fn a_restored_token_raises_the_floor_the_snapshot_took_too_early() {
-    let dirs = [(); 3].map(|()| tempfile::tempdir().unwrap());
+async fn a_restore_brings_back_no_token_nor_what_one_could_do() {
+    let dirs = [(); 2].map(|()| tempfile::tempdir().unwrap());
     let live = previous(dirs[0].path()).await;
-    let raced = edited_meanwhile(&live, Before::Get).await;
+    let narrowed = store(live.as_ref(), by_names(&[ApiScope::RepoAdmin])).await;
+    let revoked = store(live.as_ref(), by_names(&[ApiScope::RepoWrite])).await;
     let backup = backend(dirs[1].path());
-    capture(&(raced.clone() as Arc<dyn Backend>), &backup).await;
-    assert!(raced.happened().await);
-    let fresh = backend(dirs[2].path());
+    capture(&live, &backup).await;
+    let (_, etag) = live.get(&format!(".conf/pat/{narrowed}.json")).await.unwrap();
+    let less = PersonalAccessToken {
+        scopes: BTreeMap::new(),
+        api: Some(by_names(&[ApiScope::RepoRead])),
+        ..token(live.as_ref(), &narrowed).await
+    };
+    assert_eq!(
+        less.put(live.as_ref(), &cipher(), etag.as_deref()).await.unwrap(),
+        Cas::Ok
+    );
+    PersonalAccessToken::delete(live.as_ref(), &cipher(), revoked.as_str())
+        .await
+        .unwrap();
+    let made_since = store(live.as_ref(), by_names(&[ApiScope::RepoRead])).await;
+    let indexes = list_all_keys(live.as_ref(), ".conf/pat.index/").await.unwrap();
 
-    restore(&backup, fresh.as_ref()).await;
+    for mode in [Mode::DryRun, Mode::Apply] {
+        let report = snapshot::restore(&backup, &cipher(), live.as_ref(), &cipher(), "s1", mode).await;
+        let report = report.unwrap();
+        assert!(report.failures.is_empty(), "{report:?}");
+        let expected = RevokedCredentials {
+            kind: CredentialKind::AccessToken,
+            count: 1,
+        };
+        assert_eq!(report.revoked, [expected], "{mode:?}");
 
-    assert_eq!(tokens(fresh.as_ref()).await, TOKENS);
-    let (_, floor) = data_version(fresh.as_ref()).await;
-    assert_eq!(floor, TOKEN_READER_FLOOR);
+        assert_eq!(tokens(live.as_ref()).await, 2, "{mode:?}");
+        let now = token(live.as_ref(), &narrowed).await;
+        assert_eq!(
+            (now.scopes, now.api),
+            (less.scopes.clone(), less.api.clone()),
+            "{mode:?}"
+        );
+        token(live.as_ref(), &made_since).await;
+        assert_eq!(
+            list_all_keys(live.as_ref(), ".conf/pat.index/").await.unwrap(),
+            indexes,
+            "{mode:?}"
+        );
+    }
 }
 
 #[tokio::test]

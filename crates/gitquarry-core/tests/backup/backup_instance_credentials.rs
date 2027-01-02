@@ -108,7 +108,7 @@ async fn a_replica_carries_a_sisters_secret_between_any_two_engines() {
 }
 
 #[tokio::test]
-async fn a_snapshot_of_the_files_engine_is_complete_and_restores_a_sisters_secret() {
+async fn a_snapshot_of_the_files_engine_is_complete_and_leaves_a_sisters_secret_as_it_is() {
     for (from, to) in [("files", "redb"), ("files", "files"), ("redb", "files")] {
         let dir = tempfile::tempdir().unwrap();
         let (src, dest) = (on(from, &dir.path().join("a")), on(to, &dir.path().join("b")));
@@ -125,7 +125,8 @@ async fn a_snapshot_of_the_files_engine_is_complete_and_restores_a_sisters_secre
             .await
             .unwrap();
         assert!(report.failures.is_empty(), "{from} to {to}: {:?}", report.failures);
-        assert_eq!(open(&src, SECRET).await.as_deref(), Some(SECRET.as_bytes()));
+        assert!(report.revoked.is_empty(), "{from} to {to}: {:?}", report.revoked);
+        assert_eq!(open(&src, SECRET).await.as_deref(), Some(&b"changed since"[..]));
         // The manifest is one more.
         let deleted = snapshot::delete(&dest, &cipher(), "s1").await.unwrap() as u64;
         assert_eq!(deleted, manifest.objects + 1, "{from} to {to}");

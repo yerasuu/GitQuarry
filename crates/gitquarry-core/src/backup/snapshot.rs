@@ -39,16 +39,17 @@ use crate::backup::inventory::{self, Class, Selection, is_package_version};
 use crate::backup::never_back::{self, Sealed};
 use crate::backup::pager::{KeyPages, PAGE_SIZE};
 use crate::backup::report::BackupRun;
+use crate::backup::restore_accounts::{AccountRestore, RestoredAccount, Settled};
 use crate::backup::restore_avatars::{AvatarRestore, RestoredAvatar};
 use crate::backup::restore_blobs::{BlobReport, BlobRestore, stored};
 use crate::backup::restore_config::{ConfigRestore, Deletion, RestoredVisibility};
+use crate::backup::restore_credentials::{self, LeftAlone, RevokedCredentials};
 use crate::backup::restore_issues::{self, IssueRestore, RestoredIssue, RestoredIssues};
 use crate::backup::restore_mirrors::{self, RestoredMirror};
 use crate::backup::restore_packs::{self, PACK_WITHOUT_IDX, Packs};
 use crate::backup::restore_peers::{self, RestoredPeer};
 use crate::backup::restore_refs::{ChangedRepo, LiveRefs, ReposDiffer, repo_key};
 use crate::backup::restore_repo::{Mode, REFS_CHANGED, idx_of_pack, overwrite};
-use crate::backup::restore_users;
 use crate::backup::stricter::StricterRestore;
 use crate::crypto::{Cipher, CompressionStrategy};
 use crate::migrations;
@@ -570,6 +571,9 @@ pub struct RestoreReport {
     pub manifest: SnapshotManifest,
     /// Keys written back (or that would be, under [`Mode::DryRun`]).
     pub restored: u64,
+    /// Keys not written because what the live bucket has stands, such as the
+    /// credentials and what was deleted. Not failures.
+    pub kept: u64,
     pub bytes: u64,
     /// Packs not written: the live bucket already holds them intact.
     pub packs_kept: u64,
@@ -578,6 +582,18 @@ pub struct RestoreReport {
     /// The package blobs brought back from the replica beside the snapshot,
     /// not counted in `restored` or `bytes`.
     pub blobs: BlobReport,
+    /// The accounts and groups that don't come back as the snapshot has them, so as
+    /// not to give back what was revoked since, and what becomes of each.
+    pub accounts: Vec<RestoredAccount>,
+    /// The credentials that the snapshot holds and that were revoked since, which
+    /// stay so.
+    pub revoked: Vec<RevokedCredentials>,
+    /// The keys of the instance itself that are others now than in the snapshot, and
+    /// stay as they are.
+    pub instance_keys: Vec<String>,
+    /// Nobody administers the instance once it is restored: an operator has to make
+    /// an administrator from the command line.
+    pub no_administrator: bool,
     /// The users whose avatar in the snapshot was gone, and what they get.
     pub avatars: Vec<RestoredAvatar>,
     /// The repos the snapshot holds as deleted, and what becomes of each.
@@ -628,8 +644,12 @@ pub struct RestoreReport {
 ///
 /// A restored user whose avatar image the live bucket lacks gets it from there
 /// too. If it isn't there either, they keep the avatar they have now, or none
-/// ([`RestoreReport::avatars`], [`super::restore_avatars`]). No session that had
-/// ended by now opens again with them ([`super::restore_users`]).
+/// ([`RestoreReport::avatars`], [`super::restore_avatars`]).
+///
+/// No account or group gets back what it has lost by now: the ways to sign in stay as
+/// they are, and so does what was deleted ([`RestoreReport::accounts`],
+/// [`super::restore_accounts`]). No token, passkey or key of the instance is restored
+/// over the live ones ([`RestoreReport::revoked`], [`super::restore_credentials`]).
 ///
 /// A repo that the snapshot holds as deleted keeps its live state if it isn't
 /// deleted now, and otherwise starts its grace window again
@@ -650,7 +670,7 @@ pub struct RestoreReport {
 /// # Errors
 ///
 /// With nothing written: the snapshot doesn't exist, its refs can't be
-/// compared with the live ones, or, in [`Mode::Apply`], a [`ReposDiffer`].
+/// compared with the live ones, the live accounts can't be listed, or, in [`Mode::Apply`], a [`ReposDiffer`].
 /// Later, only a failed listing: a single object's failure goes to the report.
 #[allow(clippy::too_many_arguments)] // Same as `capture`: two (backend, cipher) pairs are the real shape of this operation.
 pub async fn restore(
@@ -716,6 +736,7 @@ pub async fn restore(
         live_cipher: dest_cipher,
         dry_run,
     };
+    let mut accounts = AccountRestore::new(&avatars).await?;
     let live = Sealed {
         backend: dest,
         cipher: dest_cipher,
@@ -724,11 +745,12 @@ pub async fn restore(
         backend: snapshot.as_ref(),
         cipher: dest_cipher,
     };
+    let held = Sealed {
+        backend: snapshot.as_ref(),
+        cipher: snapshot_cipher,
+    };
     let stricter = StricterRestore {
-        backup: Sealed {
-            backend: snapshot.as_ref(),
-            cipher: snapshot_cipher,
-        },
+        backup: held,
         prefix: &prefix,
         live,
         dry_run,
@@ -739,7 +761,6 @@ pub async fn restore(
     let mut issues: Option<(String, RestoredIssues)> = None;
     let deleted_index = settings::deleted_index_prefix();
     let mut present = 0;
-    let mut users_restored = false;
     let mut keys = KeyPages::new(Arc::clone(snapshot), &prefix);
     while let Some((snapshot_key, size)) = keys.next().await? {
         let Some(live_key) = snapshot_key.strip_prefix(&prefix) else {
@@ -749,6 +770,30 @@ pub async fn restore(
         // Follows from each repo's config, settled below against the live one.
         if live_key.starts_with(&deleted_index) {
             continue;
+        }
+        let stays = match restore_credentials::left_alone(live_key) {
+            Some(LeftAlone::Credential(kind)) => restore_credentials::count(live, live_key, kind, &mut report.revoked)
+                .await
+                .map(|()| true),
+            Some(LeftAlone::Beside) => Ok(true),
+            Some(LeftAlone::Identity) if !accounts.all_lost() => Ok(true),
+            Some(LeftAlone::Identity) => stored(dest, live_key).await,
+            None if restore_credentials::is_instance_key(live_key) => {
+                restore_credentials::keeps_instance_key(held, &snapshot_key, live, live_key, &mut report.instance_keys)
+                    .await
+            }
+            None => Ok(false),
+        };
+        match stays {
+            Ok(false) => {}
+            Ok(true) => {
+                report.kept += 1;
+                continue;
+            }
+            Err(e) => {
+                report.failures.push(format!("{live_key}: {}", without_contents(&e)));
+                continue;
+            }
         }
         let repo = repo_key(live_key);
         if let Some((uid, tail)) = repo
@@ -819,13 +864,25 @@ pub async fn restore(
             report.failures.push(format!("{live_key}: {}", without_contents(&e)));
             continue;
         }
-        if restore_users::is_user(live_key) {
-            match restore_users::restore(&avatars, live_key, &mut report.avatars, &mut report.failures).await {
-                Ok(()) => {
-                    users_restored = true;
+        if AccountRestore::is_user(live_key) || AccountRestore::is_group(live_key) {
+            let settled = if AccountRestore::is_user(live_key) {
+                accounts
+                    .restore_user(
+                        live_key,
+                        &mut report.accounts,
+                        &mut report.avatars,
+                        &mut report.failures,
+                    )
+                    .await
+            } else {
+                accounts.restore_group(live_key, &mut report.accounts).await
+            };
+            match settled {
+                Ok(Settled::Restored) => {
                     report.restored += 1;
                     report.bytes += size;
                 }
+                Ok(Settled::Kept) => report.kept += 1,
                 Err(e) => report.failures.push(format!("{live_key}: {}", without_contents(&e))),
             }
             continue;
@@ -855,10 +912,7 @@ pub async fn restore(
         if let Some((uid, ".conf/config.json")) = repo {
             let uid = Uid::from(uid.to_string());
             let config = ConfigRestore {
-                backup: Sealed {
-                    backend: snapshot.as_ref(),
-                    cipher: snapshot_cipher,
-                },
+                backup: held,
                 prefix: &prefix,
                 live,
                 deletion: Deletion::Settle,
@@ -884,15 +938,9 @@ pub async fn restore(
                 continue;
             }
             let packs = Packs {
-                backup: Sealed {
-                    backend: snapshot.as_ref(),
-                    cipher: snapshot_cipher,
-                },
+                backup: held,
                 backup_prefix: &prefix,
-                live: Sealed {
-                    backend: dest,
-                    cipher: dest_cipher,
-                },
+                live,
                 uid,
                 dry_run,
             };
@@ -979,7 +1027,14 @@ pub async fn restore(
             }
         }
     }
-    if users_restored && !dry_run {
+    match accounts.leaves_no_administrator().await {
+        Ok(none) => report.no_administrator = none,
+        Err(e) => report.failures.push(format!(
+            "couldn't check whether any administrator is left: {}",
+            without_contents(&e)
+        )),
+    }
+    if accounts.restored_any_user() && !dry_run {
         // Their keys and emails may be others than the cached verdicts on commit
         // signatures were reached with.
         commit_sig::bump_signing_epoch(dest, dest_cipher).await;
@@ -1052,13 +1107,13 @@ pub(crate) async fn verify_one(
 /// a failure for this key; nothing is written for it.
 ///
 /// A stream raises the live bucket's reader floor first, as an upload does, and
-/// so does an access token in the form that needs it, or a question or time on an
-/// issue: the snapshot may have captured the floor before the record that raised
+/// so does a question or time on an issue: the snapshot may have captured the floor before the record that raised
 /// it. Neither the floor nor a counter goes back to the snapshot's
 /// ([`never_back`]).
 ///
-/// Not for an issue, a peer or a publish mirror, which [`super::restore_issues`],
-/// [`super::restore_peers`] and [`super::restore_mirrors`] settle against the live one.
+/// Not for an account or a group, an issue, a peer or a publish mirror, which
+/// [`super::restore_accounts`], [`super::restore_issues`], [`super::restore_peers`] and
+/// [`super::restore_mirrors`] settle against the live one.
 pub(crate) async fn restore_one(
     snapshot: &dyn Backend,
     snapshot_cipher: &Cipher,

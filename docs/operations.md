@@ -173,7 +173,7 @@ shorter than the unready phase; the blue/green compose file has the labels.
 | `gitquarry rotate internal-token --out FILE` | Write a new 256-bit module `internal_token` (URL-safe base64) to FILE, created 0600 and never overwritten, and print the three phases that roll it out with `internal_token_previous` ([secret-rotation.md](secret-rotation.md)). Never prints the token or edits a config; exit 0 written, 1 not written, 2 bad arguments |
 | `gitquarry release-compat <tag-changelog/vX.Y.Z.md>` | Print `rolling` or `stop-the-world` as a release declares it; exit 0 valid, 1 invalid, 2 unreadable |
 | `gitquarry backup [--dest DEST] [--minimal \| --with-derived] [--snapshot-blobs] [--raise-replica-floor]` | Replicate the bucket and snapshot its config to the backup destination. Refused if it would shut an older release out of the replica there, unless `--raise-replica-floor` is given ([Upgrades and compatibility](#upgrades-and-compatibility)) |
-| `gitquarry restore --list` / `restore <snapshot-id> [--apply [--overwrite-refs \| --keep-refs]]` | List snapshots, or write one back over the live data. If the snapshot holds git data, `--apply` is refused, with nothing written, while the branches, tags or default branch of any live repo aren't the snapshot's, and lists those repos; `--overwrite-refs` restores all the same and undoes what was pushed, moved or deleted since, and `--keep-refs` leaves the git data of those repos as it is and restores everything else. An issue that is confidential now stays so, a repo or a federation peer isn't more open than it is now, and a publish mirror doesn't publish more |
+| `gitquarry restore --list` / `restore <snapshot-id> [--apply [--overwrite-refs \| --keep-refs]]` | List snapshots, or write one back over the live data. If the snapshot holds git data, `--apply` is refused, with nothing written, while the branches, tags or default branch of any live repo aren't the snapshot's, and lists those repos; `--overwrite-refs` restores all the same and undoes what was pushed, moved or deleted since, and `--keep-refs` leaves the git data of those repos as it is and restores everything else. An issue that is confidential now stays so, a repo or a federation peer isn't more open than it is now, and a publish mirror doesn't publish more. Nothing revoked or deleted since comes back: accounts, credentials, roles |
 | `gitquarry restore --repo UID [<snapshot-id>] [--apply [--overwrite-refs]]` | Bring one repo back from the replica and a snapshot. `--apply` is refused, with nothing written, if the live repo's branches, tags or default branch aren't the backup's; `--overwrite-refs` restores all the same and undoes what was pushed, moved or deleted since. An issue that is confidential now stays so, the repo isn't more open than it is now, and its publish mirrors don't publish more |
 | `gitquarry recreate-repo-config <uid> [--name NAMESPACE/NAME] [--apply]` | Give a repo whose `config.json` is missing (`gitquarry fsck` lists them by uid) a new one: private and with no owner. Refs, packs and the rest are not touched, unlike `restore --repo`, which also takes the refs back to the backup. Refuses a repo that has a config or doesn't exist (no `refs.json`). The name comes from the name index; `--name` is for a repo the index has no name for. Protected branches and tags, required reviewers, archived state, fork link and deletion mark of the lost config are gone: set them again. Grants of the repo itself live on users and groups, so accounts with one still reach the repo; the output lists them. Nobody reaches it for having its namespace, until `gitquarry repo move NAME NAME` gives it to them. Without `--apply` nothing is written; audited as `repo.recreate_config` |
 | `gitquarry backfill-repo-index [--apply]` | One-time backfill for repos predating the owner/visibility indexes. Exit 1 if an entry could not be written (run it again) or a user's record can't be parsed, whose permissions then go unchecked. A record that can't be decrypted stops it before it writes |
@@ -314,13 +314,32 @@ image back from the replica at the same destination. If the replica doesn't have
 it, or the destination is `self`, the user keeps the avatar they have now, or none
 if they have none. The command and its dry run list these users.
 
-Restoring a user never opens a web session that had been ended: whoever is signed in
-stays so, and a session closed by a new password, by signing out everywhere or by
-removing a key stays closed. If the account is gone, or its record can't be read, all its
-sessions end, and a two-factor code from the app is refused for about a minute after
-the restore. A two-factor code already used stays used. The password, keys and
-two-factor setup go back to the snapshot's: change again those that were changed because
-somebody else had them.
+A restore never gives back what was revoked since the backup. The command and its dry run
+list what doesn't come back as the backup has it:
+
+- An account or group that was deleted stays deleted, and one whose name was taken by
+  another isn't restored. To get one back that was deleted by mistake, make it again.
+- An account keeps its current password, two-factor setup with its recovery codes, ssh and
+  GPG keys and emails. Administrator, moderator, repo permissions and quota come back only
+  as far as both the backup and the current record give them, and the same goes for the
+  members of a group and their roles. So a role given since the backup is gone too. The
+  rest, such as its preferences, goes back to the snapshot's.
+- Access tokens, federation tokens, passkeys and the tokens of linked instances stay as
+  they are now, and the revoked ones are only counted. The ssh host keys and the signing
+  key of the instance come back only if the current one is missing or damaged.
+- If the bucket has no account at all, or the record of one can't be read, nothing
+  tells what had been revoked: those accounts come back with no password, keys, emails or
+  rights, and groups without members. To recover a whole instance with its accounts as they
+  were, start gitquarry on the replica instead.
+
+If that leaves the instance without an administrator, the command says so. Get in again from
+the server with `gitquarry admin create NAME`, or with `gitquarry user admin set NAME on`
+and, if the account has no password, `gitquarry user password set NAME`.
+
+No web session that had been ended opens again: whoever is signed in stays so, and a
+session closed by a new password, by signing out everywhere or by removing a key stays
+closed. If the record of an account was lost, all its sessions end, and a two-factor code
+already used stays used.
 
 A repo that was deleted when the snapshot was taken stays live if it is live
 when restoring; otherwise it comes back deleted, with its 30-day window starting

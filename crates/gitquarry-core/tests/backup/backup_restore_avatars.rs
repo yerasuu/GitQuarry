@@ -80,7 +80,7 @@ async fn restore_expecting(ctx: &AppContext, from: &Arc<dyn Backend>, expected: 
         let dry_run = mode == Mode::DryRun;
         let report = restore(ctx, from, mode).await;
         assert!(report.failures.is_empty(), "{:?}", report.failures);
-        assert_eq!(report.restored, report.manifest.objects);
+        assert_eq!(report.restored + report.kept, report.manifest.objects);
         let [avatar] = &report.avatars[..] else {
             panic!("{:?}", report.avatars);
         };

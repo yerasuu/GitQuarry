@@ -21,6 +21,7 @@
 use anyhow::{Context, Result, bail};
 use gitquarry_core::backup::deletion::{DeletionOutcome, RestoredDeletion};
 use gitquarry_core::backup::dest::{self, Dest, Resolved, Source};
+use gitquarry_core::backup::restore_accounts::{AccountKind, AccountOutcome, RestoredAccount};
 use gitquarry_core::backup::restore_avatars::{AvatarOutcome, RestoredAvatar};
 use gitquarry_core::backup::restore_blobs::BlobReport;
 use gitquarry_core::backup::restore_config::RestoredVisibility;
@@ -29,7 +30,7 @@ use gitquarry_core::backup::restore_mirrors::{MirrorOutcome, RestoredMirror};
 use gitquarry_core::backup::restore_peers::{PeerOutcome, RestoredPeer};
 use gitquarry_core::backup::restore_refs::{ChangedRepo, ReposDiffer};
 use gitquarry_core::backup::restore_repo::{self, EntitySource, Mode, RefsDiffer, RepoRestoreReport};
-use gitquarry_core::backup::snapshot;
+use gitquarry_core::backup::snapshot::{self, RestoreReport};
 use gitquarry_core::crypto::Cipher;
 use gitquarry_core::storage::Backend;
 use gitquarry_core::storage::uid::Uid;
@@ -59,6 +60,14 @@ can read it now, even if the backup has it from when it was public; if it is gon
 as in a purged repo, the replica's copy tells whether it was. The ones the
 backup would have published are listed. Nor does a repo show itself to anybody it
 is closed to now: one that is private stays private, and is listed.
+
+What was revoked since the backup stays so, and is listed. An account or group
+that was deleted is not restored. One that is still there keeps its current
+password, two-factor setup, keys and emails, and gets each right, role and quota
+only as far as both the backup and the live bucket give it. Access tokens,
+passkeys and the instance's own keys are never restored over the current ones.
+If that leaves nobody to administer the instance, it says how to get in again.
+
 Dry-run unless --apply is passed.
 
 --apply is refused, with nothing written, if the branches, tags or default
@@ -307,12 +316,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
             );
         }
         warn_missing_blobs(&report.blobs);
-        list_avatars(&report.avatars);
-        list_deletions(&report.deletions);
-        list_visibilities(&report.visibilities);
-        list_peers(&report.peers);
-        list_mirrors(&report.mirrors);
-        list_issues(&report.issues);
+        list_settled(&report);
         if !report.failures.is_empty() {
             warn!("objects that would fail ({}):", report.failures.len());
             for failure in &report.failures {
@@ -338,12 +342,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         );
     }
     warn_missing_blobs(&report.blobs);
-    list_avatars(&report.avatars);
-    list_deletions(&report.deletions);
-    list_visibilities(&report.visibilities);
-    list_peers(&report.peers);
-    list_mirrors(&report.mirrors);
-    list_issues(&report.issues);
+    list_settled(&report);
     if !report.failures.is_empty() {
         warn!("failures ({}):", report.failures.len());
         for failure in &report.failures {
@@ -404,6 +403,81 @@ fn say_packs_kept(packs: u64) {
 fn list_changed(repos: &[ChangedRepo]) {
     for repo in repos {
         warn!("  - {repo}");
+    }
+}
+
+/// Everything that doesn't come back as the snapshot has it. Said of a dry run too,
+/// which finds the same.
+fn list_settled(report: &RestoreReport) {
+    if report.kept > 0 {
+        info!(
+            "{} object(s) of the snapshot aren't restored, so as not to bring back what was revoked or deleted since",
+            report.kept
+        );
+    }
+    list_accounts(&report.accounts);
+    list_revoked(report);
+    list_avatars(&report.avatars);
+    list_deletions(&report.deletions);
+    list_visibilities(&report.visibilities);
+    list_peers(&report.peers);
+    list_mirrors(&report.mirrors);
+    list_issues(&report.issues);
+    if report.no_administrator {
+        warn!(
+            "no account administers the instance once this is restored: make one with 'gitquarry admin create NAME', \
+             or make an account that is there one with 'gitquarry user admin set NAME on' (and 'gitquarry user \
+             password set NAME' if it has no password)"
+        );
+    }
+}
+
+fn list_accounts(accounts: &[RestoredAccount]) {
+    if accounts.is_empty() {
+        return;
+    }
+    warn!(
+        "accounts and groups that don't come back as the backup has them ({}):",
+        accounts.len()
+    );
+    for RestoredAccount { kind, name, outcome } in accounts {
+        let outcome = match outcome {
+            AccountOutcome::StaysDeleted => "deleted since: not restored".to_string(),
+            AccountOutcome::NameTaken => {
+                "the name is of another one now, which stays as it is: not restored".to_string()
+            }
+            AccountOutcome::Disabled if *kind == AccountKind::Group => {
+                "its current record is lost: restored without members, whom an administrator has to add".to_string()
+            }
+            AccountOutcome::Disabled => "its current record is lost, so what was revoked can't be told: restored with \
+                                         no password, two-factor setup, keys, emails or rights; give it back what it \
+                                         should have"
+                .to_string(),
+            AccountOutcome::Kept(kept) => {
+                let kept: Vec<_> = kept.iter().map(ToString::to_string).collect();
+                format!("restored, but as it is now in: {}", kept.join(", "))
+            }
+        };
+        let kind = match kind {
+            AccountKind::User => "user",
+            AccountKind::Group => "group",
+        };
+        warn!("  - {kind} {name}: {outcome}");
+    }
+}
+
+fn list_revoked(report: &RestoreReport) {
+    if !report.revoked.is_empty() {
+        warn!("credentials of the backup that were revoked since, and stay so:");
+        for revoked in &report.revoked {
+            warn!("  - {} {}(s)", revoked.count, revoked.kind);
+        }
+    }
+    if !report.instance_keys.is_empty() {
+        warn!(
+            "keys of the instance that were replaced since the backup, and stay as they are: {}",
+            report.instance_keys.join(", ")
+        );
     }
 }
 
