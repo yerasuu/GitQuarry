@@ -488,6 +488,38 @@ async fn set_labels_rejects_a_malformed_entry_and_keeps_the_stored_labels() {
     assert_eq!(repo.remote.get_repo_config().await.unwrap().0.labels.len(), 1);
 }
 
+/// The bounds of the API's list. What an earlier version stored past them stays
+/// editable.
+#[tokio::test]
+async fn set_labels_bounds_the_names_and_how_many_but_keeps_those_stored() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+    let repo = gitquarry_test_support::repo(&ctx, "team/proj").await;
+    let csv = |names: &[String]| {
+        let entries: Vec<_> = names.iter().map(|name| format!("{name}:#d73a4a")).collect();
+        entries.join(",")
+    };
+    let many = |count: usize| (0..count).map(|n| format!("l{n}")).collect::<Vec<_>>();
+    let long = "x".repeat(101);
+
+    for bad in [many(501), vec![long.clone()], vec!["a\u{1}b".to_string()]] {
+        assert!(set_labels(&ctx, &repo, &csv(&bad)).await.is_err());
+    }
+    assert!(repo.remote.get_repo_config().await.unwrap().0.labels.is_empty());
+    for good in [many(500), vec!["x".repeat(100)]] {
+        let (cas, labels) = set_labels(&ctx, &repo, &csv(&good)).await.unwrap();
+        assert_eq!((cas, labels.len()), (Cas::Ok, good.len()));
+    }
+
+    let (mut config, etag) = repo.remote.get_repo_config().await.unwrap();
+    config.labels[0].name = long.clone();
+    let (backend, uid) = (ctx.backend(), repo.uid.as_str());
+    let cas = storage::settings::put_repo_config(backend.as_ref(), uid, &config, etag.as_deref(), &ctx.cipher);
+    assert_eq!(cas.await.unwrap(), Cas::Ok);
+    let beside = [long, "bug".to_string()];
+    assert_eq!(set_labels(&ctx, &repo, &csv(&beside)).await.unwrap().1.len(), 2);
+}
+
 /// Whoever calls these without having looked at the config: an operator's
 /// command, or a request the repo was archived under.
 #[tokio::test]

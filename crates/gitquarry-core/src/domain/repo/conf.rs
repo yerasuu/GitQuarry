@@ -3,6 +3,7 @@
 use crate::app::{AppContext, ResolvedRepo};
 use crate::auth::access;
 use crate::auth::entities::Permission;
+use crate::domain::tracker_catalogues;
 use crate::storage::entities::{Label, OwnerRef, RepoConfig, Visibility};
 use crate::storage::uid::Uid;
 use crate::storage::{self, Cas};
@@ -160,11 +161,15 @@ fn parse_labels_csv(raw_csv: &str) -> Result<Vec<Label>> {
 
 /// Replaces the repo's whole label vocabulary in one CAS write — same
 /// single-attempt, full-replace shape as [`set_topics`], parsing via
-/// [`parse_labels_csv`].
+/// [`parse_labels_csv`]. Bounded as the API's list is
+/// ([`tracker_catalogues::check_label_bounds`]): every label is in each issue form.
 pub async fn set_labels(ctx: &AppContext, resolved: &ResolvedRepo, raw_csv: &str) -> Result<(Cas, Vec<Label>)> {
     let labels = parse_labels_csv(raw_csv)?;
 
     let (mut config, etag) = resolved.remote.get_repo_config().await?;
+    if let Err(reason) = tracker_catalogues::check_label_bounds(&config.labels, &labels) {
+        bail!("invalid labels: {reason}");
+    }
     config.labels = labels.clone();
     let cas = storage::settings::put_repo_config(
         ctx.backend().as_ref(),
