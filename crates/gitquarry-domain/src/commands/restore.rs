@@ -585,8 +585,12 @@ fn list_peers(peers: &[RestoredPeer]) {
         let outcome = match outcome {
             PeerOutcome::KeptBan => "banned now, or in the replica if it is gone: stays banned, with its current data",
             PeerOutcome::KeptLevel => "has a lower access level now: keeps it",
+            PeerOutcome::KeptLink => {
+                "linked in another way now: keeps its current addresses and limit of requests, and is a sister only if \
+                 it is now"
+            }
             PeerOutcome::Gone => {
-                "not linked now: restored with the lowest access level, which only lets it browse; raise it if it had \
+                "not linked now: restored as a new link, with the lowest access level, which only lets it browse; raise it if it had \
                  another, or unlink it"
             }
             PeerOutcome::MaybeBanned => {

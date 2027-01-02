@@ -246,8 +246,9 @@ and then purged before any backup ran, or with the destination `self`, which has
 visibility of the backup restored: check it before giving anybody access.
 
 A federation peer that is banned now stays banned, and no peer comes back with a higher
-access level than it has. One that was unlinked since comes back with the lowest level,
-which only lets it browse. If its record can't be read and may have been a ban, it comes
+access level than it has. It keeps the addresses, credentials and limit of requests of its
+current link, and is a sister only if it is one now. One that was unlinked since comes back as
+a new link with the lowest level, which only lets it browse. If its record can't be read and may have been a ban, it comes
 back banned, and the public list of bans shows it: lift the ban if it had none. The dry run
 and the restore list them.
 
