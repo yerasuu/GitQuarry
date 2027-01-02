@@ -247,9 +247,14 @@ pub(crate) async fn handler_create_post(
     let issue = match tracker_client::admitting_confidential(&ctx, send).await {
         Ok(issue) => issue,
         Err(e) if !e.is::<tracker_client::TrackerRefusal>() => return Err(AppError::from(e)),
-        // The dialog shows one line, so only what tracker wrote for the reader.
-        Err(e) if form.dialog => return Err(tracker_client::app_error(e)),
-        Err(e) => return sender.refused(&form, &e.to_string()).await,
+        Err(e) => {
+            // Only what tracker wrote for the reader, in the page as in the dialog.
+            let refusal = tracker_client::app_error(e);
+            if form.dialog {
+                return Err(refusal);
+            }
+            return sender.refused(&form, &refusal.client_reason(locale)).await;
+        }
     };
 
     gitquarry_core::storage::audit::record(
