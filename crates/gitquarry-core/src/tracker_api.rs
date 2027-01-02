@@ -31,7 +31,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use gitquarry_wire::ipc::AcceptedTokens;
 use gitquarry_wire::ipc::{json_error, json_response};
-use gitquarry_wire::tracker::{RepoReader, RepoReaderResponse, RepoState};
+use gitquarry_wire::tracker::{
+    MAX_NOTICE_RECIPIENTS, NoticesRequest, NoticesResponse, RepoReader, RepoReaderResponse, RepoState,
+};
 use gitquarry_wire::without_contents;
 use s3db::Entity;
 use serde::Serialize;
@@ -69,6 +71,7 @@ fn router(ctx: Arc<AppContext>) -> Router {
         .route("/_internal/users/account", get(handler_user_account))
         .route("/_internal/tracker/merge-request", get(handler_tracker_merge_request))
         .route("/_internal/tracker/event", post(handler_tracker_event))
+        .route("/_internal/tracker/notices", post(handler_tracker_notices))
         // Tracker sends an event only once: a drain waits for the one it is sending.
         .layer(axum::middleware::from_fn_with_state(
             Arc::clone(&ctx),
@@ -373,4 +376,20 @@ async fn handler_tracker_event(State(ctx): State<Arc<AppContext>>, body: Bytes) 
         },
     );
     StatusCode::OK.into_response()
+}
+
+/// `POST /_internal/tracker/notices`: tells whom an issue's write concerns, if they
+/// may read it ([`domain::inbox::deliver`]). Not an event: nothing of it reaches the
+/// webhooks, so it may be about a confidential issue.
+async fn handler_tracker_notices(State(ctx): State<Arc<AppContext>>, body: Bytes) -> Response {
+    let Ok(request) = serde_json::from_slice::<NoticesRequest>(&body) else {
+        return json_error(StatusCode::BAD_REQUEST, "invalid JSON body");
+    };
+    if request.recipients.len() > MAX_NOTICE_RECIPIENTS || request.readers.len() > MAX_NOTICE_RECIPIENTS {
+        return json_error(StatusCode::BAD_REQUEST, "too many recipients or readers");
+    }
+    match domain::inbox::deliver(&ctx, &request).await {
+        Ok(notified) => json_response(StatusCode::OK, &NoticesResponse { notified }),
+        Err(e) => storage_failure("reading the repo config", &e),
+    }
 }

@@ -56,6 +56,13 @@ impl Viewer {
     pub fn sees_confidential(&self) -> bool {
         self.uid.is_some() && self.sees_confidential
     }
+
+    /// Whether they may be told of an issue at all, that it exists included:
+    /// `readers` are who sees it, while `confidential`, without seeing every one.
+    /// The one rule of who sees an issue, for tracker and core alike.
+    pub fn sees_issue(&self, confidential: bool, readers: &[Uid]) -> bool {
+        !confidential || self.sees_confidential() || self.uid().is_some_and(|uid| readers.contains(uid))
+    }
 }
 
 /// The account a username names now, as core answers it to the tracker for

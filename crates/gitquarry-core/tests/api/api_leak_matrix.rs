@@ -467,6 +467,10 @@ const LOOPBACK: &[(&str, &str)] = &[
         "nothing: the tracker leaves hidden issues out of it",
     ),
     (
+        "POST /_internal/tracker/notices",
+        "which of those it names see the issue, for the tracker alone",
+    ),
+    (
         "GET /_internal/tracker/merge-request",
         "a merge request, and its own text",
     ),

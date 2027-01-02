@@ -1,6 +1,6 @@
 //! Shared test fixtures: a `TrackerState` backed by a real `LocalBackend`
 //! plus a tiny in-memory stand-in for `gitquarry-core`'s own
-//! `/_internal/{repos/labels,repos/workflow-states,repos/issue-fields,repos/reader,repos/state,users/exists,users/account,tracker/merge-request}`, limited
+//! `/_internal/{repos/labels,repos/workflow-states,repos/issue-fields,repos/reader,repos/state,users/exists,users/account,tracker/merge-request,tracker/notices}`, limited
 //! to what tracker's domain layer actually calls.
 
 use axum::Router;
@@ -9,7 +9,7 @@ use axum::http::StatusCode;
 use axum::routing::get;
 use gitquarry_tracker::core_client::CoreClient;
 use gitquarry_tracker::state::{TrackerState, TrackerTarget};
-use gitquarry_wire::tracker::{RepoReader, RepoReaderResponse};
+use gitquarry_wire::tracker::{NoticesRequest, NoticesResponse, NotifiedAccount, RepoReader, RepoReaderResponse};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -32,6 +32,9 @@ pub struct FakeCore {
     pub issue_fields: Arc<Mutex<gitquarry_wire::tracker::IssueFieldChoices>>,
     pub archived: Arc<AtomicBool>,
     pub events: Arc<Mutex<Vec<gitquarry_wire::tracker::TrackerEventKind>>>,
+    /// Every one asked for; whoever of it is in `accounts` was told.
+    pub notices: Arc<Mutex<Vec<NoticesRequest>>>,
+    pub refuses_notices: Arc<AtomicBool>,
 }
 
 async fn handler_issue_fields(State(fake): State<FakeCore>) -> axum::Json<gitquarry_wire::tracker::IssueFieldChoices> {
@@ -123,6 +126,28 @@ async fn handler_event(
     StatusCode::OK
 }
 
+async fn handler_notices(
+    State(fake): State<FakeCore>,
+    axum::Json(request): axum::Json<NoticesRequest>,
+) -> Result<axum::Json<NoticesResponse>, StatusCode> {
+    if fake.refuses_notices.load(Ordering::SeqCst) {
+        return Err(StatusCode::INTERNAL_SERVER_ERROR);
+    }
+    let accounts = fake.accounts.lock().unwrap();
+    let notified = request
+        .recipients
+        .iter()
+        .filter_map(|recipient| {
+            Some(NotifiedAccount {
+                username: recipient.username.clone(),
+                uid: accounts.get(&recipient.username)?.uid.clone(),
+            })
+        })
+        .collect();
+    fake.notices.lock().unwrap().push(request);
+    Ok(axum::Json(NoticesResponse { notified }))
+}
+
 pub async fn fake_core() -> (CoreClient, FakeCore) {
     let fake = FakeCore::default();
     let app = Router::new()
@@ -135,6 +160,7 @@ pub async fn fake_core() -> (CoreClient, FakeCore) {
         .route("/users/account", get(handler_user_account))
         .route("/tracker/merge-request", get(handler_merge_request))
         .route("/tracker/event", axum::routing::post(handler_event))
+        .route("/tracker/notices", axum::routing::post(handler_notices))
         .with_state(fake.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -156,7 +182,15 @@ pub fn test_backend_and_cipher(root: &std::path::Path) -> (Arc<dyn s3db::Backend
 pub async fn test_state(root: &std::path::Path) -> (Arc<TrackerState>, FakeCore) {
     let (backend, cipher) = test_backend_and_cipher(root);
     let (core, fake) = fake_core().await;
-    (Arc::new(TrackerState { backend, cipher, core }), fake)
+    (
+        Arc::new(TrackerState {
+            backend,
+            cipher,
+            core,
+            background: Default::default(),
+        }),
+        fake,
+    )
 }
 
 pub fn test_target() -> TrackerTarget {

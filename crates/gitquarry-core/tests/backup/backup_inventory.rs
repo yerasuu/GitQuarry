@@ -76,6 +76,7 @@ fn per_repo_entities_classify_as_entities() {
     assert_eq!(classify("repos/abc123/issue-links/merge/1-2.json"), Class::Entities);
     assert_eq!(classify("repos/abc123/issue-questions/1-2-3.json"), Class::Entities);
     assert_eq!(classify("repos/abc123/issue-time/1-2-3.json"), Class::Entities);
+    assert_eq!(classify("repos/abc123/issues/1/subscribers.json"), Class::Entities);
     assert_eq!(
         classify("repos/abc123/mirrors/m1/pending-deletions/local-726566.json"),
         Class::Entities
@@ -206,6 +207,7 @@ fn instance_secrets_and_settings_classify_as_entities() {
     assert_eq!(classify(".conf/signing_key.json"), Class::Entities);
     assert_eq!(classify(".conf/users/alice.json"), Class::Entities);
     assert_eq!(classify(".conf/groups/team.json"), Class::Entities);
+    assert_eq!(classify(".conf/inbox/uid.json"), Class::Entities);
     assert_eq!(classify(".conf/pat/tok.json"), Class::Entities);
 }
 

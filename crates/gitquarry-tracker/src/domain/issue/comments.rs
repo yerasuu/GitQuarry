@@ -2,6 +2,7 @@
 //! (author-only, with a moderator override the caller resolves).
 
 use super::authors::{Requester, is_of};
+use super::notices::{self, News};
 use super::publish::{settle, withholds};
 use super::validate_body;
 use crate::domain::{DomainError, check_version};
@@ -78,6 +79,8 @@ pub async fn add_comment_as(
     let id = issues::add_issue_comment(backend, &state.cipher, &target.uid, number, &comment).await?;
     let key = (number, id);
     settle(state, target, number, &key, (&comment, None), locale).await?;
+    let actor = (commenter.username, commenter.uid);
+    notices::announce(state, target, number, actor, News::of_comment(body));
     let (_number, id) = key;
     let version = match issues::get_issue_comment(backend, &state.cipher, &target.uid, number, &id).await {
         Ok((Some(stored), version)) if stored.body == comment.body => version,
@@ -198,6 +201,8 @@ pub async fn edit_comment(
     if cas == Cas::Ok {
         let key = (number, id.to_string());
         settle(state, target, number, &key, (&comment, Some(&before)), locale).await?;
+        let news = News::of_comment_edit(&before.body, edit.body);
+        notices::announce(state, target, number, (actor.username, actor.uid), news);
     }
     Ok(cas)
 }

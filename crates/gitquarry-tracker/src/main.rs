@@ -76,6 +76,7 @@ async fn run() -> Result<()> {
             config.core_internal_url.clone(),
             config.internal_token.expose().to_owned(),
         )?,
+        background: shutdown.clone(),
     });
 
     tokio::spawn(gitquarry_wire::ipc::report_wire_mismatch(
