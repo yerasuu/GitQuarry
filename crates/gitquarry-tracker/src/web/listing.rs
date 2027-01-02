@@ -10,6 +10,7 @@
 //! who may see which is settled on each answer ([`Listing::visible_to`]), once
 //! [`shows_too_much`] has told that a kept listing still says who that is.
 
+use super::kept_time::KeptTime;
 use crate::state::{TrackerState, TrackerTarget};
 use crate::storage::issue_marks;
 use crate::storage::issue_time::{self, TimeSpent};
@@ -32,7 +33,7 @@ use tokio::sync::OnceCell;
 /// was cut off while storage was still applying it. Of those, an issue made
 /// confidential or a reader taken off one doesn't wait for it, see
 /// [`shows_too_much`].
-const TTL: Duration = Duration::from_secs(10);
+pub(super) const TTL: Duration = Duration::from_secs(10);
 
 /// Text all kept listings hold together. The newest one stays whatever its
 /// size: the repo too big for the budget is the one whose scan costs most.
@@ -134,6 +135,9 @@ impl Listing {
 #[derive(Default)]
 pub(super) struct IssueListings {
     slots: Mutex<HashMap<Uid, Slot>>,
+    /// Apart from the listings, as an issue's page needs its entries without having
+    /// every issue of the repo read.
+    pub(super) time: KeptTime,
 }
 
 /// Whether an issue that `kept` shows `viewer` may have been hidden from them
@@ -284,6 +288,7 @@ impl IssueListings {
     /// `None` drops every listing, for a write that doesn't say in its URL
     /// which repo it touches.
     fn forget(&self, uid: Option<&Uid>) {
+        self.time.forget(uid);
         let mut slots = self.lock();
         match uid {
             Some(uid) => {

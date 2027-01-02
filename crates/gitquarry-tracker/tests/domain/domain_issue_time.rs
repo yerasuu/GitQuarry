@@ -10,7 +10,7 @@ use gitquarry_test_support::interrupted::{Before, Interrupted};
 use gitquarry_tracker::domain::DomainError;
 use gitquarry_tracker::domain::issue::questions::Actor;
 use gitquarry_tracker::domain::issue::time::{
-    IssueTime, LoggedTime, NewTime, TimeEdit, TimeRef, delete, edit, list, log,
+    IssueTime, LoggedTime, NewTime, TimeEdit, TimeRef, delete, edit, entries_of, list, log,
 };
 use gitquarry_tracker::domain::issue::{self, FlagChange, IssueChange, IssueFlag};
 use gitquarry_tracker::domain::milestone::{today, tomorrow};
@@ -162,7 +162,8 @@ impl Lab {
     }
 
     async fn read(&self, by: &str, number: u64) -> Option<IssueTime> {
-        list(&self.state, &self.target, &viewer(by), number, &reader(by))
+        let entries = entries_of(&self.state, &self.target, number);
+        list(&self.state, &self.target, &viewer(by), number, &reader(by), entries)
             .await
             .unwrap()
     }
@@ -243,7 +244,8 @@ async fn everybody_is_told_the_total_and_only_developers_who_logged_what() {
             uid,
             is_moderator: false,
         };
-        let time = list(&lab.state, &lab.target, &Viewer::public(), 1, &query).await;
+        let entries = entries_of(&lab.state, &lab.target, 1);
+        let time = list(&lab.state, &lab.target, &Viewer::public(), 1, &query, entries).await;
         let time = time.unwrap().unwrap();
         assert_eq!((time.spent, time.entries.len()), (43, 0));
     }
@@ -322,7 +324,8 @@ async fn whoever_takes_the_name_of_an_assignee_has_no_part_in_their_time() {
         uid: Some(second.person.uid.clone()),
         is_moderator: false,
     };
-    let time = list(state, target, &sees, 1, &theirs).await.unwrap().unwrap();
+    let entries = entries_of(state, target, 1);
+    let time = list(state, target, &sees, 1, &theirs, entries).await.unwrap().unwrap();
     assert_eq!((time.spent, time.entries.len()), (30, 0));
 }
 

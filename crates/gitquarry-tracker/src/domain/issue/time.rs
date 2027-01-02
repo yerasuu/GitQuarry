@@ -11,7 +11,7 @@ use super::{authors, write};
 use crate::domain::{DomainError, milestone, validate_text};
 use crate::i18n;
 use crate::state::{TrackerState, TrackerTarget};
-use crate::storage::issue_time::{self, TimeEntry, TimeKey};
+use crate::storage::issue_time::{self, ReadTime, TimeEntry, TimeKey};
 use crate::storage::issues::{self, IssueMeta};
 use crate::storage::scan::is_undecodable;
 use anyhow::{Result, bail};
@@ -22,6 +22,7 @@ use gitquarry_wire::tracker::{MAX_ISSUE_TIME_ENTRIES, MAX_TIME_ENTRY_MINUTES, MA
 use gitquarry_wire::without_contents;
 use s3db::Cas;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 /// One entry of one issue, by the id a listing gives it.
 #[derive(Debug, Clone, Copy)]
@@ -311,26 +312,41 @@ pub async fn delete(
     })
 }
 
-/// The time of issue `number`, with the entries that `reader` may read; `None` if
-/// the issue doesn't exist or `viewer` may not see it.
+/// Every entry of issue `number`, whoever asks: for [`list`], which settles who is
+/// told of them.
 ///
 /// # Errors
 ///
 /// An entry that can't be read or decrypted.
+pub async fn entries_of(state: &TrackerState, target: &TrackerTarget, number: u64) -> Result<Arc<ReadTime>> {
+    let keys = keys_of_issue(state, target, number).await?;
+    let read = issue_time::read(state.backend.as_ref(), &state.cipher, &target.uid, &keys).await?;
+    Ok(Arc::new(read))
+}
+
+/// The time of issue `number`, with the entries that `reader` may read; `None` if
+/// the issue doesn't exist or `viewer` may not see it.
+///
+/// `entries` are [`entries_of`] it or what a caller kept of them, awaited only once
+/// `viewer` is known to see the issue as it is now.
+///
+/// # Errors
+///
+/// The issue can't be read, or what `entries` fails with.
 pub async fn list(
     state: &TrackerState,
     target: &TrackerTarget,
     viewer: &Viewer,
     number: u64,
     reader: &TimeQuery,
+    entries: impl Future<Output = Result<Arc<ReadTime>>>,
 ) -> Result<Option<IssueTime>> {
     let (backend, cipher) = (state.backend.as_ref(), &state.cipher);
     let found = issues::get_readable_issues(backend, cipher, &target.uid, viewer, &[number]).await?;
     if found.is_empty() {
         return Ok(None);
     }
-    let keys = keys_of_issue(state, target, number).await?;
-    let read = issue_time::read(backend, cipher, &target.uid, &keys).await?;
+    let read = entries.await?;
     let spent = read
         .entries
         .iter()
@@ -338,11 +354,11 @@ pub async fn list(
     let own = reader.uid.as_ref().filter(|uid| !uid.is_empty());
     let entries = read
         .entries
-        .into_iter()
+        .iter()
         .filter(|(_key, entry)| reader.is_moderator || own == Some(&entry.person.uid))
         .map(|(key, entry)| LoggedTime {
             id: key.id().to_string(),
-            entry,
+            entry: entry.clone(),
             damaged: false,
         })
         .collect();

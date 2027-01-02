@@ -1,5 +1,6 @@
 //! Handlers for the time logged on issues.
 
+use super::listing::IssueListings;
 use super::questions::{bad_request, person_dto, question_actor, scope};
 use super::*;
 use crate::domain::issue::time::{self, LoggedTime, NewTime, TimeEdit, TimeRef};
@@ -43,6 +44,7 @@ pub(super) fn reader_from(params: &HashMap<String, String>) -> Result<TimeQuery,
 
 pub(super) async fn handler_issue_time(
     State(state): State<Arc<TrackerState>>,
+    Extension(listings): Extension<Arc<IssueListings>>,
     Path(number): Path<u64>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
@@ -50,7 +52,8 @@ pub(super) async fn handler_issue_time(
         Ok(parsed) => parsed,
         Err(resp) => return *resp,
     };
-    match time::list(&state, &target, &viewer, number, &reader).await {
+    let entries = listings.time.of_issue(&state, &target, number);
+    match time::list(&state, &target, &viewer, number, &reader, entries).await {
         Ok(Some(found)) => Json(IssueTimeDto {
             spent: found.spent,
             estimate: found.estimate,
