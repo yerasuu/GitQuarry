@@ -205,7 +205,7 @@ impl Server {
         .await;
         assert_eq!(set.unwrap(), s3db::Cas::Ok);
         let grant = ApiGrant {
-            scopes: [ApiScope::TrackerWrite].into(),
+            scopes: [ApiScope::RepoRead, ApiScope::TrackerWrite].into(),
             ..ApiGrant::default()
         };
         self.granted_over(name, BTreeMap::from([(repo, Permission::Reporter)]), grant)
