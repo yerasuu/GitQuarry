@@ -15,6 +15,7 @@ mod issue;
 mod mcp;
 mod milestone;
 mod mr;
+mod notifications;
 mod proxy;
 mod question;
 mod refs;
