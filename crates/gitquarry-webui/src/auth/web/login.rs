@@ -1101,8 +1101,14 @@ pub(crate) async fn topnav(ctx: &AppContext, headers: &HeaderMap) -> String {
             } else {
                 String::new()
             };
+            #[cfg(feature = "tracker")]
+            let notifications = crate::webui::repo::issues::nav_link(ctx, &user, locale)
+                .await
+                .into_string();
+            #[cfg(not(feature = "tracker"))]
+            let notifications = "";
             format!(
-                "<a href=\"/_repos\">{}</a>{admin_link}<details class=\"dropdown\"><summary>{}{}</summary><div class=\"dropdown-menu\">\
+                "<a href=\"/_repos\">{}</a>{notifications}{admin_link}<details class=\"dropdown\"><summary>{}{}</summary><div class=\"dropdown-menu\">\
                  <a href=\"/_profile/{u}\">{}</a>\
                  <a href=\"/_account/favorites\">{}</a>\
                  <a href=\"/_account/security\">{}</a>\

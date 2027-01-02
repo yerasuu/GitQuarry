@@ -221,7 +221,7 @@ async fn an_entry_is_edited_by_its_own_and_deleted_by_them_or_a_developer() {
 
     let deleted = s.post(&s.dev, "time/delete", &delete).await;
     assert_eq!(deleted.status, StatusCode::SEE_OTHER, "{}", deleted.body);
-    assert!(!s.page(&s.bob).await.contains("second"));
+    assert!(!block(&s.page(&s.bob).await).contains("second"));
     assert_eq!(s.audited("issue.time.edit").await, [Some(format!("time {mine}"))]);
     let audited = s.audited("issue.time.delete").await;
     let detail = audited[0].as_deref().unwrap();
