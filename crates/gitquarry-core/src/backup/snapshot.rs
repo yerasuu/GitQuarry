@@ -761,6 +761,8 @@ pub async fn restore(
     let mut issues: Option<(String, RestoredIssues)> = None;
     let deleted_index = settings::deleted_index_prefix();
     let mut present = 0;
+    // The repo whose config failed.
+    let mut closed: Option<String> = None;
     let mut keys = KeyPages::new(Arc::clone(snapshot), &prefix);
     while let Some((snapshot_key, size)) = keys.next().await? {
         let Some(live_key) = snapshot_key.strip_prefix(&prefix) else {
@@ -796,6 +798,12 @@ pub async fn restore(
             }
         }
         let repo = repo_key(live_key);
+        // Its entities, in key order after its config, are only as closed as that is.
+        if let Some((uid, _tail)) = repo
+            && closed.as_deref() == Some(uid)
+        {
+            continue;
+        }
         if let Some((uid, tail)) = repo
             && keep_git.contains(uid)
             && (matches!(tail, MANIFEST_SUFFIX | PACK_CATALOG_SUFFIX) || tail.starts_with("objects/pack/"))
@@ -925,7 +933,12 @@ pub async fn restore(
                     report.deletions.extend(config.deletion);
                     report.visibilities.extend(config.visibility);
                 }
-                Err(e) => report.failures.push(format!("{live_key}: {}", without_contents(&e))),
+                Err(e) => {
+                    report
+                        .failures
+                        .push(format!("{live_key}: {}; {CONFIG_FAILED}", without_contents(&e)));
+                    closed = Some(uid.to_string());
+                }
             }
             continue;
         }
@@ -1045,6 +1058,8 @@ pub async fn restore(
     }
     Ok(report)
 }
+
+pub(super) const CONFIG_FAILED: &str = "nothing else of this repo was restored, as its config says who may see it";
 
 const PACK_FAILED: &str = "a pack of this repo failed to restore";
 

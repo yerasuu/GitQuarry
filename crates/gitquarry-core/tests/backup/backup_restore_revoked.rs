@@ -5,14 +5,17 @@ use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::user;
 use gitquarry_core::auth::entities::{Group, Passkey, Permission, User};
-use gitquarry_core::backup::inventory::Class;
+use gitquarry_core::backup::inventory::{Class, Selection};
+use gitquarry_core::backup::replica;
+use gitquarry_core::backup::replica_floor::ReplicaFloor;
 use gitquarry_core::backup::report::{BackupRun, Trigger};
 use gitquarry_core::backup::restore_accounts::{AccountKind, AccountOutcome, Kept, RestoredAccount};
 use gitquarry_core::backup::restore_credentials::{CredentialKind, RevokedCredentials};
-use gitquarry_core::backup::restore_repo::Mode;
+use gitquarry_core::backup::restore_repo::{Mode, restore_repo};
 use gitquarry_core::backup::snapshot::{self, RestoreReport};
+use gitquarry_core::storage::entities::RepoConfig;
 use gitquarry_core::storage::uid::Uid;
-use gitquarry_core::storage::{Backend, Cas, list_all_keys, put_json};
+use gitquarry_core::storage::{Backend, Cas, list_all_keys, put_json, settings};
 use gitquarry_test_support::{account, backend, ctx};
 use s3db::Entity;
 use serde::Serialize;
@@ -47,6 +50,16 @@ impl Instance {
         let mut run = BackupRun::starting("test", Trigger::Cli);
         let (live, backup, cipher) = (&self.live, &self.backup, &self.ctx.cipher);
         snapshot::capture(live, cipher, backup, cipher, "s1", &[Class::Entities], 2, &mut run)
+            .await
+            .unwrap();
+        assert_eq!(run.failures_total, 0, "{run:?}");
+    }
+
+    async fn replicate(&self) {
+        let mut run = BackupRun::starting("test", Trigger::Cli);
+        let (live, backup, cipher) = (&self.live, &self.backup, &self.ctx.cipher);
+        let everything = Selection::default();
+        replica::sync(live, cipher, backup, everything, 2, ReplicaFloor::Keep, &mut run)
             .await
             .unwrap();
         assert_eq!(run.failures_total, 0, "{run:?}");
@@ -408,4 +421,48 @@ async fn a_replaced_key_of_the_instance_stays_and_a_lost_one_comes_back() {
     let (sealed, _) = instance.live.get(LOST).await.unwrap();
     let plain = instance.ctx.cipher.open(LOST, &sealed).unwrap();
     assert_eq!(rmp_serde::from_slice::<serde_json::Value>(&plain).unwrap(), old);
+}
+
+/// What a repo holds is only as closed as its config says.
+#[tokio::test]
+async fn nothing_of_a_repo_is_restored_without_its_config() {
+    for whole in [true, false] {
+        let instance = Instance::new().await;
+        let uid = Uid::new();
+        let (live, cipher) = (instance.live.as_ref(), &instance.ctx.cipher);
+        let config = RepoConfig {
+            full_name: "team/proj".to_string(),
+            ..RepoConfig::default()
+        };
+        let stored = settings::put_repo_config(live, uid.as_str(), &config, None, cipher).await;
+        assert_eq!(stored.unwrap(), Cas::Ok);
+        let board = format!("repos/{uid}/board/b.json");
+        instance.store(&board, &serde_json::json!({ "name": "old" })).await;
+        instance.replicate().await;
+        instance.capture().await;
+        instance.store(&board, &serde_json::json!({ "name": "new" })).await;
+        let now = live.get(&board).await.unwrap().0;
+        let held = format!(".conf/backups/s1/repos/{uid}/.conf/config.json");
+        damage_as_a_record(&instance, &held).await;
+
+        let failures = if whole {
+            instance.restore(Mode::Apply).await.failures
+        } else {
+            let backup = &instance.backup;
+            restore_repo(backup, &instance.live, cipher, &uid, Some("s1"), Mode::Apply)
+                .await
+                .map_or_else(|e| vec![format!("{e:#}")], |report| report.failures)
+        };
+
+        assert_eq!(failures.len(), 1, "whole: {whole}, {failures:?}");
+        assert_eq!(live.get(&board).await.unwrap().0, now, "whole: {whole}");
+    }
+}
+
+async fn damage_as_a_record(instance: &Instance, key: &str) {
+    let (_, etag) = instance.backup.get(key).await.unwrap();
+    assert!(etag.is_some(), "{key}");
+    let backup = instance.backup.as_ref();
+    let damaged = put_json(backup, key, &["not", "a config"], etag.as_deref(), &instance.ctx.cipher).await;
+    assert_eq!(damaged.unwrap(), Cas::Ok);
 }

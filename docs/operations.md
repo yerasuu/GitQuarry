@@ -336,6 +336,9 @@ If that leaves the instance without an administrator, the command says so. Get i
 the server with `gitquarry admin create NAME`, or with `gitquarry user admin set NAME on`
 and, if the account has no password, `gitquarry user password set NAME`.
 
+If the config of a repo can't be restored, nothing else of that repo is, since its config says
+who may see it. The restore lists it as a failure.
+
 No web session that had been ended opens again: whoever is signed in stays so, and a
 session closed by a new password, by signing out everywhere or by removing a key stays
 closed. If the record of an account was lost, all its sessions end, and a two-factor code

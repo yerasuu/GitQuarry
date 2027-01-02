@@ -411,9 +411,15 @@ pub async fn restore_repo(
             report.entity_objects += 1;
             report.visibility = config.visibility;
         }
-        Err(e) => report
-            .failures
-            .push(format!("{}: {}", keys.config, without_contents(&e))),
+        Err(e) => {
+            report.failures.push(format!(
+                "{}: {}; {}",
+                keys.config,
+                without_contents(&e),
+                snapshot::CONFIG_FAILED
+            ));
+            return Ok(report);
+        }
     }
     let of_repo = IssueRestore {
         backup,
