@@ -552,6 +552,20 @@ async fn a_local_submit_writes_the_config_seeds_the_admin_and_starts_on_redb() {
             .unwrap(),
         ["admin"]
     );
+    let created = ["operator", "user.add_user", "admin", "is_admin=true"].map(str::to_string);
+    assert_eq!(creations(&outcome).await, [created]);
+}
+
+/// Who created which account, as the audit trail of the bucket has it.
+async fn creations(outcome: &WizardOutcome) -> Vec<[String; 4]> {
+    let entries = gitquarry_core::storage::audit::list_recent(&outcome.backend, &outcome.cipher)
+        .await
+        .unwrap();
+    entries
+        .into_iter()
+        .filter(|e| e.action.starts_with("user."))
+        .map(|e| [e.actor, e.action, e.target, e.detail.unwrap_or_default()])
+        .collect()
 }
 
 /// A new config for a bucket in use: whoever submitted would otherwise try to log
@@ -876,6 +890,7 @@ async fn an_admin_stored_with_its_answer_lost_is_created() {
     let (admin, _) = access::get_user(backend, cipher, "admin").await.unwrap();
     let by_uid = access::resolve_user_uid(backend, cipher, &admin.unwrap().uid).await;
     assert_eq!(by_uid.unwrap().unwrap().username, "admin");
+    assert_eq!(creations(&outcome).await.len(), 1);
 }
 
 #[tokio::test]

@@ -818,10 +818,25 @@ async fn seed_admin_user(
             }
             Err(e) => {
                 warn!(username, error = %without_contents(&e), "couldn't tell whether the admin's record was stored");
+                // If it was, the next submit finds a bucket with users and creates none.
+                let detail = Some("action=add_user, no answer from the bucket".to_string());
+                audit::record(
+                    backend,
+                    cipher,
+                    &operator::actor(),
+                    "user.unconfirmed",
+                    username,
+                    detail,
+                )
+                .await;
                 return Err(refused);
             }
         }
     }
+    // As `gitquarry admin create` leaves it: `auth::domain::vouch` tells from it
+    // since when the name has been this account's.
+    let detail = Some("is_admin=true".to_string());
+    audit::record(backend, cipher, &operator::actor(), "user.add_user", username, detail).await;
     let _ = user.claim_uid(backend, cipher).await;
     // Without this the address is stored on the record but resolves to
     // nobody — OIDC login looks it up through the index, not the field,

@@ -884,7 +884,7 @@ covered, and remove who shouldn't be there.
 With no config file anywhere in the resolution order, the first run serves a
 setup wizard at `/_setup` on `--web-bind`: pick a driver, enter credentials, and it
 verifies them against the bucket, writes the config, and creates the admin
-account — no restart needed. The wizard only opens through a one-time link
+account (audited as `user.add_user` by `operator`) — no restart needed. The wizard only opens through a one-time link
 (`/_setup?token=…`), new on every start. Keep the first boot off the public
 network anyway, or bind `--web-bind` to loopback until the admin exists.
 
