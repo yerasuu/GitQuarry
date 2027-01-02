@@ -26,10 +26,11 @@
 //! bold label line (`::before`) and colors are pure CSS, see
 //! `.readme .markdown-alert-*` in `style/*.css`.
 
-use super::esc;
-use gitquarry_wire::mentions::{MentionKind, scan_number_mentions};
-use pulldown_cmark::{CodeBlockKind, CowStr, Event, LinkType, Options, Parser, Tag, TagEnd, html};
+use super::{esc, url_encode};
+use gitquarry_wire::mentions::{MentionKind, UserMentions, scan_number_mentions, scan_user_mentions};
+use pulldown_cmark::{CodeBlockKind, CowStr, Event, LinkType, Options, Parser, Tag, TagEnd, TextMergeStream, html};
 use std::collections::HashMap;
+use std::ops::Range;
 
 pub fn render(markdown: &str) -> String {
     render_with_mentions(markdown, &HashMap::new())
@@ -74,6 +75,7 @@ fn source(markdown: &str) -> String {
 /// first what must not lose its format to the comments of others.
 pub(crate) struct ThreadMarkdown<'a> {
     mentions: &'a HashMap<(MentionKind, u64), String>,
+    users: Users,
     budget: HtmlBudget,
 }
 
@@ -81,13 +83,24 @@ impl<'a> ThreadMarkdown<'a> {
     pub(crate) fn new(mentions: &'a HashMap<(MentionKind, u64), String>) -> Self {
         Self {
             mentions,
+            users: Users::Plain,
             budget: HtmlBudget::new(),
+        }
+    }
+
+    /// The thread of an issue, whose texts also link `@user` as
+    /// [`render_issue_text`] does.
+    #[cfg(feature = "tracker")]
+    pub(crate) fn of_issue(mentions: &'a HashMap<(MentionKind, u64), String>) -> Self {
+        Self {
+            users: Users::Linked,
+            ..Self::new(mentions)
         }
     }
 
     pub(crate) fn render(&mut self, markdown: &str) -> String {
         self.budget
-            .render(markdown, |text| render_with_mentions(text, self.mentions))
+            .render(markdown, |text| to_html(events(text, self.mentions, self.users)))
     }
 
     /// [`Self::render`] with each task-list marker drawn as an issue's task
@@ -95,7 +108,7 @@ impl<'a> ThreadMarkdown<'a> {
     #[cfg(feature = "tracker")]
     pub(crate) fn render_with_tasks(&mut self, markdown: &str, tasks: &TaskBoxes<'_>) -> String {
         self.budget.render(markdown, |text| {
-            to_html(draw_task_boxes(events(text, self.mentions), tasks))
+            to_html(draw_task_boxes(events(text, self.mentions, self.users), tasks))
         })
     }
 }
@@ -202,7 +215,25 @@ fn is_absolute(url: &str) -> bool {
 /// fenced block or a backtick span is code and must survive verbatim, and
 /// one inside an existing link would nest an `<a>` in an `<a>`.
 pub(crate) fn render_with_mentions(markdown: &str, mentions: &HashMap<(MentionKind, u64), String>) -> String {
-    to_html(events(markdown, mentions))
+    to_html(events(markdown, mentions, Users::Plain))
+}
+
+/// [`render_with_mentions`] plus `@user` linked to that profile, for what is
+/// written on an issue. Whether the account exists is not looked up: a link only
+/// for those that do would tell whoever previews a text which names are taken,
+/// and the profile page answers a free name as it does an account with nothing
+/// to show.
+#[cfg(feature = "tracker")]
+pub(crate) fn render_issue_text(markdown: &str, mentions: &HashMap<(MentionKind, u64), String>) -> String {
+    to_html(events(markdown, mentions, Users::Linked))
+}
+
+/// Whether `@user` is a link. Only on an issue does a mention reach anyone.
+#[derive(Clone, Copy, PartialEq)]
+enum Users {
+    Plain,
+    #[cfg(feature = "tracker")]
+    Linked,
 }
 
 /// What a task box needs to post its own toggle back to `/_issues/task`.
@@ -225,9 +256,13 @@ fn options() -> Options {
         | Options::ENABLE_GFM
 }
 
-fn events<'a>(markdown: &'a str, mentions: &HashMap<(MentionKind, u64), String>) -> Vec<Event<'a>> {
+fn events<'a>(markdown: &'a str, mentions: &HashMap<(MentionKind, u64), String>, users: Users) -> Vec<Event<'a>> {
     let parser = Parser::new_ext(markdown, options());
-    link_mentions(highlight_code_blocks(parser, Some(Collapsibles::default())), mentions)
+    link_mentions(
+        highlight_code_blocks(parser, Some(Collapsibles::default())),
+        mentions,
+        users,
+    )
 }
 
 /// The one exception to stripping raw HTML: `<details>`, `<summary>` and
@@ -425,18 +460,26 @@ fn task_box(index: usize, checked: bool, tasks: &TaskBoxes<'_>) -> String {
     )
 }
 
-/// Rewrites `#123` and `!123` inside prose text events into link events. Inline code
+/// Rewrites `#123`, `!123` and, as `users` says, `@user` inside prose text events
+/// into link events. Inline code
 /// arrives as `Event::Code` and is never touched; a fenced or indented
 /// block's contents arrive as `Event::Text` *between* the code-block tags,
-/// which is what `depth` tracks.
-fn link_mentions<'a>(events: Vec<Event<'a>>, mentions: &HashMap<(MentionKind, u64), String>) -> Vec<Event<'a>> {
-    if mentions.is_empty() {
+/// which is what `in_code` tracks.
+fn link_mentions<'a>(
+    events: Vec<Event<'a>>,
+    mentions: &HashMap<(MentionKind, u64), String>,
+    users: Users,
+) -> Vec<Event<'a>> {
+    if mentions.is_empty() && users == Users::Plain {
         return events;
     }
     let mut out = Vec::with_capacity(events.len());
     let mut in_code = 0usize;
     let mut in_link = 0usize;
-    for event in events {
+    let mut admitted = (users != Users::Plain).then(UserMentions::default);
+    // The parser cuts a text at every character that could have been markup, the
+    // `_` of `@john_doe` among them.
+    for event in TextMergeStream::new(events.into_iter()) {
         match &event {
             Event::Start(Tag::CodeBlock(_)) => in_code += 1,
             Event::End(TagEnd::CodeBlock) => in_code = in_code.saturating_sub(1),
@@ -446,7 +489,7 @@ fn link_mentions<'a>(events: Vec<Event<'a>>, mentions: &HashMap<(MentionKind, u6
         }
         match event {
             Event::Text(text) if in_code == 0 && in_link == 0 => {
-                push_linked_text(&mut out, &text, mentions);
+                push_linked_text(&mut out, &text, mentions, admitted.as_mut());
             }
             other => out.push(other),
         }
@@ -454,18 +497,31 @@ fn link_mentions<'a>(events: Vec<Event<'a>>, mentions: &HashMap<(MentionKind, u6
     out
 }
 
-fn push_linked_text<'a>(out: &mut Vec<Event<'a>>, text: &str, mentions: &HashMap<(MentionKind, u64), String>) {
+fn push_linked_text<'a>(
+    out: &mut Vec<Event<'a>>,
+    text: &str,
+    mentions: &HashMap<(MentionKind, u64), String>,
+    users: Option<&mut UserMentions>,
+) {
+    let mut links: Vec<(Range<usize>, String)> = scan_number_mentions(text)
+        .filter_map(|(span, key)| Some((span, mentions.get(&key)?.clone())))
+        .collect();
+    if let Some(users) = users {
+        links.extend(
+            scan_user_mentions(text)
+                .filter(|(_, name)| users.admits(name))
+                .map(|(span, name)| (span, format!("/_profile/{}", url_encode(name)))),
+        );
+        links.sort_by_key(|(span, _)| span.start);
+    }
     let mut last = 0;
-    for (span, key) in scan_number_mentions(text) {
-        let Some(href) = mentions.get(&key) else {
-            continue;
-        };
+    for (span, href) in links {
         if span.start > last {
             out.push(Event::Text(CowStr::from(text[last..span.start].to_string())));
         }
         out.push(Event::Start(Tag::Link {
             link_type: LinkType::Inline,
-            dest_url: CowStr::from(href.clone()),
+            dest_url: CowStr::from(href),
             title: CowStr::Borrowed(""),
             id: CowStr::Borrowed(""),
         }));

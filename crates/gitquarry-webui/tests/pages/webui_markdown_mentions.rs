@@ -183,3 +183,13 @@ async fn a_bang_that_is_not_a_mention_stays_literal() {
     assert!(html.contains("!important"), "{html}");
     assert!(html.contains(r#"<img src="https://example.com/s.png""#), "{html}");
 }
+
+/// Only on an issue does `@user` reach anyone, so only there is it a link.
+#[tokio::test]
+async fn a_user_mention_in_a_merge_request_stays_text() {
+    let html = description("ask @alice about !1").await;
+
+    assert!(!html.contains("/_profile/"), "{html}");
+    assert!(html.contains("ask @alice about"), "{html}");
+    assert!(html.contains(MR1_LINK), "{html}");
+}

@@ -171,7 +171,7 @@ pub async fn render_issue_detail(
         .chain(comments.iter().map(|c| c.body.as_str()))
         .collect();
     let mentions = resolve_number_mentions(ctx, target, &seen_by, repo_name, &bodies).await;
-    let mut thread = ThreadMarkdown::new(&mentions);
+    let mut thread = ThreadMarkdown::of_issue(&mentions);
     let body_html = thread.render_with_tasks(&issue.body, &tasks);
     let (tasks_done, tasks_total) = markdown::task_counts(&issue.body);
     let comment_htmls: Vec<String> = comments.iter().map(|c| thread.render(&c.body)).collect();

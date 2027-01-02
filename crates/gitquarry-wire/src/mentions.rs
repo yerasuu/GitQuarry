@@ -1,6 +1,6 @@
-//! The one scanner of `#N` and `!N` in user-written text: what webui links,
-//! what the tracker indexes and what core notifies the tracker of have to be
-//! the same mentions.
+//! The one scanner of `#N`, `!N` and `@user` in user-written text: what webui
+//! links, what the tracker indexes and notifies about, and what core notifies
+//! the tracker of have to be the same mentions.
 
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -57,4 +57,68 @@ pub fn mentioned_numbers(text: &str, kind: MentionKind) -> BTreeSet<u64> {
         }
     }
     found
+}
+
+/// Distinct accounts a text can mention and have them count, in the order they
+/// first appear. Each costs an account lookup and maybe a notice, so this bounds
+/// how many people one text can reach.
+pub const MAX_USER_MENTIONS_PER_TEXT: usize = 20;
+
+/// Core's limit on a username, in bytes.
+const MAX_MENTIONED_NAME_LEN: usize = 128;
+
+/// Byte spans of every `@name` in `text`, each with its name. Whether an
+/// account has that name is not known here, nor may a caller tell its reader.
+///
+/// A name is letters, digits, `_`, `-` and `.`, never starting with one of the
+/// last two nor ending in them, as they are punctuation there. Core
+/// takes usernames with other characters, spaces included; those can't be
+/// mentioned. An `@` after a word character, a `/` or another `@` is part of an
+/// e-mail address or a URL, and a name that goes on with `/` or `@` is a
+/// package (`@scope/name`) or an account elsewhere (`@user@host`).
+///
+/// It reads raw text, as [`scan_number_mentions`] does.
+pub fn scan_user_mentions(text: &str) -> impl Iterator<Item = (Range<usize>, &str)> {
+    text.match_indices('@').filter_map(|(at, _)| {
+        if text[..at].ends_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '/' | '@')) {
+            return None;
+        }
+        let rest = &text[at + 1..];
+        let end = rest
+            .find(|c: char| !c.is_alphanumeric() && !matches!(c, '_' | '-' | '.'))
+            .unwrap_or(rest.len());
+        if !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_') || rest[end..].starts_with(['/', '@']) {
+            return None;
+        }
+        let name = rest[..end].trim_end_matches(['.', '-']);
+        (name.len() <= MAX_MENTIONED_NAME_LEN).then_some((at..at + 1 + name.len(), name))
+    })
+}
+
+/// Which of a text's user mentions count: those of its first
+/// [`MAX_USER_MENTIONS_PER_TEXT`] distinct names. For a caller that reads the
+/// text in pieces; [`mentioned_users`] is the same for a whole one.
+#[derive(Debug, Default)]
+pub struct UserMentions(BTreeSet<String>);
+
+impl UserMentions {
+    /// Takes the next mention in the order of the text, and whether it counts.
+    pub fn admits(&mut self, name: &str) -> bool {
+        if self.0.contains(name) {
+            return true;
+        }
+        self.0.len() < MAX_USER_MENTIONS_PER_TEXT && self.0.insert(name.to_string())
+    }
+}
+
+/// The names `text` mentions, the first [`MAX_USER_MENTIONS_PER_TEXT`] distinct
+/// ones; the rest are ignored.
+pub fn mentioned_users(text: &str) -> BTreeSet<String> {
+    let mut found = UserMentions::default();
+    for (_, name) in scan_user_mentions(text) {
+        if !found.admits(name) {
+            break;
+        }
+    }
+    found.0
 }

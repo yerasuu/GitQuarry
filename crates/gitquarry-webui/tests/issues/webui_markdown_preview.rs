@@ -180,3 +180,56 @@ async fn the_toolbar_tools_are_icons_with_a_name_and_a_tooltip() {
     assert!(script.contains(r#"title: label(tool.id) + hint(tool), "aria-label": label(tool.id)"#));
     assert!(script.contains(r#"stroke: "currentColor""#));
 }
+
+/// Previews `body` as alice and returns the fragment.
+async fn preview(body: &str) -> String {
+    let (_f, app, session) = logged_in().await;
+    let page = session
+        .post(&app, "/_markdown/preview", &[("repo", "team/proj"), ("body", body)])
+        .await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    page.body
+}
+
+#[tokio::test]
+async fn a_mentioned_user_links_to_the_profile_with_or_without_an_account() {
+    let html = preview("ask @alice, @john_doe or **@nobody**.").await;
+    for name in ["alice", "john_doe", "nobody"] {
+        let link = format!(r#"<a href="/_profile/{name}">@{name}</a>"#);
+        assert!(html.contains(&link), "{html}");
+    }
+}
+
+#[tokio::test]
+async fn code_links_addresses_and_packages_mention_no_user() {
+    let body =
+        "`@alice` [@alice](https://example.com/x) me@example.com @types/node\n\n```\n@alice\n```\n\n    @alice\n";
+    let html = preview(body).await;
+    assert!(!html.contains("/_profile/"), "{html}");
+}
+
+#[tokio::test]
+async fn a_body_links_no_more_users_than_it_can_mention() {
+    let max = gitquarry_wire::mentions::MAX_USER_MENTIONS_PER_TEXT;
+    let body: String = (0..max + 5).map(|n| format!("- @user{n}\n")).collect();
+    let html = preview(&body).await;
+    assert_eq!(html.matches("/_profile/").count(), max, "{html}");
+}
+
+#[tokio::test]
+async fn the_issue_page_links_users_in_the_body_and_the_comments() {
+    let (f, app, session) = logged_in().await;
+    gitquarry_tracker::domain::issue::create(&f.tracker, &f.target, "First", "for @bodyuser", "alice")
+        .await
+        .unwrap();
+    let sees = gitquarry_wire::tracker::Viewer::public();
+    let locale = gitquarry_i18n::Locale::En;
+    gitquarry_tracker::domain::issue::add_comment(&f.tracker, &f.target, &sees, 1, "alice", "and @commentuser", locale)
+        .await
+        .unwrap();
+    let page = session.get(&app, "/team/proj?view=issue&number=1").await;
+    for name in ["bodyuser", "commentuser"] {
+        let link = format!(r#"<a href="/_profile/{name}">@{name}</a>"#);
+        assert!(page.body.contains(&link), "{}", page.body);
+    }
+}
