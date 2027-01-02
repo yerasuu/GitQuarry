@@ -278,8 +278,8 @@ pub(super) fn tracker() -> Vec<(&'static str, Value)> {
             object(json!({
                 "id": { "type": ["string", "null"], "description": "Unique within the issue; `null` only in the dry run of logging it." },
                 "issue": { "type": "integer", "minimum": 1 },
-                "user": { "type": "string", "description": "The username of who spent it and logged it, as it was then. The account decides whose it is: whoever takes the name later can't change it." },
-                "minutes": { "type": "integer", "minimum": 1 },
+                "user": { "type": "string", "description": "The username of who spent it and logged it, as it was then. The account decides whose it is: whoever takes the name later can't change it. Empty, as the rest, only in the answer to deleting a damaged one." },
+                "minutes": { "type": "integer", "minimum": 0, "description": "0 only in the answer to deleting a damaged one." },
                 "day": { "type": "string", "description": "`YYYY-MM-DD`, by the calendar of whoever logged it." },
                 "note": text(),
                 "created_at": time(),

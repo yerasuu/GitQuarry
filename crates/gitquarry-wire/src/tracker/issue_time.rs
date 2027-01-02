@@ -59,6 +59,22 @@ pub struct TimeEntryDto {
     pub created_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edited_at: Option<String>,
+    /// It couldn't be parsed: all but the id and the issue are blank. Only in the
+    /// answer to deleting it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub damaged: bool,
+}
+
+impl TimeEntryDto {
+    /// What the audit log keeps of deleting this entry: whose it was, by uid too, as
+    /// the name may pass to another account, and nothing of what it said.
+    pub fn deleted_detail(&self) -> String {
+        let TimeEntryDto { id, person, .. } = self;
+        if self.damaged {
+            return format!("time {id}, damaged");
+        }
+        format!("time {id} of {} ({})", person.username, person.uid)
+    }
 }
 
 /// `GET /_internal/issues/{number}/time`.
@@ -77,6 +93,9 @@ pub struct IssueTimeDto {
     /// Entries that can't be parsed, which `spent` lacks.
     #[serde(default)]
     pub unreadable: usize,
+    /// Their ids, if [`TimeQuery::is_moderator`]: whose they are can't be told.
+    #[serde(default)]
+    pub unreadable_ids: Vec<String>,
 }
 
 /// The time of the issues that are on a milestone now and that the viewer may see.
@@ -130,7 +149,7 @@ pub struct EditTimeRequest {
 }
 
 /// `POST /_internal/issues/{number}/time/{id}/delete`. The answer is the entry as
-/// it was, for the audit log.
+/// it was, for the audit log ([`TimeEntryDto::deleted_detail`]).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeleteTimeRequest {
     pub actor: QuestionActor,

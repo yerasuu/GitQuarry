@@ -38,6 +38,7 @@ impl Time<'_> {
                     Some(time) => {
                         (self.totals(time))
                         (unreadable_notice(time.unreadable, t::unreadable_entries, locale))
+                        (self.damaged(&time.unreadable_ids))
                         (self.entries(&time.entries))
                     }
                     None => p class="muted" { (t::unavailable(locale)) }
@@ -88,6 +89,36 @@ impl Time<'_> {
         }
     }
 
+    /// Nobody can tell whose these are, so a moderator clears them away.
+    fn damaged(&self, ids: &[String]) -> Html {
+        html! {
+            @if !ids.is_empty() && self.writer.is_some() && self.is_moderator {
+                ul class="time-entries" {
+                    @for id in ids {
+                        li class="time-entry" id=(format!("time-{id}")) {
+                            div class="time-entry-text" { (t::damaged_entry(self.locale)) }
+                            (self.delete_form(id))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn delete_form(&self, id: &str) -> Html {
+        let locale = self.locale;
+        html! {
+            form method="post" action="/_issues/time/delete" data-confirm=(t::delete_confirm(locale)) {
+                (self.fields())
+                input type="hidden" name="time_id" value=(id);
+                button type="submit" class="secondary comment-action" title=(t::delete_entry(locale)) {
+                    (icons::trash())
+                    span class="sr-only" { (t::delete_entry(locale)) }
+                }
+            }
+        }
+    }
+
     fn entry(&self, entry: &TimeEntryDto) -> Html {
         let locale = self.locale;
         let id = &entry.id;
@@ -108,14 +139,7 @@ impl Time<'_> {
                     (self.edit_form(entry))
                 }
                 @if can_delete {
-                    form method="post" action="/_issues/time/delete" data-confirm=(t::delete_confirm(locale)) {
-                        (self.fields())
-                        input type="hidden" name="time_id" value=(id);
-                        button type="submit" class="secondary comment-action" title=(t::delete_entry(locale)) {
-                            (icons::trash())
-                            span class="sr-only" { (t::delete_entry(locale)) }
-                        }
-                    }
+                    (self.delete_form(id))
                 }
             }
         }

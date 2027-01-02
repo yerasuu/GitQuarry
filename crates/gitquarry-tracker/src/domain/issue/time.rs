@@ -13,6 +13,7 @@ use crate::i18n;
 use crate::state::{TrackerState, TrackerTarget};
 use crate::storage::issue_time::{self, TimeEntry, TimeKey};
 use crate::storage::issues::{self, IssueMeta};
+use crate::storage::scan::is_undecodable;
 use anyhow::{Result, bail};
 use gitquarry_config::TIME_READER_FLOOR;
 use gitquarry_i18n::Locale;
@@ -33,7 +34,11 @@ pub struct TimeRef<'a> {
 pub struct LoggedTime {
     /// Empty for one that a dry run didn't store.
     pub id: String,
+    /// The default one if [`Self::damaged`].
     pub entry: TimeEntry,
+    /// It can't be parsed, so nothing is known of it but its id. Only of one that was
+    /// deleted.
+    pub damaged: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -67,6 +72,8 @@ pub struct IssueTime {
     pub entries: Vec<LoggedTime>,
     /// Entries that can't be parsed, which `spent` lacks.
     pub unreadable: usize,
+    /// Their ids, for a moderator, who may delete them.
+    pub unreadable_ids: Vec<String>,
 }
 
 fn validate(minutes: Option<u32>, day: Option<&str>, note: Option<&str>, locale: Locale) -> Result<()> {
@@ -150,6 +157,7 @@ pub async fn log(
         return Ok(LoggedTime {
             id: String::new(),
             entry,
+            damaged: false,
         });
     }
     write::require_reader_floor(state, TIME_READER_FLOOR, "time entry on an issue").await?;
@@ -174,10 +182,19 @@ pub async fn log(
     Ok(LoggedTime {
         id: key.id().to_string(),
         entry,
+        damaged: false,
     })
 }
 
-/// The entry at `at`, if `actor` may read it, and its etag.
+/// An entry that [`find`] may tell of.
+enum Found {
+    Entry(TimeEntry, Option<String>),
+    /// It can't be parsed, so nobody can tell whose it is.
+    Damaged,
+}
+
+/// The entry at `at`, if `actor` may read it, and its etag. A damaged one is there
+/// for a moderator alone.
 ///
 /// # Errors
 ///
@@ -191,12 +208,20 @@ async fn find(
     at: TimeRef<'_>,
     actor: &Actor,
     locale: Locale,
-) -> Result<(TimeKey, TimeEntry, Option<String>)> {
+) -> Result<(TimeKey, Found)> {
     find_issue(state, target, viewer, at.issue, locale).await?;
     if let Some(key) = TimeKey::new(at.issue, at.id) {
-        let (entry, etag) = issue_time::get(state.backend.as_ref(), &state.cipher, &target.uid, &key).await?;
-        if let Some(entry) = entry.filter(|entry| actor.is_moderator || actor.is(&entry.person)) {
-            return Ok((key, entry, etag));
+        match issue_time::get(state.backend.as_ref(), &state.cipher, &target.uid, &key).await {
+            Ok((Some(entry), etag)) if actor.is_moderator || actor.is(&entry.person) => {
+                return Ok((key, Found::Entry(entry, etag)));
+            }
+            Ok(_) => {}
+            Err(e) if is_undecodable(&e) => {
+                if actor.is_moderator {
+                    return Ok((key, Found::Damaged));
+                }
+            }
+            Err(e) => return Err(e),
         }
     }
     bail!(DomainError::NotFound(i18n::time_not_found(locale, at.issue)))
@@ -207,8 +232,8 @@ async fn find(
 ///
 /// # Errors
 ///
-/// [`DomainError::NotFound`] as [`log`], for no such entry and for somebody else's,
-/// which a moderator is told is [`DomainError::Forbidden`],
+/// [`DomainError::NotFound`] as [`log`], for no such entry and for somebody else's or
+/// a damaged one, which a moderator is told is [`DomainError::Forbidden`],
 /// [`DomainError::Invalid`] as [`log`], and [`DomainError::Conflict`] if the entry
 /// changed or was deleted meanwhile.
 pub async fn edit(
@@ -221,10 +246,10 @@ pub async fn edit(
     locale: Locale,
 ) -> Result<LoggedTime> {
     validate(edit.minutes, edit.day, edit.note, locale)?;
-    let (key, before, etag) = find(state, target, viewer, at, actor, locale).await?;
-    if !actor.is(&before.person) {
-        bail!(DomainError::Forbidden(i18n::time_edit_forbidden(locale)));
-    }
+    let (key, before, etag) = match find(state, target, viewer, at, actor, locale).await? {
+        (key, Found::Entry(before, etag)) if actor.is(&before.person) => (key, before, etag),
+        (_, Found::Entry(..) | Found::Damaged) => bail!(DomainError::Forbidden(i18n::time_edit_forbidden(locale))),
+    };
     let mut entry = before.clone();
     if let Some(minutes) = edit.minutes {
         entry.minutes = minutes;
@@ -248,11 +273,12 @@ pub async fn edit(
     Ok(LoggedTime {
         id: key.id().to_string(),
         entry,
+        damaged: false,
     })
 }
 
-/// Deletes an entry of `actor`'s own or, for a moderator, anybody's, and gives it
-/// as it was read.
+/// Deletes an entry of `actor`'s own or, for a moderator, anybody's and those that
+/// can't be parsed, and gives it as it was read.
 ///
 /// # Errors
 ///
@@ -266,13 +292,22 @@ pub async fn delete(
     dry_run: bool,
     locale: Locale,
 ) -> Result<LoggedTime> {
-    let (key, entry, _etag) = find(state, target, viewer, at, actor, locale).await?;
+    let (key, found) = find(state, target, viewer, at, actor, locale).await?;
     if !dry_run {
         issue_time::delete(state.backend.as_ref(), &state.cipher, &target.uid, &key).await?;
     }
-    Ok(LoggedTime {
-        id: key.id().to_string(),
-        entry,
+    let id = key.id().to_string();
+    Ok(match found {
+        Found::Entry(entry, _etag) => LoggedTime {
+            id,
+            entry,
+            damaged: false,
+        },
+        Found::Damaged => LoggedTime {
+            id,
+            entry: TimeEntry::default(),
+            damaged: true,
+        },
     })
 }
 
@@ -308,12 +343,18 @@ pub async fn list(
         .map(|(key, entry)| LoggedTime {
             id: key.id().to_string(),
             entry,
+            damaged: false,
         })
         .collect();
+    let unreadable_ids = match reader.is_moderator {
+        true => read.unreadable.iter().map(|key| key.id().to_string()).collect(),
+        false => Vec::new(),
+    };
     Ok(Some(IssueTime {
         spent,
         estimate: found.issues.first().and_then(|issue| issue.time_estimate),
         entries,
         unreadable: read.unreadable.len(),
+        unreadable_ids,
     }))
 }

@@ -24,6 +24,7 @@ pub fn unreadable_entries(locale: Locale, count: usize) -> String {
         (Locale::En, _) => format!("{count} entries can't be read and are missing from the total"),
     }
 }
+msg!(damaged_entry() { Locale::Es => "apunte ilegible", Locale::En => "damaged entry" });
 msg!(entries_summary() { Locale::Es => "apuntes", Locale::En => "entries" });
 msg!(log_summary() { Locale::Es => "apuntar tiempo", Locale::En => "log time" });
 msg!(duration_label() { Locale::Es => "duración", Locale::En => "duration" });

@@ -232,8 +232,8 @@ pub(in crate::api) async fn edit_time(
 }
 
 /// `DELETE /_api/v1/repos/{uid}/issues/{number}/time/{time_id}`: an entry of the
-/// token's owner's own or, for a developer, anybody's, answered as it was. The audit
-/// entry says whose, by uid too: the name may pass to another account.
+/// token's owner's own or, for a developer, anybody's, answered as it was. Of a
+/// damaged one, which only a developer finds, there is nothing but its id to answer.
 pub(in crate::api) async fn delete_time(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
@@ -258,7 +258,7 @@ pub(in crate::api) async fn delete_time(
                 .await
                 .map_err(|e| tracker_error(&e))?;
             if mode == Mode::Apply {
-                let detail = Some(format!("time {id} of {} ({})", entry.person.username, entry.person.uid));
+                let detail = Some(entry.deleted_detail());
                 gate.record(ctx, principal, "issue.time.delete", &format!("#{number}"), detail)
                     .await;
             }
