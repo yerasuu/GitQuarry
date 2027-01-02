@@ -13,7 +13,7 @@ use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::pat::{EditedBy, RoleTokens};
 use gitquarry_core::auth::domain::user::AdminTokensKept;
-use gitquarry_core::auth::domain::{passkey, user};
+use gitquarry_core::auth::domain::{passkey, sessions, user};
 use gitquarry_core::auth::entities::User;
 use gitquarry_core::mirror::gc::parse_size;
 use gitquarry_core::storage::{Cas, audit, settings};
@@ -38,7 +38,7 @@ usage:
   gitquarry user 2fa confirm NAME [--code-file FILE] (--out FILE | --copy | --show)
   gitquarry user 2fa recovery-codes NAME (--out FILE | --copy | --show)
   gitquarry user 2fa disable NAME
-  gitquarry user sessions revoke NAME
+  gitquarry user sessions revoke NAME | --all
   gitquarry user email set NAME EMAIL
   gitquarry user email add NAME EMAIL
   gitquarry user email remove NAME EMAIL
@@ -57,7 +57,9 @@ API make one, and /_users deletes one.
 A password is typed twice on the terminal, else read from stdin, or is the
 content of FILE; it is never taken as an argument. A new password, a key or
 passkey removed and 2FA turned on or off end the account's web sessions, as
-'sessions revoke' does alone.
+'sessions revoke' does alone. With --all it ends those of every account: do it
+when a replica takes over from its source, as it doesn't know the sessions that
+ended after its last backup, and they would open again there.
 
 'ssh-key add' takes an OpenSSH public key; 'gpg-key add' an armored OpenPGP
 public key from FILE or stdin, which release signatures are checked against.
@@ -162,6 +164,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
     }
     match rest.first().map(String::as_str) {
         Some("vouch") => return vouch::vouch(&rest[1..], USAGE).await,
+        Some("sessions") if rest.iter().any(|arg| arg == "--all") => return revoke_every_session(&rest[1..]).await,
         Some("unvouch") => return vouch::unvouch(&rest[1..], USAGE).await,
         _ => {}
     }
@@ -359,6 +362,47 @@ pub async fn run(rest: &[String]) -> Result<()> {
     // left to the secrets some of these print.
     eprintln!("'{username}': {}", done.said);
     Ok(())
+}
+
+/// `rest` is what follows `user sessions`.
+///
+/// # Errors
+///
+/// Also if the sessions of some account may still be open: run again, it ends them all
+/// once more.
+async fn revoke_every_session(rest: &[String]) -> Result<()> {
+    let Some(("revoke", rest)) = rest.split_first().map(|(verb, rest)| (verb.as_str(), rest)) else {
+        bail!("unknown subcommand\n\n{USAGE}");
+    };
+    let shape = Shape {
+        values: &[],
+        options: &[],
+        switches: &["--all"],
+    };
+    let mut args = Args::parse(rest, &shape, USAGE)?;
+    let ctx = operator::instance(args.bucket()).await?;
+    let ended = sessions::revoke_all(&ctx).await?;
+    audit::record(
+        ctx.backend().as_ref(),
+        &ctx.cipher,
+        &operator::actor(),
+        "user.revoke_all_sessions",
+        &ctx.bucket,
+        Some(format!("accounts={}, failed={}", ended.accounts, ended.failures.len())),
+    )
+    .await;
+    // stderr, not tracing: for the person at the terminal, like every outcome here.
+    eprintln!("web sessions of {} account(s) ended", ended.accounts);
+    if ended.failures.is_empty() {
+        return Ok(());
+    }
+    for failure in &ended.failures {
+        eprintln!("  - {failure}"); // stderr, as above
+    }
+    bail!(
+        "the sessions of {} account(s) may still be open: repair what is wrong and run it again",
+        ended.failures.len()
+    )
 }
 
 fn saved(cas: Cas) -> Result<()> {

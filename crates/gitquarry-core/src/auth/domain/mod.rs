@@ -10,6 +10,7 @@ pub mod group;
 pub mod group_lookup;
 pub mod passkey;
 pub mod pat;
+pub mod sessions;
 pub mod token_revocations;
 pub mod user;
 pub mod vouch;

@@ -13,6 +13,7 @@
 //! The same goes for what a user record holds of this kind
 //! ([`super::restore_accounts`]).
 
+use crate::auth::domain::sessions::unknown_epoch;
 use crate::backup::restore_issues::decode_map;
 use crate::crypto::Cipher;
 use crate::migrations::{self, DataVersion};
@@ -67,12 +68,10 @@ pub(super) fn applies_to(live_key: &str) -> bool {
 /// one that has ended counts again. `live` is `None` if that one can't be told.
 ///
 /// Unless the live one is the latest known, the ones given out since the backup
-/// aren't known either, so the next after `held` could be one of them: it gets a
-/// random one. Epochs are only compared for equality, and half of the range is
-/// left for the bumps to come.
+/// aren't known either, so the next after `held` could be one of them: it gets an
+/// [`unknown_epoch`].
 pub(super) fn epoch_after(held: u64, live: Option<u64>) -> u64 {
-    live.filter(|live| *live >= held)
-        .unwrap_or_else(|| rand::random::<u64>() >> 1)
+    live.filter(|live| *live >= held).unwrap_or_else(unknown_epoch)
 }
 
 /// One bucket and what it is sealed under.

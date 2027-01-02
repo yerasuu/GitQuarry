@@ -40,6 +40,39 @@ async fn audited(instance: &Instance) -> Vec<(String, Option<String>)> {
 }
 
 #[tokio::test]
+async fn the_sessions_of_every_account_end_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = with_bob(dir.path()).await;
+    gitquarry_test_support::user(&instance.ctx().await, "alice", false).await;
+    let app = gitquarry_webui::webui::router(std::sync::Arc::new(instance.ctx().await));
+    let bobs = gitquarry_test_support::Session::login(&app, "bob").await;
+    let alices = gitquarry_test_support::Session::login(&app, "alice").await;
+
+    instance.refused(&["user", "sessions", "revoke", "--all", "bob"], "");
+    assert_eq!(bobs.get(&app, "/_account/profile").await.status, 200);
+    instance.ok(&["user", "sessions", "revoke", "--all"], "");
+
+    for session in [&bobs, &alices] {
+        assert_ne!(session.get(&app, "/_account/profile").await.status, 200);
+    }
+    let ctx = instance.ctx().await;
+    let entries = audit::list_recent(&ctx.backend(), &ctx.cipher).await.unwrap();
+    let entry = entries.iter().find(|entry| entry.action == "user.revoke_all_sessions");
+    assert_eq!(entry.unwrap().detail.as_deref(), Some("accounts=2, failed=0"));
+
+    let _ = ctx
+        .backend()
+        .put_cas(".conf/users/carol.json", b"damaged".to_vec(), None)
+        .await
+        .unwrap();
+    let error = instance.refused(&["user", "sessions", "revoke", "--all"], "");
+    assert!(
+        error.contains("carol") && error.contains("2 account(s) ended"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
 async fn a_password_is_changed_and_removed_and_ends_the_sessions() {
     let dir = tempfile::tempdir().unwrap();
     let instance = with_bob(dir.path()).await;

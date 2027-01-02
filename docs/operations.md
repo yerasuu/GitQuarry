@@ -147,7 +147,7 @@ shorter than the unready phase; the blue/green compose file has the labels.
 | `gitquarry token list --user NAME` / `token revoke UID --user NAME` | An account's access tokens (never their secrets): permissions, repos, where each creates repos (`any`, `own` or the namespaces), which packages and groups it reaches (`own` or the namespaces) and the groups and namespaces whose repos it covers; or revoke one. Expired ones stay in the list for 90 days, and then the server deletes them (checked at startup and every 6 hours) and audits each as `pat.expire` |
 | `gitquarry federation peer list\|add\|remove\|access\|rate-limit\|ban\|unban ...`, `sister request\|end NAME`, `token create\|list\|revoke ...` | What `/_peers` and `/_account/tokens` do; `token create` needs [`--out`, `--copy` or `--show`](#where-a-command-puts-a-secret); `gitquarry federation --help` has the arguments, and [federation-concept.md](federation-concept.md) the meaning |
 | `gitquarry settings show\|footer\|network\|mirrors-cache\|external-mirrors\|oidc\|backup ...` | Show or change what `/_settings` does. Only what is given changes, `''` clears a value, and the OIDC client secret comes from a terminal, stdin or a file. Audited as `settings.<section>` with the names of the fields given |
-| `gitquarry user list\|show\|password\|ssh-key\|gpg-key\|passkey\|2fa\|sessions\|email\|admin\|moderator\|quota\|permission ...` | Manage an account that exists, as `/_users` and the account's own pages do: `gitquarry user --help` has the arguments. `2fa start`, `2fa confirm` and `2fa recovery-codes` need [`--out`, `--copy` or `--show`](#where-a-command-puts-a-secret). A passkey is made by a browser, so it can only be listed and removed. `admin set NAME off` also [revokes](api.md#lifetime) their tokens with any `admin_*` permission or that create repos in any namespace (`repo:admin` included); `admin set NAME on` takes the creation of repos off their older `repo:admin` tokens and keeps the rest. Run either again if it says that some are left |
+| `gitquarry user list\|show\|password\|ssh-key\|gpg-key\|passkey\|2fa\|sessions\|email\|admin\|moderator\|quota\|permission ...` | Manage an account that exists, as `/_users` and the account's own pages do: `gitquarry user --help` has the arguments. `2fa start`, `2fa confirm` and `2fa recovery-codes` need [`--out`, `--copy` or `--show`](#where-a-command-puts-a-secret). A passkey is made by a browser, so it can only be listed and removed. `admin set NAME off` also [revokes](api.md#lifetime) their tokens with any `admin_*` permission or that create repos in any namespace (`repo:admin` included); `admin set NAME on` takes the creation of repos off their older `repo:admin` tokens and keeps the rest. Run either again if it says that some are left. `sessions revoke --all` ends the web sessions of every account: do it [when a replica takes over](#a-replica-that-takes-over) |
 | `gitquarry user vouch NAME [--since DATE] [--apply]` / `user vouch --all [--apply --plan-digest DIGEST]` / `user unvouch NAME [--apply]` | Give your word for since when an account from before 0.9.0 has had its name, so that what it wrote since counts as its own again, or take it back. See [Accounts from before 0.9.0](#accounts-from-before-090) |
 | `gitquarry repo create\|show\|set\|permission\|move ...` | Create a repo, also from a template, and change any setting of its settings tab: `gitquarry repo --help` lists them. `repo move` to the name a repo already has gives it to whoever has that namespace now: for a repo left by a deleted account or group, or with no owner on record |
 | `gitquarry webhook list\|add\|edit\|rotate-secret\|remove\|deliveries\|redeliver OWNER/NAME ...` | A repo's webhooks. `add` and `rotate-secret` take `--secret-file`, or generate a secret and need [`--out`, `--copy` or `--show`](#where-a-command-puts-a-secret); a URL that holds a credential can come from `--url-file` |
@@ -384,11 +384,26 @@ Nor does it run the scheduled backup, whose settings and destination are the
 source's: that destination is the replica itself. `gitquarry backup` and "run
 now" still work. `/_settings/backup` says so while the mark is there.
 
-If a replica takes over from its source for good, first
+### A replica that takes over
+
+A replica has everything as it was at its last backup, so whatever was revoked after it counts
+again there. Before letting anybody in:
+
+1. Stop the source, or nobody will know which of the two has the latest.
+2. End every web session, as one that was closed since would open again for up to 7 days:
+   `gitquarry user sessions revoke --all --bucket <replica>`. Everybody signs in again. If it
+   says that some account failed, repair it and run it again.
+3. Revoke again what was revoked since the last backup: access tokens, ssh keys, passkeys,
+   passwords, two-factor setups, roles, accounts, federation peers, webhooks and mirrors. If the source can
+   still be read, its audit log (`/_audit`) lists them.
+
+If it takes over for good, first
 stop the backups that write to it, then delete `.conf/replica.json` with the
 provider's tools: the next sweep purges every deleted repo whose window is over,
 external mirrors sync again and the scheduled backup runs again, so set another
 backup destination first.
+
+### What the retention keeps
 
 Retention at the destination (days to keep objects deleted here, snapshots to
 keep, audit months) runs only after a backup with no failures, so a run that

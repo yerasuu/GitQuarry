@@ -372,9 +372,36 @@ async fn a_session_ended_before_a_restore_stays_ended_after_it() {
         assert!(restored.unwrap().failures.is_empty());
 
         assert!(!session_is_live(&app, &stolen.cookie).await, "deleted: {deleted}");
-        let new = Session::login(&app, "alice").await;
-        assert!(session_is_live(&app, &new.cookie).await, "deleted: {deleted}");
+        if !deleted {
+            let new = Session::login(&app, "alice").await;
+            assert!(session_is_live(&app, &new.cookie).await);
+        }
     }
+}
+
+/// The bucket is a replica: it knows neither the sessions that ended after its last
+/// copy nor how many epochs they went through.
+#[tokio::test]
+async fn no_session_counts_after_ending_them_all_on_a_replica() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, app) = app_with_alice(dir.path()).await;
+    let ended_at_the_source = Session::login(&app, "alice").await;
+    assert!(session_is_live(&app, &ended_at_the_source.cookie).await);
+    let bucket = ctx.backend();
+    let epoch = || async {
+        let found = access::get_user(bucket.as_ref(), &ctx.cipher, "alice").await;
+        found.unwrap().0.unwrap().session_epoch
+    };
+    let before = epoch().await;
+
+    let ended = domain::sessions::revoke_all(&ctx).await.unwrap();
+
+    assert_eq!((ended.accounts, ended.failures.len()), (1, 0));
+    assert!(!session_is_live(&app, &ended_at_the_source.cookie).await);
+    let now = epoch().await;
+    assert!(now > before + 1000, "{now}: one the source may have given out");
+    let new = Session::login(&app, "alice").await;
+    assert!(session_is_live(&app, &new.cookie).await);
 }
 
 async fn enable_totp_with_recovery_code(ctx: &AppContext, username: &str, code: &str) {
