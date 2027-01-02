@@ -140,13 +140,15 @@ impl Evidence {
     /// since `since`, in seconds of the Unix epoch.
     pub fn repos_gained<'a>(&'a self, user: &'a User, since: u64) -> impl Iterator<Item = &'a str> {
         self.repos_under(user)
-            .filter(move |repo| recorded_owner(repo).is_none() && repo.created_at.is_some_and(|made| since < made))
+            .filter(move |repo| repo.recorded_owner().is_none() && repo.created_at.is_some_and(|made| since < made))
             .map(|repo| repo.full_name.as_str())
     }
 
     fn others_repos<'a>(&'a self, user: &'a User) -> impl Iterator<Item = &'a RepoRow> {
-        self.repos_under(user)
-            .filter(|repo| recorded_owner(repo).is_some_and(|owner| *owner != OwnerRef::User(user.uid.clone())))
+        self.repos_under(user).filter(|repo| {
+            repo.recorded_owner()
+                .is_some_and(|owner| *owner != OwnerRef::User(user.uid.clone()))
+        })
     }
 
     fn repos_under<'a>(&'a self, user: &'a User) -> impl Iterator<Item = &'a RepoRow> {
@@ -155,11 +157,6 @@ impl Evidence {
             namespace == Some(user.username.as_str())
         })
     }
-}
-
-fn recorded_owner(repo: &RepoRow) -> Option<&OwnerRef> {
-    let owner = repo.owner.as_ref();
-    owner.filter(|(OwnerRef::User(uid) | OwnerRef::Group(uid))| !uid.is_empty())
 }
 
 /// Whether `user` may be vouched for since `since`, in seconds of the Unix epoch.

@@ -224,12 +224,18 @@ async fn a_repo_is_given_to_whoever_has_its_namespace_only_when_told_to() {
         remote.get_repo_config().await.unwrap().0.owner
     };
 
+    instance.ok(&["repo", "create", "alice/hers"], "");
     instance.ok(&["repo", "set", "alice/proj", "description", "edited"], "");
     instance.ok(&["repo", "move", "alice/proj", "alice/tool"], "");
     assert_eq!(owner().await, deleted);
+    let listed = instance.ok(&["repos", "list", "--no-owner"], "");
+    assert!(listed.contains("\talice/tool\tuser:"), "{listed}");
+    assert!(!listed.contains("alice/hers"), "{listed}");
 
     instance.ok(&["repo", "move", "alice/tool", "alice/tool"], "");
     assert_eq!(owner().await, alice);
+    let listed = instance.ok(&["repos", "list", "--no-owner"], "");
+    assert!(!listed.contains("alice/"), "{listed}");
     let entries = audited(&instance).await;
     let (action, target, detail) = entries.last().unwrap();
     assert_eq!((action.as_str(), target.as_str()), ("repo.set_owner", "alice/tool"));

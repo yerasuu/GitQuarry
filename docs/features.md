@@ -69,6 +69,7 @@ The full feature list of GitQuarry as published in 0.7.0. The README carries the
   group's. Otherwise only admins and people given access to the repo itself
   reach it, until an admin gives it to whoever has the name with
   [`gitquarry repo move OWNER/NAME OWNER/NAME`](operations.md).
+  `gitquarry repos list --no-owner` lists them.
 - **Accounts and permissions** — SSH keys, password and OIDC login, passkeys
   (a physical security key, or the device, a password manager or wallet, or
   a phone) to sign in alone or in place of the code, TOTP two-factor with

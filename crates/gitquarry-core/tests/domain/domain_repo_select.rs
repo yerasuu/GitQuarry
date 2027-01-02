@@ -2,11 +2,15 @@
 //! operation is planned from.
 
 use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::auth::access;
+use gitquarry_core::auth::domain::group;
+use gitquarry_core::auth::entities::Group;
 use gitquarry_core::domain::repo::{self, ConfPatch};
 use gitquarry_core::domain::repo_select::{Selector, select};
 use gitquarry_core::storage::entities::{OwnerRef, Visibility};
-use gitquarry_core::storage::settings;
 use gitquarry_core::storage::uid::Uid;
+use gitquarry_core::storage::{Cas, settings};
+use gitquarry_i18n::Locale;
 
 async fn create(ctx: &AppContext, name: &str, visibility: Visibility) -> ResolvedRepo {
     repo::create(ctx, name, None, None, None, visibility)
@@ -149,4 +153,66 @@ async fn min_bytes_inactivity_and_uid_filters() {
         ..Selector::default()
     };
     assert_eq!(names(&ctx, &by_uid).await, ["t/small"]);
+}
+
+/// A group's repos go to the one it was in when it is deleted, which has them by uid
+/// under the old name too.
+#[tokio::test]
+async fn ownerless_are_those_whose_owner_has_no_part_in_their_namespace_now() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+    let creator = gitquarry_test_support::account(&ctx, "alice", None).await.uid;
+    let alice = OwnerRef::User(creator.clone());
+    let bob = OwnerRef::User(gitquarry_test_support::account(&ctx, "bob", None).await.uid);
+    let make = async |segment: &str, parent: Option<&Group>| {
+        let made = group::create(&ctx, segment, None, creator.clone(), parent, Locale::En).await;
+        assert_eq!(made.unwrap(), Some(Cas::Ok));
+        let name = parent.map_or(segment.to_string(), |parent| format!("{}/{segment}", parent.name));
+        let (group, _) = access::get_group(ctx.backend().as_ref(), &ctx.cipher, &name)
+            .await
+            .unwrap();
+        group.unwrap()
+    };
+    let acme = make("acme", None).await;
+    let (sub, other) = (make("sub", Some(&acme)).await, make("other", None).await);
+    let [acme, sub, other] = [acme, sub, other].map(|group| OwnerRef::Group(group.uid));
+    let gone = || OwnerRef::User(Uid::new());
+    for (name, owner) in [
+        ("alice/hers", Some(alice.clone())),
+        ("alice/left", Some(gone())),
+        ("alice/bobs", Some(bob)),
+        ("alice/blank", Some(OwnerRef::User(Uid::default()))),
+        ("alice/unknown", None),
+        ("nobody/left", Some(gone())),
+        ("acme/own", Some(acme.clone())),
+        ("acme/sub/own", Some(sub.clone())),
+        ("acme/sub/of-parent", Some(acme.clone())),
+        ("acme/old/of-parent", Some(acme)),
+        ("acme/of-child", Some(sub)),
+        ("acme/of-other", Some(other)),
+    ] {
+        let repo = create(&ctx, name, Visibility::Private).await;
+        let (mut config, etag) = repo.remote.get_repo_config().await.unwrap();
+        config.owner = owner;
+        let (backend, uid) = (ctx.backend(), repo.uid.as_str());
+        let put = settings::put_repo_config(backend.as_ref(), uid, &config, etag.as_deref(), &ctx.cipher);
+        assert_eq!(put.await.unwrap(), Cas::Ok);
+    }
+
+    let mut selector = Selector {
+        ownerless: true,
+        ..Selector::default()
+    };
+    let listed = [
+        "acme/of-child",
+        "acme/of-other",
+        "alice/blank",
+        "alice/bobs",
+        "alice/left",
+        "alice/unknown",
+        "nobody/left",
+    ];
+    assert_eq!(names(&ctx, &selector).await, listed);
+    selector.owner = Some(alice);
+    assert!(names(&ctx, &selector).await.is_empty());
 }
