@@ -6,7 +6,7 @@ mod write;
 
 use crate::server::{REPO, Run, Server, comment_past_the_response_cap, review_past_the_response_cap, run_gq};
 use gitquarry_core::auth::entities::ApiScope;
-use gitquarry_core::auth::token_permissions::Level;
+use gitquarry_core::auth::token_permissions::{Level, Subject};
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::merge_requests::{self, MergeRequestMeta};
 use serde_json::{Value, json};
@@ -710,6 +710,14 @@ async fn a_token_with_a_permission_no_tool_needs_is_refused_at_startup() {
         (
             server.confidential_token(Level::Write).await,
             "confidential_issues:write",
+        ),
+        (
+            server.reader_with(&[(Subject::Webhooks, Level::Read)]).await,
+            "webhooks:read",
+        ),
+        (
+            server.reader_with(&[(Subject::Members, Level::Write)]).await,
+            "members:write",
         ),
     ] {
         let run = server.gq_as(&token, &["mcp", "--allow-write"]).await;
