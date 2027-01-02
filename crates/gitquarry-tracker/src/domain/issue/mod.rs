@@ -37,6 +37,7 @@ mod publish;
 pub mod questions;
 mod relations;
 mod seen;
+pub mod subscription;
 pub mod time;
 mod workflow;
 mod write;

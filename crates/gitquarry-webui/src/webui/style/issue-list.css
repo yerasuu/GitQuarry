@@ -79,3 +79,12 @@ table.issue-list td.issue-milestone { white-space: normal; overflow-wrap: anywhe
   #content .issue-filters input:not([type="hidden"]), #content .issue-filters select { width: 100%; max-width: 100%; min-height: 40px; }
   details.issue-menu > summary { display: flex; align-items: center; justify-content: center; }
 }
+/* `/_notifications` (`repo::issues::notifications`). */
+.notifications { list-style: none; margin: 0.6rem 0; padding: 0; border: 1px solid var(--border); border-radius: var(--radius); }
+.notification { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; padding: 0.5rem 0.6rem;
+                border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.notification:last-child { border-bottom: 0; }
+.notification[data-unread] { background: var(--surface-2); }
+.notification[data-unread] a { font-weight: 600; }
+.notification-text { flex: 1 1 14rem; min-width: 0; }
+.notification-text p { margin: 0.2rem 0 0; font-size: var(--fs-sm); }

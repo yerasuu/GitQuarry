@@ -192,6 +192,18 @@ const CASES: &[Case] = &[
         TRACKER_WRITE,
     ),
     case("list_questions", "/repos/{uid}/questions", TRACKER_READ),
+    case(
+        "get_issue_subscription",
+        "/repos/{uid}/issues/1/subscription",
+        TRACKER_READ,
+    ),
+    case(
+        "set_issue_subscription",
+        "/repos/{uid}/issues/1/subscription",
+        TRACKER_WRITE,
+    ),
+    case("list_notifications", "/notifications", TRACKER_READ),
+    case("mark_notifications_read", "/notifications/read", TRACKER_WRITE).body(r#"{"notifications":[]}"#),
     case("list_issue_time", "/repos/{uid}/issues/1/time", TRACKER_READ),
     case("log_issue_time", "/repos/{uid}/issues/1/time", TRACKER_WRITE),
     case(

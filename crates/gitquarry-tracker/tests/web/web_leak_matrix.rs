@@ -9,7 +9,9 @@ use gitquarry_test_support::registered_routes;
 use gitquarry_tracker::state::TrackerTarget;
 use gitquarry_tracker::storage::board::{Board, BoardCard, BoardColumn, CardRef, put_board};
 use gitquarry_wire::Uid;
-use gitquarry_wire::tracker::{IssueFieldChange, QUESTIONS_PARAM, RepoReader, TIME_PARAM, TrackerEventKind, Viewer};
+use gitquarry_wire::tracker::{
+    ACCOUNT_PARAM, IssueFieldChange, QUESTIONS_PARAM, RepoReader, TIME_PARAM, TrackerEventKind, Viewer,
+};
 use s3db::Cas;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -169,6 +171,14 @@ fn classified(target: &TrackerTarget, hanging: &Hanging, me: &Uid) -> Vec<Route>
             ],
         ),
         read(
+            "GET /_internal/issues/{number}/subscription",
+            ByViewer,
+            &[
+                &format!("issues/2/subscription?{ACCOUNT_PARAM}={me}"),
+                &format!("issues/1/subscription?{ACCOUNT_PARAM}={me}"),
+            ],
+        ),
+        read(
             "GET /_internal/questions",
             ByViewer,
             &[
@@ -235,6 +245,11 @@ fn classified(target: &TrackerTarget, hanging: &Hanging, me: &Uid) -> Vec<Route>
             "POST /_internal/issues/{number}/time",
             "time",
             json!({ "actor": actor(me), "minutes": 5, "day": "2026-12-30", "dry_run": true }),
+        ),
+        both(
+            "POST /_internal/issues/{number}/subscription",
+            "subscription",
+            json!({ "username": "mallory", "uid": me, "state": "muted" }),
         ),
         hidden(
             "POST /_internal/issues/{number}/time/{id}/edit",

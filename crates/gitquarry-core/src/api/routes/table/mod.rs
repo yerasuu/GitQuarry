@@ -39,6 +39,7 @@ pub(in crate::api) fn routes() -> Vec<Route> {
     routes.extend(merges::merge_routes());
     routes.extend(releases::release_routes());
     routes.extend(tracker::tracker_routes());
+    routes.extend(tracker::notification_routes());
     routes.extend(tracker::settings_routes());
     routes.extend(packages::package_routes());
     routes.extend(search::search_routes());

@@ -32,7 +32,7 @@ use axum::routing::{get, post};
 use gitquarry_wire::ipc::AcceptedTokens;
 use gitquarry_wire::ipc::{json_error, json_response};
 use gitquarry_wire::tracker::{
-    MAX_NOTICE_RECIPIENTS, NoticesRequest, NoticesResponse, RepoReader, RepoReaderResponse, RepoState,
+    MAX_ISSUE_MUTES, MAX_NOTICE_RECIPIENTS, NoticesRequest, NoticesResponse, RepoReader, RepoReaderResponse, RepoState,
 };
 use gitquarry_wire::without_contents;
 use s3db::Entity;
@@ -387,6 +387,9 @@ async fn handler_tracker_notices(State(ctx): State<Arc<AppContext>>, body: Bytes
     };
     if request.recipients.len() > MAX_NOTICE_RECIPIENTS || request.readers.len() > MAX_NOTICE_RECIPIENTS {
         return json_error(StatusCode::BAD_REQUEST, "too many recipients or readers");
+    }
+    if request.muted.len() > MAX_ISSUE_MUTES {
+        return json_error(StatusCode::BAD_REQUEST, "too many muted accounts");
     }
     match domain::inbox::deliver(&ctx, &request).await {
         Ok(notified) => json_response(StatusCode::OK, &NoticesResponse { notified }),

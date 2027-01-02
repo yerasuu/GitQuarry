@@ -4,7 +4,7 @@
 
 use crate::client::RepoName;
 use crate::commands::{
-    api, auth, board, code, group, issue, mcp, milestone, mr, refs, release, repo, rules, search, token,
+    api, auth, board, code, group, issue, mcp, milestone, mr, notifications, refs, release, repo, rules, search, token,
     tracker_settings, user,
 };
 use crate::error::EXIT_CODES_HELP;
@@ -113,6 +113,9 @@ pub enum Command {
     /// Issues: list, view, create, edit, close, reopen, comment and batch
     #[command(subcommand)]
     Issue(issue::Command),
+    /// What you were told of: issues that mention you, are assigned to you or that you follow
+    #[command(subcommand)]
+    Notifications(notifications::Command),
     /// Milestones: list, view, create, edit, close and reopen
     #[command(subcommand)]
     Milestone(milestone::Command),

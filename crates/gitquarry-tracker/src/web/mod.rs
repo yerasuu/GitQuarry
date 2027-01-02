@@ -20,6 +20,7 @@ mod listing;
 mod milestones;
 mod push;
 mod questions;
+mod subscription;
 
 use crate::core_client::CoreUnavailable;
 use crate::domain::{DomainError, issue, milestone};
@@ -205,6 +206,10 @@ pub fn router(state: Arc<TrackerState>) -> Router {
         .route(
             "/_internal/issues/{number}/time/{id}/delete",
             post(issue_time::handler_time_delete),
+        )
+        .route(
+            "/_internal/issues/{number}/subscription",
+            get(subscription::handler_subscription_get).post(subscription::handler_subscription_set),
         )
         .route("/_internal/questions", get(questions::handler_repo_questions))
         .route(

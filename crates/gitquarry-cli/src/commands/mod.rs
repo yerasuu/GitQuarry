@@ -11,6 +11,7 @@ pub mod issue;
 pub mod mcp;
 pub mod milestone;
 pub mod mr;
+pub mod notifications;
 pub mod refs;
 pub mod release;
 pub mod repo;
@@ -64,6 +65,7 @@ pub async fn run(cli: Cli, out: Output) -> Result<()> {
         Command::User(command) => user::run(command, &ctx).await,
         Command::Group(command) => group::run(command, &ctx).await,
         Command::Issue(command) => issue::run(command, &ctx).await,
+        Command::Notifications(command) => notifications::run(command, &ctx).await,
         Command::Milestone(command) => milestone::run(command, &ctx).await,
         Command::Board(command) => board::run(command, &ctx).await,
         Command::TrackerSettings(command) => tracker_settings::run(command, &ctx).await,

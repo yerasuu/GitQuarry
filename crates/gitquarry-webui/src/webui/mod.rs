@@ -295,6 +295,14 @@ fn tracker_routes(router: Router<Arc<AppContext>>, ctx: &Arc<AppContext>) -> Rou
             axum::routing::post(repo::issues::handler_question_reassign_post),
         )
         .route(
+            "/_issues/subscription",
+            axum::routing::post(repo::issues::handler_subscription_post),
+        )
+        .route(
+            "/_notifications/read",
+            axum::routing::post(repo::issues::handler_notifications_read_post),
+        )
+        .route(
             "/_issues/time/log",
             axum::routing::post(repo::issues::handler_time_log_post),
         )
@@ -403,6 +411,7 @@ fn tracker_routes(router: Router<Arc<AppContext>>, ctx: &Arc<AppContext>) -> Rou
             "/_users/suggest",
             axum::routing::get(repo::issues::handler_users_suggest),
         )
+        .route("/_notifications", get(repo::issues::handler_notifications_get))
         .merge(writes)
 }
 

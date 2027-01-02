@@ -19,6 +19,7 @@ pub mod federation_peers;
 pub mod federation_tokens;
 pub mod mirror_diff;
 pub mod mirror_force;
+pub mod notifications;
 pub mod publish_mirrors;
 pub mod release_status;
 pub mod release_trash;

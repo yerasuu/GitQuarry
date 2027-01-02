@@ -7,7 +7,7 @@
 
 use crate::state::{TrackerState, TrackerTarget};
 use crate::storage::issue_questions::Person;
-use crate::storage::issue_subscribers;
+use crate::storage::issue_subscribers::{self, Subscribers};
 use crate::storage::issues::{self, IssueMeta};
 use anyhow::Result;
 use gitquarry_wire::mentions::mentioned_users;
@@ -97,7 +97,12 @@ async fn tell(state: &TrackerState, target: &TrackerTarget, number: u64, mut act
     let (Some(issue), _etag) = issues::get_issue_unfiltered(backend, cipher, uid, number).await? else {
         return Ok(());
     };
-    let recipients = recipients(state, target, &issue, &news).await?;
+    let followers = if news.comment {
+        issue_subscribers::get(backend, cipher, uid, number).await?
+    } else {
+        Subscribers::default()
+    };
+    let recipients = recipients(&issue, &news, followers.accounts);
     let notified = if recipients.iter().all(|recipient| recipient.username == actor.username) {
         Vec::new()
     } else {
@@ -108,6 +113,7 @@ async fn tell(state: &TrackerState, target: &TrackerTarget, number: u64, mut act
             readers: issue.readers.clone(),
             actor: actor.username.clone(),
             recipients,
+            muted: followers.muted,
         };
         state.core.notify(&request).await?
     };
@@ -133,12 +139,7 @@ async fn tell(state: &TrackerState, target: &TrackerTarget, number: u64, mut act
 
 /// Everybody `news` is for, whoever made it included and whether or not they may
 /// read the issue, somebody it concerns twice twice.
-async fn recipients(
-    state: &TrackerState,
-    target: &TrackerTarget,
-    issue: &IssueMeta,
-    news: &News,
-) -> Result<Vec<NoticeRecipient>> {
+fn recipients(issue: &IssueMeta, news: &News, subscribers: Vec<Person>) -> Vec<NoticeRecipient> {
     let assigned = news
         .assigned
         .iter()
@@ -164,8 +165,6 @@ async fn recipients(
             signed_at: Some(signature.at.to_string()),
             reason: NoticeReason::Commented,
         }));
-        let (backend, cipher) = (state.backend.as_ref(), &state.cipher);
-        let subscribers = issue_subscribers::list(backend, cipher, &target.uid, issue.number).await?;
         recipients.extend(subscribers.into_iter().map(|person| NoticeRecipient {
             username: person.username,
             uid: Some(person.uid),
@@ -173,5 +172,5 @@ async fn recipients(
             reason: NoticeReason::Commented,
         }));
     }
-    Ok(recipients)
+    recipients
 }

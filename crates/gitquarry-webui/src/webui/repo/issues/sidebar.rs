@@ -29,6 +29,8 @@ pub(super) struct Sidebar<'a> {
     pub state: Html,
     /// The block of the time logged on the issue.
     pub time: Html,
+    /// The block of what the reader is told of the issue, empty for who can't choose.
+    pub subscription: Html,
     /// What the milestone picker offers: the open ones plus the one the
     /// issue already holds.
     pub milestones: &'a [MilestoneSummaryDto],
@@ -77,6 +79,7 @@ impl Sidebar<'_> {
                     (self.section("sidebar-estimate", &t::estimate_label(locale), self.plain_value(issue.estimate.map(|p| t::estimate_points(locale, p)).as_deref()), self.estimate_picker()))
                     (self.section("sidebar-time-estimate", &time_t::estimate_label(locale), self.plain_value(issue.time_estimate.map(|m| t::duration(u64::from(m))).as_deref()), self.time_estimate_picker()))
                     (self.time)
+                    (self.subscription)
                     (self.dates())
                 }
             }

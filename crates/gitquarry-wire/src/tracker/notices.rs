@@ -11,6 +11,10 @@ use serde::{Deserialize, Serialize};
 /// always are.
 pub const MAX_ISSUE_SUBSCRIBERS: usize = 200;
 
+/// Accounts that keep an issue's comments from being told to them. Above
+/// [`MAX_ISSUE_SUBSCRIBERS`], as its author and assignees may want to as well.
+pub const MAX_ISSUE_MUTES: usize = 1000;
+
 /// What tracker sends at most in one [`NoticesRequest`]: whoever was assigned,
 /// the mentioned, the author, the assignees and the subscribers, one that is
 /// several of them as many times.
@@ -25,6 +29,24 @@ pub enum NoticeReason {
     Commented,
     Mentioned,
     Assigned,
+}
+
+impl NoticeReason {
+    /// As it is serialized.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            NoticeReason::Commented => "commented",
+            NoticeReason::Mentioned => "mentioned",
+            NoticeReason::Assigned => "assigned",
+        }
+    }
+
+    /// The inverse of [`Self::as_str`].
+    pub fn parse(reason: &str) -> Option<Self> {
+        [Self::Commented, Self::Mentioned, Self::Assigned]
+            .into_iter()
+            .find(|known| known.as_str() == reason)
+    }
 }
 
 /// Somebody an issue may concern. A name alone is not them: it can be taken again
@@ -59,6 +81,10 @@ pub struct NoticesRequest {
     pub actor: String,
     /// At most [`MAX_NOTICE_RECIPIENTS`].
     pub recipients: Vec<NoticeRecipient>,
+    /// Who isn't told of a comment, whoever they are to the issue; at most
+    /// [`MAX_ISSUE_MUTES`]. Core drops them because a recipient may come without a uid.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub muted: Vec<Uid>,
 }
 
 /// An account that was told.
@@ -74,4 +100,51 @@ pub struct NotifiedAccount {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct NoticesResponse {
     pub notified: Vec<NotifiedAccount>,
+}
+
+/// The query parameter of `GET /_internal/issues/{number}/subscription` with the uid
+/// of the account it asks about. Apart from the viewer, who is nobody for a token
+/// that isn't shown confidential issues.
+pub const ACCOUNT_PARAM: &str = "account";
+
+/// What an account chose to be told of an issue.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Subscription {
+    /// Nothing: new comments are told to its author and its assignees alone, and
+    /// commenting on it or being mentioned subscribes.
+    #[default]
+    Default,
+    /// Told of every new comment.
+    Subscribed,
+    /// Told of no comment and never subscribed by taking part, but still of being
+    /// mentioned or assigned.
+    Muted,
+}
+
+impl Subscription {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Subscription::Default => "default",
+            Subscription::Subscribed => "subscribed",
+            Subscription::Muted => "muted",
+        }
+    }
+}
+
+/// Of the one account asked about: nothing tells who else follows an issue.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SubscriptionDto {
+    pub state: Subscription,
+}
+
+/// `POST /_internal/issues/{number}/subscription`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetSubscriptionRequest {
+    /// Who it is for, themselves: nobody subscribes somebody else.
+    pub username: String,
+    pub uid: Uid,
+    pub state: Subscription,
+    #[serde(default)]
+    pub dry_run: bool,
 }

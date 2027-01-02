@@ -29,6 +29,7 @@ mod edit;
 mod head;
 mod questions;
 mod relations;
+mod subscription;
 mod time;
 
 use actions::render_issue_actions;
@@ -218,6 +219,30 @@ pub async fn render_issue_detail(
     }
     .render();
 
+    // Secondary to the page as well.
+    let told = match writer.filter(|_| !editing) {
+        Some(user) => {
+            let state = match tracker_client::subscription(tracker, &target.uid, &seen_by, number, &user.uid).await {
+                Ok(Some(held)) => Some(held.state),
+                Ok(None) => return Err(missing()),
+                Err(err) => {
+                    tracing::warn!(target: "gitquarry_webui::webui::repo::issues", repo = %repo_name, issue = number,
+                        error = %without_contents(&err), "could not load what the reader is told of the issue");
+                    None
+                }
+            };
+            subscription::SubscriptionBlock {
+                state,
+                number: issue.number,
+                repo_name,
+                csrf_html: &csrf_html,
+                locale,
+            }
+            .render()
+        }
+        None => html! {},
+    };
+
     let questions = questions::Questions {
         questions: &asked.items,
         unreadable: asked.unreadable,
@@ -251,6 +276,7 @@ pub async fn render_issue_detail(
                 choices: &choices,
                 state,
                 time: time_block,
+                subscription: told,
                 milestones: &selectable_milestones,
                 unreadable_milestones,
                 milestone: milestone_title.as_ref(),

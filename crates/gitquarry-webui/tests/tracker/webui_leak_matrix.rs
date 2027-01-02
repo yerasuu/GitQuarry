@@ -15,7 +15,8 @@ use gitquarry_core::migrations::{CONFIDENTIAL_READER_FLOOR, raise_reader_floor};
 use gitquarry_core::storage::Cas;
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::{
-    Page, Session, TrackerFixture, blank_board, git, post_form, registered_routes, tracker_fixture, user,
+    Page, Session, TrackerFixture, background_done, blank_board, git, post_form, registered_routes, tracker_fixture,
+    user,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -114,6 +115,9 @@ const PAGES: &[(&str, &[(&str, Told)])] = &[
             ("/_issues/suggest?repo=team/proj&q=zanahoria", Shown),
         ],
     ),
+    // Whoever is told of it is told here alone: the count in the header of every page
+    // is of what isn't read.
+    ("GET /_notifications", &[("/_notifications", Shown)]),
     ("GET /_users/suggest", &[("/_users/suggest?repo=team/proj&q=", Nothing)]),
     ("GET /_raw/atom/{*repo}", &[("/_raw/atom/team/proj", Nothing)]),
     (
@@ -251,6 +255,17 @@ const FORMS: &[(&str, &[(Fields, Told)])] = &[
     (
         "POST /_issues/questions/withdraw",
         &[(&[HIDDEN_NUMBER, ("question_id", "{question}")], Shown)],
+    ),
+    (
+        "POST /_issues/subscription",
+        &[(&[HIDDEN_NUMBER, ("state", "subscribed")], Shown)],
+    ),
+    (
+        "POST /_notifications/read",
+        &[(
+            &[("notice", "{repo_uid} {hidden} mentioned 2026-12-01T00:00:00Z")],
+            Nothing,
+        )],
     ),
     (
         "POST /_issues/time/log",
@@ -679,6 +694,7 @@ impl World {
         assert_eq!(released.unwrap(), Cas::Ok);
         blank_board(&f.ctx, &f.repo.uid).await;
         let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
+        let repo_uid = f.repo.uid.to_string();
         let world = World {
             f,
             app,
@@ -688,6 +704,7 @@ impl World {
                 ("question", NO_ID.to_string()),
                 ("time", NO_ID.to_string()),
                 ("card", "0".to_string()),
+                ("repo_uid", repo_uid),
             ]),
         };
         let carol = Session::login(&world.app, "carol").await;
@@ -718,6 +735,7 @@ impl World {
             }
         };
         tokio::time::timeout(Duration::from_secs(20), told).await.unwrap();
+        background_done(&self.f.tracker).await;
     }
 
     /// Sends a form that has to be taken.
@@ -734,11 +752,12 @@ impl World {
         page
     }
 
-    /// Files the confidential issue, as `carol`, and gives it one of everything.
+    /// Files the confidential issue, as `carol`, and gives it one of everything. It
+    /// mentions who may not see it, and its assignee answers, so `carol` is told.
     async fn file_hidden(&mut self, carol: &Session) {
         let number = HIDDEN.to_string();
         let title = format!("{CANARY} title");
-        let body = format!("{CANARY} body, see #1 and !1\n\n- [ ] task");
+        let body = format!("{CANARY} body, see #1 and !1, @mallory @bob @root\n\n- [ ] task");
         let issue = [
             ("title", title.as_str()),
             ("body", body.as_str()),
@@ -783,6 +802,17 @@ impl World {
         }
         let board = self.ask(Some(carol), "/team/proj?view=board").await.2;
         assert!(board.contains(&title), "{board}");
+
+        let ana = Session::login(&self.app, "ana").await;
+        let answer = [("number", number.as_str()), ("body", said.as_str())];
+        self.done(&ana, "/_issues/comment", &answer).await;
+        self.settled().await;
+        let page = self.ask(Some(carol), "/_notifications").await.2;
+        let notice = page
+            .split_once("name=\"notice\" value=\"")
+            .and_then(|(_, rest)| rest.split('"').next())
+            .unwrap_or_else(|| panic!("carol wasn't told: {page}"));
+        self.done(carol, "/_notifications/read", &[("notice", notice)]).await;
     }
 
     fn fill(&self, template: &str) -> String {

@@ -1,4 +1,5 @@
 mod questions;
+mod subscription;
 mod time;
 
 use super::tracker::{self, Numbered, Status, clearable, nothing_to_change};
@@ -204,6 +205,31 @@ Examples:
   gq issue questions -R team/api --mine --state open
   gq issue questions -R team/api 12 --json")]
     Questions(questions::ListArgs),
+    /// Be told of every new comment on an issue (`gq notifications list`)
+    #[command(after_help = "\
+For the token's owner alone; it gives access to nothing. Reading the issue is enough, with a token
+that holds issues:write.
+
+Example:
+  gq issue subscribe -R team/api 12")]
+    Subscribe(StateArgs),
+    /// Go back to the default, from a subscription or a mute
+    #[command(after_help = "\
+You are still told if you are mentioned or assigned, and of comments if the issue is yours or is
+assigned to you. Commenting on it, or being mentioned, subscribes you again; `mute` doesn't.
+
+Example:
+  gq issue unsubscribe -R team/api 12")]
+    Unsubscribe(StateArgs),
+    /// Be told only if you are mentioned or assigned, even on your own issue
+    #[command(after_help = "Example:\n  gq issue mute -R team/api 12")]
+    Mute(StateArgs),
+    /// Show whether you are subscribed to an issue or muted it
+    #[command(after_help = "Example:\n  gq issue subscription -R team/api 12 --json")]
+    Subscription {
+        #[command(flatten)]
+        issue: Numbered,
+    },
     /// List the merge requests linked to an issue (`gq mr issue add` links one)
     #[command(after_help = "Example:\n  gq issue merges -R team/api 12 --json")]
     Merges {
@@ -505,6 +531,10 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
         Command::Ask(args) => questions::ask(args, ctx, &client).await?,
         Command::Answer(args) => questions::answer(args, ctx, &client).await?,
         Command::Questions(args) => questions::list(args, ctx, &client).await?,
+        Command::Subscribe(args) => subscription::set("subscribed", args, ctx, &client).await?,
+        Command::Unsubscribe(args) => subscription::set("default", args, ctx, &client).await?,
+        Command::Mute(args) => subscription::set("muted", args, ctx, &client).await?,
+        Command::Subscription { issue } => subscription::view(&issue, ctx, &client).await?,
         Command::Merges { issue } => {
             let body = client.get(issue_url(&client, &issue, &["merges"]).await?).await?;
             ctx.out.show(&body, merges_table);
