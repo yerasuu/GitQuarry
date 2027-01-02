@@ -52,6 +52,7 @@ use crate::backup::restore_issues::{self, IssueRestore, RestoredIssue};
 use crate::backup::restore_mirrors::{self, RestoredMirror};
 use crate::backup::restore_outbound::{self, OutboundKind, RestoredOutbound};
 use crate::backup::restore_packs::{self, PACK_WITHOUT_IDX, Packs, Reuse};
+use crate::backup::restore_publish;
 use crate::backup::restore_redirects::{self, Held};
 use crate::backup::stricter::StricterRestore;
 use crate::backup::{restore_blobs, restore_missing, snapshot};
@@ -479,6 +480,7 @@ pub async fn restore_repo(
                             .is_some_and(|tail| issues.settles(tail))
                     })
                     .filter(|live_key| !restore_outbound::is_old_copy(live_key))
+                    .filter(|live_key| restore_publish::mirror_of(live_key).is_none())
                     .map(str::to_string);
                 future::ready(Ok(live_key.map(|live_key| (key, live_key, size))))
             })
@@ -519,6 +521,7 @@ pub async fn restore_repo(
             })
             .try_buffer_unordered(DEFAULT_CONCURRENCY)
     );
+    let mut publishing = HashSet::new();
     while let Some((live_key, outcome, told)) = entities.try_next().await? {
         match told {
             Some(Told::Mirror(mirror)) => report.mirrors.push(mirror),
@@ -527,10 +530,14 @@ pub async fn restore_repo(
             None => {}
         }
         match outcome {
-            Ok(_) => report.entity_objects += 1,
+            Ok(_) => {
+                report.entity_objects += 1;
+                publishing.extend(restore_mirrors::id_of(&live_key).map(str::to_string));
+            }
             Err(e) => report.failures.push(format!("{live_key}: {}", without_contents(&e))),
         }
     }
+    restore_published(backup, stricter, &keys.prefix, &publishing, &mut report).await?;
 
     if !report.failures.is_empty() {
         return Ok(report);
@@ -585,6 +592,52 @@ pub async fn restore_repo(
     report.redirect_failures = redirects.failures;
     look_for_missing(backup, live, cipher, &keys.prefix, &mut report).await;
     Ok(report)
+}
+
+/// Brings back what the publish mirrors `of` remember of their public side, as the
+/// replica has it. The snapshot may have less of it, and has to add only what the
+/// replica lacks.
+async fn restore_published(
+    backup: &Arc<dyn Backend>,
+    from_source: &StricterRestore<'_>,
+    repo_prefix: &str,
+    of: &HashSet<String>,
+    report: &mut RepoRestoreReport,
+) -> Result<()> {
+    if of.is_empty() {
+        return Ok(());
+    }
+    let from_replica = StricterRestore {
+        prefix: "",
+        ..*from_source
+    };
+    let mut settled = HashSet::new();
+    for from in [&from_replica, from_source] {
+        for state in restore_publish::PREFIXES {
+            let keys = keys_under(backup, &format!("{}{repo_prefix}{state}", from.prefix))
+                .map_ok(|(key, _size)| key.strip_prefix(from.prefix).map(str::to_string));
+            let mut restored = std::pin::pin!(
+                keys.try_filter_map(|live_key| {
+                    let of_these = live_key
+                        .filter(|key| restore_publish::mirror_of(key).is_some_and(|id| of.contains(id)))
+                        .filter(|key| settled.insert(key.clone()));
+                    future::ready(Ok(of_these))
+                })
+                .map_ok(|live_key| async move {
+                    let outcome = restore_publish::restore(from, &live_key).await;
+                    Ok::<_, anyhow::Error>((live_key, outcome))
+                })
+                .try_buffer_unordered(DEFAULT_CONCURRENCY)
+            );
+            while let Some((live_key, outcome)) = restored.try_next().await? {
+                match outcome {
+                    Ok(written) => report.entity_objects += u64::from(written),
+                    Err(e) => report.failures.push(format!("{live_key}: {}", without_contents(&e))),
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The key of the `.idx` that goes with the pack at `key`, `None` if `key` isn't

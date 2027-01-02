@@ -252,6 +252,12 @@ a new link with the lowest level, which only lets it browse. If its record can't
 back banned, and the public list of bans shows it: lift the ban if it had none. The dry run
 and the restore list them.
 
+A publish mirror goes on from what it last published, whatever the backup remembers: the
+restore can't take back what is already public, and a mirror with an older memory would take
+its own commits for somebody else's and stop. Only what is gone from the live bucket or can't
+be read there comes back, from the replica if it has it. If that is older than the last
+publish, the mirror reports the public branches as diverged and pushes nothing.
+
 A publish mirror never publishes more after a restore than it does now. Its settings go back
 together: if the current ones publish less, they stay, with their tokens. The command and
 its dry run list the mirrors that don't come back as the backup has them, and which of

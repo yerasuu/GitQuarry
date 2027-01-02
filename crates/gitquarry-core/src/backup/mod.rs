@@ -48,6 +48,7 @@ mod restore_missing;
 pub mod restore_outbound;
 mod restore_packs;
 pub mod restore_peers;
+mod restore_publish;
 mod restore_redirects;
 pub mod restore_refs;
 pub mod restore_repo;

@@ -50,6 +50,7 @@ use crate::backup::restore_mirrors::{self, RestoredMirror};
 use crate::backup::restore_outbound::{self, OutboundKind, RestoredOutbound};
 use crate::backup::restore_packs::{self, PACK_WITHOUT_IDX, Packs};
 use crate::backup::restore_peers::{self, RestoredPeer};
+use crate::backup::restore_publish;
 use crate::backup::restore_refs::{ChangedRepo, LiveRefs, ReposDiffer, repo_key};
 use crate::backup::restore_repo::{Mode, REFS_CHANGED, idx_of_pack, overwrite};
 use crate::backup::restore_settings;
@@ -960,6 +961,17 @@ pub async fn restore(
                     report.bytes += size;
                     report.mirrors.extend(mirror);
                 }
+                Err(e) => report.failures.push(format!("{live_key}: {}", without_contents(&e))),
+            }
+            continue;
+        }
+        if restore_publish::mirror_of(live_key).is_some() {
+            match restore_publish::restore(&stricter, live_key).await {
+                Ok(true) => {
+                    report.restored += 1;
+                    report.bytes += size;
+                }
+                Ok(false) => report.kept += 1,
                 Err(e) => report.failures.push(format!("{live_key}: {}", without_contents(&e))),
             }
             continue;
