@@ -10,13 +10,14 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::Notify;
 
-const WRITE_TOOLS: [&str; 6] = [
+const WRITE_TOOLS: [&str; 7] = [
     "create_commit",
     "create_merge_request",
     "comment_merge_request",
     "create_issue",
     "comment_issue",
     "set_issue_parent",
+    "ask_issue_question",
 ];
 
 /// What a [`Proxy`] does with the server's answer to a `POST`.
@@ -529,6 +530,54 @@ async fn issues_are_filed_and_commented_with_tracker_write_alone() {
     comment["number"] = json!(7);
     let missing = session.fails("comment_issue", comment).await;
     assert_eq!(missing["code"], "not_found");
+    session.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_is_asked_and_read_but_not_answered() {
+    let server = Server::start_tracker().await;
+    server
+        .gq(&["issue", "create", "-R", REPO, "--title", "Crash"])
+        .await
+        .ok();
+    let bob = server.reporter_token("bob").await;
+    let token = server.token_with(&[REPO], &[ApiScope::TrackerWrite], &[]).await;
+    let mut session = Session::spawn(&server, &token, &["--allow-write"]);
+    let list = session.request("tools/list", json!({})).await;
+    assert!(!names(&list).iter().any(|name| name.contains("answer")), "{list}");
+
+    let mut ask = json!({"repo": REPO, "number": 1, "to": "bob", "body": "Which version?", "dry_run": true});
+    let dry = session.ok("ask_issue_question", ask.clone()).await;
+    assert_eq!(dry["id"], Value::Null, "{dry}");
+    ask["dry_run"] = json!(false);
+    let asked = session.ok("ask_issue_question", ask).await;
+    let id = asked["id"].as_str().unwrap();
+
+    // Longer than a field of a list is cut at.
+    let long = "a".repeat(5000);
+    server
+        .gq_as(&bob, &["issue", "answer", "-R", REPO, "1", id, &long])
+        .await
+        .ok();
+    for filter in [
+        json!({"repo": REPO}),
+        json!({"repo": REPO, "number": 1, "state": "answered"}),
+    ] {
+        let questions = session.ok("list_issue_questions", filter).await;
+        assert_eq!(questions["items"][0]["body"], "Which version?", "{questions}");
+        assert_eq!(questions["items"][0]["answer"]["body"], long, "{questions}");
+        assert_eq!(questions["truncated"], false, "{questions}");
+    }
+    server
+        .gq(&["issue", "time", "add", "-R", REPO, "1", "1h30m"])
+        .await
+        .ok();
+    let issue = session.ok("get_issue", json!({"repo": REPO, "number": 1})).await;
+    assert_eq!(issue["time_spent"], 90, "{issue}");
+    let mine = session
+        .ok("list_issue_questions", json!({"repo": REPO, "mine": true}))
+        .await;
+    assert_eq!(mine["items"], json!([]));
     session.close().await;
 }
 

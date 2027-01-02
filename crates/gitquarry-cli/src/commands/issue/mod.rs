@@ -1,5 +1,8 @@
+mod questions;
+mod time;
+
 use super::tracker::{self, Numbered, Status, clearable, nothing_to_change};
-use super::{Ctx, insert, names, read_body, read_text};
+use super::{Ctx, duration, insert, names, read_body, read_text};
 use crate::cli::{BodyArgs, ConfirmArgs, IfMatchArgs, PageArgs, RepoArg, WriteArgs, outcome};
 use crate::client::Client;
 use crate::error::{Error, Result};
@@ -42,6 +45,7 @@ Examples:
     #[command(after_help = "\
 The answer's `etag` is the version `gq issue edit --if-match` holds an edit to.
 With --json, --timeline adds a `timeline` field: the timeline's own page, up to 1000 entries.
+`time_spent` and `time_estimate` are in minutes.
 
 Examples:
   gq issue view -R team/api 12
@@ -100,10 +104,10 @@ Examples:
         #[command(flatten)]
         write: WriteArgs,
     },
-    /// Change title, body, labels, assignees, milestone, priority, kind, parent or confidentiality
+    /// Change title, body, labels, assignees, milestone, priority, kind, parent, time estimate or confidentiality
     #[command(after_help = "\
 --label and --assignee (comma-separated or repeated) replace the whole list; pass \"\" to clear it.
---milestone, --priority, --kind and --parent take `none` to clear. A parent's kind needs a higher
+--milestone, --priority, --kind, --parent and --time-estimate take `none` to clear. A parent's kind needs a higher
 level than the issue's (see `gq issue kinds`). Without --if-match the edit holds to the version
 this command read; a change landing in between, or a stale --if-match, is exit 5 with code
 edit_conflict, and nothing is written: view the issue again.
@@ -118,6 +122,7 @@ Examples:
   gq issue edit -R team/api 12 --title \"Login fails on Safari 17\"
   gq issue edit -R team/api 12 --label bug,auth --assignee bob --milestone 3
   gq issue edit -R team/api 12 --kind subtask --parent 7 --dry-run
+  gq issue edit -R team/api 12 --time-estimate 8h
   gq issue edit -R team/api 12 --body-file new.md --if-match MTc
   gq issue edit -R team/api 12 --confidential
   gq issue edit -R team/api 12 --public --if-match MTc --yes")]
@@ -146,6 +151,9 @@ Examples:
         /// The number of the issue to put it under, or none
         #[arg(long, value_name = "NUMBER|none")]
         parent: Option<String>,
+        /// How long the work should take, as in 8h or 1h30m, or none
+        #[arg(long, value_name = "DURATION|none", value_parser = duration::parse_or_none)]
+        time_estimate: Option<Value>,
         /// Hide it from all but the repo's developers, its author and its assignees
         #[arg(long, conflicts_with = "public")]
         confidential: bool,
@@ -169,9 +177,33 @@ Examples:
     /// List, add, edit and delete comments
     #[command(subcommand)]
     Comment(CommentCommand),
+    /// Log, list, edit and delete time spent on an issue
+    #[command(subcommand)]
+    Time(time::Command),
     /// List, add and remove the issues related to one
     #[command(subcommand)]
     Related(RelatedCommand),
+    /// Put a question on an issue to one person, who has to answer it
+    #[command(after_help = "\
+To ask two people, ask twice. Developers, the issue's author and its assignees may ask; the person
+asked has a role on the repo or filed the issue. Asking gives nobody access to it.
+
+Examples:
+  gq issue ask -R team/api 12 --to bob \"Which browser version?\"
+  gq issue ask -R team/api 12 --to bob - < question.md")]
+    Ask(questions::AskArgs),
+    /// Answer a question put to you
+    #[command(after_help = "Example:\n  gq issue answer -R team/api 12 ID \"Safari 17\"")]
+    Answer(questions::AnswerArgs),
+    /// List the questions on an issue, or on every issue of the repo
+    #[command(after_help = "\
+On an issue they go oldest first, across the repo newest first. A page of the repo's may hold
+fewer than --limit, or none, and still have a next cursor.
+
+Examples:
+  gq issue questions -R team/api --mine --state open
+  gq issue questions -R team/api 12 --json")]
+    Questions(questions::ListArgs),
     /// List the merge requests linked to an issue (`gq mr issue add` links one)
     #[command(after_help = "Example:\n  gq issue merges -R team/api 12 --json")]
     Merges {
@@ -346,7 +378,10 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
             ctx.out.more(&body);
         }
         Command::View { issue, timeline } => {
-            let mut body = client.get_versioned(issue_url(&client, &issue, &[]).await?).await?;
+            let mut url = issue_url(&client, &issue, &[]).await?;
+            // The totals are added up only when asked for.
+            url.query_pairs_mut().append_pair("time", "true");
+            let mut body = client.get_versioned(url).await?;
             if timeline {
                 let url = issue_url(&client, &issue, &["timeline"]).await?;
                 let page = PageArgs {
@@ -405,6 +440,7 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
             priority,
             kind,
             parent,
+            time_estimate,
             confidential,
             public,
             yes,
@@ -420,6 +456,7 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
             insert(&mut fields, "priority", clearable(priority));
             insert(&mut fields, "kind", clearable(kind));
             insert(&mut fields, "parent", number_field(parent, "an issue")?);
+            insert(&mut fields, "time_estimate", time_estimate);
             insert(
                 &mut fields,
                 "confidential",
@@ -427,7 +464,8 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
             );
             if fields.is_empty() {
                 return Err(nothing_to_change(
-                    "--title, --body, --label, --assignee, --milestone, --priority, --kind, --parent, --confidential or --public",
+                    "--title, --body, --label, --assignee, --milestone, --priority, --kind, --parent, --time-estimate, \
+                     --confidential or --public",
                 ));
             }
             let url = issue_url(&client, &issue, &[]).await?;
@@ -462,7 +500,11 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
         Command::Close(args) => change(ctx, &client, "close", ("Closed", "Would close"), args).await?,
         Command::Reopen(args) => change(ctx, &client, "reopen", ("Reopened", "Would reopen"), args).await?,
         Command::Comment(command) => comment(command, ctx, &client).await?,
+        Command::Time(command) => time::run(command, ctx, &client).await?,
         Command::Related(command) => related(command, ctx, &client).await?,
+        Command::Ask(args) => questions::ask(args, ctx, &client).await?,
+        Command::Answer(args) => questions::answer(args, ctx, &client).await?,
+        Command::Questions(args) => questions::list(args, ctx, &client).await?,
         Command::Merges { issue } => {
             let body = client.get(issue_url(&client, &issue, &["merges"]).await?).await?;
             ctx.out.show(&body, merges_table);
@@ -603,7 +645,7 @@ fn related_table(body: &Value) -> String {
         .map(|issue| {
             vec![
                 format!("#{}", output::field(issue, "number")),
-                output::field(issue, "status"),
+                status_of(issue),
                 output::field(issue, "kind"),
                 output::field(issue, "title"),
             ]
@@ -721,7 +763,7 @@ fn batch_report(write: &WriteArgs, answer: &Value) -> String {
 
 /// The status, with the confidential mark beside it, where no title or label
 /// can forge it.
-fn status_of(issue: &Value) -> String {
+pub fn status_of(issue: &Value) -> String {
     let status = output::field(issue, "status");
     if issue["confidential"] == true {
         format!("{status}, confidential")
@@ -774,6 +816,21 @@ fn describe(issue: &Value) -> String {
         output::field(issue, "state"),
         output::field(issue, "etag")
     ));
+    let spent = issue["time_spent"].as_u64().unwrap_or(0);
+    let estimate = issue["time_estimate"].as_u64();
+    let partial = issue["time_partial"] == true;
+    if spent > 0 || estimate.is_some() || partial {
+        out.push(format!(
+            "Time spent: {}   Estimated: {}{}",
+            duration::show(spent),
+            estimate.map_or_else(|| "-".to_string(), duration::show),
+            if partial {
+                "   (damaged entries are missing from the total)"
+            } else {
+                ""
+            }
+        ));
+    }
     let body = issue["body"].as_str().unwrap_or_default().trim();
     if !body.is_empty() {
         out.push(String::new());

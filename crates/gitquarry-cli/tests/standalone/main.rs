@@ -76,6 +76,18 @@ fn it_says_its_version() {
 }
 
 #[test]
+fn what_is_not_a_duration_is_refused_before_anything_is_asked() {
+    let home = tempfile::tempdir().unwrap();
+    // No bare number, no sign, nothing after the minutes, no fraction of one.
+    for wrong in ["90", "+1h", "1h30", "1m1h", "0.01h", "1.5h10m", "h", "", "99999999h"] {
+        let out = gq(home.path(), &["issue", "time", "add", "-R", "a/b", "1", wrong]);
+        assert_eq!(out.status.code(), Some(2), "{wrong}: {out:?}");
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(said.contains("is not a duration"), "{wrong}: {said}");
+    }
+}
+
+#[test]
 fn logout_rewrites_the_hosts_file_without_that_host_only() {
     let (home, file) = logged_in();
     let logout = ["auth", "logout", "--host", "https://one.example", "--json"];

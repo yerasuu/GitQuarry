@@ -232,7 +232,7 @@ async fn both_sides_show_a_link_and_whether_it_closes() {
         after["items"][1],
         json!({
             "number": linked, "title": "linked", "status": "open", "kind": null, "linked": true,
-            "by_keyword": false, "closes": true, "blocked": false, "open_children": 0,
+            "by_keyword": false, "closes": true, "blocked": false, "open_children": 0, "confidential": false,
         })
     );
     assert_eq!(after["items"][0]["closes"], false);
@@ -290,7 +290,9 @@ async fn a_merge_request_names_a_confidential_issue_only_to_a_token_that_may_see
     let trusted = format!("Bearer {}", made.unwrap().unwrap().1);
 
     assert_eq!(fx.read(&issues, &alice).await["items"], json!([]));
-    assert_eq!(fx.read(&issues, &trusted).await["items"][0]["number"], issue);
+    let named = fx.read(&issues, &trusted).await;
+    assert_eq!(named["items"][0]["number"], issue);
+    assert_eq!(named["items"][0]["confidential"], true, "{named}");
     let kept = fx.posted(&issues, &trusted, json!({})).await;
     assert_eq!(kept["items"][0]["number"], issue, "{kept}");
 }

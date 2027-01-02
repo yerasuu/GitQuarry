@@ -21,7 +21,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 /// How the API's hints name the routes a tool stands for, with the repo's uid
 /// written `{uid}`, and what to call here instead. The longer of two that
 /// start alike goes first.
-const ROUTES: [(&str, &str); 8] = [
+const ROUTES: [(&str, &str); 9] = [
     (
         "`GET /_api/v1/repos/{uid}/commits?rev=<branch>&limit=1`",
         "`revision` of list_commits with `rev` set to the branch and `limit` 1",
@@ -31,6 +31,10 @@ const ROUTES: [(&str, &str); 8] = [
     ("`POST /_api/v1/repos/{uid}/merges`", "create_merge_request"),
     ("`GET /_api/v1/repos/{uid}/merges`", "list_merge_requests"),
     ("`GET /_api/v1/repos/{uid}/issues`", "list_issues"),
+    (
+        "`GET /_api/v1/repos/{uid}/issues/{number}/questions`",
+        "list_issue_questions",
+    ),
     ("`GET /_api/v1/repos?full_name=namespace/name`", "get_repo"),
     ("`GET /_api/v1/whoami`", "whoami"),
 ];
@@ -43,6 +47,7 @@ pub enum WriteTool {
     CreateIssue,
     CommentIssue,
     SetIssueParent,
+    AskIssueQuestion,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, JsonSchema)]
@@ -160,15 +165,32 @@ struct SetIssueParentArgs {
     dry_run: Option<bool>,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AskIssueQuestionArgs {
+    /// The repo, as namespace/name
+    repo: String,
+    /// The number of the issue
+    #[schemars(range(min = 1))]
+    number: u64,
+    /// The username of the one person asked
+    to: String,
+    /// The question, in Markdown
+    body: String,
+    /// Check the call and answer what it would do, writing nothing (default false)
+    dry_run: Option<bool>,
+}
+
 impl WriteTool {
     /// In the order `tools/list` answers them, after the reading ones.
-    pub const ALL: [WriteTool; 6] = [
+    pub const ALL: [WriteTool; 7] = [
         WriteTool::CreateCommit,
         WriteTool::CreateMergeRequest,
         WriteTool::CommentMergeRequest,
         WriteTool::CreateIssue,
         WriteTool::CommentIssue,
         WriteTool::SetIssueParent,
+        WriteTool::AskIssueQuestion,
     ];
 
     pub fn name(self) -> &'static str {
@@ -179,6 +201,7 @@ impl WriteTool {
             WriteTool::CreateIssue => "create_issue",
             WriteTool::CommentIssue => "comment_issue",
             WriteTool::SetIssueParent => "set_issue_parent",
+            WriteTool::AskIssueQuestion => "ask_issue_question",
         }
     }
 
@@ -187,7 +210,10 @@ impl WriteTool {
         match self {
             WriteTool::CreateCommit => writes.contents,
             WriteTool::CreateMergeRequest | WriteTool::CommentMergeRequest => writes.merge_requests,
-            WriteTool::CreateIssue | WriteTool::CommentIssue | WriteTool::SetIssueParent => writes.issues,
+            WriteTool::CreateIssue
+            | WriteTool::CommentIssue
+            | WriteTool::SetIssueParent
+            | WriteTool::AskIssueQuestion => writes.issues,
         }
     }
 
@@ -218,6 +244,10 @@ impl WriteTool {
                 "Put an issue under another one of the same repo, in place of the parent it has, as the token's owner; nothing else of it changes. The parent's kind needs a higher level than the issue's: see list_issue_kinds, and `kind` and `parent` in get_issue.",
             )
             .with_input_schema::<SetIssueParentArgs>(),
+            WriteTool::AskIssueQuestion => tool(
+                "Ask one person a question on an issue, as the token's owner; their answer is theirs to give, and no tool here answers or withdraws it. Everyone who can read the issue sees it. Look for one already open with list_issue_questions first.",
+            )
+            .with_input_schema::<AskIssueQuestionArgs>(),
         };
         let replaces = matches!(self, WriteTool::CreateCommit | WriteTool::SetIssueParent);
         tool.with_annotations(
@@ -253,7 +283,8 @@ impl WriteTool {
             | WriteTool::CreateMergeRequest
             | WriteTool::CommentMergeRequest
             | WriteTool::CreateIssue
-            | WriteTool::CommentIssue => Method::POST,
+            | WriteTool::CommentIssue
+            | WriteTool::AskIssueQuestion => Method::POST,
         };
         let (url, body, dry_run) = match self {
             WriteTool::CreateCommit => {
@@ -314,6 +345,13 @@ impl WriteTool {
                     .await?;
                 let parent = (args.parent != 0).then_some(args.parent);
                 (url, json!({ "parent": parent }), args.dry_run)
+            }
+            WriteTool::AskIssueQuestion => {
+                let args: AskIssueQuestionArgs = parse(args)?;
+                let url = repos
+                    .issues_url(client, &args.repo, &[&args.number.to_string(), "questions"])
+                    .await?;
+                (url, json!({ "to": args.to, "body": args.body }), args.dry_run)
             }
         };
         let write = WriteArgs {

@@ -230,6 +230,7 @@ pub(super) fn tracker() -> Vec<(&'static str, Value)> {
                         "title": text(),
                         "status": { "type": "string", "enum": ["open", "closed"] },
                         "kind": text_or_null(),
+                        "confidential": { "type": "boolean", "description": "Whether only some of those who read the repo's issues may see this one." },
                     })),
                 },
                 "unreadable": unreadable(),

@@ -585,6 +585,24 @@ async fn linking_it_changes_nothing_that_a_token_reads_of_the_others() {
 }
 
 #[tokio::test]
+async fn a_related_one_is_named_as_confidential() {
+    let fx = fixture().await;
+    fx.link_to_it().await;
+    let levels = [
+        (Subject::Issues, Level::Read),
+        (Subject::ConfidentialIssues, Level::Read),
+    ];
+    let (_, reader) = fx.token("alice", Permission::Owner, &levels).await;
+    let page = fx
+        .call_as(&reader, Method::GET, &format!("/issues/{HIDDEN}/related"), None)
+        .await;
+    assert_eq!(json(&page)["items"][0]["confidential"], false, "{}", page.body);
+    let page = fx.call_as(&reader, Method::GET, "/issues/1/related", None).await;
+    assert_eq!(json(&page)["items"][0]["number"], HIDDEN, "{}", page.body);
+    assert_eq!(json(&page)["items"][0]["confidential"], true, "{}", page.body);
+}
+
+#[tokio::test]
 async fn naming_it_in_an_edit_is_naming_a_number_that_was_never_filed() {
     let fx = fixture().await;
     fx.open_merge().await;

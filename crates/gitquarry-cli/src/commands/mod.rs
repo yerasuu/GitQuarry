@@ -5,6 +5,7 @@ pub mod api;
 pub mod auth;
 pub mod board;
 pub mod code;
+mod duration;
 pub mod group;
 pub mod issue;
 pub mod mcp;

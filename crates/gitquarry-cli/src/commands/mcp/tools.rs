@@ -37,6 +37,7 @@ pub enum Tool {
     GetIssue,
     ListIssueComments,
     ListIssueKinds,
+    ListIssueQuestions,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -324,6 +325,46 @@ struct ListIssueKindsArgs {
     repo: String,
 }
 
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+#[schemars(inline)]
+enum QuestionState {
+    Open,
+    Answered,
+    Withdrawn,
+    All,
+}
+
+impl QuestionState {
+    fn as_str(self) -> &'static str {
+        match self {
+            QuestionState::Open => "open",
+            QuestionState::Answered => "answered",
+            QuestionState::Withdrawn => "withdrawn",
+            QuestionState::All => "all",
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ListIssueQuestionsArgs {
+    /// The repo, as namespace/name
+    repo: String,
+    /// Only those on this issue (default: on every issue)
+    #[schemars(range(min = 1))]
+    number: Option<u64>,
+    /// Only those put to the token's owner (default false)
+    mine: Option<bool>,
+    /// Which to list (default all)
+    state: Option<QuestionState>,
+    /// Items per page (default 20)
+    #[schemars(range(min = 1, max = 100))]
+    limit: Option<u32>,
+    /// `next_cursor` of the previous page
+    cursor: Option<String>,
+}
+
 /// What a token's permissions let it read, or write.
 #[derive(Debug, Clone, Copy)]
 pub struct Areas {
@@ -336,7 +377,7 @@ pub struct Areas {
 impl Tool {
     /// In the order `tools/list` answers, which must stay the same between
     /// calls: clients cache the list and models are prompted with it.
-    pub const ALL: [Tool; 16] = [
+    pub const ALL: [Tool; 17] = [
         Tool::Whoami,
         Tool::ListRepos,
         Tool::GetRepo,
@@ -353,6 +394,7 @@ impl Tool {
         Tool::GetIssue,
         Tool::ListIssueComments,
         Tool::ListIssueKinds,
+        Tool::ListIssueQuestions,
     ];
 
     pub fn name(self) -> &'static str {
@@ -373,6 +415,7 @@ impl Tool {
             Tool::GetIssue => "get_issue",
             Tool::ListIssueComments => "list_issue_comments",
             Tool::ListIssueKinds => "list_issue_kinds",
+            Tool::ListIssueQuestions => "list_issue_questions",
         }
     }
 
@@ -381,7 +424,11 @@ impl Tool {
     pub fn is_usable(self, reads: Areas) -> bool {
         match self {
             Tool::Whoami => true,
-            Tool::ListIssues | Tool::GetIssue | Tool::ListIssueComments | Tool::ListIssueKinds => reads.issues,
+            Tool::ListIssues
+            | Tool::GetIssue
+            | Tool::ListIssueComments
+            | Tool::ListIssueKinds
+            | Tool::ListIssueQuestions => reads.issues,
             Tool::ListRepos
             | Tool::GetRepo
             | Tool::GetTree
@@ -441,7 +488,7 @@ impl Tool {
             )
             .with_input_schema::<ListIssuesArgs>(),
             Tool::GetIssue => tool(
-                "Show one issue: body, status, labels, assignees, milestone and relations. A long body comes back `truncated` with the `next_start` to go on from. Its comments are in list_issue_comments.",
+                "Show one issue: body, status, labels, assignees, milestone, relations, and the time spent on it and estimated, in minutes. A long body comes back `truncated` with the `next_start` to go on from. Its comments are in list_issue_comments.",
             )
             .with_input_schema::<GetIssueArgs>(),
             Tool::ListIssueComments => tool(
@@ -452,6 +499,10 @@ impl Tool {
                 "List the kinds a repo's issues may have, each with its `level`, 1 the highest: an issue may only sit under one whose kind has a lower `level` number. A null `level`, or no kind, nests anywhere.",
             )
             .with_input_schema::<ListIssueKindsArgs>(),
+            Tool::ListIssueQuestions => tool(
+                "List the questions put to people on a repo's issues, each with its answer once given: on one issue oldest first, across them newest first. A page can be short, even empty, and still have a `next_cursor`. `truncated` means some texts were cut to fit: a smaller `limit` shows more of each. Only the person asked answers, and not through this server.",
+            )
+            .with_input_schema::<ListIssueQuestionsArgs>(),
         };
         tool.with_annotations(ToolAnnotations::new().read_only(true).open_world(true))
     }
@@ -592,9 +643,10 @@ impl Tool {
             Tool::GetIssue => {
                 let args: GetIssueArgs = parse(args)?;
                 let (start, lines) = lines_from(args.start, args.lines)?;
-                let url = repos
+                let mut url = repos
                     .issues_url(client, &args.repo, &[&args.number.to_string()])
                     .await?;
+                append_query(&mut url, &[("time", Some("true"))]);
                 let mut body = client.get(url).await?;
                 if !cut::issue(&mut body, start, lines) {
                     return Err(Error::usage("`start` is past the end of the body"));
@@ -615,6 +667,24 @@ impl Tool {
                 let url = repos.issues_url(client, &args.repo, &["kinds"]).await?;
                 let mut body = client.get(url).await?;
                 cut::fields(&mut body);
+                Ok(body)
+            }
+            Tool::ListIssueQuestions => {
+                let args: ListIssueQuestionsArgs = parse(args)?;
+                let number = args.number.map(|number| number.to_string());
+                let mut url = match &number {
+                    Some(number) => repos.issues_url(client, &args.repo, &[number, "questions"]).await?,
+                    None => repos.url(client, &args.repo, &["questions"]).await?,
+                };
+                append_query(
+                    &mut url,
+                    &[
+                        ("state", args.state.map(QuestionState::as_str)),
+                        ("to", args.mine.unwrap_or_default().then_some("me")),
+                    ],
+                );
+                let mut body = whole_page(client, url, args.limit, args.cursor).await?;
+                cut::questions(&mut body);
                 Ok(body)
             }
         }
