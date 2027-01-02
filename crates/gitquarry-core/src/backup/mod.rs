@@ -45,6 +45,7 @@ pub mod restore_guards;
 pub mod restore_issues;
 pub mod restore_mirrors;
 mod restore_missing;
+pub mod restore_outbound;
 mod restore_packs;
 pub mod restore_peers;
 mod restore_redirects;

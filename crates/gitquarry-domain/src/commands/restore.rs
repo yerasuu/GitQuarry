@@ -28,6 +28,7 @@ use gitquarry_core::backup::restore_config::RestoredVisibility;
 use gitquarry_core::backup::restore_guards::RestoredGuards;
 use gitquarry_core::backup::restore_issues::{IssueOutcome, RestoredIssue};
 use gitquarry_core::backup::restore_mirrors::{MirrorOutcome, RestoredMirror};
+use gitquarry_core::backup::restore_outbound::{OutboundOutcome, RestoredOutbound};
 use gitquarry_core::backup::restore_peers::{PeerOutcome, RestoredPeer};
 use gitquarry_core::backup::restore_refs::{ChangedRepo, ReposDiffer};
 use gitquarry_core::backup::restore_repo::{self, EntitySource, Mode, RefsDiffer, RepoRestoreReport};
@@ -69,7 +70,8 @@ only as far as both the backup and the live bucket give it. Access tokens,
 passkeys and the instance's own keys are never restored over the current ones.
 The instance's settings keep the current sign-in, addresses and backup
 destination. A repo keeps its current owner, and the protected branches and tags, required
-reviewers and limits of both. If that leaves nobody to administer the instance, it says how to get in again.
+reviewers and limits of both. Its webhooks keep their current settings, and the
+ones that are gone come back turned off. If that leaves nobody to administer the instance, it says how to get in again.
 
 Dry-run unless --apply is passed.
 
@@ -432,6 +434,7 @@ fn list_settled(report: &RestoreReport) {
     list_guards(&report.guards);
     list_peers(&report.peers);
     list_mirrors(&report.mirrors);
+    list_outbound("webhooks", &report.webhooks);
     list_issues(&report.issues);
     if report.no_administrator {
         warn!(
@@ -637,6 +640,27 @@ fn list_mirrors(mirrors: &[RestoredMirror]) {
 }
 
 /// Said of a dry run too, which finds the same.
+fn list_outbound(kind: &str, restored: &[RestoredOutbound]) {
+    if restored.is_empty() {
+        return;
+    }
+    warn!(
+        "{kind} that don't come back as the backup has them ({}):",
+        restored.len()
+    );
+    for RestoredOutbound { repo, id, outcome } in restored {
+        let outcome = match outcome {
+            OutboundOutcome::KeptCurrent => "keeps its current settings, and is on only if it was in the backup too",
+            OutboundOutcome::TurnedOff => {
+                "gone or unreadable now, so it may have been deleted or changed: restored turned off; check its \
+                 settings before turning it on"
+            }
+        };
+        warn!("  - {id} of repo {repo}: {outcome}");
+    }
+}
+
+/// Said of a dry run too, which finds the same.
 fn list_issues(issues: &[RestoredIssue]) {
     if issues.is_empty() {
         return;
@@ -815,6 +839,7 @@ async fn run_repo(
     list_visibilities(report.visibility.as_slice());
     list_guards(report.guards.as_slice());
     list_mirrors(&report.mirrors);
+    list_outbound("webhooks", &report.webhooks);
     list_issues(&report.issues);
     if mode == Mode::DryRun {
         info!(

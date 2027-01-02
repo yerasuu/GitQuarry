@@ -265,6 +265,10 @@ them it turns off:
 
 Check the settings of each before turning it on again.
 
+A webhook keeps its current address, events and secret, and is on only if it is on both now and in
+the backup. One that is gone, or can't be read, may have been deleted: it comes back turned
+off. The command lists the ones that don't come back as the backup has them.
+
 An issue that is confidential now stays so, whatever the backup says: its text goes
 back, and who can read it and is assigned to it stays as it is now. The dry run and the
 restore list each issue that was public in the backup, and these:

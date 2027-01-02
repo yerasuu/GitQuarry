@@ -47,6 +47,7 @@ use crate::backup::restore_credentials::{self, LeftAlone, RevokedCredentials};
 use crate::backup::restore_guards::RestoredGuards;
 use crate::backup::restore_issues::{self, IssueRestore, RestoredIssue, RestoredIssues};
 use crate::backup::restore_mirrors::{self, RestoredMirror};
+use crate::backup::restore_outbound::{self, RestoredOutbound};
 use crate::backup::restore_packs::{self, PACK_WITHOUT_IDX, Packs};
 use crate::backup::restore_peers::{self, RestoredPeer};
 use crate::backup::restore_refs::{ChangedRepo, LiveRefs, ReposDiffer, repo_key};
@@ -621,6 +622,9 @@ pub struct RestoreReport {
     /// The publish mirrors that don't come back as the snapshot has them, so as not to
     /// publish more than they do now, and what becomes of each.
     pub mirrors: Vec<RestoredMirror>,
+    /// The webhooks that don't come back as the snapshot has them, and what becomes of
+    /// each.
+    pub webhooks: Vec<RestoredOutbound>,
 }
 
 /// Writes snapshot `id` back over the live data at `dest`, re-sealed under
@@ -675,7 +679,8 @@ pub struct RestoreReport {
 /// A federation peer keeps its ban and its access level if they are stricter
 /// ([`RestoreReport::peers`], [`super::restore_peers`]), and a publish mirror
 /// publishes no more than now ([`RestoreReport::mirrors`],
-/// [`super::restore_mirrors`]).
+/// [`super::restore_mirrors`]). Nor does a webhook send more, or elsewhere
+/// ([`RestoreReport::webhooks`], [`super::restore_outbound`]).
 ///
 /// # Errors
 ///
@@ -927,6 +932,21 @@ pub async fn restore(
             }
             continue;
         }
+        if restore_outbound::is_old_copy(live_key) {
+            report.kept += 1;
+            continue;
+        }
+        if restore_outbound::is_outbound(live_key) {
+            match restore_outbound::restore(&stricter, live_key).await {
+                Ok(webhook) => {
+                    report.restored += 1;
+                    report.bytes += size;
+                    report.webhooks.extend(webhook);
+                }
+                Err(e) => report.failures.push(format!("{live_key}: {}", without_contents(&e))),
+            }
+            continue;
+        }
         if restore_mirrors::is_mirror(live_key) {
             match restore_mirrors::restore(&stricter, live_key).await {
                 Ok(mirror) => {
@@ -1148,9 +1168,8 @@ pub(crate) async fn verify_one(
 /// it. Neither the floor nor a counter goes back to the snapshot's
 /// ([`never_back`]).
 ///
-/// Not for an account or a group, the settings, an issue, a peer or a publish mirror, which
-/// [`super::restore_accounts`], [`super::restore_issues`], [`super::restore_peers`] and
-/// [`super::restore_mirrors`] settle against the live one.
+/// Not for an account or a group, the settings, an issue, a peer, a publish
+/// mirror or a webhook, which the modules beside this one settle against the live one.
 pub(crate) async fn restore_one(
     snapshot: &dyn Backend,
     snapshot_cipher: &Cipher,
