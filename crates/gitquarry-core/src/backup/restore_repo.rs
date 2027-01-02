@@ -50,7 +50,7 @@ use crate::backup::restore_config::{ConfigRestore, Deletion, RestoredVisibility}
 use crate::backup::restore_guards::RestoredGuards;
 use crate::backup::restore_issues::{self, IssueRestore, RestoredIssue};
 use crate::backup::restore_mirrors::{self, RestoredMirror};
-use crate::backup::restore_outbound::{self, RestoredOutbound};
+use crate::backup::restore_outbound::{self, OutboundKind, RestoredOutbound};
 use crate::backup::restore_packs::{self, PACK_WITHOUT_IDX, Packs, Reuse};
 use crate::backup::restore_redirects::{self, Held};
 use crate::backup::stricter::StricterRestore;
@@ -181,12 +181,15 @@ pub struct RepoRestoreReport {
     /// The webhooks that don't come back as the backup has them, and what becomes of
     /// each.
     pub webhooks: Vec<RestoredOutbound>,
+    /// The same of the external mirrors.
+    pub external_mirrors: Vec<RestoredOutbound>,
 }
 
 /// What [`restore_repo`] has to say of an entity that it didn't simply write back.
 enum Told {
     Mirror(RestoredMirror),
-    Outbound(RestoredOutbound),
+    Webhook(RestoredOutbound),
+    ExternalMirror(RestoredOutbound),
 }
 
 /// The keys of one repo, built once from its uid.
@@ -226,7 +229,8 @@ impl RepoKeys {
 /// ([`RepoRestoreReport::issues`]) and whom the repo is closed to
 /// ([`RepoRestoreReport::visibility`]), its owner and protections
 /// ([`RepoRestoreReport::guards`]) and a publish mirror that publishes less now
-/// ([`RepoRestoreReport::mirrors`]) or a webhook ([`RepoRestoreReport::webhooks`]), and only if its live refs are the backup's or in
+/// ([`RepoRestoreReport::mirrors`]) or a webhook or external mirror
+/// ([`RepoRestoreReport::webhooks`], [`RepoRestoreReport::external_mirrors`]), and only if its live refs are the backup's or in
 /// [`Mode::ApplyOverRefs`]. The packs come back under new names, unless the live
 /// ones are intact and the live refs are the backup's; those of the live repo
 /// that the restored refs don't need stay until the next repack.
@@ -326,6 +330,7 @@ pub async fn restore_repo(
         guards: None,
         mirrors: Vec::new(),
         webhooks: Vec::new(),
+        external_mirrors: Vec::new(),
     };
 
     let to = Sealed {
@@ -480,14 +485,19 @@ pub async fn restore_repo(
             .map_ok(|(key, live_key, size)| async move {
                 let dest = (!dry_run).then_some(live.as_ref());
                 if restore_mirrors::is_mirror(&live_key) {
-                    let mirror = restore_mirrors::restore(stricter, &live_key).await;
-                    let (outcome, told) = split(mirror, size);
-                    return Ok((live_key, outcome, told.map(Told::Mirror)));
+                    let (outcome, told) = match restore_mirrors::restore(stricter, &live_key).await {
+                        Ok(mirror) => (Ok(size), mirror.map(Told::Mirror)),
+                        Err(e) => (Err(e), None),
+                    };
+                    return Ok((live_key, outcome, told));
                 }
                 if restore_outbound::is_outbound(&live_key) {
-                    let outbound = restore_outbound::restore(stricter, &live_key).await;
-                    let (outcome, told) = split(outbound, size);
-                    return Ok((live_key, outcome, told.map(Told::Outbound)));
+                    let (outcome, told) = match restore_outbound::restore(stricter, &live_key).await {
+                        Ok((OutboundKind::Webhook, told)) => (Ok(size), told.map(Told::Webhook)),
+                        Ok((OutboundKind::Mirror, told)) => (Ok(size), told.map(Told::ExternalMirror)),
+                        Err(e) => (Err(e), None),
+                    };
+                    return Ok((live_key, outcome, told));
                 }
                 let miscounted = live_key.strip_prefix(repo_prefix).filter(|tail| issues.miscounts(tail));
                 if let (Some(tail), Some(_)) = (miscounted, dest) {
@@ -512,7 +522,8 @@ pub async fn restore_repo(
     while let Some((live_key, outcome, told)) = entities.try_next().await? {
         match told {
             Some(Told::Mirror(mirror)) => report.mirrors.push(mirror),
-            Some(Told::Outbound(webhook)) => report.webhooks.push(webhook),
+            Some(Told::Webhook(webhook)) => report.webhooks.push(webhook),
+            Some(Told::ExternalMirror(mirror)) => report.external_mirrors.push(mirror),
             None => {}
         }
         match outcome {
@@ -574,14 +585,6 @@ pub async fn restore_repo(
     report.redirect_failures = redirects.failures;
     look_for_missing(backup, live, cipher, &keys.prefix, &mut report).await;
     Ok(report)
-}
-
-/// The bytes restored, and what there is to say of it.
-fn split<T>(restored: Result<Option<T>>, size: u64) -> (Result<u64>, Option<T>) {
-    match restored {
-        Ok(told) => (Ok(size), told),
-        Err(e) => (Err(e), None),
-    }
 }
 
 /// The key of the `.idx` that goes with the pack at `key`, `None` if `key` isn't

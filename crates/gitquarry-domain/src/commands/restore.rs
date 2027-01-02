@@ -70,8 +70,8 @@ only as far as both the backup and the live bucket give it. Access tokens,
 passkeys and the instance's own keys are never restored over the current ones.
 The instance's settings keep the current sign-in, addresses and backup
 destination. A repo keeps its current owner, and the protected branches and tags, required
-reviewers and limits of both. Its webhooks keep their current settings, and the
-ones that are gone come back turned off. If that leaves nobody to administer the instance, it says how to get in again.
+reviewers and limits of both. Its webhooks and external mirrors keep their current
+settings, and the ones that are gone come back turned off. If that leaves nobody to administer the instance, it says how to get in again.
 
 Dry-run unless --apply is passed.
 
@@ -435,6 +435,7 @@ fn list_settled(report: &RestoreReport) {
     list_peers(&report.peers);
     list_mirrors(&report.mirrors);
     list_outbound("webhooks", &report.webhooks);
+    list_outbound("external mirrors", &report.external_mirrors);
     list_issues(&report.issues);
     if report.no_administrator {
         warn!(
@@ -840,6 +841,7 @@ async fn run_repo(
     list_guards(report.guards.as_slice());
     list_mirrors(&report.mirrors);
     list_outbound("webhooks", &report.webhooks);
+    list_outbound("external mirrors", &report.external_mirrors);
     list_issues(&report.issues);
     if mode == Mode::DryRun {
         info!(

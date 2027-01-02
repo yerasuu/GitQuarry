@@ -24,6 +24,7 @@ struct Buckets {
 #[derive(Debug, Default, PartialEq)]
 struct Told {
     webhooks: Vec<RestoredOutbound>,
+    mirrors: Vec<RestoredOutbound>,
 }
 
 impl Buckets {
@@ -99,13 +100,13 @@ impl Buckets {
             let live = self.live.as_ref();
             let report = snapshot::restore(&self.backup, &cipher(), live, &cipher(), "s1", mode).await;
             let report = report.unwrap();
-            let webhooks = report.webhooks;
-            (report.failures, Told { webhooks })
+            let (webhooks, mirrors) = (report.webhooks, report.external_mirrors);
+            (report.failures, Told { webhooks, mirrors })
         } else {
             let report = restore_repo(&self.backup, &self.live, &cipher(), &self.repo, Some("s1"), mode).await;
             let report = report.unwrap();
-            let webhooks = report.webhooks;
-            (report.failures, Told { webhooks })
+            let (webhooks, mirrors) = (report.webhooks, report.external_mirrors);
+            (report.failures, Told { webhooks, mirrors })
         };
         assert!(failures.is_empty(), "{failures:?}");
         told
@@ -230,5 +231,85 @@ async fn no_copy_of_a_deleted_webhook_or_mirror_comes_back() {
             let (_, etag) = buckets.live.get(&buckets.key(copy)).await.unwrap();
             assert!(etag.is_none(), "whole: {whole}, {copy}");
         }
+    }
+}
+
+const MIRROR: &str = "mirrors/m1.json";
+
+fn mirror(url: &str, enabled: bool, synced: &str) -> Value {
+    json!({
+        "id": "m1",
+        "remote_url": url,
+        "token": "a token",
+        "enabled": enabled,
+        "branch_patterns": [],
+        "deletions": "auto",
+        "deletions_ready": true,
+        "last_synced": { "refs/heads/main": synced },
+    })
+}
+
+#[tokio::test]
+async fn a_narrowed_external_mirror_stays_so_with_what_the_backup_remembers() {
+    for whole in [true, false] {
+        let buckets = Buckets::new().await;
+        buckets.replicate().await;
+        buckets.store(MIRROR, &mirror("https://forge", true, "old")).await;
+        buckets.capture().await;
+        let mut now = mirror("https://forge", true, "new");
+        now["branch_patterns"] = json!(["public/*"]);
+        now["token"] = json!("a new token");
+        now["rate_limited_until"] = json!(7);
+        buckets.store(MIRROR, &now).await;
+
+        let told = buckets.restore_telling(whole, MIRROR).await;
+
+        let expected = [buckets.told("m1", OutboundOutcome::KeptCurrent)];
+        assert_eq!(told.mirrors, expected, "whole: {whole}");
+        now["last_synced"] = json!({ "refs/heads/main": "old" });
+        now["deletions_ready"] = json!(false);
+        assert_eq!(buckets.stored(MIRROR).await, now, "whole: {whole}");
+    }
+}
+
+#[tokio::test]
+async fn an_external_mirror_of_another_remote_remembers_nothing_of_it() {
+    for whole in [true, false] {
+        let buckets = Buckets::new().await;
+        buckets.replicate().await;
+        buckets.store(MIRROR, &mirror("https://old", true, "old")).await;
+        buckets.capture().await;
+        buckets.store(MIRROR, &mirror("https://new", false, "new")).await;
+
+        let told = buckets.restore_telling(whole, MIRROR).await;
+
+        let expected = [buckets.told("m1", OutboundOutcome::KeptCurrent)];
+        assert_eq!(told.mirrors, expected, "whole: {whole}");
+        let stored = buckets.stored(MIRROR).await;
+        assert_eq!(
+            (&stored["remote_url"], &stored["enabled"]),
+            (&json!("https://new"), &json!(false))
+        );
+        assert_eq!(stored.get("last_synced"), None, "whole: {whole}");
+        assert_eq!(stored["deletions_ready"], false, "whole: {whole}");
+    }
+}
+
+#[tokio::test]
+async fn an_external_mirror_that_is_gone_comes_back_turned_off() {
+    for whole in [true, false] {
+        let buckets = Buckets::new().await;
+        buckets.store(MIRROR, &mirror("https://forge", true, "old")).await;
+        buckets.replicate().await;
+        buckets.capture().await;
+        buckets.purge().await;
+
+        let told = buckets.restore_telling(whole, MIRROR).await;
+
+        let expected = [buckets.told("m1", OutboundOutcome::TurnedOff)];
+        assert_eq!(told.mirrors, expected, "whole: {whole}");
+        let mut expected = mirror("https://forge", false, "old");
+        expected["deletions_ready"] = json!(false);
+        assert_eq!(buckets.stored(MIRROR).await, expected, "whole: {whole}");
     }
 }
