@@ -14,9 +14,11 @@ use gitquarry_core::domain::repo;
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{Backend, audit, settings};
+use gitquarry_core::webhooks::{WebhookEvent, WebhookId};
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::interrupted::{Before, Interrupted};
 use gitquarry_test_support::namespaces::{group_of, set_role};
+use gitquarry_test_support::webhooks::webhook_to;
 use gitquarry_test_support::{Page, account, ctx, send};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -39,6 +41,8 @@ const HELD: &[(Subject, Level)] = &[
     (Subject::Contents, Level::Read),
     (Subject::Settings, Level::Write),
     (Subject::Rules, Level::Write),
+    (Subject::Webhooks, Level::Write),
+    (Subject::Members, Level::Write),
     (Subject::Groups, Level::Write),
     (Subject::AdminUsers, Level::Write),
     (Subject::AdminGroups, Level::Write),
@@ -57,6 +61,8 @@ struct World {
     bob: User,
     /// A token of `bob`'s.
     his: Uid,
+    /// A webhook of `alice/proj`.
+    hook: WebhookId,
 }
 
 /// One change: who asks for it, and what is read once they were let in.
@@ -89,6 +95,8 @@ async fn world() -> World {
     let team = group_of(&elsewhere, &mia.uid, "team", None).await;
     let sub = group_of(&elsewhere, &bob.uid, "sub", Some(&team)).await;
     let (his, _) = token(&elsewhere, &proj.uid, &bob, &[(Subject::Contents, Level::Read)]).await;
+    let url = "https://hooks.example.com/";
+    let hook = webhook_to(&elsewhere, &proj.uid, url, &[WebhookEvent::Push]).await.id;
     World {
         dir,
         elsewhere: Arc::new(elsewhere),
@@ -97,6 +105,7 @@ async fn world() -> World {
         sub,
         bob,
         his,
+        hook,
     }
 }
 
@@ -223,6 +232,7 @@ impl World {
         const NEW_NAME: &str = ".conf/index/repo-name/YS1uZXctb25l.json";
         let new = "a-new-one";
         let new_key = Self::user_key(new);
+        let hook_key = format!("repos/{proj}/webhooks/{}.json", self.hook);
         vec![
             asked(
                 "mia",
@@ -304,6 +314,30 @@ impl World {
                 json!({ "expires_days": 1 }),
                 &token,
                 &token,
+            ),
+            asked(
+                "mia",
+                Method::POST,
+                format!("repos/{proj}/members"),
+                json!({ "user": bob.as_str(), "role": "reporter" }),
+                &bob_key,
+                &bob_key,
+            ),
+            asked(
+                "mia",
+                Method::DELETE,
+                format!("repos/{proj}/members/{bob}"),
+                Value::Null,
+                &bob_key,
+                &bob_key,
+            ),
+            asked(
+                "mia",
+                Method::DELETE,
+                format!("repos/{proj}/webhooks/{}", self.hook),
+                Value::Null,
+                &hook_key,
+                &hook_key,
             ),
         ]
     }

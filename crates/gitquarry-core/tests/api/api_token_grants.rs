@@ -13,7 +13,7 @@ use gitquarry_core::auth::token_permissions::{CATALOGUE, CreateIn, Level, Permis
 use gitquarry_core::storage::audit;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_test_support::namespaces::{group_of, owned_repo, set_role};
-use gitquarry_test_support::{Page, account, send, set_admin, stored_by_names, stored_holding};
+use gitquarry_test_support::{Page, account, send, set_admin, stored_by_names};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -545,76 +545,6 @@ async fn no_edit_gives_what_the_owner_may_not_or_a_ceiling_that_opens_nothing() 
     set_admin(&env.ctx, "alice", true).await;
     let answer = env.patched(&giver, &agent, &admin).await;
     assert_eq!(answer["class"], "administration");
-}
-
-#[tokio::test]
-async fn a_permission_no_request_uses_is_kept_where_stored_and_never_given() {
-    let dir = tempfile::tempdir().unwrap();
-    let env = Env::new(dir.path()).await;
-    let bad = StatusCode::BAD_REQUEST;
-    let giver = env.giver().await;
-    let plain = env.token(scopes(&[ApiScope::RepoRead])).await;
-    for entry in CATALOGUE.iter().filter(|entry| !entry.available) {
-        let (resource, level) = entry.name.split_once(':').unwrap();
-        let body = json!({ "permissions": { "contents": "read", resource: level } });
-        env.assert_refused(&giver, &plain, &body, bad, &format!("`{}` yet", entry.name))
-            .await;
-        let grant = ApiGrant::from(Permissions {
-            levels: BTreeMap::from([(entry.subject, entry.level)]),
-            ..Permissions::default()
-        });
-        let repos = BTreeMap::from([(env.app.clone(), Permission::Owner)]);
-        let made = pat::create_api(&env.ctx, &env.alice, "no", repos, grant, Lifetime::Days(20)).await;
-        let refused = made.unwrap_err().downcast::<pat::GrantError>().unwrap();
-        assert_eq!(refused, pat::GrantError::Unavailable(entry.name));
-    }
-
-    // Stored before: the one that edits holds more of it, and still passes none on.
-    let (backend, cipher) = (env.ctx.backend(), &env.ctx.cipher);
-    let held = env.token(scopes(&[ApiScope::RepoRead])).await;
-    for (token, level) in [(&giver, Level::Write), (&held, Level::Read)] {
-        stored_holding(backend.as_ref(), cipher, &token.uid, &[(Subject::Members, level)]).await;
-    }
-    let kept = |members: &str| json!({ "contents": "read", "issues": "read", "members": members });
-    let answer = env
-        .patched(&giver, &held, &json!({ "permissions": kept("read"), "label": "ci" }))
-        .await;
-    assert_eq!(answer["permissions"], kept("read"));
-    let answer = env.patched(&giver, &held, &json!({ "namespaces": [] })).await;
-    assert_eq!(answer["permissions"], kept("read"));
-    let upgrade = json!({ "permissions": kept("write") });
-    env.assert_refused(&giver, &held, &upgrade, bad, "`members:write` yet")
-        .await;
-    env.assert_refused(
-        &giver,
-        &plain,
-        &json!({ "permissions": kept("read") }),
-        bad,
-        "`members:read` yet",
-    )
-    .await;
-
-    let without = json!({ "permissions": { "contents": "read" } });
-    assert_eq!(
-        env.patched(&giver, &held, &without).await["permissions"],
-        without["permissions"]
-    );
-    env.assert_refused(
-        &giver,
-        &held,
-        &json!({ "permissions": kept("read") }),
-        bad,
-        "`members:read` yet",
-    )
-    .await;
-}
-
-#[test]
-fn no_older_name_stands_for_a_permission_no_request_uses() {
-    let every = Permissions::from(ApiScope::ALL.into_iter().collect::<BTreeSet<_>>());
-    for entry in CATALOGUE.iter().filter(|entry| !entry.available) {
-        assert!(!every.levels.contains_key(&entry.subject), "{}", entry.name);
-    }
 }
 
 /// What a handler or the package routes, which are not under `/_api/v1`, ask for

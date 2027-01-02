@@ -109,6 +109,11 @@ fn texts() -> Value {
     json!({ "type": "array", "items": text() })
 }
 
+/// A role a token gives, in a group or on a repo.
+fn given_role() -> Value {
+    json!({ "type": "string", "enum": [Permission::Guest, Permission::Reporter, Permission::Developer] })
+}
+
 fn uid() -> Value {
     reference("Uid")
 }
@@ -125,6 +130,8 @@ pub(super) fn all() -> Map<String, Value> {
         .chain(discovery())
         .chain(repos::repos())
         .chain(repos::rules())
+        .chain(repos::members())
+        .chain(repos::webhooks())
         .chain(code::code())
         .chain(merges::merges())
         .chain(refs::refs())

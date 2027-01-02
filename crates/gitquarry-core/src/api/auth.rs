@@ -82,6 +82,11 @@ pub enum Area {
     /// from [`Self::Tracker`], whose write files issues and never says what they
     /// can be.
     TrackerSettings,
+    /// Its webhooks. With the level, as whoever only lists them has to be a
+    /// maintainer there too, and a write has to ask again for write.
+    Webhooks(Level),
+    /// Who was given access to it. With the level, as [`Self::Webhooks`].
+    Members(Level),
     MergeRequests,
     /// Landing a merge request. Apart from [`Self::MergeRequests`], where
     /// writing reaches the tier merging asks for.
@@ -106,6 +111,8 @@ fn tier(reach: &Reach, area: Area) -> Option<Permission> {
         Area::TrackerSettings => reach
             .holds(Subject::TrackerSettings, Level::Write)
             .then_some(Permission::Maintainer),
+        Area::Webhooks(level) => reach.holds(Subject::Webhooks, level).then_some(Permission::Maintainer),
+        Area::Members(level) => reach.holds(Subject::Members, level).then_some(Permission::Maintainer),
         Area::MergeRequests => read_or(reach, Subject::MergeRequests, writer),
         Area::Merge => reach.holds(Subject::Merge, Level::Write).then_some(writer),
         Area::Releases => read_or(reach, Subject::Releases, writer),
@@ -475,12 +482,12 @@ impl ApiPrincipal {
             .and_then(|(token, user)| ApiPrincipal::new(user, token, self.request_id.clone())))
     }
 
-    /// `resolved` for a write of this request that lands in `area` and touches
-    /// `paths` (`""` for the whole repo): each publication asks again whether
-    /// the request may make it, at [`Permission::Developer`], at
-    /// [`Permission::Maintainer`] in [`Area::TrackerSettings`], or at [`Permission::Owner`]
-    /// in [`Area::Rules`], whose only ref is the default branch. What it needs
-    /// packed and uploaded first can take hours.
+    /// `resolved` for a write of this request that lands in `area` and touches `paths`
+    /// (`""` for the whole repo): each publication asks again whether the request may
+    /// make it, at [`Permission::Developer`], at [`Permission::Maintainer`] in
+    /// [`Area::TrackerSettings`], [`Area::Webhooks`] and [`Area::Members`], or at
+    /// [`Permission::Owner`] in [`Area::Rules`], whose only ref is the default branch.
+    /// What it needs packed and uploaded first can take hours.
     pub(super) fn guarded(
         &self,
         ctx: &Arc<AppContext>,
@@ -573,7 +580,7 @@ impl ApiPrincipal {
     async fn check_write(&self, ctx: &AppContext, area: Area, uid: &Uid, paths: &[String]) -> Result<()> {
         let needed = match area {
             Area::Rules => Permission::Owner,
-            Area::TrackerSettings => Permission::Maintainer,
+            Area::TrackerSettings | Area::Webhooks(_) | Area::Members(_) => Permission::Maintainer,
             Area::Repo
             | Area::Contents
             | Area::Refs

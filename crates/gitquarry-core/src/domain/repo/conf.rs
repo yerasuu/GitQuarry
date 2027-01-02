@@ -2,7 +2,7 @@
 
 use crate::app::{AppContext, ResolvedRepo};
 use crate::auth::access;
-use crate::auth::entities::Permission;
+use crate::auth::entities::{Permission, User};
 use crate::storage::entities::{Label, OwnerRef, RepoConfig, Visibility};
 use crate::storage::uid::Uid;
 use crate::storage::{self, Cas};
@@ -236,7 +236,19 @@ pub async fn set_permission(
     locale: gitquarry_i18n::Locale,
 ) -> Result<Cas> {
     let (user, etag) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, username).await?;
-    let mut user = user.with_context(|| gitquarry_i18n::shared::auth::user_not_found(locale, username))?;
+    let user = user.with_context(|| gitquarry_i18n::shared::auth::user_not_found(locale, username))?;
+    store_permission(ctx, repo_uid, user, etag.as_deref(), perm).await
+}
+
+/// [`set_permission`] over the account `user` read at `etag`, for a caller that
+/// decided by what it held then.
+pub(crate) async fn store_permission(
+    ctx: &AppContext,
+    repo_uid: &Uid,
+    mut user: User,
+    etag: Option<&str>,
+    perm: Option<Permission>,
+) -> Result<Cas> {
     match perm {
         Some(p) => {
             user.repos.insert(repo_uid.clone(), p);
@@ -245,7 +257,7 @@ pub async fn set_permission(
             user.repos.remove(repo_uid);
         }
     }
-    let cas = access::put_user(ctx.backend().as_ref(), &ctx.cipher, &user, etag.as_deref()).await?;
+    let cas = access::put_user(ctx.backend().as_ref(), &ctx.cipher, &user, etag).await?;
     if cas == Cas::Ok {
         match perm {
             Some(_) => {

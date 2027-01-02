@@ -1,6 +1,6 @@
 use super::{
-    enveloped, flag, granted, input, object, or_null, page, partial_page, places, reference, text, text_or_null,
-    time_or_null, uid,
+    enveloped, flag, given_role, granted, input, object, or_null, page, partial_page, places, reference, text,
+    text_or_null, time_or_null, uid,
 };
 use crate::auth::domain::pat::MAX_PLACES_PER_TOKEN;
 use serde_json::{Value, json};
@@ -18,11 +18,6 @@ fn pick(values: &[&str]) -> Value {
 /// A preference as sent: one of `values`, `""` clearing it where allowed.
 fn preference(values: &[&str]) -> Value {
     json!({ "type": "string", "enum": values })
-}
-
-/// The roles in a group a token gives.
-fn role() -> Value {
-    json!({ "type": "string", "enum": ["guest", "reporter", "developer"] })
 }
 
 pub(super) fn account() -> Vec<(&'static str, Value)> {
@@ -120,10 +115,10 @@ pub(super) fn account() -> Vec<(&'static str, Value)> {
             "GroupMemberAdd",
             input(
                 &["user", "role"],
-                json!({ "user": { "allOf": [uid()], "description": "The user's uid." }, "role": role() }),
+                json!({ "user": { "allOf": [uid()], "description": "The user's uid." }, "role": given_role() }),
             ),
         ),
-        ("GroupMemberUpdate", input(&["role"], json!({ "role": role() }))),
+        ("GroupMemberUpdate", input(&["role"], json!({ "role": given_role() }))),
         (
             "Token",
             enveloped(granted(json!({

@@ -35,7 +35,16 @@ const HELD: &[Subject] = &[
 
 /// Writes an archived repo takes: what it is set up with, which its settings pages
 /// save too, and a copy, which leaves it as it was.
-const TAKEN: &[&str] = &["update_repo", "fork_repo", "update_rules", "update_tracker_settings"];
+const TAKEN: &[&str] = &[
+    "update_repo",
+    "fork_repo",
+    "update_rules",
+    "update_tracker_settings",
+    "delete_webhook",
+    "add_repo_member",
+    "update_repo_member",
+    "remove_repo_member",
+];
 
 /// A good body for each write an archived repo refuses.
 fn refused(operation: &str) -> Option<Value> {

@@ -17,7 +17,9 @@ use gitquarry_core::domain::repo;
 use gitquarry_core::migrations::raise_reader_floor;
 use gitquarry_core::storage::entities::{OwnerRef, Visibility};
 use gitquarry_core::storage::uid::Uid;
+use gitquarry_core::webhooks::WebhookEvent;
 use gitquarry_i18n::Locale;
+use gitquarry_test_support::webhooks::webhook_to;
 use gitquarry_test_support::{
     Page, Work, account, background_done, git, registered_routes, send, serve_core_tracker_api, set_admin,
     spawn_tracker, stored_holding, token_made_as_admin,
@@ -129,6 +131,22 @@ const CASES: &[Case] = &[
         r#"{"default_branch":"topic"}"#,
         Nothing,
     ),
+    case("list_webhooks", "/repos/{uid}/webhooks", Nothing),
+    case("delete_webhook", "/repos/{uid}/webhooks/{webhook}", Nothing),
+    case("list_repo_members", "/repos/{uid}/members", Nothing),
+    with(
+        "add_repo_member",
+        "/repos/{uid}/members",
+        r#"{"user":"{ana}","role":"developer"}"#,
+        Nothing,
+    ),
+    with(
+        "update_repo_member",
+        "/repos/{uid}/members/{ana}",
+        r#"{"role":"developer"}"#,
+        Nothing,
+    ),
+    case("remove_repo_member", "/repos/{uid}/members/{ana}", Nothing),
     case("search", "/search?type=repos&q=proj", Nothing),
     case("search", "/search?type=merges&q=zanahoria", Nothing),
     case("search", "/search?type=merges&q=Work", Nothing),
@@ -612,6 +630,9 @@ impl World {
                 .await;
         }
         let topic = git(work.path(), &["rev-parse", "topic"]).await.trim().to_string();
+        // It is told of every issue, which may not show in how it is listed.
+        let hook = webhook_to(&ctx, &repo.uid, "https://hooks.example.com/", &WebhookEvent::ALL).await;
+        let ana = account_uid(&ctx, "ana").await;
         work.push(&repo, "refs/heads/main").await;
         let mut world = World {
             _dir: dir,
@@ -622,6 +643,8 @@ impl World {
             captures: BTreeMap::from([
                 ("sha", sha.trim().to_string()),
                 ("topic", topic),
+                ("webhook", hook.id.to_string()),
+                ("ana", ana.to_string()),
                 ("comment", NO_ID.to_string()),
                 ("question", NO_ID.to_string()),
                 ("time", NO_ID.to_string()),

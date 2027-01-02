@@ -46,6 +46,8 @@ includes `read`:
     rules:write                                default branch, protections, reviewers, topics
     tracker_settings:write                     labels, board columns; with issues:write and
                                                confidential_issues:write: states, priorities, kinds
+    webhooks:read, webhooks:write              list; delete
+    members:read, members:write                who was given access; up to developer
   held where told below
     repo:create                                create empty repos
     packages:read, packages:write              download; publish and delete

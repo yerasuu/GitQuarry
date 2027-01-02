@@ -184,7 +184,6 @@ async fn create_refuses_what_was_not_said_or_no_token_gets() {
         ("--group team", "is not NAMESPACE:PERMISSION"),
         ("--permission contents:read", "needs at least one repo"),
         ("--permission admin_users:read", "only the token of an instance admin"),
-        ("--permission members:write --group team:owner", "no request uses it"),
         ("--permission contents:admin", "unknown permission"),
         (
             "--permission contents:read --permission contents:write",
@@ -246,8 +245,6 @@ async fn edit_takes_and_adds_and_keeps_the_places_it_does_not_name() {
     assert_eq!(env.row("bob", &token)[PACKAGES_IN], "bob");
     let error = env.refused(&edit("--permission contents:read --permission groups:read --yes"));
     assert!(error.contains("needs --groups-in GROUP"), "{error}");
-    let error = env.refused(&edit("--permission members:write --yes"));
-    assert!(error.contains("no request uses it"), "{error}");
     let error = env.refused(&edit("--permission admin_users:read --yes"));
     assert!(error.contains("instance admin"), "{error}");
 

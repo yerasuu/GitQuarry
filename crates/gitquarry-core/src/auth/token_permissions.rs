@@ -58,7 +58,10 @@ pub enum Subject {
     Rules,
     /// Labels, states, priorities, kinds and board columns.
     TrackerSettings,
+    /// Listing and deleting a repo's webhooks. Making or changing one is the
+    /// web's, which confirms who does it.
     Webhooks,
+    /// Who was given access to a repo, up to developer.
     Members,
     /// Making an empty repo. Where is [`Reach::create_in`]'s to say.
     RepoCreate,
@@ -145,13 +148,6 @@ pub struct Entry {
     pub available: bool,
 }
 
-impl Entry {
-    const fn unavailable(mut self) -> Entry {
-        self.available = false;
-        self
-    }
-}
-
 const fn entry(name: &'static str, subject: Subject, level: Level, role: Option<Permission>, risk: Risk) -> Entry {
     Entry {
         name,
@@ -217,10 +213,10 @@ pub const CATALOGUE: &[Entry] = {
             Some(Maintainer),
             Sensitive,
         ),
-        entry("webhooks:read", Subject::Webhooks, Read, Some(Maintainer), Sensitive).unavailable(),
-        entry("webhooks:write", Subject::Webhooks, Write, Some(Maintainer), Sensitive).unavailable(),
-        entry("members:read", Subject::Members, Read, Some(Maintainer), Sensitive).unavailable(),
-        entry("members:write", Subject::Members, Write, Some(Owner), Sensitive).unavailable(),
+        entry("webhooks:read", Subject::Webhooks, Read, Some(Maintainer), Sensitive),
+        entry("webhooks:write", Subject::Webhooks, Write, Some(Maintainer), Sensitive),
+        entry("members:read", Subject::Members, Read, Some(Maintainer), Sensitive),
+        entry("members:write", Subject::Members, Write, Some(Maintainer), Sensitive),
         entry("repo:create", Subject::RepoCreate, Write, Some(Owner), Sensitive),
         entry("packages:read", Subject::Packages, Read, Some(Reporter), Normal),
         entry("packages:write", Subject::Packages, Write, Some(Developer), Normal),
