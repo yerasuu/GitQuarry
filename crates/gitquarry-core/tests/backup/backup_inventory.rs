@@ -323,6 +323,7 @@ fn placeholder_samples() -> BTreeMap<&'static str, &'static str> {
         ("user_uid", "sampleuid"),
         ("token_uid", "sampleuid"),
         ("mirror_id", "samplemirror"),
+        ("collection", "webhooks"),
         ("webhook_id", "0123456789abcdef"),
         ("number", "1"),
         ("month", "2026-08"),

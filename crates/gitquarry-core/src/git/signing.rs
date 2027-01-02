@@ -36,7 +36,7 @@ use russh::keys::{Algorithm, PrivateKey, ssh_key::LineEnding};
 use s3db::Singleton;
 use serde::{Deserialize, Serialize};
 
-const SIGNING_KEY: Singleton = Singleton::new(".conf/signing_key.json");
+pub(crate) const SIGNING_KEY: Singleton = Singleton::new(".conf/signing_key.json");
 
 /// Committer name stamped on a commit the instance signs. The *author*
 /// stays whoever asked for the merge — same split GitHub uses for its own

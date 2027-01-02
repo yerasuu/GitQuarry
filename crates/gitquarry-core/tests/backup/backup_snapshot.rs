@@ -192,24 +192,21 @@ async fn a_restore_writes_the_snapshot_back_over_live_data() {
     let dir = tempfile::tempdir().unwrap();
     let src = backend(dir.path());
     let c = cipher();
-    put_sealed(&src, &c, ".conf/groups/team.json", b"before").await;
+    put_sealed(&src, &c, "repos/r1/board/b.json", b"before").await;
 
     let mut run = fresh_run();
     snapshot::capture(&src, &c, &src, &c, "snap1", &DEFAULT_CLASSES, 2, &mut run)
         .await
         .unwrap();
 
-    put_sealed(&src, &c, ".conf/groups/team.json", b"after (a mistake)").await;
+    put_sealed(&src, &c, "repos/r1/board/b.json", b"after (a mistake)").await;
     let report = snapshot::restore(&src, &c, src.as_ref(), &c, "snap1", Mode::Apply)
         .await
         .unwrap();
 
     assert_eq!(report.restored, 1);
     assert!(report.failures.is_empty());
-    assert_eq!(
-        read_sealed(&src, &c, ".conf/groups/team.json").await.unwrap(),
-        b"before"
-    );
+    assert_eq!(read_sealed(&src, &c, "repos/r1/board/b.json").await.unwrap(), b"before");
 }
 
 #[tokio::test]
@@ -217,19 +214,19 @@ async fn a_dry_run_restore_counts_but_writes_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let src = backend(dir.path());
     let c = cipher();
-    put_sealed(&src, &c, ".conf/groups/team.json", b"before").await;
+    put_sealed(&src, &c, "repos/r1/board/b.json", b"before").await;
 
     let mut run = fresh_run();
     snapshot::capture(&src, &c, &src, &c, "snap1", &DEFAULT_CLASSES, 2, &mut run)
         .await
         .unwrap();
-    put_sealed(&src, &c, ".conf/groups/team.json", b"after").await;
+    put_sealed(&src, &c, "repos/r1/board/b.json", b"after").await;
 
     let report = snapshot::restore(&src, &c, src.as_ref(), &c, "snap1", Mode::DryRun)
         .await
         .unwrap();
     assert_eq!(report.restored, 1);
-    assert_eq!(read_sealed(&src, &c, ".conf/groups/team.json").await.unwrap(), b"after");
+    assert_eq!(read_sealed(&src, &c, "repos/r1/board/b.json").await.unwrap(), b"after");
 }
 
 #[tokio::test]
@@ -466,7 +463,7 @@ async fn a_large_single_shot_entity_keeps_its_envelope_through_a_snapshot() {
     let src = backend(dir.path());
     let restored = backend(restored_dir.path());
     let c = cipher();
-    let key = ".conf/groups/team.json";
+    let key = "repos/r1/board/b.json";
     let body = patterned(2 << 20);
     put_sealed(&src, &c, key, &body).await;
 

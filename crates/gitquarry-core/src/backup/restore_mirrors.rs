@@ -295,11 +295,15 @@ fn split(live_key: &str) -> Option<(&str, &str)> {
     Some((uid, id))
 }
 
+/// The id of the publish mirror at `live_key`, if that is what it holds.
+pub(super) fn id_of(live_key: &str) -> Option<&str> {
+    let (uid, id) = split(live_key)?;
+    let mirrors = Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/publish-mirrors")).without_history();
+    never_back::is_record_of(&mirrors, live_key).then_some(id)
+}
+
 pub(super) fn is_mirror(live_key: &str) -> bool {
-    split(live_key).is_some_and(|(uid, _id)| {
-        let mirrors = Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/publish-mirrors")).without_history();
-        never_back::is_record_of(&mirrors, live_key)
-    })
+    id_of(live_key).is_some()
 }
 
 /// Restores the publish mirror at `live_key` ([`is_mirror`]), and says so if it

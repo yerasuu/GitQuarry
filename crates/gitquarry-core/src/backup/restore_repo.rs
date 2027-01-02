@@ -47,9 +47,12 @@ use crate::backup::never_back::{self, Sealed};
 use crate::backup::pager::KeyPages;
 use crate::backup::replica::DEFAULT_CONCURRENCY;
 use crate::backup::restore_config::{ConfigRestore, Deletion, RestoredVisibility};
+use crate::backup::restore_guards::RestoredGuards;
 use crate::backup::restore_issues::{self, IssueRestore, RestoredIssue};
 use crate::backup::restore_mirrors::{self, RestoredMirror};
+use crate::backup::restore_outbound::{self, OutboundKind, RestoredOutbound};
 use crate::backup::restore_packs::{self, PACK_WITHOUT_IDX, Packs, Reuse};
+use crate::backup::restore_publish;
 use crate::backup::restore_redirects::{self, Held};
 use crate::backup::stricter::StricterRestore;
 use crate::backup::{restore_blobs, restore_missing, snapshot};
@@ -170,9 +173,24 @@ pub struct RepoRestoreReport {
     pub issues: Vec<RestoredIssue>,
     /// Set if the backup would have left the repo more open than it is now.
     pub visibility: Option<RestoredVisibility>,
+    /// Set if the repo doesn't get back the owner or the looser rules that the backup
+    /// has.
+    pub guards: Option<RestoredGuards>,
     /// The publish mirrors that don't come back as the backup has them, so as not to
     /// publish more than they do now, and what becomes of each.
     pub mirrors: Vec<RestoredMirror>,
+    /// The webhooks that don't come back as the backup has them, and what becomes of
+    /// each.
+    pub webhooks: Vec<RestoredOutbound>,
+    /// The same of the external mirrors.
+    pub external_mirrors: Vec<RestoredOutbound>,
+}
+
+/// What [`restore_repo`] has to say of an entity that it didn't simply write back.
+enum Told {
+    Mirror(RestoredMirror),
+    Webhook(RestoredOutbound),
+    ExternalMirror(RestoredOutbound),
 }
 
 /// The keys of one repo, built once from its uid.
@@ -210,8 +228,10 @@ impl RepoKeys {
 /// Overwrites the repo's live objects, except an LFS object that is live and
 /// intact, who may read an issue that is confidential now
 /// ([`RepoRestoreReport::issues`]) and whom the repo is closed to
-/// ([`RepoRestoreReport::visibility`]) and a publish mirror that publishes less now
-/// ([`RepoRestoreReport::mirrors`]), and only if its live refs are the backup's or in
+/// ([`RepoRestoreReport::visibility`]), its owner and protections
+/// ([`RepoRestoreReport::guards`]) and a publish mirror that publishes less now
+/// ([`RepoRestoreReport::mirrors`]) or a webhook or external mirror
+/// ([`RepoRestoreReport::webhooks`], [`RepoRestoreReport::external_mirrors`]), and only if its live refs are the backup's or in
 /// [`Mode::ApplyOverRefs`]. The packs come back under new names, unless the live
 /// ones are intact and the live refs are the backup's; those of the live repo
 /// that the restored refs don't need stay until the next repack.
@@ -308,7 +328,10 @@ pub async fn restore_repo(
         redirect_failures: Vec::new(),
         issues: Vec::new(),
         visibility: None,
+        guards: None,
         mirrors: Vec::new(),
+        webhooks: Vec::new(),
+        external_mirrors: Vec::new(),
     };
 
     let to = Sealed {
@@ -406,15 +429,23 @@ pub async fn restore_repo(
         dry_run,
     };
     // Before what the repo may have held while it was more closed.
-    match of_config.restore(uid).await {
+    let full_name = match of_config.restore(uid).await {
         Ok(config) => {
             report.entity_objects += 1;
             report.visibility = config.visibility;
+            report.guards = config.guards;
+            config.full_name
         }
-        Err(e) => report
-            .failures
-            .push(format!("{}: {}", keys.config, without_contents(&e))),
-    }
+        Err(e) => {
+            report.failures.push(format!(
+                "{}: {}; {}",
+                keys.config,
+                without_contents(&e),
+                snapshot::CONFIG_FAILED
+            ));
+            return Ok(report);
+        }
+    };
     let of_repo = IssueRestore {
         backup,
         cipher,
@@ -429,7 +460,7 @@ pub async fn restore_repo(
     report.failures.append(&mut issues.failures);
     report.issues.append(&mut issues.issues);
     let (issues, of_repo, repo_prefix) = (&issues, &of_repo, keys.prefix.as_str());
-    let of_mirrors = &StricterRestore {
+    let stricter = &StricterRestore {
         backup: replica,
         prefix: source_prefix,
         live: to,
@@ -448,17 +479,27 @@ pub async fn restore_repo(
                             .strip_prefix(repo_prefix)
                             .is_some_and(|tail| issues.settles(tail))
                     })
+                    .filter(|live_key| !restore_outbound::is_old_copy(live_key))
+                    .filter(|live_key| restore_publish::mirror_of(live_key).is_none())
                     .map(str::to_string);
                 future::ready(Ok(live_key.map(|live_key| (key, live_key, size))))
             })
             .map_ok(|(key, live_key, size)| async move {
                 let dest = (!dry_run).then_some(live.as_ref());
                 if restore_mirrors::is_mirror(&live_key) {
-                    let (outcome, mirror) = match restore_mirrors::restore(of_mirrors, &live_key).await {
-                        Ok(mirror) => (Ok(size), mirror),
+                    let (outcome, told) = match restore_mirrors::restore(stricter, &live_key).await {
+                        Ok(mirror) => (Ok(size), mirror.map(Told::Mirror)),
                         Err(e) => (Err(e), None),
                     };
-                    return Ok((live_key, outcome, mirror));
+                    return Ok((live_key, outcome, told));
+                }
+                if restore_outbound::is_outbound(&live_key) {
+                    let (outcome, told) = match restore_outbound::restore(stricter, &live_key).await {
+                        Ok((OutboundKind::Webhook, told)) => (Ok(size), told.map(Told::Webhook)),
+                        Ok((OutboundKind::Mirror, told)) => (Ok(size), told.map(Told::ExternalMirror)),
+                        Err(e) => (Err(e), None),
+                    };
+                    return Ok((live_key, outcome, told));
                 }
                 let miscounted = live_key.strip_prefix(repo_prefix).filter(|tail| issues.miscounts(tail));
                 if let (Some(tail), Some(_)) = (miscounted, dest) {
@@ -480,13 +521,23 @@ pub async fn restore_repo(
             })
             .try_buffer_unordered(DEFAULT_CONCURRENCY)
     );
-    while let Some((live_key, outcome, mirror)) = entities.try_next().await? {
-        report.mirrors.extend(mirror);
+    let mut publishing = HashSet::new();
+    while let Some((live_key, outcome, told)) = entities.try_next().await? {
+        match told {
+            Some(Told::Mirror(mirror)) => report.mirrors.push(mirror),
+            Some(Told::Webhook(webhook)) => report.webhooks.push(webhook),
+            Some(Told::ExternalMirror(mirror)) => report.external_mirrors.push(mirror),
+            None => {}
+        }
         match outcome {
-            Ok(_) => report.entity_objects += 1,
+            Ok(_) => {
+                report.entity_objects += 1;
+                publishing.extend(restore_mirrors::id_of(&live_key).map(str::to_string));
+            }
             Err(e) => report.failures.push(format!("{live_key}: {}", without_contents(&e))),
         }
     }
+    restore_published(backup, stricter, &keys.prefix, &publishing, &mut report).await?;
 
     if !report.failures.is_empty() {
         return Ok(report);
@@ -511,7 +562,7 @@ pub async fn restore_repo(
             report.replica_bytes += bytes.len() as u64;
         }
         report.refs_restored = refs.is_some();
-        let redirects = restore_redirects::bring_back(&held, live.as_ref(), uid, &config.full_name, true).await;
+        let redirects = restore_redirects::bring_back(&held, live.as_ref(), uid, &full_name, true).await;
         report.redirects = redirects.restored;
         report.redirect_failures = redirects.failures;
         look_for_missing(backup, live, cipher, &keys.prefix, &mut report).await;
@@ -536,11 +587,57 @@ pub async fn restore_repo(
         put_refs(live.as_ref(), &keys.refs, bytes, live_refs_etag.as_deref()).await?;
         report.refs_restored = true;
     }
-    let redirects = restore_redirects::bring_back(&held, live.as_ref(), uid, &config.full_name, false).await;
+    let redirects = restore_redirects::bring_back(&held, live.as_ref(), uid, &full_name, false).await;
     report.redirects = redirects.restored;
     report.redirect_failures = redirects.failures;
     look_for_missing(backup, live, cipher, &keys.prefix, &mut report).await;
     Ok(report)
+}
+
+/// Brings back what the publish mirrors `of` remember of their public side, as the
+/// replica has it. The snapshot may have less of it, and has to add only what the
+/// replica lacks.
+async fn restore_published(
+    backup: &Arc<dyn Backend>,
+    from_source: &StricterRestore<'_>,
+    repo_prefix: &str,
+    of: &HashSet<String>,
+    report: &mut RepoRestoreReport,
+) -> Result<()> {
+    if of.is_empty() {
+        return Ok(());
+    }
+    let from_replica = StricterRestore {
+        prefix: "",
+        ..*from_source
+    };
+    let mut settled = HashSet::new();
+    for from in [&from_replica, from_source] {
+        for state in restore_publish::PREFIXES {
+            let keys = keys_under(backup, &format!("{}{repo_prefix}{state}", from.prefix))
+                .map_ok(|(key, _size)| key.strip_prefix(from.prefix).map(str::to_string));
+            let mut restored = std::pin::pin!(
+                keys.try_filter_map(|live_key| {
+                    let of_these = live_key
+                        .filter(|key| restore_publish::mirror_of(key).is_some_and(|id| of.contains(id)))
+                        .filter(|key| settled.insert(key.clone()));
+                    future::ready(Ok(of_these))
+                })
+                .map_ok(|live_key| async move {
+                    let outcome = restore_publish::restore(from, &live_key).await;
+                    Ok::<_, anyhow::Error>((live_key, outcome))
+                })
+                .try_buffer_unordered(DEFAULT_CONCURRENCY)
+            );
+            while let Some((live_key, outcome)) = restored.try_next().await? {
+                match outcome {
+                    Ok(written) => report.entity_objects += u64::from(written),
+                    Err(e) => report.failures.push(format!("{live_key}: {}", without_contents(&e))),
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The key of the `.idx` that goes with the pack at `key`, `None` if `key` isn't

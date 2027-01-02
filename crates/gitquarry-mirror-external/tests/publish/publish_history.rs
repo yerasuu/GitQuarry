@@ -4,7 +4,14 @@
 //! public history, when the rewrite or the epoch rule gets something wrong.
 
 use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::backup::inventory::{Class, Selection};
+use gitquarry_core::backup::replica;
+use gitquarry_core::backup::replica_floor::ReplicaFloor;
+use gitquarry_core::backup::report::{BackupRun, Trigger};
+use gitquarry_core::backup::restore_repo::{Mode, restore_repo};
+use gitquarry_core::backup::snapshot;
 use gitquarry_core::domain::repo;
+use gitquarry_core::storage::Backend;
 use gitquarry_core::storage::list_all_keys;
 use gitquarry_mirror_external::git_remote;
 use gitquarry_mirror_external::publish::audit::{Finding, Gate};
@@ -14,12 +21,12 @@ use gitquarry_mirror_external::publish::log::{self, PublishRun, RunOutcome};
 use gitquarry_mirror_external::publish::preview::preview;
 use gitquarry_mirror_external::publish::run::publish_mirror_now;
 use gitquarry_mirror_external::publish::{
-    self, IdentityMapping, MirrorToken, PublishMirror, PublishMode, UnmappedPolicy,
+    self, IdentityMapping, MirrorToken, PublishMirror, PublishMode, Publisher, UnmappedPolicy,
 };
 use gitquarry_test_support::interrupted::{
     Before, Interrupted, archived_meanwhile, changed_meanwhile, deleted_meanwhile,
 };
-use gitquarry_test_support::{Work, ctx, git, set_archived};
+use gitquarry_test_support::{Work, backend, ctx, git, set_archived};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -969,5 +976,146 @@ async fn a_path_excluded_while_the_history_is_rewritten_is_not_published() {
         fx.publish().await.unwrap();
         assert!(fx.public_head().await.is_some());
         assert_nowhere(&fx.public, "internal-only").await;
+    }
+}
+
+impl Fixture {
+    async fn replicate(&self, backup: &Arc<dyn Backend>) {
+        let mut run = BackupRun::starting("test", Trigger::Cli);
+        let (live, cipher, keep) = (self.ctx.backend(), &self.ctx.cipher, ReplicaFloor::Keep);
+        replica::sync(&live, cipher, backup, Selection::default(), 2, keep, &mut run)
+            .await
+            .unwrap();
+        assert_eq!(run.failures_total, 0, "{run:?}");
+    }
+
+    /// A replica and a snapshot of what is pushed.
+    async fn back_up(&self, backup: &Arc<dyn Backend>) {
+        let salt = b"{\"salt\":\"test\"}".to_vec();
+        let _ = self
+            .ctx
+            .backend()
+            .put_cas(".conf/encryption.json", salt, None)
+            .await
+            .unwrap();
+        self.replicate(backup).await;
+        let mut run = BackupRun::starting("test", Trigger::Cli);
+        let (live, cipher, classes) = (self.ctx.backend(), &self.ctx.cipher, [Class::Entities]);
+        snapshot::capture(&live, cipher, backup, cipher, "s1", &classes, 2, &mut run)
+            .await
+            .unwrap();
+        assert_eq!(run.failures_total, 0, "{run:?}");
+    }
+
+    async fn restore(&self, backup: &Arc<dyn Backend>, whole: bool, mode: Mode) {
+        let (live, cipher) = (self.ctx.backend(), &self.ctx.cipher);
+        let failures = if whole {
+            let report = snapshot::restore(backup, cipher, live.as_ref(), cipher, "s1", mode).await;
+            report.unwrap().failures
+        } else {
+            let report = restore_repo(backup, &live, cipher, &self.repo.uid, Some("s1"), mode).await;
+            report.unwrap().failures
+        };
+        assert!(failures.is_empty(), "{failures:?}");
+    }
+
+    /// The live keys of what the mirror remembers, its packs aside.
+    async fn remembered(&self) -> Vec<String> {
+        let mut keys = Vec::new();
+        for state in ["publish-log", "publish"] {
+            let prefix = format!("repos/{}/{state}/", self.repo.uid);
+            keys.extend(list_all_keys(self.ctx.backend().as_ref(), &prefix).await.unwrap());
+        }
+        keys.retain(|key| !key.contains("/objects/pack/"));
+        keys
+    }
+
+    /// That the mirror knows its last publish for its own, and builds on it.
+    async fn goes_on_publishing(&self, case: &str) {
+        let before = self.public_head().await.unwrap();
+        assert_eq!(self.publish().await.unwrap().outcome, RunOutcome::Unchanged, "{case}");
+        self.work
+            .commit(&[("src/after.rs", "fn after() {}\n")], "after\n")
+            .await;
+
+        assert_eq!(self.publish().await.unwrap().outcome, RunOutcome::Published, "{case}");
+
+        let parent = git(&self.public, &["rev-parse", "refs/heads/main^"]).await;
+        assert_eq!(parent, before, "{case}");
+    }
+}
+
+/// Published once, and with a second commit that is pushed but not published.
+async fn published_once(mode: PublishMode) -> Fixture {
+    let fx = Fixture::with(|mirror| {
+        mirror.mode = mode;
+        mirror.publisher = Some(Publisher {
+            name: "Acme Publisher".to_string(),
+            email: "publish@acme.example".to_string(),
+        });
+    })
+    .await;
+    fx.work
+        .commit(&[("LICENSE", MIT), ("src/main.rs", "fn main() {}\n")], "start\n")
+        .await;
+    fx.publish().await.unwrap();
+    fx.work
+        .commit(&[("src/lib.rs", "pub fn run() {}\n")], "add lib\n")
+        .await;
+    fx.work.push(&fx.repo, "refs/heads/main").await;
+    fx
+}
+
+const MODES: [PublishMode; 2] = [PublishMode::Snapshot, PublishMode::History];
+
+/// No restore takes back what is public already.
+#[tokio::test]
+async fn a_mirror_that_published_since_the_backup_goes_on_after_a_restore() {
+    for mode in MODES {
+        for whole in [true, false] {
+            let case = format!("{mode:?}, whole: {whole}");
+            let dir = tempfile::tempdir().unwrap();
+            let backup = backend(dir.path());
+            let fx = published_once(mode).await;
+            fx.back_up(&backup).await;
+            fx.publish().await.unwrap();
+            let heads = fx.log().await.heads;
+
+            fx.restore(&backup, whole, Mode::Apply).await;
+
+            assert_eq!(fx.log().await.heads, heads, "{case}");
+            fx.goes_on_publishing(&case).await;
+        }
+    }
+}
+
+/// The replica was made after the snapshot, and is all that is left of the last publish.
+#[tokio::test]
+async fn what_a_mirror_published_comes_back_from_the_replica_if_it_is_lost() {
+    for mode in MODES {
+        for whole in [true, false] {
+            let case = format!("{mode:?}, whole: {whole}");
+            let dir = tempfile::tempdir().unwrap();
+            let backup = backend(dir.path());
+            let fx = published_once(mode).await;
+            fx.back_up(&backup).await;
+            fx.publish().await.unwrap();
+            fx.replicate(&backup).await;
+            let (heads, mut lost) = (fx.log().await.heads, fx.remembered().await);
+            if whole {
+                // A snapshot doesn't name what was first written after it.
+                lost.retain(|key| key.contains("/publish-log/"));
+            }
+            assert!(!lost.is_empty(), "{case}");
+            let deleted = fx.ctx.backend().delete_many(&lost).await.unwrap();
+            assert_eq!(deleted.confirmed, lost.len(), "{case}");
+
+            fx.restore(&backup, whole, Mode::DryRun).await;
+            assert!(fx.log().await.heads.is_empty(), "{case}: a dry run writes nothing");
+            fx.restore(&backup, whole, Mode::Apply).await;
+
+            assert_eq!(fx.log().await.heads, heads, "{case}");
+            fx.goes_on_publishing(&case).await;
+        }
     }
 }

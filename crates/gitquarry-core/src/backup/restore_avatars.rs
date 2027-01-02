@@ -4,8 +4,8 @@
 //! (`Class::Avatars`), and an upload deletes the image it replaces. The record of
 //! a user who changed their avatar since the snapshot would come back naming an
 //! image that is gone, and nothing would name the one they have now, which
-//! `gitquarry fsck --apply` then deletes. So [`super::restore_users`] runs each
-//! record through [`AvatarRestore`].
+//! `gitquarry fsck --apply` then deletes. So [`super::restore_accounts`] runs
+//! each record through [`AvatarRestore`].
 
 use crate::auth::entities::User;
 use crate::backup::authenticate;

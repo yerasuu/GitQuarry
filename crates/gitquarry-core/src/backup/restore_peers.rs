@@ -1,11 +1,13 @@
 //! Restores a federation peer without giving it back what was taken from it since
-//! the backup: a ban stays, and its access level never goes up.
+//! the backup: a ban stays, its access level never goes up, and it isn't a sister again
+//! of its own accord (see #1615).
 //!
 //! `Peer` is `gitquarry-federation`'s, which this crate can't depend on, so the
 //! record is a map here and only the fields that decide are read.
 
 use crate::backup::never_back;
 use crate::backup::stricter::{Current, Found, Record, StricterRestore};
+use crate::storage::uid::Uid;
 use anyhow::{Context, Result};
 use gitquarry_wire::time::{format_unix_secs, unix_secs};
 use s3db::Collection;
@@ -33,7 +35,11 @@ pub enum PeerOutcome {
     KeptBan,
     /// Restored with the access level it has now, lower than the backup's.
     KeptLevel,
-    /// It isn't linked now, so it comes back with the lowest level.
+    /// Restored with the addresses, the credentials and the limit of requests of the
+    /// link it has now, and as a sister only if it is one.
+    KeptLink,
+    /// It isn't linked now, so it comes back with the lowest level, as
+    /// a new link that no former credential is of, and not as a sister.
     Gone,
     /// Nothing tells whether it was banned, so it comes back banned.
     MaybeBanned,
@@ -78,6 +84,67 @@ fn at_level(held: &Record, level: Level) -> Result<Record> {
     Ok(with(held, [("access_level", serde_json::to_value(level)?)]))
 }
 
+/// The fields that go with the link, and with whoever is at the other end of it.
+const OF_THE_LINK: [&str; 5] = [
+    "link_id",
+    "web_base_url",
+    "git_base_url",
+    "auto_linked",
+    "sister_secret_hash",
+];
+
+/// Each gives a sister something, and takes both to be so.
+const OF_A_SISTER: [&str; 3] = ["sister_requested", "sister_confirmed", "sister_ban_overridden"];
+
+const RATE_LIMIT: &str = "rate_limit_override";
+
+/// `held` with the link it has `now`, and the lower of both limits.
+fn linked_as(held: &Record, now: &Record) -> Record {
+    let mut record = held.clone();
+    for name in OF_THE_LINK {
+        match now.get(name) {
+            Some(value) => record.insert(name.to_string(), value.clone()),
+            None => record.remove(name),
+        };
+    }
+    let is = |record: &Record, name: &str| record.get(name) == Some(&Value::Bool(true));
+    let both = OF_A_SISTER.map(|name| (name, Value::Bool(is(held, name) && is(now, name))));
+    let limit = |record: &Record| record.get(RATE_LIMIT).and_then(Value::as_u64);
+    // Without one of its own it has the instance's, which isn't known here.
+    let limit = match (limit(held), limit(now)) {
+        (Some(held), Some(now)) => Some(held.min(now)),
+        (_, now) => now,
+    };
+    with(&record, both.into_iter().chain([(RATE_LIMIT, limit.into())]))
+}
+
+/// `held` as a link just made, with nobody at the other end yet.
+fn linked_anew(held: &Record) -> Record {
+    let link = Value::String(Uid::new().to_string());
+    let none = OF_A_SISTER.map(|name| (name, Value::Bool(false)));
+    let rest = [
+        ("link_id", link),
+        ("sister_secret_hash", "".into()),
+        (RATE_LIMIT, Value::Null),
+    ];
+    with(held, none.into_iter().chain(rest))
+}
+
+/// Whether `restored` is `held` in all that [`linked_as`] settles. A record that lacks
+/// a field says by it what an empty one does.
+fn same_link(restored: &Record, held: &Record) -> bool {
+    let said = |record: &Record, name: &str| {
+        let value = record.get(name).cloned().unwrap_or(Value::Null);
+        let empty = value.is_null() || value == Value::Bool(false) || value == "";
+        (!empty).then_some(value)
+    };
+    OF_THE_LINK
+        .iter()
+        .chain(&OF_A_SISTER)
+        .chain([&RATE_LIMIT])
+        .all(|name| said(restored, name) == said(held, name))
+}
+
 fn settle(held: &Record, current: &Current) -> Result<(Record, Option<PeerOutcome>)> {
     let backup = Standing::of(held).context("the backup object isn't a valid peer")?;
     let read = |found: &Found| match found {
@@ -92,15 +159,30 @@ fn settle(held: &Record, current: &Current) -> Result<(Record, Option<PeerOutcom
             return Ok((record.clone(), (!backup.banned).then_some(PeerOutcome::KeptBan)));
         }
     }
-    let lowered = |level: Level, outcome| {
+    let lowered = |record: &Record, level: Level, outcome| {
         let told = (!backup.banned && level < backup.access_level).then_some(outcome);
-        Ok((at_level(held, level.min(backup.access_level))?, told))
+        Ok((at_level(record, level.min(backup.access_level))?, told))
     };
     match (read(&current.live), read(&current.replica)) {
-        (Found::Record(now), _) => lowered(now.access_level, PeerOutcome::KeptLevel),
-        (Found::Missing, Found::Missing | Found::Record(_)) => lowered(Level::BrowseOnly, PeerOutcome::Gone),
+        // A ban of the backup is of the instance that it has there.
+        (Found::Record(now), _) if backup.banned => {
+            lowered(&linked_anew(held), now.access_level, PeerOutcome::KeptLevel)
+        }
+        (Found::Record(now), _) => {
+            let record = match &current.live {
+                Found::Record(live) => linked_as(held, live),
+                Found::Missing | Found::Unreadable => linked_anew(held),
+            };
+            let (restored, told) = lowered(&record, now.access_level, PeerOutcome::KeptLevel)?;
+            let relinked = (!same_link(&record, held)).then_some(PeerOutcome::KeptLink);
+            Ok((restored, told.or(relinked)))
+        }
+        (Found::Missing, Found::Missing | Found::Record(_)) => {
+            let (record, _lowered) = lowered(&linked_anew(held), Level::BrowseOnly, PeerOutcome::Gone)?;
+            Ok((record, (!backup.banned).then_some(PeerOutcome::Gone)))
+        }
         (Found::Unreadable, _) | (Found::Missing, Found::Unreadable) => {
-            let record = at_level(held, Level::BrowseOnly)?;
+            let record = at_level(&linked_anew(held), Level::BrowseOnly)?;
             if backup.banned {
                 return Ok((record, None));
             }

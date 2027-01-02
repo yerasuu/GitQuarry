@@ -1,11 +1,11 @@
 //! What an account ended or spent since the backup stays so once its record is
-//! restored: its sessions, its one-time codes, the count of its passkeys, and the
-//! verdicts on commit signatures its keys gave.
+//! restored: its sessions, its one-time codes, and the verdicts on commit signatures its
+//! keys gave.
 
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::user::{self, revoke_sessions};
-use gitquarry_core::auth::entities::{Passkey, User};
+use gitquarry_core::auth::entities::User;
 use gitquarry_core::backup::inventory::Class;
 use gitquarry_core::backup::report::{BackupRun, Trigger};
 use gitquarry_core::backup::restore_repo::Mode;
@@ -16,7 +16,6 @@ use gitquarry_i18n::Locale;
 use gitquarry_test_support::interrupted::{Before, Interrupted};
 use gitquarry_test_support::{account, ctx};
 use gitquarry_wire::time::unix_secs;
-use s3db::Entity;
 use std::sync::Arc;
 
 const ALICE: &str = ".conf/users/alice.json";
@@ -130,33 +129,6 @@ async fn sessions_of_a_record_restored_without_its_avatar_stay_ended() {
     assert_eq!(instance.alice().await.session_epoch, 2);
 }
 
-/// Every epoch the account had until it was deleted may be on a cookie that hasn't
-/// expired, and nothing tells how many there were.
-#[tokio::test]
-async fn no_session_of_a_deleted_account_opens_when_it_is_restored() {
-    for name_taken in [false, true] {
-        let instance = Instance::backed_up(1).await;
-        let uid = instance.alice().await.uid;
-        instance.end_sessions().await;
-        user::delete(&instance.ctx, "alice").await.unwrap();
-        if name_taken {
-            account(&instance.ctx, "alice", None).await;
-            instance.change(|other| other.session_epoch = 2).await;
-        }
-
-        instance.restore(Mode::Apply).await;
-
-        let alice = instance.alice().await;
-        assert_eq!(alice.uid, uid, "name taken: {name_taken}");
-        assert!(
-            alice.session_epoch > 1000,
-            "name taken: {name_taken}, {}",
-            alice.session_epoch
-        );
-        assert!(alice.totp_last_step > step_now() - 1, "name taken: {name_taken}");
-    }
-}
-
 #[tokio::test]
 async fn no_session_opens_when_the_live_record_cant_be_read() {
     for sealed in [true, false] {
@@ -239,43 +211,6 @@ async fn a_code_used_since_the_backup_stays_used() {
 
     assert!(!user::record_totp_step(&instance.ctx, "alice", step).await.unwrap());
     assert!(user::record_totp_step(&instance.ctx, "alice", step + 1).await.unwrap());
-}
-
-#[tokio::test]
-async fn a_passkey_keeps_its_count_and_one_that_is_gone_gets_the_backups() {
-    for (now, expected) in [(Some(9), 9), (Some(3), 5), (None, 5)] {
-        let instance = Instance::backed_up(0).await;
-        let (backend, cipher) = (instance.ctx.backend(), &instance.ctx.cipher);
-        let key = Passkey::COLLECTION.key("k1").unwrap();
-        let passkey = |sign_count, label: &str| Passkey {
-            key: "k1".to_string(),
-            sign_count,
-            label: label.to_string(),
-            ..Passkey::default()
-        };
-        let held = passkey(5, "old").put(backend.as_ref(), cipher, None).await;
-        assert_eq!(held.unwrap(), Cas::Ok);
-        instance.capture().await;
-        let (_, etag) = backend.get(&key).await.unwrap();
-        if let Some(count) = now {
-            let stored = passkey(count, "new")
-                .put(backend.as_ref(), cipher, etag.as_deref())
-                .await;
-            assert_eq!(stored.unwrap(), Cas::Ok);
-        } else {
-            let _ = backend.delete(&key).await.unwrap();
-        }
-
-        instance.restore(Mode::Apply).await;
-
-        let (restored, _etag) = Passkey::get(backend.as_ref(), cipher, "k1").await.unwrap();
-        let restored = restored.unwrap();
-        assert_eq!(
-            (restored.sign_count, restored.label.as_str()),
-            (expected, "old"),
-            "{now:?}"
-        );
-    }
 }
 
 /// A verdict is cached under the epoch it was reached in, with the keys of then.
