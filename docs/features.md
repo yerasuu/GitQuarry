@@ -117,6 +117,9 @@ The full feature list of GitQuarry as published in 0.7.0. The README carries the
   that shows or can't take back. From the issue page its author, its assignees
   and developers ask one person a question, who answers it there; open ones are
   marked in the list and on the board, and the list filters those put to you.
+  Changing milestones, the board or other people's issues takes developer on the
+  repo: an instance admin without it gets a 403 and isn't shown the forms, but may give
+  themselves the role in the repo's settings.
 - **Package registry (optional)** — a separate `gitquarry-artifacts` process
   serving raw files and an npm registry at `/_packages/<namespace>/...`, with
   per-owner quotas, deletes (`npm unpublish` or the API) and token scopes,

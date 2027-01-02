@@ -151,6 +151,32 @@ async fn milestone_posts_succeed_for_a_developer() {
     assert_eq!(m.status, MilestoneStatus::Closed);
 }
 
+/// As [`gitquarry_core::auth::access::session_viewer`] has it: being an instance
+/// admin gives nothing in the tracker of a repo.
+#[tokio::test]
+async fn an_instance_admin_needs_developer_for_milestones_and_is_not_offered_the_form() {
+    let f = tracker_fixture(&[]).await;
+    gitquarry_test_support::user(&f.ctx, "root", true).await;
+    let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
+    let root = Session::login(&app, "root").await;
+    let new = [("repo", "team/proj"), ("title", "v1")];
+    let form = r#"action="/_milestones""#;
+
+    let page = root.get(&app, "/team/proj?view=milestones").await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert!(!page.body.contains(form), "{}", page.body);
+    assert_forbidden(&root, &app, "/_milestones", &new).await;
+
+    let granted = Some(Permission::Developer);
+    let _ = user::set_repo_perm(&f.ctx, "root", "team/proj", granted, Locale::En)
+        .await
+        .unwrap();
+    let page = root.get(&app, "/team/proj?view=milestones").await;
+    assert!(page.body.contains(form), "{}", page.body);
+    let page = root.post(&app, "/_milestones", &new).await;
+    assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
+}
+
 // ---- issues: author-or-Developer to close/reopen/edit ----
 
 async fn issue_status(f: &TrackerFixture, number: u64) -> IssueStatus {
