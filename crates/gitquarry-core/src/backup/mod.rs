@@ -50,6 +50,7 @@ pub mod restore_peers;
 mod restore_redirects;
 pub mod restore_refs;
 pub mod restore_repo;
+mod restore_settings;
 pub mod schedule;
 pub mod snapshot;
 mod source_gaps;

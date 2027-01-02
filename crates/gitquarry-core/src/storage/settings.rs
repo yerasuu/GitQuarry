@@ -14,7 +14,7 @@ use super::entities::{OwnerRef, RepoConfig, ServerSettings, Visibility};
 /// global (`.conf/global.json`, bucket root) and per repo
 /// (`<repo>/.conf/config.json`). `.conf/` is a reserved segment: don't use it
 /// as a repo name or as a folder inside one.
-const SETTINGS: Singleton = Singleton::new(".conf/global.json");
+pub(crate) const SETTINGS: Singleton = Singleton::new(".conf/global.json");
 
 /// Reads the current global config. The etag is `None` if it doesn't exist
 /// yet (first time).

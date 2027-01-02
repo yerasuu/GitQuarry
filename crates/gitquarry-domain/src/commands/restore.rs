@@ -67,7 +67,8 @@ that was deleted is not restored. One that is still there keeps its current
 password, two-factor setup, keys and emails, and gets each right, role and quota
 only as far as both the backup and the live bucket give it. Access tokens,
 passkeys and the instance's own keys are never restored over the current ones.
-A repo keeps its current owner, and the protected branches and tags, required
+The instance's settings keep the current sign-in, addresses and backup
+destination. A repo keeps its current owner, and the protected branches and tags, required
 reviewers and limits of both. If that leaves nobody to administer the instance, it says how to get in again.
 
 Dry-run unless --apply is passed.
@@ -419,6 +420,12 @@ fn list_settled(report: &RestoreReport) {
     }
     list_accounts(&report.accounts);
     list_revoked(report);
+    if !report.settings_kept.is_empty() {
+        warn!(
+            "settings of the instance that stay as they are now, or as strict, and not as in the backup: {}",
+            report.settings_kept.join(", ")
+        );
+    }
     list_avatars(&report.avatars);
     list_deletions(&report.deletions);
     list_visibilities(&report.visibilities);

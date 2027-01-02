@@ -51,6 +51,7 @@ use crate::backup::restore_packs::{self, PACK_WITHOUT_IDX, Packs};
 use crate::backup::restore_peers::{self, RestoredPeer};
 use crate::backup::restore_refs::{ChangedRepo, LiveRefs, ReposDiffer, repo_key};
 use crate::backup::restore_repo::{Mode, REFS_CHANGED, idx_of_pack, overwrite};
+use crate::backup::restore_settings;
 use crate::backup::stricter::StricterRestore;
 use crate::crypto::{Cipher, CompressionStrategy};
 use crate::migrations;
@@ -592,6 +593,9 @@ pub struct RestoreReport {
     /// The keys of the instance itself that are others now than in the snapshot, and
     /// stay as they are.
     pub instance_keys: Vec<String>,
+    /// The instance's settings that aren't the snapshot's, because the ones now are
+    /// stricter, by their name in `.conf/global.json`.
+    pub settings_kept: Vec<String>,
     /// Nobody administers the instance once it is restored: an operator has to make
     /// an administrator from the command line.
     pub no_administrator: bool,
@@ -653,7 +657,8 @@ pub struct RestoreReport {
 /// No account or group gets back what it has lost by now: the ways to sign in stay as
 /// they are, and so does what was deleted ([`RestoreReport::accounts`],
 /// [`super::restore_accounts`]). No token, passkey or key of the instance is restored
-/// over the live ones ([`RestoreReport::revoked`], [`super::restore_credentials`]).
+/// over the live ones ([`RestoreReport::revoked`], [`super::restore_credentials`]). Nor
+/// do the instance's settings get looser ([`RestoreReport::settings_kept`]).
 ///
 /// A repo that the snapshot holds as deleted keeps its live state if it isn't
 /// deleted now, and otherwise starts its grace window again
@@ -900,6 +905,17 @@ pub async fn restore(
             }
             continue;
         }
+        if restore_settings::is_settings(live_key) {
+            match restore_settings::restore(&stricter, live_key).await {
+                Ok(kept) => {
+                    report.restored += 1;
+                    report.bytes += size;
+                    report.settings_kept = kept;
+                }
+                Err(e) => report.failures.push(format!("{live_key}: {}", without_contents(&e))),
+            }
+            continue;
+        }
         if restore_peers::is_peer(live_key) {
             match restore_peers::restore(&stricter, live_key).await {
                 Ok(peer) => {
@@ -1132,7 +1148,7 @@ pub(crate) async fn verify_one(
 /// it. Neither the floor nor a counter goes back to the snapshot's
 /// ([`never_back`]).
 ///
-/// Not for an account or a group, an issue, a peer or a publish mirror, which
+/// Not for an account or a group, the settings, an issue, a peer or a publish mirror, which
 /// [`super::restore_accounts`], [`super::restore_issues`], [`super::restore_peers`] and
 /// [`super::restore_mirrors`] settle against the live one.
 pub(crate) async fn restore_one(

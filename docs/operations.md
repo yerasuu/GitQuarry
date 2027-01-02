@@ -332,6 +332,13 @@ list what doesn't come back as the backup has it:
   rights, and groups without members. To recover a whole instance with its accounts as they
   were, start gitquarry on the replica instead.
 
+The settings of the instance go back to the snapshot's, except those that protect it. The
+addresses it listens on, its public URL, OIDC sign-in and the backup destination stay as they are
+now. Extra hosts for external mirrors come back only if they are still allowed. What the
+backups cover is what either of the two covers, and the longer retention stays. If the current
+settings are lost, the replica's count as the current ones; without them OIDC stays off and no
+extra host is allowed. The command names each setting that isn't the snapshot's.
+
 If that leaves the instance without an administrator, the command says so. Get in again from
 the server with `gitquarry admin create NAME`, or with `gitquarry user admin set NAME on`
 and, if the account has no password, `gitquarry user password set NAME`.

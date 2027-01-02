@@ -21,6 +21,7 @@ mod backup_restore_peers;
 mod backup_restore_refs;
 mod backup_restore_repo;
 mod backup_restore_revoked;
+mod backup_restore_settings;
 mod backup_restore_users;
 mod backup_restore_visibility;
 mod backup_schedule;
