@@ -12,6 +12,7 @@ use gitquarry_core::auth::token_permissions::{Level, Subject};
 use gitquarry_core::storage::audit;
 use gitquarry_test_support::Page;
 use gitquarry_tracker::storage::issue_events::{IssueEvent, IssueEventKind, add_issue_event};
+use s3db::{Cas, Collection};
 use serde_json::{Value, json};
 
 const READS: &[(Subject, Level)] = &[(Subject::Issues, Level::Read)];
@@ -384,6 +385,29 @@ async fn deleting_time_is_audited_with_whose_it_was_and_none_of_what_it_said() {
             line("dave", "issue.time.log", format!("time {}", id(&daves))),
         ]
     );
+}
+
+#[tokio::test]
+async fn a_damaged_entry_is_deleted_by_a_developer_and_answered_blank() {
+    let fx = fixture().await;
+    let [(dave, _), (bob, _)] = logged(&fx).await;
+    let entries = Collection::new_owned(format!("repos/{}/issue-time", fx.repo)).without_history();
+    let id = format!("{:032}-0123abcd", 5);
+    let (backend, name) = (fx.ctx.backend(), format!("1-{id}"));
+    let put = entries.put(backend.as_ref(), &fx.ctx.cipher, &name, &"not an entry", None);
+    assert_eq!(put.await.unwrap(), Cas::Ok);
+
+    let path = format!("/issues/1/time/{id}");
+    let page = fx.call_as(&bob, Method::DELETE, &path, None).await;
+    assert_error(&page, StatusCode::NOT_FOUND, "not_found", "a reporter");
+    let page = fx.call_as(&dave, Method::DELETE, &path, None).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let answer = json(&page);
+    assert_eq!((&answer["id"], &answer["minutes"]), (&json!(id), &json!(0)), "{answer}");
+    let trail = audit::list_recent(&fx.ctx.backend(), &fx.ctx.cipher).await.unwrap();
+    let deleted = trail.iter().find(|e| e.action == "issue.time.delete").unwrap();
+    let detail = deleted.detail.as_deref().unwrap();
+    assert!(detail.ends_with(&format!("time {id}, damaged")), "{detail}");
 }
 
 #[tokio::test]

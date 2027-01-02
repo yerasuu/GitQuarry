@@ -5,11 +5,13 @@
 //! the CAS on [`RepoRow::config_etag`].
 
 use crate::app::AppContext;
+use crate::auth::access;
 use crate::storage::entities::{OwnerRef, RepoConfig, Visibility};
 use crate::storage::remote;
 use crate::storage::uid::Uid;
 use anyhow::{Context, Result};
 use futures::{StreamExt, stream};
+use std::collections::HashMap;
 
 /// Config reads in flight at once: enough to hide S3 latency over thousands
 /// of repos without bursting the backend.
@@ -22,6 +24,10 @@ pub struct Selector {
     /// First path segment of `full_name`, exact match.
     pub namespace: Option<String>,
     pub owner: Option<OwnerRef>,
+    /// Only repos that nobody has for their namespace: with no owner on record, or
+    /// whose owner isn't the account or a group with a name in it now, as it was
+    /// deleted. What `gitquarry repo move` onto the same name settles.
+    pub ownerless: bool,
     pub visibility: Option<Visibility>,
     pub archived: Option<bool>,
     /// `Some(true)` only soft-deleted repos, `Some(false)` only live ones.
@@ -61,6 +67,12 @@ impl RepoRow {
     pub fn total_bytes(&self) -> u64 {
         self.pack_bytes.saturating_add(self.lfs_bytes)
     }
+
+    /// The owner its config names. An empty uid is no owner: [`Uid::is_empty`].
+    pub fn recorded_owner(&self) -> Option<&OwnerRef> {
+        let owner = self.owner.as_ref();
+        owner.filter(|(OwnerRef::User(uid) | OwnerRef::Group(uid))| !uid.is_empty())
+    }
 }
 
 /// Repos matching `selector`, ordered by uid so two runs over the same
@@ -68,9 +80,9 @@ impl RepoRow {
 ///
 /// # Errors
 ///
-/// Listing the catalog or reading any candidate's config failed; a partial
-/// inventory would make a bulk plan silently incomplete, so it is not
-/// returned.
+/// Listing the catalog or reading any candidate's config failed, or, for
+/// [`Selector::ownerless`], whoever has its namespace; a partial inventory would
+/// make a bulk plan silently incomplete, so it is not returned.
 pub async fn select(ctx: &AppContext, selector: &Selector) -> Result<Vec<RepoRow>> {
     let backend = ctx.backend();
     let mut uids = if selector.uids.is_empty() {
@@ -100,8 +112,47 @@ pub async fn select(ctx: &AppContext, selector: &Selector) -> Result<Vec<RepoRow
             rows.push(row(uid, config, config_etag));
         }
     }
+    if selector.ownerless {
+        rows = without_owner(ctx, rows).await?;
+    }
     rows.sort_by(|a, b| a.uid.cmp(&b.uid));
     Ok(rows)
+}
+
+async fn without_owner(ctx: &AppContext, rows: Vec<RepoRow>) -> Result<Vec<RepoRow>> {
+    let mut holders: HashMap<String, Vec<OwnerRef>> = HashMap::new();
+    let mut left = Vec::new();
+    for row in rows {
+        if let Some(owner) = row.recorded_owner() {
+            let name = &row.full_name;
+            let namespace = name.rsplit_once('/').map_or(name.as_str(), |(namespace, _)| namespace);
+            if !holders.contains_key(namespace) {
+                let found = holders_of(ctx, namespace)
+                    .await
+                    .with_context(|| format!("reading who has the namespace {namespace}"))?;
+                holders.insert(namespace.to_string(), found);
+            }
+            if holders[namespace].contains(owner) {
+                continue;
+            }
+        }
+        left.push(row);
+    }
+    Ok(left)
+}
+
+/// The account called `namespace`, and the group and those it is inside: whose repos
+/// are theirs there, as [`access::groups_over`] and [`access::owns_by_name`] tell.
+async fn holders_of(ctx: &AppContext, namespace: &str) -> Result<Vec<OwnerRef>> {
+    let backend = ctx.backend();
+    let (user, _etag) = access::get_user(backend.as_ref(), &ctx.cipher, namespace).await?;
+    let groups = access::ancestor_group_chain(backend.as_ref(), &ctx.cipher, namespace).await?;
+    let groups = groups.into_iter().map(|group| OwnerRef::Group(group.uid));
+    Ok(user
+        .map(|user| OwnerRef::User(user.uid))
+        .into_iter()
+        .chain(groups)
+        .collect())
 }
 
 fn row(uid: Uid, config: RepoConfig, config_etag: String) -> RepoRow {

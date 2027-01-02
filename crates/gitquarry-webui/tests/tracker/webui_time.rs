@@ -11,6 +11,7 @@ use gitquarry_core::storage::entities::Visibility;
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::{Page, Session, TrackerFixture, set_archived, tracker_fixture};
 use gitquarry_tracker::domain::{issue, milestone};
+use s3db::{Cas, Collection};
 use std::sync::Arc;
 
 const DAY: &str = "2026-12-30";
@@ -226,6 +227,40 @@ async fn an_entry_is_edited_by_its_own_and_deleted_by_them_or_a_developer() {
     let audited = s.audited("issue.time.delete").await;
     let detail = audited[0].as_deref().unwrap();
     assert!(detail.starts_with(&format!("time {mine} of bob (")), "{detail}");
+}
+
+#[tokio::test]
+async fn a_damaged_entry_is_offered_to_a_developer_alone_to_delete() {
+    let s = setup().await;
+    let entries = Collection::new_owned(format!("repos/{}/issue-time", s.f.repo.uid)).without_history();
+    let id = format!("{:032}-0123abcd", 5);
+    let name = format!("1-{id}");
+    let (backend, cipher) = (s.f.tracker.backend.as_ref(), &s.f.tracker.cipher);
+    let put = entries.put(backend, cipher, &name, &"not an entry", None);
+    assert_eq!(put.await.unwrap(), Cas::Ok);
+    s.log(&s.bob, "1h", "readable").await;
+
+    let delete = [("time_id", id.as_str())];
+    for session in [&s.bob, &s.rita, &s.eve] {
+        let page = s.page(session).await;
+        assert!(block(&page).contains("1 entry can't be read"), "{page}");
+        assert!(!page.contains(&id), "{page}");
+        let refused = s.post(session, "time/delete", &delete).await;
+        assert_eq!(refused.status, StatusCode::NOT_FOUND, "{}", refused.body);
+    }
+    let page = s.page(&s.dev).await;
+    assert!(
+        block(&page).contains(&id) && block(&page).contains("damaged entry"),
+        "{page}"
+    );
+
+    let deleted = s.post(&s.dev, "time/delete", &delete).await;
+    assert_eq!(deleted.status, StatusCode::SEE_OTHER, "{}", deleted.body);
+    assert!(!block(&s.page(&s.dev).await).contains("can't be read"));
+    assert_eq!(
+        s.audited("issue.time.delete").await,
+        [Some(format!("time {id}, damaged"))]
+    );
 }
 
 #[tokio::test]

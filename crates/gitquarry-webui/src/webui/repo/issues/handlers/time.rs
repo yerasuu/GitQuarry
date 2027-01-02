@@ -182,8 +182,8 @@ pub(crate) async fn handler_time_delete_post(
     let entry = tracker_client::delete_time(write.tracker, &write.repo.uid, &write.viewer, at, &request)
         .await
         .map_err(|e| write.time_refused(&headers, e))?;
-    // By uid too: the name may pass to another account.
-    let detail = format!("time {id} of {} ({})", entry.person.username, entry.person.uid);
-    write.record(&ctx, "issue.time.delete", form.number, &detail).await;
+    write
+        .record(&ctx, "issue.time.delete", form.number, &entry.deleted_detail())
+        .await;
     Ok(Redirect::to(&format!("{}#sidebar-time", write.page)).into_response())
 }

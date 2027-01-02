@@ -1,19 +1,21 @@
 //! Time on the loopback routes: that of a hidden issue is told to nobody who may not
 //! see it, alone or added up in a milestone.
 
+use crate::counting::CountingBackend;
 use crate::web_confidential::{HIDDEN, Repos, call, damage, developer, public_issue, put, repos};
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use axum::response::Response;
 use gitquarry_tracker::domain::milestone;
-use gitquarry_tracker::state::TrackerTarget;
+use gitquarry_tracker::state::{TrackerState, TrackerTarget};
 use gitquarry_tracker::storage::issue_questions::Person;
 use gitquarry_tracker::storage::issue_time::{self, TimeEntry};
 use gitquarry_tracker::storage::issues::IssueMeta;
 use gitquarry_wire::Uid;
 use gitquarry_wire::tracker::{IssueTimeDto, MilestoneTimeDto, TIME_PARAM, TimeEntryDto, VIEWER_PARAM, Viewer};
 use http_body_util::BodyExt;
-use s3db::{Cas, Collection};
+use s3db::{Backend, Cas, Collection};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use tower::ServiceExt;
@@ -250,6 +252,17 @@ impl<'a> Process<'a> {
     }
 
     async fn send(&self, route: &str, viewer: &Viewer, body: Option<Value>) -> Value {
+        let resp = self.answer(route, viewer, body).await;
+        assert_eq!(resp.status(), StatusCode::OK, "{route}");
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    async fn status(&self, route: &str, viewer: &Viewer) -> StatusCode {
+        self.answer(route, viewer, None).await.status()
+    }
+
+    async fn answer(&self, route: &str, viewer: &Viewer, body: Option<Value>) -> Response {
         let mut url = reqwest::Url::parse("http://tracker/_internal/")
             .unwrap()
             .join(route)
@@ -264,10 +277,7 @@ impl<'a> Process<'a> {
                 .body(Body::from(body.to_string())),
             None => Request::get(uri).body(Body::empty()),
         };
-        let resp = self.router.clone().oneshot(request.unwrap()).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::OK, "{route}");
-        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
-        serde_json::from_slice(&bytes).unwrap()
+        self.router.clone().oneshot(request.unwrap()).await.unwrap()
     }
 
     async fn time(&self, milestone: u64, viewer: &Viewer) -> MilestoneTimeDto {
@@ -330,6 +340,73 @@ async fn totals_kept_by_one_process_leave_out_an_issue_that_another_marks() {
     assert_eq!(one.time(1, &public).await, total(35, 60, 1));
     other.change(10, "set_confidential", json!(true)).await;
     assert_eq!(one.time(1, &public).await, total(5, 0, 1));
+}
+
+/// Every visit to an issue's page asks for its time, signed in or not.
+#[tokio::test]
+async fn the_time_of_an_issue_is_read_once_and_again_after_a_write() {
+    const ENTRIES: usize = 20;
+    let r = repos().await;
+    let bob = Uid::new();
+    for _ in 0..ENTRIES {
+        logged(&r, &r.with, 1, 2, &bob).await;
+    }
+    logged(&r, &r.with, 3, 7, &bob).await;
+    let counting = CountingBackend::wrap(Arc::clone(&r.state.backend));
+    let state = TrackerState {
+        backend: Arc::clone(&counting) as Arc<dyn Backend>,
+        ..(*r.state).clone()
+    };
+    let one = Process {
+        r: &r,
+        router: gitquarry_tracker::web::router(Arc::new(state)),
+    };
+    let (dev, public) = (developer(), Viewer::public());
+    let read = async |issue: u64, viewer: &Viewer, reader: Value| {
+        let answer = one.send(&read_as(issue, &reader), viewer, None).await;
+        serde_json::from_value::<IssueTimeDto>(answer).unwrap()
+    };
+    let cost = async |issue: u64| {
+        let before = counting.counts().gets;
+        let spent = read(issue, &public, json!({})).await.spent;
+        (spent, counting.counts().gets - before)
+    };
+
+    let (spent, gets) = cost(1).await;
+    assert!(spent == 40 && gets > ENTRIES, "{spent} {gets}");
+    // The issue itself, which says who sees it, is read every time.
+    let (spent, gets) = cost(1).await;
+    assert!(spent == 40 && (1..=2).contains(&gets), "{spent} {gets}");
+    let (spent, gets) = cost(3).await;
+    assert!(spent == 7 && gets <= 3, "{spent} {gets}");
+
+    // What is kept is the same for all, and each is told their part.
+    for (viewer, reader, entries) in [
+        (&dev, json!({ "is_moderator": true }), ENTRIES),
+        (&public, json!({ "uid": bob }), ENTRIES),
+        (&public, json!({ "uid": Uid::new() }), 0),
+        (&public, json!({}), 0),
+    ] {
+        let told = read(1, viewer, reader).await;
+        assert_eq!((told.spent, told.entries.len()), (40, entries));
+    }
+
+    let log = json!({ "actor": actor(&bob, true), "minutes": 3, "day": "2026-12-30" });
+    one.send("issues/1/time", &dev, Some(log)).await;
+    assert_eq!(read(1, &public, json!({})).await.spent, 43);
+}
+
+#[tokio::test]
+async fn time_kept_by_one_process_is_not_told_of_an_issue_that_another_marks() {
+    let r = repos().await;
+    let bob = Uid::new();
+    logged(&r, &r.with, 1, 30, &bob).await;
+    let (one, other) = (Process::of(&r), Process::of(&r));
+    let route = read_as(1, &json!({ "uid": bob }));
+    assert_eq!(one.send(&route, &Viewer::public(), None).await["spent"], 30);
+    other.change(1, "set_confidential", json!(true)).await;
+    assert_eq!(one.status(&route, &Viewer::public()).await, StatusCode::NOT_FOUND);
+    assert_eq!(one.send(&route, &developer(), None).await["spent"], 30);
 }
 
 /// Whoever may not be told of a damaged issue, which may be confidential, isn't; a

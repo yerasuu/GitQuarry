@@ -69,6 +69,7 @@ The full feature list of GitQuarry as published in 0.7.0. The README carries the
   group's. Otherwise only admins and people given access to the repo itself
   reach it, until an admin gives it to whoever has the name with
   [`gitquarry repo move OWNER/NAME OWNER/NAME`](operations.md).
+  `gitquarry repos list --no-owner` lists them.
 - **Accounts and permissions** — SSH keys, password and OIDC login, passkeys
   (a physical security key, or the device, a password manager or wallet, or
   a phone) to sign in alone or in place of the code, TOTP two-factor with
@@ -120,6 +121,9 @@ The full feature list of GitQuarry as published in 0.7.0. The README carries the
   Whoever is mentioned, assigned, asked or answered, or follows an issue, is
   told of it on a page of notifications, with a count in the header; each issue
   can be subscribed to or muted.
+  Changing milestones, the board or other people's issues takes developer on the
+  repo: an instance admin without it gets a 403 and isn't shown the forms, but may give
+  themselves the role in the repo's settings.
 - **Package registry (optional)** — a separate `gitquarry-artifacts` process
   serving raw files and an npm registry at `/_packages/<namespace>/...`, with
   per-owner quotas, deletes (`npm unpublish` or the API) and token scopes,

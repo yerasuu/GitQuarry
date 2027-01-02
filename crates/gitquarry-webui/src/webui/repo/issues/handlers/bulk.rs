@@ -164,13 +164,12 @@ async fn apply(
     match result {
         Ok(true) => Ok(()),
         Ok(false) => Err(gitquarry_i18n::shared::cas_conflict(locale)),
-        Err(e) => match e.downcast_ref::<tracker_client::TrackerRefusal>() {
-            Some(rejected) => Err(rejected.to_string()),
-            None => {
+        Err(e) => {
+            if !e.is::<tracker_client::TrackerRefusal>() {
                 tracing::warn!(target: "gitquarry_webui::repo::issues", issue = number, error = %without_contents(&e), "bulk action on an issue failed");
-                Err(gitquarry_i18n::shared::internal_error(locale))
             }
-        },
+            Err(tracker_client::app_error(e).client_reason(locale))
+        }
     }
 }
 

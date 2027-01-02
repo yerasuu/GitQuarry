@@ -1,11 +1,12 @@
 //! Handlers for the time logged on issues.
 
+use super::listing::IssueListings;
 use super::questions::{bad_request, person_dto, question_actor, scope};
 use super::*;
 use crate::domain::issue::time::{self, LoggedTime, NewTime, TimeEdit, TimeRef};
 
 fn entry_dto(issue: u64, logged: LoggedTime) -> TimeEntryDto {
-    let LoggedTime { id, entry } = logged;
+    let LoggedTime { id, entry, damaged } = logged;
     TimeEntryDto {
         id,
         issue,
@@ -15,6 +16,7 @@ fn entry_dto(issue: u64, logged: LoggedTime) -> TimeEntryDto {
         note: entry.note,
         created_at: entry.created_at,
         edited_at: entry.edited_at,
+        damaged,
     }
 }
 
@@ -42,6 +44,7 @@ pub(super) fn reader_from(params: &HashMap<String, String>) -> Result<TimeQuery,
 
 pub(super) async fn handler_issue_time(
     State(state): State<Arc<TrackerState>>,
+    Extension(listings): Extension<Arc<IssueListings>>,
     Path(number): Path<u64>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
@@ -49,7 +52,8 @@ pub(super) async fn handler_issue_time(
         Ok(parsed) => parsed,
         Err(resp) => return *resp,
     };
-    match time::list(&state, &target, &viewer, number, &reader).await {
+    let entries = listings.time.of_issue(&state, &target, number);
+    match time::list(&state, &target, &viewer, number, &reader, entries).await {
         Ok(Some(found)) => Json(IssueTimeDto {
             spent: found.spent,
             estimate: found.estimate,
@@ -59,6 +63,7 @@ pub(super) async fn handler_issue_time(
                 .map(|logged| entry_dto(number, logged))
                 .collect(),
             unreadable: found.unreadable,
+            unreadable_ids: found.unreadable_ids,
         })
         .into_response(),
         Ok(None) => json_error(StatusCode::NOT_FOUND, "no such issue"),

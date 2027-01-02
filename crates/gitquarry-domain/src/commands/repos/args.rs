@@ -27,6 +27,10 @@ with AND; with none, every repo is selected.
 selectors:
   --namespace NAME        first path segment of the repo's name
   --owner user:UID|group:UID
+  --no-owner              no owner on record, or one that no longer has the
+                          namespace, as it was deleted: nobody reaches these
+                          for their namespace. 'gitquarry repo move OWNER/NAME
+                          OWNER/NAME' gives one to whoever is called OWNER now
   --visibility VALUE      public, limited, private or unlisted
   --archived | --not-archived
   --deleted | --not-deleted
@@ -114,6 +118,7 @@ pub(super) fn parse(rest: &[String], now: u64) -> Result<Option<Args>> {
             "--bucket" => bucket = Some(value("--bucket")?),
             "--namespace" => selector.namespace = Some(value("--namespace")?),
             "--owner" => selector.owner = Some(parse_owner(&value("--owner")?)?),
+            "--no-owner" => selector.ownerless = true,
             "--visibility" => selector.visibility = Some(args::visibility(&value("--visibility")?)?),
             "--archived" => selector.archived = Some(true),
             "--not-archived" => selector.archived = Some(false),

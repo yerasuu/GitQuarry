@@ -16,6 +16,7 @@ mod events;
 mod issue_time;
 mod issue_view;
 mod issues;
+mod kept_time;
 mod listing;
 mod milestones;
 mod push;

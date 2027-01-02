@@ -163,6 +163,11 @@ fn done(write: &WriteArgs, done: &str, would: &str, entry: &Value) -> String {
         Some(_) => format!(" (entry {})", output::field(entry, "id")),
         None => String::new(),
     };
+    // What the server answers of one that it couldn't read.
+    if entry["minutes"] == 0 {
+        let what = outcome(write, done, would);
+        return format!("{what} a damaged entry on #{}{id}", output::field(entry, "issue"));
+    }
     format!(
         "{} {} on #{} for {}{id}",
         outcome(write, done, would),

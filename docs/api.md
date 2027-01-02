@@ -965,6 +965,9 @@ Time is logged in entries, each one person's own:
   (`forbidden`), even if they are no longer assigned. **Deleting** it is for whoever
   logged it and for a developer, and answers it as it was. Whose an entry is goes by the
   account, so whoever takes the username of a deleted one gets none of its entries.
+  Whose a damaged one is can't be told, so only a developer deletes it: the issue's page on the web
+  lists them, and by its id it is deleted here too, answered with `minutes` 0 and the rest
+  empty.
 - **Reading** takes `issues:read`. Whoever sees the issue gets `time_spent` and
   `time_estimate`, the totals in minutes of everybody's time. `items` holds every entry
   for a token that may act as a developer there, by its owner's permission and its own
@@ -991,7 +994,7 @@ write there a token needs `confidential_issues:write` too. An archived repo take
 these writes (`forbidden`), and still shows its time.
 
 Writes are audited as `issue.time.log`, `issue.time.edit` and `issue.time.delete`, with the
-entry's id and, for a deleted one, whose it was; never the minutes, the day or the note. They
+entry's id and, for a deleted one, whose it was or that it was damaged; never the minutes, the day or the note. They
 take `dry_run` and `Idempotency-Key` as every write does.
 
 The first time logged, or time estimate set, on an instance is one of the things after which

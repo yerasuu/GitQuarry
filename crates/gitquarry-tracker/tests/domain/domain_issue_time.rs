@@ -10,7 +10,7 @@ use gitquarry_test_support::interrupted::{Before, Interrupted};
 use gitquarry_tracker::domain::DomainError;
 use gitquarry_tracker::domain::issue::questions::Actor;
 use gitquarry_tracker::domain::issue::time::{
-    IssueTime, LoggedTime, NewTime, TimeEdit, TimeRef, delete, edit, list, log,
+    IssueTime, LoggedTime, NewTime, TimeEdit, TimeRef, delete, edit, entries_of, list, log,
 };
 use gitquarry_tracker::domain::issue::{self, FlagChange, IssueChange, IssueFlag};
 use gitquarry_tracker::domain::milestone::{today, tomorrow};
@@ -162,7 +162,8 @@ impl Lab {
     }
 
     async fn read(&self, by: &str, number: u64) -> Option<IssueTime> {
-        list(&self.state, &self.target, &viewer(by), number, &reader(by))
+        let entries = entries_of(&self.state, &self.target, number);
+        list(&self.state, &self.target, &viewer(by), number, &reader(by), entries)
             .await
             .unwrap()
     }
@@ -243,7 +244,8 @@ async fn everybody_is_told_the_total_and_only_developers_who_logged_what() {
             uid,
             is_moderator: false,
         };
-        let time = list(&lab.state, &lab.target, &Viewer::public(), 1, &query).await;
+        let entries = entries_of(&lab.state, &lab.target, 1);
+        let time = list(&lab.state, &lab.target, &Viewer::public(), 1, &query, entries).await;
         let time = time.unwrap().unwrap();
         assert_eq!((time.spent, time.entries.len()), (43, 0));
     }
@@ -322,7 +324,8 @@ async fn whoever_takes_the_name_of_an_assignee_has_no_part_in_their_time() {
         uid: Some(second.person.uid.clone()),
         is_moderator: false,
     };
-    let time = list(state, target, &sees, 1, &theirs).await.unwrap().unwrap();
+    let entries = entries_of(state, target, 1);
+    let time = list(state, target, &sees, 1, &theirs, entries).await.unwrap().unwrap();
     assert_eq!((time.spent, time.entries.len()), (30, 0));
 }
 
@@ -603,15 +606,40 @@ async fn an_edit_that_changes_nothing_is_not_marked_as_one() {
 async fn a_damaged_entry_is_counted_and_the_rest_still_add_up() {
     let lab = Lab::new().await;
     lab.logged("dev", 30).await;
-    let entries = Collection::new_owned(format!("repos/{}/issue-time", lab.target.uid)).without_history();
-    let name = format!("1-{:032}-0123abcd", 5);
-    let (backend, cipher) = (lab.state.backend.as_ref(), &lab.state.cipher);
-    let put = entries.put(backend, cipher, &name, &"not an entry", None).await;
-    assert_eq!(put.unwrap(), Cas::Ok);
-    for by in ["dev", "stranger"] {
+    let id = damage(&lab).await;
+    for (by, ids) in [("dev", vec![id]), ("assignee", vec![]), ("stranger", vec![])] {
         let time = lab.read(by, 1).await.unwrap();
-        assert_eq!((time.spent, time.unreadable), (30, 1), "{by}");
+        assert_eq!((time.spent, time.unreadable, time.unreadable_ids), (30, 1, ids), "{by}");
     }
+}
+
+/// An entry on issue 1 that can't be parsed; gives its id.
+async fn damage(lab: &Lab) -> String {
+    let entries = Collection::new_owned(format!("repos/{}/issue-time", lab.target.uid)).without_history();
+    let id = format!("{:032}-0123abcd", 5);
+    let name = format!("1-{id}");
+    let (backend, cipher) = (lab.state.backend.as_ref(), &lab.state.cipher);
+    let put = entries.put(backend, cipher, &name, &"not an entry", None);
+    assert_eq!(put.await.unwrap(), Cas::Ok);
+    id
+}
+
+#[tokio::test]
+async fn a_damaged_entry_is_deleted_by_a_developer_and_missing_to_anybody_else() {
+    let lab = Lab::new().await;
+    lab.logged("dev", 30).await;
+    let id = damage(&lab).await;
+    for by in ["assignee", "author", "stranger"] {
+        assert_refused!(lab.delete(by, &id).await, NotFound, "{by}");
+        assert_refused!(lab.edit(by, &id, TimeEdit::default()).await, NotFound, "{by}");
+    }
+    assert_refused!(lab.edit("dev", &id, TimeEdit::default()).await, Forbidden, "edit");
+    let gone = lab.delete("dev", &id).await.unwrap();
+    assert!(gone.damaged);
+    assert_eq!(gone.id, id);
+    let time = lab.read("dev", 1).await.unwrap();
+    assert_eq!((time.spent, time.unreadable), (30, 0));
+    assert_refused!(lab.delete("dev", &id).await, NotFound, "again");
 }
 
 #[tokio::test]

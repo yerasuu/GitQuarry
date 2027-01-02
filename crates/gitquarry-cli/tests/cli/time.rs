@@ -1,5 +1,6 @@
 use crate::server::{REPO, Server};
 use gitquarry_core::auth::entities::ApiScope;
+use s3db::{Cas, Collection};
 use serde_json::{Value, json};
 
 #[tokio::test(flavor = "multi_thread")]
@@ -74,6 +75,27 @@ async fn time_is_logged_listed_edited_and_deleted() {
         (&left["time_spent"], &left["time_estimate"]),
         (&json!(45), &Value::Null)
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_damaged_entry_is_deleted_by_its_id_and_called_so() {
+    let server = Server::start_tracker().await;
+    server
+        .gq(&["issue", "create", "-R", REPO, "--title", "Crash"])
+        .await
+        .ok();
+    let resolved = server.ctx.resolve_repo(REPO).await.unwrap().unwrap();
+    let entries = Collection::new_owned(format!("repos/{}/issue-time", resolved.uid)).without_history();
+    let id = format!("{:032}-0123abcd", 5);
+    let (backend, name) = (server.ctx.backend(), format!("1-{id}"));
+    let put = entries.put(backend.as_ref(), &server.ctx.cipher, &name, &"not an entry", None);
+    assert_eq!(put.await.unwrap(), Cas::Ok);
+
+    let deleted = server
+        .gq(&["issue", "time", "delete", "-R", REPO, "1", &id, "--yes"])
+        .await;
+    let told = format!("Deleted a damaged entry on #1 (entry {id})");
+    assert!(deleted.ok().stdout.contains(&told), "{}", deleted.stdout);
 }
 
 #[tokio::test(flavor = "multi_thread")]

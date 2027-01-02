@@ -99,15 +99,19 @@ pub(crate) async fn checked(
     Ok(Ok(config))
 }
 
-/// `asked` as the settings form stores it, by name. Stricter than the form, which
-/// has no bound and keeps the last of two with one name. A label already in `stored`
-/// may stay whatever its name, or none could be changed beside it.
-fn checked_labels(stored: &[Label], asked: Vec<Label>) -> Result<Vec<Label>, String> {
+/// How many labels `asked` may have, and their names. A label already in `stored`
+/// may stay whatever its name, or none could be changed beside it; so may as many
+/// as there are.
+///
+/// # Errors
+///
+/// The reason, without a word of what was asked.
+pub(crate) fn check_label_bounds(stored: &[Label], asked: &[Label]) -> Result<(), String> {
     if asked.len() > MAX_LABELS.max(stored.len()) {
         return Err(format!("at most {MAX_LABELS}"));
     }
     let known: BTreeSet<&str> = stored.iter().map(|label| label.name.as_str()).collect();
-    for Label { name, color } in &asked {
+    for Label { name, .. } in asked {
         let is_name = !name.is_empty()
             && name.len() <= MAX_LABEL_NAME_LEN
             && name.trim() == name
@@ -118,6 +122,15 @@ fn checked_labels(stored: &[Label], asked: Vec<Label>) -> Result<Vec<Label>, Str
                 "a name is 1 to {MAX_LABEL_NAME_LEN} bytes, with no comma, control character or space around it"
             ));
         }
+    }
+    Ok(())
+}
+
+/// `asked` as the settings form stores it, by name. Stricter than the form, which
+/// keeps the last of two with one name.
+fn checked_labels(stored: &[Label], asked: Vec<Label>) -> Result<Vec<Label>, String> {
+    check_label_bounds(stored, &asked)?;
+    for Label { color, .. } in &asked {
         validate::validate_hex_color(color).map_err(|e| e.to_string())?;
     }
     let mut labels = asked;
