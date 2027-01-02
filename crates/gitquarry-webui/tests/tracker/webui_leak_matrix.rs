@@ -23,6 +23,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 const CANARY: &str = "zanahoria";
+/// A day that is past, as time can't be logged ahead.
+const DAY: &str = "2026-12-01";
 /// What the confidential issue gets, which no issue has before.
 const HIDDEN: u64 = 3;
 /// The shape of an id that nothing has.
@@ -249,6 +251,21 @@ const FORMS: &[(&str, &[(Fields, Told)])] = &[
     (
         "POST /_issues/questions/withdraw",
         &[(&[HIDDEN_NUMBER, ("question_id", "{question}")], Shown)],
+    ),
+    (
+        "POST /_issues/time/log",
+        &[(&[HIDDEN_NUMBER, ("duration", "1h"), ("day", DAY)], Shown)],
+    ),
+    (
+        "POST /_issues/time/edit",
+        &[(
+            &[HIDDEN_NUMBER, ("time_id", "{time}"), ("duration", "2h"), ("day", DAY)],
+            Shown,
+        )],
+    ),
+    (
+        "POST /_issues/time/delete",
+        &[(&[HIDDEN_NUMBER, ("time_id", "{time}")], Shown)],
     ),
     (
         "POST /_board/add_card",
@@ -669,6 +686,7 @@ impl World {
                 ("sha", sha.trim().to_string()),
                 ("comment", NO_ID.to_string()),
                 ("question", NO_ID.to_string()),
+                ("time", NO_ID.to_string()),
                 ("card", "0".to_string()),
             ]),
         };
@@ -739,6 +757,7 @@ impl World {
             ("/_issues/questions/ask", &[("to", "ana"), ("body", asked.as_str())]),
             ("/_issues/relations/add", &[("kind", "blocks"), ("other", "2")]),
             ("/_issues/relations/add", &[("kind", "related"), ("other", "1")]),
+            ("/_issues/time/log", &[("duration", "1h"), ("day", DAY)]),
         ] {
             let fields: Vec<_> = of_hidden.iter().chain(fields).copied().collect();
             self.done(carol, route, &fields).await;
@@ -750,7 +769,11 @@ impl World {
         self.done(carol, "/_merges/issues/team/proj", &link).await;
 
         let page = self.ask(Some(carol), "/team/proj?view=issue&number={hidden}").await.2;
-        for (name, field) in [("comment", "comment_id"), ("question", "question_id")] {
+        for (name, field) in [
+            ("comment", "comment_id"),
+            ("question", "question_id"),
+            ("time", "time_id"),
+        ] {
             let marker = format!("name=\"{field}\" value=\"");
             let id = page
                 .split_once(&marker)
@@ -773,7 +796,7 @@ impl World {
         assert!(!page.status.is_server_error(), "{} {}", page.status, page.body);
         assert_ne!(page.status, StatusCode::TOO_MANY_REQUESTS, "{}", page.body);
         let same_ids = |text: &str| {
-            ["comment", "question"]
+            ["comment", "question", "time"]
                 .iter()
                 .fold(text.to_string(), |text, id| text.replace(&self.captures[id], NO_ID))
         };
