@@ -11,6 +11,7 @@
 //! these.
 
 pub mod commit_signature;
+pub mod inbox;
 pub mod issue_fields;
 pub mod merge_request;
 mod new_repo;

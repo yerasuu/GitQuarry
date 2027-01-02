@@ -314,10 +314,20 @@ fn numbered(tracker: &TrackerLink, uid: &Uid, viewer: &Viewer, numbers: &[u64]) 
 /// Which of `numbers`, at most 200, are issues of the repo; a damaged one isn't
 /// counted among them.
 pub async fn existing_issues(tracker: &TrackerLink, uid: &Uid, viewer: &Viewer, numbers: &[u64]) -> Result<Vec<u64>> {
+    let found = brief_issues(tracker, uid, viewer, numbers).await?;
+    Ok(found.into_iter().map(|issue| issue.number).collect())
+}
+
+/// As [`existing_issues`], each issue whole but for its `body`, which comes empty.
+pub(crate) async fn brief_issues(
+    tracker: &TrackerLink,
+    uid: &Uid,
+    viewer: &Viewer,
+    numbers: &[u64],
+) -> Result<Vec<IssueSummary>> {
     let mut url = numbered(tracker, uid, viewer, numbers)?;
     url.query_pairs_mut().append_pair("brief", "1");
-    let found: Vec<IssueSummary> = get_existing(tracker, url).await?;
-    Ok(found.into_iter().map(|issue| issue.number).collect())
+    get_existing(tracker, url).await
 }
 
 /// Every workflow state id some issue on `uid` is in, open or closed. Takes no

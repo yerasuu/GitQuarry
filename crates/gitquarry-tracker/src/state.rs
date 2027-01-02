@@ -4,6 +4,7 @@
 //! `gitquarry-federation` already establishes.
 
 use crate::core_client::CoreClient;
+use gitquarry_wire::shutdown::ModuleShutdown;
 use s3db::Backend;
 use s3db_crypto::Cipher;
 use std::sync::Arc;
@@ -13,6 +14,9 @@ pub struct TrackerState {
     pub backend: Arc<dyn Backend>,
     pub cipher: Arc<Cipher>,
     pub core: CoreClient,
+    /// What a write leaves running after its answer, waited for when the process
+    /// drains.
+    pub background: ModuleShutdown,
 }
 
 /// A repo, named just by its uid — the only thing tracker's own domain

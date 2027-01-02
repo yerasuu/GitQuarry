@@ -24,6 +24,7 @@ async fn counted_state(root: &std::path::Path) -> (Arc<TrackerState>, Arc<Counti
         backend: Arc::clone(&counting) as Arc<dyn s3db::Backend>,
         cipher: Arc::clone(&state.cipher),
         core: state.core.clone(),
+        background: Default::default(),
     });
     (state, counting)
 }
@@ -525,6 +526,7 @@ async fn an_entry_the_store_fails_to_read_does_not_take_the_index_down() {
         }),
         cipher: Arc::clone(&state.cipher),
         core: state.core.clone(),
+        background: Default::default(),
     };
     let around = issue::relations(&failing, &target, &Viewer::public(), 1)
         .await

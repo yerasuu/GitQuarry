@@ -140,7 +140,7 @@ async fn can_moderate_comments(ctx: &AppContext, headers: &HeaderMap, repo_name:
 /// thread renders it: resolve the `#123` mentions, then render.
 async fn render_body(ctx: &AppContext, target: &ResolvedRepo, viewer: &Viewer, repo_name: &str, body: &str) -> String {
     let mentions = super::components::resolve_number_mentions(ctx, target, viewer, repo_name, &[body]).await;
-    crate::webui::markdown::render_with_mentions(body, &mentions)
+    crate::webui::markdown::render_issue_text(body, &mentions)
 }
 
 mod handlers;

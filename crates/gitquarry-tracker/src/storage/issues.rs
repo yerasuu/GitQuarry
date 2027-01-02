@@ -202,7 +202,7 @@ impl IssueMeta {
     /// Whether an answer to `viewer` may say anything of the issue, that it
     /// exists included. Every other check of who sees an issue calls this one.
     pub fn visible_to(&self, viewer: &Viewer) -> bool {
-        !self.confidential || viewer.sees_confidential() || viewer.uid().is_some_and(|uid| self.readers.contains(uid))
+        viewer.sees_issue(self.confidential, &self.readers)
     }
 
     pub fn signature(&self) -> Signature<'_> {

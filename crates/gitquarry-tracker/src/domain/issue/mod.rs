@@ -32,6 +32,7 @@ mod levels;
 mod mentions;
 mod merge_links;
 mod moderation;
+mod notices;
 mod publish;
 pub mod questions;
 mod relations;
@@ -299,6 +300,8 @@ pub async fn create_issue(
         gitquarry_wire::tracker::TrackerEventKind::IssueOpened { number: issue.number },
     )
     .await;
+    let news = notices::News::of_issue(&IssueMeta::default(), &issue);
+    notices::announce(state, target, issue.number, (new.author, new.author_uid), news);
     Ok(issue)
 }
 

@@ -55,5 +55,6 @@ mod federation_token_owner;
 mod internal_api;
 mod internal_api_deleted_repo;
 mod tracker_api;
+mod tracker_notices;
 mod tracker_questions;
 mod tracker_time;

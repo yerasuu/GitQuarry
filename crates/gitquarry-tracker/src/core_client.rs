@@ -8,7 +8,8 @@ use anyhow::{Context, Result, bail};
 use gitquarry_wire::MergeRequestMeta;
 use gitquarry_wire::ipc::SignedRequestBuilderExt;
 use gitquarry_wire::tracker::{
-    IssueFieldChoices, NamedAccount, RepoLabelColor, RepoReader, RepoReaderResponse, RepoState, WorkflowState,
+    IssueFieldChoices, NamedAccount, NoticesRequest, NoticesResponse, NotifiedAccount, RepoLabelColor, RepoReader,
+    RepoReaderResponse, RepoState, WorkflowState,
 };
 use serde::Deserialize;
 
@@ -278,5 +279,26 @@ impl CoreClient {
                 tracing::warn!(target: "gitquarry_tracker::core_client", %url, error = %format!("{e:#}"), "couldn't push event to core");
             }
         }
+    }
+
+    /// `POST /_internal/tracker/notices`: tells `request`'s recipients, and gives
+    /// those who are an account that may read the issue. For no answer, as
+    /// [`gitquarry_wire::tracker::NoticesResponse`] says.
+    pub async fn notify(&self, request: &NoticesRequest) -> Result<Vec<NotifiedAccount>> {
+        let url = self.url("/tracker/notices", &[])?;
+        let resp = self
+            .post_request(&url)
+            .json(request)
+            .send()
+            .await
+            .with_context(|| CoreUnavailable(format!("couldn't reach core at {url}")))?;
+        if !resp.status().is_success() {
+            bail!(CoreUnavailable(format!("core at {url} returned {}", resp.status())));
+        }
+        let body: NoticesResponse = resp
+            .json()
+            .await
+            .with_context(|| CoreUnavailable(format!("core's response from {url} wasn't valid JSON")))?;
+        Ok(body.notified)
     }
 }

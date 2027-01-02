@@ -3,7 +3,7 @@
 //! confidential one, where its links are stored and what is counted.
 
 use super::relations::{Moved, sync_moved};
-use super::{events, index, publish, relations, workflow_states};
+use super::{events, index, notices, publish, relations, workflow_states};
 use crate::domain::{DomainError, milestone};
 use crate::i18n;
 use crate::state::{TrackerState, TrackerTarget};
@@ -121,6 +121,8 @@ pub(super) async fn write(
         if !hides {
             milestone::move_counts(state, target, number, from, to).await;
         }
+        let news = notices::News::of_issue(before, &after);
+        notices::announce(state, target, number, (actor, None), news);
     }
     Ok(cas)
 }

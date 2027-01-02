@@ -276,6 +276,7 @@ fn classify_conf(rest: &str) -> Class {
         || rest.starts_with("groups/")
         || rest.starts_with("pat/")
         || rest.starts_with("passkeys/")
+        || rest.starts_with("inbox/")
     {
         return Class::Entities;
     }

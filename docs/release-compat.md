@@ -113,6 +113,12 @@ written after an estimate, so never below floor 5. A process of 0.8.0 that was a
 running reads it as a change it can't name, as it does any kind it doesn't know: its page
 says who changed the issue and when, and not what.
 
+From 0.9.0 on, who follows an issue and what each account was told of are kept in
+objects of their own (`repos/<uid>/issues/<n>/subscribers.json` and
+`.conf/inbox/<uid>.json`). This raises no floor: 0.8.0 reads neither and its writes
+leave them as they are. It tells nobody of anything, and an account it deletes leaves
+its inbox behind, which no other account ever gets.
+
 From 0.9.0 on, issues, merge requests, their comments, required reviewers and LFS
 locks store the account behind each name. This raises no floor: 0.8.0 ignores it, and
 goes by the name alone as it always did. What 0.8.0 writes or rewrites loses it, and

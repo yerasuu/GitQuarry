@@ -378,6 +378,7 @@ async fn delete_and_revoke(ctx: &AppContext, username: &str, revoked: &mut Vec<U
     }
     access::release_namespace(ctx.backend().as_ref(), username).await;
     super::passkey::remove_all(ctx, &user.uid).await;
+    crate::domain::inbox::remove(ctx, &user.uid).await;
     if user.password_hash.is_some() {
         access::bump_password_login_count(ctx.backend().as_ref(), &ctx.cipher, -1).await;
     }

@@ -16,6 +16,7 @@ use gitquarry_tracker::core_client::CoreClient;
 use gitquarry_tracker::state::{TrackerState, TrackerTarget};
 use gitquarry_tracker::storage::board::{Board, put_board};
 use gitquarry_wire::Uid;
+use gitquarry_wire::shutdown::Grace;
 use s3db::Cas;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -49,6 +50,7 @@ pub async fn spawn_counted_tracker(base: &AppContext) -> (TrackerState, TrackerL
         cipher: Arc::clone(&base.cipher),
         core: CoreClient::new(format!("http://127.0.0.1:{core_port}/_internal"), "unused".to_string())
             .expect("building the tracker's core client"),
+        background: Default::default(),
     };
     // `router()` rather than `run_server`, which only adds the
     // internal-token check: webui's client sends the header either way.
@@ -73,6 +75,20 @@ pub async fn spawn_counted_tracker(base: &AppContext) -> (TrackerState, TrackerL
         http: reqwest::Client::new(),
     };
     (state, link, CoreApiPort(core_listener), calls)
+}
+
+/// Waits for what `tracker`'s writes left running after their answer, as the
+/// process does when it stops: by draining. It may be called again, since a write
+/// made later still runs what it starts.
+pub async fn background_done(tracker: &TrackerState) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("binding the draining listener");
+    tracker.background.begin_drain();
+    let drained = tracker
+        .background
+        .serve(listener, axum::Router::new(), Grace::DEFAULT, "tracker");
+    drained.await.expect("draining the tracker");
 }
 
 /// Stores a board with no columns for `uid`, for tests that lay out their

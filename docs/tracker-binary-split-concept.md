@@ -230,6 +230,7 @@ crates/gitquarry-webui/src/webui/repo/{issues,board,milestones}/
 - `GET /_internal/users/account?username=` → `{ "account": { "uid", "created_at" } | null }`: the account that has the name now, for `IssueMeta.readers`. `created_at` is absent for an account from before `User.created_at`.
 - `GET /_internal/tracker/merge-request?uid=&number=` → new, uid-keyed and not visibility-filtered (an internal trusted caller); returns the merge request's metadata, input for both the auto-close text parse and the board MR-card existence check. (An earlier draft reused a `/_internal/pull-requests?repo=&number=` route; the tree has none.)
 - `POST /_internal/tracker/event`: tracker's own outbound event push, re-emitted onto core's `EventBus`.
+- `POST /_internal/tracker/notices`: whom a write on an issue concerns, confidential ones included, with who may read it. Core tells those who may and answers which, for tracker to subscribe the mentioned ones; that answer goes no further. Apart from `event`, whose consumers are the webhooks.
 - Core's existing MR-merge code path (`domain/merge_request/mod.rs`) gains an `if let Some(tracker) = ctx.tracker` push to tracker's loopback, only when the merge closes issues.
 
 ### Phase 3 — `gitquarry-wire::tracker` DTOs
