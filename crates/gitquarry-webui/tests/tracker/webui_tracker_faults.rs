@@ -7,8 +7,11 @@ use axum::Router;
 use axum::http::{Method, StatusCode};
 use axum::response::IntoResponse;
 use gitquarry_core::app::{AppContext, TrackerLink};
+use gitquarry_core::auth::domain::user;
+use gitquarry_core::auth::entities::Permission;
 use gitquarry_core::domain::repo;
 use gitquarry_core::storage::entities::Visibility;
+use gitquarry_i18n::Locale;
 use gitquarry_test_support::Session;
 use std::sync::Arc;
 
@@ -16,23 +19,31 @@ use std::sync::Arc;
 /// and the JSON error `body`, then a logged-in session on it.
 async fn session_against(status: StatusCode, body: &'static str) -> (tempfile::TempDir, Router, Session) {
     let answer = (status, [("content-type", "application/json")], body);
-    session_on(Router::new().fallback(move || async move { answer.into_response() })).await
+    session_on(
+        Router::new().fallback(move || async move { answer.into_response() }),
+        None,
+    )
+    .await
 }
 
 /// As [`session_against`], for a tracker that only answers the writes so and has
-/// nothing to list.
-async fn session_writing_against(status: StatusCode, body: &'static str) -> (tempfile::TempDir, Router, Session) {
-    session_on(Router::new().fallback(move |method: Method| async move {
+/// nothing to list. The session holds `perm` on the repo.
+async fn session_writing_against(
+    status: StatusCode,
+    body: &'static str,
+    perm: Option<Permission>,
+) -> (tempfile::TempDir, Router, Session) {
+    let stub = Router::new().fallback(move |method: Method| async move {
         let (status, body) = match method {
             Method::GET => (StatusCode::OK, "[]"),
             _ => (status, body),
         };
         (status, [("content-type", "application/json")], body).into_response()
-    }))
-    .await
+    });
+    session_on(stub, perm).await
 }
 
-async fn session_on(stub: Router) -> (tempfile::TempDir, Router, Session) {
+async fn session_on(stub: Router, perm: Option<Permission>) -> (tempfile::TempDir, Router, Session) {
     let dir = tempfile::tempdir().unwrap();
     let base = gitquarry_test_support::ctx(dir.path());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -53,6 +64,11 @@ async fn session_on(stub: Router) -> (tempfile::TempDir, Router, Session) {
         .unwrap()
         .unwrap();
     gitquarry_test_support::user(&ctx, "alice", false).await;
+    if perm.is_some() {
+        let _ = user::set_repo_perm(&ctx, "alice", "team/proj", perm, Locale::En)
+            .await
+            .unwrap();
+    }
     let app = gitquarry_webui::webui::router(ctx);
     let session = Session::login(&app, "alice").await;
     (dir, app, session)
@@ -126,7 +142,7 @@ const WIRE: (StatusCode, &str) = (
 async fn the_new_issue_page_tells_a_refusal_and_keeps_a_fault_to_the_log() {
     let form = [("repo", "team/proj"), ("title", "typed before")];
     for (status, body) in [MISMATCH, WIRE] {
-        let (_dir, app, session) = session_writing_against(status, body).await;
+        let (_dir, app, session) = session_writing_against(status, body, None).await;
         let page = session.post(&app, "/_issues", &form).await;
         for secret in ["mismatch", "sha256", "wire version", "core 0.6.1"] {
             assert!(!page.body.contains(secret), "{status} leaked {secret:?}: {}", page.body);
@@ -136,8 +152,28 @@ async fn the_new_issue_page_tells_a_refusal_and_keeps_a_fault_to_the_log() {
         }
     }
     let (_dir, app, session) =
-        session_writing_against(StatusCode::BAD_REQUEST, r#"{"error":"title is too long"}"#).await;
+        session_writing_against(StatusCode::BAD_REQUEST, r#"{"error":"title is too long"}"#, None).await;
     let page = session.post(&app, "/_issues", &form).await;
     assert!(page.body.contains("title is too long"), "{}", page.body);
     assert!(page.body.contains("typed before"), "{}", page.body);
+}
+
+/// The notice that names each issue left as it was, and why.
+#[tokio::test]
+async fn a_bulk_action_tells_a_refusal_and_keeps_a_fault_to_the_log() {
+    let form = [("repo", "team/proj"), ("action", "close"), ("numbers", "7")];
+    let refusal = (StatusCode::FORBIDDEN, r#"{"error":"needs developer"}"#);
+    for ((status, body), told) in [
+        (MISMATCH, "#7 (internal server error)"),
+        (WIRE, "#7 (internal server error)"),
+        (refusal, "#7 (needs developer)"),
+    ] {
+        let (_dir, app, session) = session_writing_against(status, body, Some(Permission::Developer)).await;
+        let page = session.post(&app, "/_issues/bulk", &form).await;
+        let cookie = page.cookie("gq_flash");
+        let notice: String = form_urlencoded::parse(cookie.as_bytes())
+            .map(|(_, value)| value.into_owned())
+            .collect();
+        assert!(notice.contains(told), "{status}: {notice}");
+    }
 }
