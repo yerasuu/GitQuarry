@@ -124,7 +124,7 @@ fn wire<T: Serialize>(value: T) -> Value {
 fn operation(route: &Route, op: &Op, schemas: &Map<String, Value>) -> Value {
     let (held, permission) = match op.access {
         Access::Token | Access::AddsCreated | Access::WebOnly => (Value::Null, Value::Null),
-        Access::Held(name) | Access::Packages(name) => (json!(name), Value::Null),
+        Access::Held(name) | Access::AnyTracker(name) | Access::Packages(name) => (json!(name), Value::Null),
         Access::Repo(name, permission) | Access::Tracker(name, permission) => (json!(name), wire(permission)),
     };
     let needs = match (&held, &permission) {
@@ -320,7 +320,7 @@ fn responses(op: &Op) -> Value {
     if op.if_match {
         codes.push(ErrorCode::PreconditionFailed);
     }
-    if matches!(op.access, Access::Tracker(..)) {
+    if matches!(op.access, Access::Tracker(..) | Access::AnyTracker(_)) {
         codes.push(ErrorCode::TrackerUnavailable);
     }
     if matches!(op.access, Access::Packages(_)) {

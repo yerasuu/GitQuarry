@@ -5,24 +5,25 @@
 //! proof that its account may still read the issue. So who is told is decided when
 //! the notice is stored ([`deliver`]) and again by every function here that says
 //! anything of an inbox: a notice whose issue its account can't read is neither
-//! listed nor counted. It isn't deleted either, since a repo or a role can come
-//! back.
+//! listed, counted nor marked as read. It isn't deleted either, since a repo or a
+//! role can come back.
 
-use crate::app::AppContext;
+use crate::app::{AppContext, TrackerLink};
 use crate::auth::access;
 use crate::auth::entities::User;
 use crate::storage::uid::Uid;
 use crate::storage::{entities::RepoConfig, settings};
 use crate::tracker_client;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use futures::stream::{self, StreamExt, TryStreamExt};
 use gitquarry_wire::authorship::Signature;
 use gitquarry_wire::time::now_stamp;
-use gitquarry_wire::tracker::{NoticeReason, NoticeRecipient, NoticesRequest, NotifiedAccount};
+use gitquarry_wire::tracker::{IssueSummary, NoticeReason, NoticeRecipient, NoticesRequest, NotifiedAccount, Viewer};
 use gitquarry_wire::without_contents;
 use s3db::{Entity, Update};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
+use std::fmt;
 use tracing::warn;
 
 /// Notices an inbox keeps, one for each issue. It can't pass what tracker answers
@@ -31,6 +32,13 @@ pub const MAX_NOTICES: usize = 200;
 
 /// Accounts or repos looked up at once.
 const AT_ONCE: usize = 8;
+
+/// Up to here [`unread`] says how many there are, and past it only that there are more.
+pub const MAX_COUNTED: usize = 9;
+
+/// Notices that [`unread`] asks about before giving up on passing [`MAX_COUNTED`]
+/// because its account can't read the issues of the newest ones.
+const COUNTED_OF: usize = 30;
 
 /// An issue and why its account was told of it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,6 +93,27 @@ pub struct ReadableNotice {
     pub repo_name: String,
     /// The issue's title.
     pub title: String,
+    /// Whether it is confidential, for whoever shows it to say so.
+    pub confidential: bool,
+}
+
+/// How many notices an account hasn't read, as a page's header tells it.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Unread {
+    /// At most [`MAX_COUNTED`].
+    pub count: usize,
+    pub has_more: bool,
+}
+
+/// In the chain of an error of [`list`] that came of asking the tracker, and not of
+/// reading the bucket.
+#[derive(Debug, Clone, Copy)]
+pub struct TrackerFailed;
+
+impl fmt::Display for TrackerFailed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("asking the tracker which issues of an inbox may be read")
+    }
 }
 
 /// The repo `uid`, `None` also for a soft-deleted one.
@@ -164,6 +193,8 @@ pub(crate) async fn deliver(ctx: &AppContext, request: &NoticesRequest) -> Resul
             }
         }
     }
+    // Here and not before the lookups: until then a name may have no uid to go by.
+    accounts.retain(|uid, (_name, reason)| *reason != NoticeReason::Commented || !request.muted.contains(uid));
     let at = now_stamp();
     let notices = accounts.iter().map(|(uid, (_name, reason))| {
         let notice = Notice {
@@ -204,67 +235,136 @@ async fn store(ctx: &AppContext, account: &Uid, notice: &Notice) -> Result<()> {
     Ok(())
 }
 
-/// The notices of `user` whose issues they may read now, the newest first, at most
-/// [`MAX_NOTICES`]. Nothing tells that others were left out. Empty without a
-/// tracker, as none leads anywhere then.
-///
-/// It goes by what the account itself may read: one acting through a token that
-/// may do less must not be shown this.
-///
-/// # Errors
-///
-/// The inbox, a repo's config or the tracker can't be read. Never a shorter list.
-pub async fn list(ctx: &AppContext, user: &User) -> Result<Vec<ReadableNotice>> {
-    let (Some(tracker), false) = (&ctx.tracker, user.uid.is_empty()) else {
+/// What the inbox of `user` holds, whether or not they may still read it: for
+/// [`readable`] alone, and never told to anybody. The newest first.
+async fn held(ctx: &AppContext, user: &User) -> Result<Vec<Notice>> {
+    if user.uid.is_empty() {
         return Ok(Vec::new());
-    };
+    }
     let (inbox, _etag) = Inbox::COLLECTION
         .get::<Inbox>(ctx.backend().as_ref(), &ctx.cipher, user.uid.as_str())
         .await?;
-    let notices = inbox.map(|inbox| inbox.notices).unwrap_or_default();
+    let mut notices = inbox.map(|inbox| inbox.notices).unwrap_or_default();
+    notices.reverse();
+    Ok(notices)
+}
+
+/// Those of `notices` whose issue the tracker shows to whom `viewer` gives for its
+/// repo, `None` being nobody. One call to the tracker for each repo.
+async fn readable<V, F>(
+    ctx: &AppContext,
+    tracker: &TrackerLink,
+    notices: Vec<Notice>,
+    viewer: V,
+) -> Result<Vec<ReadableNotice>>
+where
+    V: Fn(Uid, RepoConfig) -> F,
+    F: Future<Output = Result<Option<Viewer>>>,
+{
     let mut by_repo: BTreeMap<Uid, Vec<u64>> = BTreeMap::new();
     for notice in &notices {
         by_repo.entry(notice.repo.clone()).or_default().push(notice.number);
     }
-    let readable: Vec<_> = stream::iter(by_repo)
+    let viewer = &viewer;
+    let issues: Vec<_> = stream::iter(by_repo)
         .map(|(repo, numbers)| async move {
             let Some(config) = live_config(ctx, &repo).await? else {
                 return Ok(None);
             };
-            let reader = access::repo_reader(ctx.backend().as_ref(), &ctx.cipher, user, &repo, &config).await?;
-            let Some(reader) = reader else {
+            let repo_name = config.full_name.clone();
+            let Some(viewer) = viewer(repo.clone(), config).await? else {
                 return Ok(None);
             };
-            let issues = tracker_client::brief_issues(tracker, &repo, &reader.viewer, &numbers).await?;
-            let titles: HashMap<u64, String> = issues.into_iter().map(|issue| (issue.number, issue.title)).collect();
-            anyhow::Ok(Some((repo, (config.full_name, titles))))
+            let issues = tracker_client::brief_issues(tracker, &repo, &viewer, &numbers)
+                .await
+                .context(TrackerFailed)?;
+            let issues: HashMap<u64, IssueSummary> = issues.into_iter().map(|issue| (issue.number, issue)).collect();
+            anyhow::Ok(Some((repo, (repo_name, issues))))
         })
         .buffer_unordered(AT_ONCE)
         .try_collect()
         .await?;
-    let readable: HashMap<Uid, _> = readable.into_iter().flatten().collect();
+    let issues: HashMap<Uid, _> = issues.into_iter().flatten().collect();
     Ok(notices
-        .iter()
-        .rev()
+        .into_iter()
         .filter_map(|notice| {
-            let (repo_name, titles) = readable.get(&notice.repo)?;
+            let (repo_name, issues) = issues.get(&notice.repo)?;
+            let issue = issues.get(&notice.number)?;
             Some(ReadableNotice {
-                notice: notice.clone(),
                 repo_name: repo_name.clone(),
-                title: titles.get(&notice.number)?.clone(),
+                title: issue.title.clone(),
+                confidential: issue.confidential,
+                notice,
             })
         })
         .collect())
 }
 
-/// How many of [`list`]'s notices aren't read.
+/// Whom the tracker answers for when `user` reads the repo of `config` themselves.
+async fn own_viewer(ctx: &AppContext, user: &User, repo: Uid, config: RepoConfig) -> Result<Option<Viewer>> {
+    let reader = access::repo_reader(ctx.backend().as_ref(), &ctx.cipher, user, &repo, &config).await?;
+    Ok(reader.map(|reader| reader.viewer))
+}
+
+/// The notices of `user` whose issues they may read now, the newest first, at most
+/// [`MAX_NOTICES`]. Nothing tells that others were left out. Empty without a
+/// tracker, as none leads anywhere then.
+///
+/// It goes by what the account itself may read: one acting through a token that
+/// may do less must be given [`list_as`] instead.
+///
+/// # Errors
+///
+/// The inbox, a repo's config or the tracker can't be read. Never a shorter list.
+pub async fn list(ctx: &AppContext, user: &User) -> Result<Vec<ReadableNotice>> {
+    list_as(ctx, user, |repo, config| own_viewer(ctx, user, repo, config)).await
+}
+
+/// [`list`] for somebody acting for `user` who may read less than they do: `viewer`
+/// says whom the tracker answers for in each repo, `None` where they read nothing.
+///
+/// # Errors
+///
+/// As [`list`], and whatever `viewer` gives.
+pub(crate) async fn list_as<V, F>(ctx: &AppContext, user: &User, viewer: V) -> Result<Vec<ReadableNotice>>
+where
+    V: Fn(Uid, RepoConfig) -> F,
+    F: Future<Output = Result<Option<Viewer>>>,
+{
+    let Some(tracker) = &ctx.tracker else {
+        return Ok(Vec::new());
+    };
+    readable(ctx, tracker, held(ctx, user).await?, viewer).await
+}
+
+/// How many of [`list`]'s notices aren't read, for every page to show. It asks about
+/// the newest only, a few at a time and no more than it takes to pass
+/// [`MAX_COUNTED`]: the tracker reads each issue and is called for each repo. So it
+/// says too few when nearly all of the newest are of issues that are gone for `user`,
+/// and that isn't told either.
 ///
 /// # Errors
 ///
 /// As [`list`].
-pub async fn unread(ctx: &AppContext, user: &User) -> Result<usize> {
-    let notices = list(ctx, user).await?;
-    Ok(notices.iter().filter(|readable| !readable.notice.read).count())
+pub async fn unread(ctx: &AppContext, user: &User) -> Result<Unread> {
+    let Some(tracker) = &ctx.tracker else {
+        return Ok(Unread::default());
+    };
+    let mut unread = held(ctx, user).await?;
+    unread.retain(|notice| !notice.read);
+    unread.truncate(COUNTED_OF);
+    let mut count = 0;
+    for some in unread.chunks(MAX_COUNTED + 1) {
+        let viewer = |repo, config| own_viewer(ctx, user, repo, config);
+        count += readable(ctx, tracker, some.to_vec(), viewer).await?.len();
+        if count > MAX_COUNTED {
+            break;
+        }
+    }
+    Ok(Unread {
+        count: count.min(MAX_COUNTED),
+        has_more: count > MAX_COUNTED,
+    })
 }
 
 /// Marks as read those of `seen` that are still as they were: one that something

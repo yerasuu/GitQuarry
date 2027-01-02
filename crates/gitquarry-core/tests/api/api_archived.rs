@@ -69,6 +69,7 @@ fn refused(operation: &str) -> Option<Value> {
         "answer_issue_question" => json!({ "body": "changed" }),
         "reassign_issue_question" => json!({ "to": "alice" }),
         "log_issue_time" => json!({ "minutes": 5, "day": "2026-12-30" }),
+        "set_issue_subscription" => json!({ "state": "muted" }),
         "update_issue_time" => json!({ "minutes": 5 }),
         "add_board_card" => json!({ "type": "note", "text": "changed" }),
         "move_board_card" => json!({ "column": 1 }),

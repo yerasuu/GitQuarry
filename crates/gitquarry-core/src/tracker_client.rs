@@ -835,6 +835,31 @@ pub async fn delete_time(
     post(tracker, url, req).await
 }
 
+/// What the account `account` chose to be told of issue `number`. Apart from `viewer`,
+/// as in [`SetSubscriptionRequest`].
+pub async fn subscription(
+    tracker: &TrackerLink,
+    uid: &Uid,
+    viewer: &Viewer,
+    number: u64,
+    account: &Uid,
+) -> Result<Option<SubscriptionDto>> {
+    let mut url = endpoint(tracker, uid, viewer, &["issues", &number.to_string(), "subscription"])?;
+    url.query_pairs_mut().append_pair(ACCOUNT_PARAM, account.as_str());
+    get(tracker, url).await
+}
+
+pub async fn set_subscription(
+    tracker: &TrackerLink,
+    uid: &Uid,
+    viewer: &Viewer,
+    number: u64,
+    req: &SetSubscriptionRequest,
+) -> Result<SubscriptionDto> {
+    let url = endpoint(tracker, uid, viewer, &["issues", &number.to_string(), "subscription"])?;
+    post(tracker, url, req).await
+}
+
 // ---- board ----
 
 pub async fn get_board(tracker: &TrackerLink, uid: &Uid, viewer: &Viewer) -> Result<BoardStateDto> {

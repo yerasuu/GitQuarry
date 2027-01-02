@@ -644,6 +644,9 @@ request field can name another one.
 | `GET /_api/v1/repos/{uid}/questions` | The questions on every issue the token sees, newest first (`?state=`, `?to=me`) |
 | `GET`, `POST /_api/v1/repos/{uid}/issues/{number}/time` | The [time](#time-on-an-issue) logged on it: its totals and the entries the token may read; log your own `{minutes, day, note}`; an assignee who is a reporter may |
 | `PATCH`, `DELETE /_api/v1/repos/{uid}/issues/{number}/time/{time_id}` | Edit your own entry `{minutes, day, note}`; delete yours or, as a developer, anyone's |
+| `GET`, `PATCH /_api/v1/repos/{uid}/issues/{number}/subscription` | What the token's owner is [told](#notifications) of it, `{state}`: `default`, `subscribed` or `muted`; a reporter may change it |
+| `GET /_api/v1/notifications` | What the token's owner was [told](#notifications), in every repo (`?unread=true`) |
+| `POST /_api/v1/notifications/read` | Mark some of it as read `{notifications: [{repo_uid, issue, at}]}` |
 | `GET`, `POST /_api/v1/repos/{uid}/milestones` | List milestones (`?status=open\|closed\|all`, `open` when absent); open one `{title, description, due_date, start_date}` |
 | `GET`, `PATCH /_api/v1/repos/{uid}/milestones/{number}` | One milestone; edit its title, description and dates |
 | `POST /_api/v1/repos/{uid}/milestones/{number}/{close,reopen}` | Close or reopen it |
@@ -661,7 +664,8 @@ owner's permission), so a reporter who files issues in the web UI can't
 through the API. The exceptions are about [questions](#questions-on-an-issue) and
 [time](#time-on-an-issue): asking on an issue that the token's owner opened or is assigned to,
 answering what they were asked, withdrawing what they asked, logging their own time on an issue
-they are assigned to, and editing and deleting it take `issues:write` and only reporter.
+they are assigned to, and editing and deleting it take `issues:write` and only reporter. So does
+choosing what an issue [tells you](#notifications).
 Editing a comment is its author's alone, a developer's included (`forbidden`
 otherwise, as the tracker answers it); deleting one is its author's or any developer's, as the web UI lets moderators. The author
 is the account that wrote it, not whoever has its name now; see
@@ -993,6 +997,38 @@ take `dry_run` and `Idempotency-Key` as every write does.
 The first time logged, or time estimate set, on an instance is one of the things after which
 [0.8.0 can't be started again](release-compat.md) on its bucket; a refused one or a dry run
 is not.
+
+### Notifications
+
+`GET /_api/v1/notifications` (`issues:read`) lists the issues that mentioned the token's owner,
+were assigned to them or got a comment while they followed them, in every repo, the latest first:
+`{items: [{repo_uid, repo, issue, title, confidential, reason, at, read}], next_cursor, unread}`.
+There is one for each issue, the server keeps the latest 200, and `?unread=true` leaves out
+what was read. `reason` is the strongest since it was last read: `assigned`, then `mentioned`, then
+`commented`.
+
+It tells only of what the token may read at that moment: issues of the repos it reaches, with
+reporter at least, and a confidential one only with `confidential_issues:read` and if that token
+would see the issue. The rest are left out of the list and of `unread`, and nothing says so.
+
+`POST /_api/v1/notifications/read` (`issues:write`) takes up to 200 of them as
+`{repo_uid, issue, at}`, with `at` as the listing gave it, so one that something happened to since
+stays unread. It answers `{marked}`, how many of them weren't read before. One the token may not
+see, one that doesn't exist and one already read aren't counted, and nothing tells them apart. A
+confidential issue's needs `confidential_issues:write` too. This one isn't in the audit log.
+
+The `state` of `/issues/{number}/subscription` is what the issue tells the token's owner, nobody
+else's:
+
+| `state` | Told of |
+| --- | --- |
+| `default` | A mention, an assignment, and the comments if they opened it or are assigned to it. Commenting on it, or being mentioned, makes it `subscribed` |
+| `subscribed` | That and every new comment |
+| `muted` | A mention or an assignment alone, also on their own issue; commenting doesn't undo it |
+
+Subscribing gives access to nothing: whoever can't read the issue any more is told nothing. An
+issue takes 200 subscriptions and 1000 mutes (`limit_reached`), an archived repo refuses the change
+(`forbidden`), and it is audited as `issue.subscription`.
 
 ### What issues can be
 

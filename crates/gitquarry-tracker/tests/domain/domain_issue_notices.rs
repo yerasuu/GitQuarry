@@ -69,8 +69,13 @@ impl World {
     async fn subscribers(&self) -> Vec<String> {
         background_done(&self.state).await;
         let (backend, cipher) = (self.state.backend.as_ref(), &self.state.cipher);
-        let found = issue_subscribers::list(backend, cipher, &self.target.uid, 1).await;
-        found.unwrap().into_iter().map(|person| person.username).collect()
+        let found = issue_subscribers::get(backend, cipher, &self.target.uid, 1).await;
+        found
+            .unwrap()
+            .accounts
+            .into_iter()
+            .map(|person| person.username)
+            .collect()
     }
 }
 

@@ -2,6 +2,7 @@ use super::{
     enveloped, input, object, or_null, partial_page, reference, text, text_or_null, texts, time, time_or_null,
     unreadable,
 };
+use crate::domain::inbox::MAX_NOTICES;
 use crate::domain::issue_fields::MAX_ISSUE_CHOICES;
 use crate::domain::tracker_catalogues::{MAX_LABEL_NAME_LEN, MAX_LABELS};
 use crate::domain::workflow::MAX_WORKFLOW_STATES;
@@ -63,6 +64,13 @@ pub(super) fn tracker() -> Vec<(&'static str, Value)> {
             "minutes": { "type": "integer", "minimum": 1, "maximum": MAX_TIME_ENTRY_MINUTES },
             "day": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "description": "When it was spent, `YYYY-MM-DD`, not in the future: tomorrow in UTC at the latest." },
             "note": { "type": "string", "maxLength": MAX_TIME_NOTE_BYTES, "description": "Only whoever reads the entry reads it." },
+        })
+    };
+    let subscription = |what: &str| {
+        json!({
+            "type": "string",
+            "enum": ["default", "subscribed", "muted"],
+            "description": format!("{what} `subscribed`: every new comment. `muted`: no comment, and taking part in it doesn't subscribe; a mention or an assignment is still told. `default`: its author and its assignees are told of comments, and commenting or being mentioned subscribes."),
         })
     };
     let create = input(
@@ -298,6 +306,64 @@ pub(super) fn tracker() -> Vec<(&'static str, Value)> {
         ),
         ("IssueTimeCreate", input(&["minutes", "day"], time_fields())),
         ("IssueTimeUpdate", input(&[], time_fields())),
+        (
+            "IssueSubscription",
+            object(json!({ "state": subscription("What the token's owner is told of it.") })),
+        ),
+        (
+            "IssueSubscriptionUpdate",
+            input(
+                &["state"],
+                json!({ "state": subscription("What to be told of it from now on.") }),
+            ),
+        ),
+        (
+            "Notification",
+            object(json!({
+                "repo_uid": text(),
+                "repo": { "type": "string", "description": "`namespace/name`, as it is called now." },
+                "issue": { "type": "integer", "minimum": 1 },
+                "title": { "type": "string", "description": "The issue's, as it is now." },
+                "confidential": { "type": "boolean", "description": "Not everybody who reads the repo sees the issue." },
+                "reason": { "type": "string", "enum": ["mentioned", "assigned", "commented"], "description": "The strongest since it was last read: `assigned`, then `mentioned`, then `commented`." },
+                "at": { "type": "string", "format": "date-time", "description": "When it last happened. Marking it as read takes it unchanged." },
+                "read": { "type": "boolean" },
+            })),
+        ),
+        (
+            "NotificationPage",
+            object(json!({
+                "items": { "type": "array", "items": reference("Notification") },
+                "next_cursor": { "type": ["string", "null"], "description": "Pass back as `cursor` for the next page; `null` on the last." },
+                "unread": { "type": "integer", "minimum": 0, "description": "Of all that the token may read, whatever the page and the filter." },
+            })),
+        ),
+        (
+            "NotificationsRead",
+            input(
+                &["notifications"],
+                json!({
+                    "notifications": {
+                        "type": "array",
+                        "maxItems": MAX_NOTICES,
+                        "items": input(
+                            &["repo_uid", "issue", "at"],
+                            json!({
+                                "repo_uid": text(),
+                                "issue": { "type": "integer", "minimum": 1 },
+                                "at": { "type": "string", "description": "As the listing gave it." },
+                            }),
+                        ),
+                    },
+                }),
+            ),
+        ),
+        (
+            "NotificationsMarked",
+            object(
+                json!({ "marked": { "type": "integer", "minimum": 0, "description": "How many weren't read before; in a dry run, how many it would mark." } }),
+            ),
+        ),
         (
             "IssueMergeRequests",
             object(json!({

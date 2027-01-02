@@ -19,9 +19,10 @@ use gitquarry_core::storage::entities::{OwnerRef, Visibility};
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::{
-    Page, Work, account, git, registered_routes, send, serve_core_tracker_api, set_admin, spawn_tracker,
-    stored_holding, token_made_as_admin,
+    Page, Work, account, background_done, git, registered_routes, send, serve_core_tracker_api, set_admin,
+    spawn_tracker, stored_holding, token_made_as_admin,
 };
+use gitquarry_tracker::state::TrackerState;
 use s3db::Cas;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -293,6 +294,25 @@ const CASES: &[Case] = &[
         Shown,
     ),
     case("list_questions", "/repos/{uid}/questions", Shown),
+    case(
+        "get_issue_subscription",
+        "/repos/{uid}/issues/{hidden}/subscription",
+        Shown,
+    ),
+    with(
+        "set_issue_subscription",
+        "/repos/{uid}/issues/{hidden}/subscription",
+        r#"{"state":"subscribed"}"#,
+        Shown,
+    ),
+    case("list_notifications", "/notifications", Shown),
+    case("list_notifications", "/notifications?unread=true&limit=1", Shown),
+    with(
+        "mark_notifications_read",
+        "/notifications/read",
+        r#"{"notifications":[{"repo_uid":"{uid}","issue":{hidden},"at":"{told_at}"}]}"#,
+        Shown,
+    ),
     case("list_issue_time", "/repos/{uid}/issues/{hidden}/time", Shown),
     with(
         "log_issue_time",
@@ -495,6 +515,7 @@ struct Viewer {
 
 struct World {
     _dir: tempfile::TempDir,
+    tracker: TrackerState,
     ctx: Arc<AppContext>,
     repo: ResolvedRepo,
     methods: BTreeMap<String, String>,
@@ -548,7 +569,7 @@ impl World {
             api_limits: ApiLimits::new(&section),
             ..gitquarry_test_support::ctx(dir.path())
         };
-        let (_, link, port) = spawn_tracker(&base).await;
+        let (tracker, link, port) = spawn_tracker(&base).await;
         let ctx = Arc::new(AppContext {
             tracker: Some(link),
             ..base
@@ -594,6 +615,7 @@ impl World {
         work.push(&repo, "refs/heads/main").await;
         let mut world = World {
             _dir: dir,
+            tracker,
             ctx,
             repo,
             methods: BTreeMap::new(),
@@ -604,6 +626,7 @@ impl World {
                 ("question", NO_ID.to_string()),
                 ("time", NO_ID.to_string()),
                 ("card", String::new()),
+                ("told_at", "2026-01-01T00:00:00Z".to_string()),
             ]),
         };
         let alice = world.viewer("alice", "alice", Permission::Owner, true).await;
@@ -653,10 +676,11 @@ impl World {
         self.captures.insert("card", (last + 1).to_string());
     }
 
-    /// Files the confidential issue, as `author`, and gives it one of everything.
-    async fn file_hidden(&mut self, author: &Viewer) {
+    /// Files the confidential issue, as `author`, and gives it one of everything. It
+    /// mentions everybody, whether or not they may be told.
+    async fn file_hidden(&mut self, author: &Viewer, alice: &Viewer) {
         let issue = json!({
-            "title": format!("{CANARY} title"), "body": format!("{CANARY} body, see #1 and !1"),
+            "title": format!("{CANARY} title"), "body": format!("{CANARY} body, see #1 and !1, @alice @bob @mallory @root"),
             "priority": "rare", "kind": "odd", "milestone": 1, "parent": 1, "assignees": ["ana"],
             "confidential": true,
         });
@@ -684,6 +708,11 @@ impl World {
         let board = self.done(author, "GET", "/board", Value::Null).await;
         let card = board["columns"][1]["cards"][0]["id"].as_u64().unwrap();
         assert_eq!(self.captures["card"], card.to_string());
+        background_done(&self.tracker).await;
+        let told = self.call(alice, "GET", "/notifications", String::new()).await;
+        let told: Value = serde_json::from_str(&told.body).unwrap();
+        let at = told["items"][0]["at"].as_str().expect("alice was told").to_string();
+        self.captures.insert("told_at", at);
     }
 
     /// A token of `name`'s with every permission there is, but for
@@ -863,7 +892,7 @@ async fn nobody_else_can_tell_that_it_was_filed() {
     for viewer in hidden_from.iter().chain([&shown_to]) {
         before.push(world.answers(viewer).await);
     }
-    world.file_hidden(&author).await;
+    world.file_hidden(&author, &shown_to).await;
 
     let mut wrong = Vec::new();
     for (viewer, before) in hidden_from.iter().zip(&before) {
@@ -884,6 +913,13 @@ async fn nobody_else_can_tell_that_it_was_filed() {
                 wrong.push(format!("{} {}: {status} {body}", viewer.what, case.operation));
             }
         }
+    }
+
+    // Nor is a notice kept for them, to be shown if they ever see the issue.
+    for name in ["bob", "mallory", "root"] {
+        let inbox = format!(".conf/inbox/{}.json", account_uid(&world.ctx, name).await);
+        let (_body, etag) = world.ctx.backend().get_uncached(&inbox).await.unwrap();
+        assert!(etag.is_none(), "{name} has an inbox");
     }
 
     // Otherwise the cases above would prove nothing.

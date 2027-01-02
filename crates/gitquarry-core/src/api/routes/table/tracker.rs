@@ -1,5 +1,5 @@
 use super::{CURSOR, LIMIT, PAGE_QUERY};
-use crate::api::routes::Access::{Repo, Tracker};
+use crate::api::routes::Access::{AnyTracker, Repo, Tracker};
 use crate::api::routes::Kind::{Flag, OneOf, Text};
 use crate::api::routes::{Answer, Body, Op, Param, Route};
 use crate::api::tracker;
@@ -42,6 +42,12 @@ const QUESTIONS_QUERY: &[Param] = &[
         "`all` when absent.",
     ),
     Param::optional("to", OneOf(&["me"]), "Only those put to the token's owner."),
+    LIMIT,
+    CURSOR,
+];
+
+const NOTIFICATIONS_QUERY: &[Param] = &[
+    Param::optional("unread", Flag, "Leave out what was read."),
     LIMIT,
     CURSOR,
 ];
@@ -409,6 +415,36 @@ pub(super) fn tracker_routes() -> Vec<Route> {
             ],
         ),
         Route::new(
+            "/repos/{uid}/issues/{number}/subscription",
+            "issue.subscription",
+            vec![
+                Op::get(
+                    "get_issue_subscription",
+                    tracker::view_subscription,
+                    Answer::json("IssueSubscription"),
+                )
+                .doc(
+                    "What you are told of an issue",
+                    "The token's owner's own subscription; nothing tells who else has one.",
+                )
+                .needs(read),
+                Op::patch(
+                    "set_issue_subscription",
+                    tracker::set_subscription,
+                    Answer::json("IssueSubscription"),
+                )
+                .doc(
+                    "Subscribe to an issue or mute it",
+                    "For the token's owner, never somebody else. Reading the repo is enough, and so is a ceiling of \
+                     `reporter` there. It gives access to nothing: whoever can't read the issue any more is told \
+                     nothing of it. An issue takes at most 200 subscriptions and 1000 mutes (`limit_reached`). An \
+                     archived repo refuses it (`forbidden`).",
+                )
+                .needs(Tracker("issues:write", Reporter))
+                .body(Body::Json("IssueSubscriptionUpdate")),
+            ],
+        ),
+        Route::new(
             "/repos/{uid}/issues/{number}/merges",
             "issue.merges",
             vec![
@@ -619,6 +655,51 @@ overwritten. A token confined to paths in the repo can't.";
 const COLUMN_WRITE: &str = "An archived repo refuses it (`forbidden`). A column is addressed by its position, so send \
 the `ETag` of the read in `If-Match`; a change landing after that is `precondition_failed` or `edit_conflict`. Answers \
 the board's columns, without their cards.";
+
+pub(super) fn notification_routes() -> Vec<Route> {
+    vec![
+        Route::new(
+            "/notifications",
+            "notification",
+            vec![
+                Op::get(
+                    "list_notifications",
+                    tracker::list_notifications,
+                    Answer::json("NotificationPage"),
+                )
+                .doc(
+                    "What you were told of",
+                    "The issues that mention the token's owner, were assigned to them or got a comment while they \
+                     followed them, in every repo, newest first and one for each issue; at most 200 are kept. Only \
+                     of issues the token may read now: the rest are left out, of `unread` too, and nothing says so. \
+                     Pages are cut by position, so one that arrives between two pages can shift where the next \
+                     starts.",
+                )
+                .needs(AnyTracker("issues:read"))
+                .query(NOTIFICATIONS_QUERY),
+            ],
+        ),
+        Route::new(
+            "/notifications/read",
+            "notification.read",
+            vec![
+                Op::post(
+                    "mark_notifications_read",
+                    tracker::mark_notifications_read,
+                    Answer::json("NotificationsMarked"),
+                )
+                .doc(
+                    "Mark notifications as read",
+                    "Those named by what a listing said of them; one that something happened to since stays unread. \
+                     One the token may not see, one that doesn't exist and one already read are passed over alike, \
+                     and `marked` counts the rest. A confidential issue's takes `confidential_issues:write` too.",
+                )
+                .needs(AnyTracker("issues:write"))
+                .body(Body::Json("NotificationsRead")),
+            ],
+        ),
+    ]
+}
 
 pub(super) fn settings_routes() -> Vec<Route> {
     let develops = Tracker("tracker_settings:write", Developer);

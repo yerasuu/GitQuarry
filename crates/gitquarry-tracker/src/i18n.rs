@@ -478,3 +478,10 @@ gitquarry_i18n::msg!(
         Locale::En => "the task already has the maximum of {max} time entries",
     }
 );
+
+gitquarry_i18n::msg!(
+    subscription_full() {
+        Locale::Es => "esta tarea ya no admite más suscripciones o silencios",
+        Locale::En => "this task takes no more subscriptions or mutes",
+    }
+);

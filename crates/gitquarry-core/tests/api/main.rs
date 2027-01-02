@@ -18,6 +18,7 @@ mod api_lost_access;
 mod api_lost_settings;
 mod api_merge_issues;
 mod api_merges;
+mod api_notifications;
 mod api_openapi;
 mod api_packages;
 mod api_refs;

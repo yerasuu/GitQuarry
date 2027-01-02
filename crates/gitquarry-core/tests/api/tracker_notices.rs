@@ -5,18 +5,22 @@ use gitquarry_config::CONFIDENTIAL_READER_FLOOR;
 use gitquarry_core::auth::access::get_user;
 use gitquarry_core::auth::domain::user;
 use gitquarry_core::auth::entities::{Permission, User};
-use gitquarry_core::domain::inbox::{self, MAX_NOTICES, Notice};
+use gitquarry_core::domain::inbox::{self, MAX_COUNTED, MAX_NOTICES, Notice, Unread};
 use gitquarry_core::domain::repo;
 use gitquarry_core::migrations::raise_reader_floor;
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::{TrackerFixture, account, background_done, tracker_fixture};
-use gitquarry_tracker::domain::issue::{self, IssueChange, NewIssue, Requester};
+use gitquarry_tracker::domain::issue::{self, IssueChange, NewIssue, Requester, subscription};
 use gitquarry_tracker::state::TrackerTarget;
+use gitquarry_tracker::storage::issue_questions::Person;
 use gitquarry_tracker::storage::issue_subscribers;
 use gitquarry_wire::Uid;
-use gitquarry_wire::tracker::{MAX_NOTICE_RECIPIENTS, NoticeReason, NoticeRecipient, NoticesRequest, Viewer};
+use gitquarry_wire::tracker::{
+    MAX_NOTICE_RECIPIENTS, NoticeReason, NoticeRecipient, NoticesRequest, Subscription, Viewer,
+};
+use std::sync::atomic::Ordering;
 
 struct World {
     f: TrackerFixture,
@@ -121,15 +125,36 @@ impl World {
     async fn told(&self, of: &User) -> Vec<(u64, NoticeReason)> {
         let notices = self.notices(of).await;
         let unread = notices.iter().filter(|notice| !notice.read).count();
-        let counted = inbox::unread(&self.f.ctx, &self.current(of).await).await;
-        assert_eq!(counted.unwrap(), unread);
+        assert_eq!(self.unread(of).await, counted(unread));
         notices.iter().map(|notice| (notice.number, notice.reason)).collect()
+    }
+
+    async fn unread(&self, of: &User) -> Unread {
+        inbox::unread(&self.f.ctx, &self.current(of).await).await.unwrap()
+    }
+
+    /// As whoever sees every issue.
+    async fn choose(&self, number: u64, by: &User, wanted: Subscription) {
+        let person = Person {
+            username: by.username.clone(),
+            uid: by.uid.clone(),
+        };
+        let sees = Viewer::account(by.uid.clone(), true);
+        let (state, target) = (&self.f.tracker, &self.f.target);
+        subscription::set(state, target, &sees, number, (&person, wanted), false, Locale::En)
+            .await
+            .unwrap();
     }
 
     async fn subscribers(&self, number: u64) -> Vec<String> {
         let (backend, cipher) = (self.f.tracker.backend.as_ref(), &self.f.tracker.cipher);
-        let found = issue_subscribers::list(backend, cipher, &self.f.repo.uid, number).await;
-        let mut names: Vec<String> = found.unwrap().into_iter().map(|person| person.username).collect();
+        let found = issue_subscribers::get(backend, cipher, &self.f.repo.uid, number).await;
+        let mut names: Vec<String> = found
+            .unwrap()
+            .accounts
+            .into_iter()
+            .map(|person| person.username)
+            .collect();
         names.sort();
         names
     }
@@ -142,6 +167,7 @@ impl World {
             readers: Vec::new(),
             actor: "dev".to_string(),
             recipients,
+            muted: Vec::new(),
         }
     }
 
@@ -149,6 +175,14 @@ impl World {
         let key = format!(".conf/inbox/{of}.json");
         let (_body, etag) = self.f.ctx.backend().get_uncached(&key).await.unwrap();
         etag.is_some()
+    }
+}
+
+/// What is told of `unread` notices.
+fn counted(unread: usize) -> Unread {
+    Unread {
+        count: unread.min(MAX_COUNTED),
+        has_more: unread > MAX_COUNTED,
     }
 }
 
@@ -284,17 +318,17 @@ async fn reading_a_notice_keeps_what_happened_since_unread() {
     let seen = w.notices(&w.bob).await;
     w.change(number, IssueChange::SetAssignees(&["bob".to_string()])).await;
     inbox::mark_read(&w.f.ctx, &w.bob, &seen).await.unwrap();
-    assert_eq!(inbox::unread(&w.f.ctx, &w.bob).await.unwrap(), 1);
+    assert_eq!(w.unread(&w.bob).await, counted(1));
 
     let seen = w.notices(&w.bob).await;
     inbox::mark_read(&w.f.ctx, &w.bob, &seen).await.unwrap();
-    assert_eq!(inbox::unread(&w.f.ctx, &w.bob).await.unwrap(), 0);
+    assert_eq!(w.unread(&w.bob).await, counted(0));
     assert_eq!(w.told(&w.bob).await, [(number, NoticeReason::Assigned)]);
 
     // What was read no longer says why it is unread again.
     w.comment(number, &w.dev, "news").await;
     assert_eq!(w.told(&w.bob).await, [(number, NoticeReason::Commented)]);
-    assert_eq!(inbox::unread(&w.f.ctx, &w.bob).await.unwrap(), 1);
+    assert_eq!(w.unread(&w.bob).await, counted(1));
 
     // Somebody with no inbox gets none for asking.
     inbox::mark_read(&w.f.ctx, &w.stranger, &seen).await.unwrap();
@@ -318,7 +352,13 @@ async fn a_full_inbox_drops_what_was_read_first() {
     };
     let most = 1000 + MAX_NOTICES as u64;
     flood(1000..most - 1).await;
-    assert_eq!(w.told(&w.bob).await, [(unread, NoticeReason::Mentioned)]);
+    let left: Vec<u64> = w.notices(&w.bob).await.iter().map(|notice| notice.number).collect();
+    assert_eq!(left, [unread]);
+    // Of 200 notices whose issues can't be read, the count gives up after 30.
+    let calls = || w.f.tracker_calls.load(Ordering::SeqCst);
+    let before = calls();
+    assert_eq!(w.unread(&w.bob).await, counted(0));
+    assert_eq!(calls() - before, 3);
     flood(most - 1..most).await;
     assert!(w.told(&w.bob).await.is_empty());
 }
@@ -367,4 +407,84 @@ async fn a_tracker_that_does_not_answer_is_an_error_and_not_an_empty_inbox() {
     };
     inbox::list(&cut, &w.bob).await.unwrap_err();
     inbox::unread(&cut, &w.bob).await.unwrap_err();
+}
+
+#[tokio::test]
+async fn a_muted_issue_only_tells_of_a_mention_or_an_assignment() {
+    let w = world().await;
+    let number = w.file("", false).await;
+    // The author, somebody who took part in it, and somebody who did nothing.
+    w.comment(number, &w.bob, "me too").await;
+    for who in [&w.alice, &w.bob, &w.stranger] {
+        w.choose(number, who, Subscription::Muted).await;
+    }
+    let seen = w.notices(&w.alice).await;
+    inbox::mark_read(&w.f.ctx, &w.alice, &seen).await.unwrap();
+    // Taking part again undoes nothing that was chosen.
+    w.comment(number, &w.bob, "still here").await;
+    w.comment(number, &w.dev, "news").await;
+    assert_eq!(w.unread(&w.alice).await, counted(0));
+    assert!(w.told(&w.bob).await.is_empty());
+    assert_eq!(w.subscribers(number).await, ["dev"]);
+
+    w.comment(number, &w.dev, "@bob @stranger").await;
+    let mentioned = [(number, NoticeReason::Mentioned)];
+    assert_eq!(w.told(&w.bob).await, mentioned);
+    assert_eq!(w.told(&w.stranger).await, mentioned);
+    w.grant("alice", Some(Permission::Reporter)).await;
+    w.change(number, IssueChange::SetAssignees(&["alice".to_string()]))
+        .await;
+    assert_eq!(w.told(&w.alice).await, [(number, NoticeReason::Assigned)]);
+
+    w.choose(number, &w.alice, Subscription::Default).await;
+    let seen = w.notices(&w.alice).await;
+    inbox::mark_read(&w.f.ctx, &w.alice, &seen).await.unwrap();
+    w.comment(number, &w.dev, "more").await;
+    assert_eq!(w.told(&w.alice).await, [(number, NoticeReason::Commented)]);
+}
+
+#[tokio::test]
+async fn a_subscription_tells_of_comments_and_gives_no_access() {
+    let w = world().await;
+    let number = w.file("", false).await;
+    w.choose(number, &w.stranger, Subscription::Subscribed).await;
+    w.comment(number, &w.dev, "one").await;
+    assert_eq!(w.told(&w.stranger).await, [(number, NoticeReason::Commented)]);
+    let seen = w.notices(&w.stranger).await;
+    inbox::mark_read(&w.f.ctx, &w.stranger, &seen).await.unwrap();
+
+    let mark = IssueChange::SetConfidential {
+        confidential: true,
+        confirmed: None,
+    };
+    w.change(number, mark).await;
+    w.comment(number, &w.dev, "two").await;
+    assert!(w.told(&w.stranger).await.is_empty());
+    w.publish(number).await;
+    let notice = w.notices(&w.stranger).await.remove(0);
+    assert!(notice.read, "told of a comment from while it was hidden");
+
+    w.choose(number, &w.stranger, Subscription::Default).await;
+    w.comment(number, &w.dev, "three").await;
+    assert_eq!(w.unread(&w.stranger).await, counted(0));
+}
+
+/// Every page of the web UI asks for the count.
+#[tokio::test]
+async fn the_count_stops_past_nine_and_asks_the_tracker_little() {
+    let w = world().await;
+    let calls = || w.f.tracker_calls.load(Ordering::SeqCst);
+    let before = calls();
+    assert_eq!(w.unread(&w.bob).await, counted(0));
+    assert_eq!(calls(), before, "the tracker was asked about an empty inbox");
+
+    for filed in 1..=12 {
+        w.file("@bob", false).await;
+        if [9, 10, 12].contains(&filed) {
+            let before = calls();
+            assert_eq!(w.unread(&w.bob).await, counted(filed), "{filed}");
+            assert_eq!(calls() - before, 1, "{filed}");
+        }
+    }
+    assert_eq!(w.notices(&w.bob).await.len(), 12);
 }

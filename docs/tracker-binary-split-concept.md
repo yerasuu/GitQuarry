@@ -124,6 +124,9 @@ since it was written:
   makes it, like one of a question, and a read carries its reader's in `time`: whoever sees the issue gets its total,
   and an entry of somebody else is only listed for a moderator and is otherwise as missing as one that doesn't exist.
   The first entry and the first time estimate go through the `reader_floor` refusal too.
+- What an account chose to be told of an issue (`GET|POST /_internal/issues/{n}/subscription`) is found by its uid, sent
+  apart from the `Viewer` for the same reason: in `account` to read it, in the body to write it. Nothing answers who else
+  follows the issue. The uids that muted it go to core with each notice, as a recipient may come without one.
 - A change of the time estimate is an event of the issue's thread, `time_estimate_changed`, read under the rule of the
   entries: `GET /_internal/issues/{n}/events` takes the same `time`, and leaves it out for whoever is neither a
   moderator nor the one who made it, and for a read that doesn't say whose it is. An event holds a name and no uid, so it

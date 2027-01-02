@@ -21,6 +21,7 @@ mod preview;
 mod questions;
 mod read;
 mod related;
+mod subscription;
 mod time;
 mod timeline;
 mod write;
@@ -33,6 +34,7 @@ pub(in crate::api) use questions::{
 };
 pub(in crate::api) use read::{kinds, list, view};
 pub(in crate::api) use related::{edit_related, list_related};
+pub(in crate::api) use subscription::{set_subscription, view_subscription};
 pub(in crate::api) use time::{delete_time, edit_time, list_time, log_time};
 pub(in crate::api) use timeline::timeline;
 pub(in crate::api) use write::{close, create, edit, reopen};

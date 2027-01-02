@@ -109,6 +109,9 @@ enum Access {
     /// [`Self::Repo`] with one on the tracker, answered through
     /// `gitquarry-tracker`, so it may also be `tracker_unavailable`.
     Tracker(&'static str, Permission),
+    /// [`Self::Held`] with one on the tracker, for what is in no one repo; it may also
+    /// be `tracker_unavailable`.
+    AnyTracker(&'static str),
     /// That permission on the token, and maintainer of the package's namespace on
     /// its owner. Answered through `gitquarry-artifacts`, so it may also be
     /// `artifacts_unavailable` or `artifacts_unreachable`.

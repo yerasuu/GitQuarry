@@ -21,6 +21,7 @@ use gitquarry_i18n::Locale;
 use gitquarry_test_support::{
     Page, Work, account, git, send, serve_core_tracker_api, spawn_tracker, stored_by_names, stored_holding,
 };
+use gitquarry_tracker::state::TrackerState;
 use gitquarry_tracker::storage::issue_events::{IssueEvent, IssueEventKind, add_issue_event};
 use gitquarry_tracker::storage::issue_links::{self, IssueLink, MergeLink};
 use gitquarry_tracker::storage::issues::{IssueMeta, get_issue_unfiltered, list_issue_comments, put_issue};
@@ -41,6 +42,7 @@ pub(crate) const MISSING: u64 = 9;
 pub(crate) struct Fixture {
     _dir: tempfile::TempDir,
     pub(crate) ctx: Arc<AppContext>,
+    pub(crate) tracker: TrackerState,
     resolved: ResolvedRepo,
     pub(crate) repo: Uid,
     pub(crate) bearer: String,
@@ -57,7 +59,7 @@ pub(crate) async fn fixture() -> Fixture {
         api_limits: ApiLimits::new(&section),
         ..gitquarry_test_support::ctx(dir.path())
     };
-    let (_, link, port) = spawn_tracker(&base).await;
+    let (tracker, link, port) = spawn_tracker(&base).await;
     let ctx = Arc::new(AppContext {
         tracker: Some(link),
         ..base
@@ -89,6 +91,7 @@ pub(crate) async fn fixture() -> Fixture {
     let mut fx = Fixture {
         _dir: dir,
         ctx,
+        tracker,
         resolved,
         repo,
         bearer: format!("Bearer {secret}"),
@@ -115,7 +118,7 @@ async fn grant_on(ctx: &AppContext, repo: &Uid, name: &str, permission: Permissi
     assert_eq!(set.unwrap(), Cas::Ok);
 }
 
-async fn uid_of(ctx: &AppContext, name: &str) -> Uid {
+pub(crate) async fn uid_of(ctx: &AppContext, name: &str) -> Uid {
     let found = gitquarry_core::auth::access::get_user(ctx.backend().as_ref(), &ctx.cipher, name).await;
     found.unwrap().0.unwrap().uid
 }

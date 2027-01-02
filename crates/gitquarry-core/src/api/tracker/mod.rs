@@ -37,6 +37,7 @@ mod board;
 mod columns;
 mod issues;
 mod milestones;
+mod notifications;
 mod settings;
 
 pub(in crate::api) use board::{add_card, move_card, remove_card, view_board};
@@ -44,13 +45,14 @@ pub(in crate::api) use columns::{add_column, edit_column, list_columns, remove_c
 pub(in crate::api) use issues::{
     MAX_OPERATIONS, Status, add_comment, answer_question, ask_question, batch, close, create, delete_comment,
     delete_time, edit, edit_comment, edit_related, edit_time, kinds, list, list_comments, list_merges, list_questions,
-    list_related, list_repo_questions, list_time, log_time, reassign_question, reopen, timeline, view,
-    withdraw_question,
+    list_related, list_repo_questions, list_time, log_time, reassign_question, reopen, set_subscription, timeline,
+    view, view_subscription, withdraw_question,
 };
 pub(in crate::api) use milestones::{
     close_milestone, create_milestone, edit_milestone, list_milestones, reopen_milestone, view_milestone,
 };
 
+pub(in crate::api) use notifications::{list_notifications, mark_notifications_read};
 pub(in crate::api) use settings::{update_settings, view_settings};
 
 use super::audit;
