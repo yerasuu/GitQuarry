@@ -138,3 +138,46 @@ pub struct DeleteTimeRequest {
     #[serde(default)]
     pub dry_run: bool,
 }
+
+/// The minutes that a duration typed by a person stands for: hours, minutes or both,
+/// as `1h30m`, `1,5h`, `90m` or `1 h 30 min`. A number with no unit is refused, as it
+/// could be either. Says nothing of [`MAX_TIME_ENTRY_MINUTES`] or
+/// [`MAX_ISSUE_TIME_ESTIMATE`], which the caller holds it to.
+pub fn parse_duration(text: &str) -> Option<u32> {
+    let text = text.trim().to_ascii_lowercase();
+    let (hours, rest) = match text.split_once('h') {
+        Some((hours, rest)) => (Some(hours.trim_end()), rest.trim_start()),
+        None => (None, text.as_str()),
+    };
+    let minutes = match rest {
+        "" => None,
+        _ => Some(rest.strip_suffix("min").or_else(|| rest.strip_suffix('m'))?.trim_end()),
+    };
+    if hours.is_none() && minutes.is_none() {
+        return None;
+    }
+    let hours = hours.map_or(Some(0), minutes_of_hours)?;
+    hours.checked_add(minutes.map_or(Some(0), whole_number)?)
+}
+
+/// Digits alone: `str::parse` would take a sign too.
+fn whole_number(digits: &str) -> Option<u32> {
+    digits
+        .bytes()
+        .all(|b| b.is_ascii_digit())
+        .then(|| digits.parse().ok())
+        .flatten()
+}
+
+/// `1.5` or `1,5` hours, refused unless it comes to a whole number of minutes.
+fn minutes_of_hours(hours: &str) -> Option<u32> {
+    let Some((whole, fraction)) = hours.split_once([',', '.']) else {
+        return whole_number(hours)?.checked_mul(60);
+    };
+    let scale = 10u32.checked_pow(u32::try_from(fraction.len()).ok()?)?;
+    let scaled = whole_number(fraction)?.checked_mul(60)?;
+    if scaled % scale != 0 {
+        return None;
+    }
+    whole_number(whole)?.checked_mul(60)?.checked_add(scaled / scale)
+}

@@ -153,6 +153,6 @@ pub(crate) use handlers::{
     handler_filter_delete_post, handler_filter_save_post, handler_issues_suggest, handler_link_add_post,
     handler_link_remove_post, handler_lock_post, handler_pin_post, handler_preview_post, handler_question_answer_post,
     handler_question_ask_post, handler_question_reassign_post, handler_question_withdraw_post, handler_reopen_post,
-    handler_subtask_add_post, handler_subtask_create_post, handler_task_post, handler_transition_post,
-    handler_users_suggest,
+    handler_subtask_add_post, handler_subtask_create_post, handler_task_post, handler_time_delete_post,
+    handler_time_edit_post, handler_time_log_post, handler_transition_post, handler_users_suggest,
 };

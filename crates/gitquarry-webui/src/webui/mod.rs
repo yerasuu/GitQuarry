@@ -295,6 +295,18 @@ fn tracker_routes(router: Router<Arc<AppContext>>, ctx: &Arc<AppContext>) -> Rou
             axum::routing::post(repo::issues::handler_question_reassign_post),
         )
         .route(
+            "/_issues/time/log",
+            axum::routing::post(repo::issues::handler_time_log_post),
+        )
+        .route(
+            "/_issues/time/edit",
+            axum::routing::post(repo::issues::handler_time_edit_post),
+        )
+        .route(
+            "/_issues/time/delete",
+            axum::routing::post(repo::issues::handler_time_delete_post),
+        )
+        .route(
             "/_issues/comment",
             axum::routing::post(repo::issues::handler_comment_post),
         )

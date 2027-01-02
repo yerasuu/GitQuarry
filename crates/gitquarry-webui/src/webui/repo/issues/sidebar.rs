@@ -14,6 +14,7 @@ use crate::webui::{icons, repo_link};
 use gitquarry_core::storage::entities::RepoConfig;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::issues as t;
+use gitquarry_i18n::web::repo::time as time_t;
 use gitquarry_wire::tracker::{IssueSummary, MilestoneSummaryDto};
 use maud::{Html, html};
 
@@ -26,6 +27,8 @@ pub(super) struct Sidebar<'a> {
     pub choices: &'a FieldChoices<'a>,
     /// [`super::render_issue_actions`]'s block.
     pub state: Html,
+    /// The block of the time logged on the issue.
+    pub time: Html,
     /// What the milestone picker offers: the open ones plus the one the
     /// issue already holds.
     pub milestones: &'a [MilestoneSummaryDto],
@@ -72,6 +75,8 @@ impl Sidebar<'_> {
                         ))
                     }
                     (self.section("sidebar-estimate", &t::estimate_label(locale), self.plain_value(issue.estimate.map(|p| t::estimate_points(locale, p)).as_deref()), self.estimate_picker()))
+                    (self.section("sidebar-time-estimate", &time_t::estimate_label(locale), self.plain_value(issue.time_estimate.map(|m| t::duration(u64::from(m))).as_deref()), self.time_estimate_picker()))
+                    (self.time)
                     (self.dates())
                 }
             }
@@ -296,6 +301,18 @@ impl Sidebar<'_> {
         };
         self.can_manage
             .then(|| self.form(name, self.choices.select(field, "picker", selected, self.locale)))
+    }
+
+    fn time_estimate_picker(&self) -> Option<Html> {
+        let current = self.issue.time_estimate.map(|m| t::duration(u64::from(m)));
+        self.can_manage.then(|| {
+            self.form(
+                "time_estimate",
+                html! {
+                    input type="text" name="time_estimate" value=(current.unwrap_or_default()) aria-label=(time_t::estimate_label(self.locale)) placeholder=(time_t::estimate_placeholder(self.locale));
+                },
+            )
+        })
     }
 
     fn estimate_picker(&self) -> Option<Html> {

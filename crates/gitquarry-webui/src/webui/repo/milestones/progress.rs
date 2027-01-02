@@ -1,9 +1,12 @@
 //! The progress bar, counts and dates line a milestone shows both in the
-//! list and on its own page, so the two never drift apart.
+//! list and on its own page, so the two never drift apart, and the time that
+//! only its own page adds up.
 
 use gitquarry_i18n::Locale;
+use gitquarry_i18n::web::repo::issues::duration;
 use gitquarry_i18n::web::repo::milestones as t;
-use gitquarry_wire::tracker::MilestoneSummaryDto;
+use gitquarry_i18n::web::repo::time as time_t;
+use gitquarry_wire::tracker::{MilestoneSummaryDto, MilestoneTimeDto};
 use maud::{Html, html};
 
 /// Share of closed issues, rounded down so a bar never reads 100% while an
@@ -46,6 +49,25 @@ pub(super) fn render_dates(milestone: &MilestoneSummaryDto, locale: Locale) -> H
                 (t::due_date_prefix(locale)) (milestone.due_date)
                 @if milestone.overdue {
                     " " strong class="overdue badge" { (t::overdue_badge(locale)) }
+                }
+            }
+        }
+    }
+}
+
+/// What was spent on the issues of a milestone against what was estimated for
+/// them; nothing for one with neither.
+pub(super) fn render_time(time: MilestoneTimeDto, locale: Locale) -> Html {
+    html! {
+        @if time.spent > 0 || time.estimated > 0 || time.partial {
+            p class="muted" id="milestone-time" {
+                (time_t::spent(locale, &duration(time.spent)))
+                " · " (time_t::milestone_estimated(locale, &duration(time.estimated)))
+                @if time.without_estimate > 0 {
+                    " · " (time_t::milestone_without_estimate(locale, time.without_estimate))
+                }
+                @if time.partial {
+                    " · " (time_t::milestone_partial(locale))
                 }
             }
         }

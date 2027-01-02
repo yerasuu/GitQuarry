@@ -94,7 +94,7 @@ fn optional_text(value: Option<&str>, locale: Locale) -> Html {
 
 fn optional_minutes(value: Option<u32>, locale: Locale) -> Html {
     match value {
-        Some(minutes) => html! { (t::duration(minutes)) },
+        Some(minutes) => html! { (t::duration(u64::from(minutes))) },
         None => html! { (t::event_none_value(locale)) },
     }
 }

@@ -12,7 +12,8 @@ use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Redirect, Response};
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::issues as t;
-use gitquarry_wire::tracker::{IssueChangeRequest, IssueFieldChange};
+use gitquarry_i18n::web::repo::time as time_t;
+use gitquarry_wire::tracker::{IssueChangeRequest, IssueFieldChange, MAX_ISSUE_TIME_ESTIMATE, parse_duration};
 
 /// Read by hand from the raw body: the label picker sends one `label` per
 /// checked box, which axum's `Form` can't collect into a `Vec`.
@@ -93,6 +94,10 @@ impl FieldForm {
                         .map_err(|_| bad(anyhow::anyhow!("{}", t::estimate_not_a_number(locale, raw))))?,
                 ),
             }),
+            "time_estimate" => IssueFieldChange::SetTimeEstimate(match self.scalar("time_estimate") {
+                None => None,
+                Some(raw) => Some(time_estimate(raw, locale)?),
+            }),
             other => {
                 return Err(bad(anyhow::anyhow!(
                     "{}",
@@ -101,6 +106,18 @@ impl FieldForm {
             }
         })
     }
+}
+
+/// The minutes of a typed time estimate, held to what the tracker takes so that
+/// the refusal is in the reader's language.
+fn time_estimate(raw: &str, locale: Locale) -> Result<u32, AppError> {
+    let refused = |message: String| AppError::bad_request(anyhow::anyhow!("{message}"));
+    let minutes = parse_duration(raw).ok_or_else(|| refused(time_t::bad_duration(locale, raw)))?;
+    if !(1..=MAX_ISSUE_TIME_ESTIMATE).contains(&minutes) {
+        let max = t::duration(u64::from(MAX_ISSUE_TIME_ESTIMATE));
+        return Err(refused(time_t::estimate_out_of_range(locale, &max)));
+    }
+    Ok(minutes)
 }
 
 /// Same author-or-`Developer` bar as editing the issue as a whole.
@@ -131,7 +148,9 @@ pub(crate) async fn handler_field_post(
         confirmed_version: None,
     };
 
-    let ok = tracker_client::change_issue(tracker, &resolved.uid, &viewer, number, &change)
+    // A first time estimate raises the bucket's reader floor; any other field never asks for it.
+    let send = || tracker_client::change_issue(tracker, &resolved.uid, &viewer, number, &change);
+    let ok = tracker_client::admitting_confidential(&ctx, send)
         .await
         .map_err(tracker_client::app_error)?;
     if !ok {
